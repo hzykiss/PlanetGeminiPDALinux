@@ -12,7 +12,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 .PHONY: help all deps sources prepare kernel modules initramfs bootimg rootfs image \
-        status check test clean distclean
+        status check test spflash clean distclean
 
 help:
 	@printf '\n%s\n\n' "plant-gemini-pda-linux - mainline Linux + Arch Linux ARM for the Gemini PDA"
@@ -30,6 +30,7 @@ help:
 	  "status"    "show versions, source revisions and built artifacts" \
 	  "test"      "boot the kernel + rootfs in QEMU (requires docker)" \
 	  "plan"      "inspect a scatter file: SCATTER=/path/to/scatter.txt plan" \
+	  "spflash"   "build the ready-to-flash SP Flash Tool ZIP (3 GiB rootfs)" \
 	  "clean"     "remove build output (keeps sources and toolchain)" \
 	  "distclean" "remove build output, sources and toolchain"
 	@printf '\n'
@@ -72,6 +73,9 @@ test:
 
 plan:
 	@bash scripts/75-plan-internal.sh "$(SCATTER)"
+
+spflash: bootimg
+	@bash scripts/78-make-spflash.sh
 
 check:
 	@bash scripts/95-check.sh

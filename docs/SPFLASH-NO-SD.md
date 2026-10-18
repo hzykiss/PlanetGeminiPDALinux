@@ -16,6 +16,41 @@
 
 ---
 
+## 0. 现成的 SP Flash Tool ZIP 包
+
+运行：
+
+```bash
+make spflash
+```
+
+会生成：
+
+```
+out/gemini-archlinux-spflash.zip
+```
+
+包内包含：
+
+- `gemini-boot.img`（14.55 MiB）
+- `gemini-rootfs.img`（3 GiB ext4，卷标 GEMINIROOT）
+- `MT6797_Android_scatter_gemian_30_25_FULL.txt`
+  （recovery + linux 默认勾选）
+- `MT6797_Android_scatter_gemian_30_25_BOOT-ONLY.txt`
+  （只勾选 recovery，用于先测试 kernel）
+- `README-FLASH-CN.txt`、`CHECK-LAYOUT.txt`、`SHA256SUMS.txt`
+
+**这个包只适用于 Gemian 30/25 分区布局**（`linux` 位于
+`0xc9000000`，大小 `0x76ddfffff`）。如果你的设备是原厂 Android 布局、
+没有这个 `linux` 分区，**不要刷 FULL scatter**；请先按
+[SPFLASH.md](SPFLASH.md) 用你自己的 scatter，或先用 Planet Partition
+Tool / 官方 Linux 固件分区。
+
+3 GiB 的 rootfs 刷入后，可在设备上 `resize2fs` 扩展到整个 `linux`
+分区（约 29.7 GiB）。
+
+---
+
 ## 1. 先确认你的分区布局
 
 SP Flash Tool 只会按照 scatter 文件里的分区表写数据。**必须使用与当前

@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Inspect a Gemini MTK scatter file and suggest where the images can be
 # flashed.  Usage: scripts/75-plan-internal.sh /path/to/scatter.txt
+ORIG_PWD="$PWD"
+SCATTER_ARG="${1:-}"
 source "$(dirname "$0")/lib.sh"
 
-SCATTER="${1:-}"
-[ -n "$SCATTER" ] || die "usage: $0 /path/to/MT6797_Android_scatter.txt"
+[ -n "$SCATTER_ARG" ] || die "usage: $0 /path/to/MT6797_Android_scatter.txt"
+case "$SCATTER_ARG" in
+	/*) SCATTER="$SCATTER_ARG" ;;
+	*)  SCATTER="$ORIG_PWD/$SCATTER_ARG" ;;
+esac
 [ -f "$SCATTER" ] || die "no such file: $SCATTER"
 
-BOOT="$OUT_DIR/gemini-boot.img"
-ROOT="$OUT_DIR/gemini-rootfs.img"
+BOOT="$(dirname "$SCATTER")/gemini-boot.img"
+[ -f "$BOOT" ] || BOOT="$OUT_DIR/gemini-boot.img"
+ROOT="$(dirname "$SCATTER")/gemini-rootfs.img"
+[ -f "$ROOT" ] || ROOT="$OUT_DIR/gemini-rootfs.img"
 boot_size=$(stat -c %s "$BOOT" 2>/dev/null || echo 0)
 root_size=$(stat -c %s "$ROOT" 2>/dev/null || echo 0)
 

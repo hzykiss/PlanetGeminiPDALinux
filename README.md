@@ -131,6 +131,7 @@ make BOOT_CMDLINE="bootopt=64S3,32N2,64N2" bootimg
 | `out/gemini-sdcard.img` | MBR + ext4 的整张 SD 卡镜像（推荐先这样试） |
 | `docs/SPFLASH.md` | 使用 MTK SP Flash Tool 刷入的详细指导 |
 | `out/SHA256SUMS`、`out/BUILD-INFO.txt` | 校验和与构建信息 |
+| `out/gemini-archlinux-spflash.zip` | **Windows 直接刷机包**：两个 scatter + boot.img + 3 GiB rootfs + 中文说明 |
 
 注意：
 
