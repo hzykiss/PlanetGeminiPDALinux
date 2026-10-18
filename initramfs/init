@@ -1,0 +1,136 @@
+#!/bin/sh
+# Gemini PDA initramfs init
+#
+# Finds the Arch Linux ARM root filesystem, mounts it and switches root.
+# If nothing is found it drops to a rescue shell on the serial console so
+# the device is never a brick.
+#
+# Root filesystem discovery order:
+#   1. a partition labelled GEMINIROOT
+#   2. a file called gemini-rootfs.img on any readable partition
+#      (loop-mounted, postmarketOS style)
+#   3. root=LABEL=/root=/dev/ from the kernel command line
+
+ROOT_LABEL="GEMINIROOT"
+NEWROOT=/newroot
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+msg()  { echo "[gemini-init] $*"; }
+fail() { echo "[gemini-init] ERROR: $*"; }
+
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev /proc /sys /tmp /newroot
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mount -t tmpfs tmpfs /tmp 2>/dev/null || true
+
+msg "Gemini PDA initramfs, kernel $(uname -r)"
+msg "command line: $(cat /proc/cmdline 2>/dev/null)"
+
+# Give the MMC controllers a moment to probe (mainline mmc is async).
+i=0
+while [ $i -lt 40 ]; do
+	if ls /dev/mmcblk* >/dev/null 2>&1; then
+		break
+	fi
+	sleep 0.25
+	i=$((i + 1))
+done
+
+# Load the LK framebuffer glue if it is not built into the kernel.
+KVER="$(uname -r)"
+FB_KO="/lib/modules/$KVER/extra/gemini_simplefb.ko"
+if [ -f "$FB_KO" ]; then
+	insmod "$FB_KO" 2>/dev/null && msg "gemini_simplefb loaded" \
+		|| msg "gemini_simplefb not loaded (continuing on serial console)"
+fi
+
+find_by_label() {
+	for dev in /dev/mmcblk*p* /dev/mmcblk*d* /dev/sd* /dev/vd* /dev/nvme*n*; do
+		[ -b "$dev" ] || continue
+		# BusyBox blkid ignores -s/-o, so parse its normal output.
+		label="$(blkid "$dev" 2>/dev/null | sed -n 's/.*LABEL="\([^"]*\)".*/\1/p')"
+		if [ "$label" = "$ROOT_LABEL" ]; then
+			echo "$dev"
+			return 0
+		fi
+	done
+	return 1
+}
+
+find_loopback_file() {
+	for dev in /dev/mmcblk*p* /dev/mmcblk*d* /dev/sd* /dev/vd* /dev/nvme*n*; do
+		[ -b "$dev" ] || continue
+		mkdir -p /tmp/probe
+		if mount -o ro "$dev" /tmp/probe 2>/dev/null; then
+			if [ -f /tmp/probe/gemini-rootfs.img ]; then
+				loop="$(losetup -f 2>/dev/null)"
+				if [ -n "$loop" ] && losetup "$loop" /tmp/probe/gemini-rootfs.img 2>/dev/null; then
+					echo "$loop"
+					return 0
+				fi
+			fi
+			umount /tmp/probe 2>/dev/null
+		fi
+	done
+	return 1
+}
+
+try_mount_root() {
+	dev="$1"
+	[ -b "$dev" ] || return 1
+	if mount -o rw "$dev" "$NEWROOT" 2>/dev/null; then
+		if [ -f "$NEWROOT/etc/os-release" ] || [ -x "$NEWROOT/sbin/init" ]; then
+			return 0
+		fi
+		umount "$NEWROOT" 2>/dev/null
+	fi
+	return 1
+}
+
+ROOTDEV=""
+ROOTDEV="$(find_by_label)" || ROOTDEV=""
+if [ -z "$ROOTDEV" ]; then
+	msg "no GEMINIROOT partition found, looking for gemini-rootfs.img"
+	ROOTDEV="$(find_loopback_file)" || ROOTDEV=""
+fi
+if [ -z "$ROOTDEV" ]; then
+	# Fall back to the root= parameter, if any.
+	case "$(cat /proc/cmdline 2>/dev/null)" in
+	*root=/dev/*)
+		ROOTDEV="$(sed -n 's/.*root=\([^ ]*\).*/\1/p' /proc/cmdline)"
+		;;
+	esac
+fi
+
+if [ -n "$ROOTDEV" ] && try_mount_root "$ROOTDEV"; then
+	msg "root filesystem on $ROOTDEV"
+	mkdir -p "$NEWROOT/dev" "$NEWROOT/proc" "$NEWROOT/sys"
+	mount -o move /dev "$NEWROOT/dev" 2>/dev/null || mount --move /dev "$NEWROOT/dev"
+	mount -o move /proc "$NEWROOT/proc" 2>/dev/null || mount --move /proc "$NEWROOT/proc"
+	mount -o move /sys "$NEWROOT/sys" 2>/dev/null || mount --move /sys "$NEWROOT/sys"
+	msg "switching to Arch Linux ARM on $ROOTDEV"
+	exec switch_root "$NEWROOT" /sbin/init
+fi
+
+fail "no usable root filesystem found"
+cat <<EOF
+
+  Available block devices:
+$(ls -l /dev/mmcblk* /dev/sd* 2>/dev/null)
+
+  Things to check:
+    * is the rootfs image written to the SD card or eMMC?
+    * does the partition carry the label GEMINIROOT?
+        blkid /dev/mmcblk0p29
+    * does the kernel see the eMMC at all?
+        dmesg | grep -i -e mmc -e msdc
+
+  Dropping to a rescue shell.  Useful commands:
+    dmesg | tail -50
+    blkid
+    mount /dev/mmcblk0p29 /mnt
+    reboot -f
+
+EOF
+exec /bin/sh

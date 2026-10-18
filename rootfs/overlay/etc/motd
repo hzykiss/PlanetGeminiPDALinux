@@ -1,0 +1,9 @@
+Welcome to Arch Linux ARM on the Gemini PDA.
+
+  gemini-info      show kernel/device status
+  i2cdetect -l     list I2C buses
+  dmesg | grep mmc storage status
+  sudo reboot      reboot (watchdog may be the only option)
+
+Default passwords: root/gemini and gemini/gemini.  Change them with
+"passwd" before connecting the device to any network.

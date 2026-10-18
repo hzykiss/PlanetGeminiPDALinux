@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Build a minimal but usable Arch Linux ARM rootfs for the Gemini PDA.
+#
+# The heavy lifting happens inside an arm64 container so that pacman and
+# package scripts run natively (Docker + qemu-user binfmt on x86_64 hosts).
+source "$(dirname "$0")/lib.sh"
+ensure_dirs
+require_docker
+
+# Make sure the host can execute arm64 containers.
+if ! docker run --rm --platform linux/arm64 alpine:latest true >/dev/null 2>&1; then
+	log "registering qemu-user binfmt handlers for arm64"
+	docker run --rm --privileged multiarch/qemu-user-static --reset -p yes >/dev/null
+fi
+
+TARBALL="$CACHE_DIR/$(basename "$ROOTFS_TARBALL_URL")"
+if [ ! -s "$TARBALL" ]; then
+	log "downloading Arch Linux ARM rootfs tarball"
+	curl -fL --retry 3 -o "$TARBALL.part" "$ROOTFS_TARBALL_URL"
+	mv "$TARBALL.part" "$TARBALL"
+fi
+
+KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || kernel_version)"
+[ -n "$KVER" ] || die "kernel release unknown; run 'make kernel' first"
+[ -d "$MODULES_DIR/lib/modules/$KVER" ] || die "kernel modules missing; run 'make modules' first"
+
+mkdir -p "$ROOTFS_DIR"
+
+log "building rootfs in arm64 container"
+docker run --rm --privileged --platform linux/arm64 \
+	-e KVER="$KVER" \
+	-e HOST_UID="$(id -u)" \
+	-e HOST_GID="$(id -g)" \
+	-e ROOTFS_SIZE_MB="$ROOTFS_SIZE_MB" \
+	-e ROOTFS_LABEL="$ROOTFS_LABEL" \
+	-e TARBALL_NAME="$(basename "$TARBALL")" \
+	-v "$PWD/$OUT_DIR:/out" \
+	-v "$PWD/rootfs/overlay:/overlay:ro" \
+	-v "$PWD/docs:/docs:ro" \
+	-v "$PWD/scripts/60-rootfs-inner.sh:/inner.sh:ro" \
+	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
+
+log "rootfs built: $ROOTFS_DIR"
+du -sh "$ROOTFS_DIR" 2>/dev/null || true

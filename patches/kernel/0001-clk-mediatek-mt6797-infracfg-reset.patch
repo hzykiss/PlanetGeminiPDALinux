@@ -1,0 +1,107 @@
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797.dtsi b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+index 8ac98a378..56183425f 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -121,6 +121,7 @@ infrasys: syscon@10001000 {
+ 		compatible = "mediatek,mt6797-infracfg", "syscon";
+ 		reg = <0 0x10001000 0 0x1000>;
+ 		#clock-cells = <1>;
++		#reset-cells = <1>;
+ 	};
+ 
+ 	pio: pinctrl@10005000 {
+diff --git a/drivers/clk/mediatek/clk-mt6797.c b/drivers/clk/mediatek/clk-mt6797.c
+index ebf850ac5..d38e9b9cf 100644
+--- a/drivers/clk/mediatek/clk-mt6797.c
++++ b/drivers/clk/mediatek/clk-mt6797.c
+@@ -4,12 +4,14 @@
+  * Author: Kevin Chen <kevin-cw.chen@mediatek.com>
+  */
+ 
++#include <linux/mfd/syscon.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ 
+ #include "clk-gate.h"
+ #include "clk-mtk.h"
+ #include "clk-pll.h"
++#include "reset.h"
+ 
+ #include <dt-bindings/clock/mt6797-clk.h>
+ 
+@@ -567,9 +569,17 @@ static void mtk_infrasys_init_early(struct device_node *node)
+ CLK_OF_DECLARE_DRIVER(mtk_infra, "mediatek,mt6797-infracfg",
+ 		      mtk_infrasys_init_early);
+ 
++static u16 mt6797_infra_rst_ofs[] = { 0x120, 0x130, 0x140 };
++
++static const struct mtk_clk_rst_desc mt6797_infra_rst_desc = {
++	.version = MTK_RST_SIMPLE,
++	.rst_bank_ofs = mt6797_infra_rst_ofs,
++	.rst_bank_nr = ARRAY_SIZE(mt6797_infra_rst_ofs),
++};
++
+ static int mtk_infrasys_init(struct platform_device *pdev)
+ {
+-	int i;
++	int i, r;
+ 	struct device_node *node = pdev->dev.of_node;
+ 
+ 	if (!infra_clk_data) {
+@@ -588,6 +598,13 @@ static int mtk_infrasys_init(struct platform_device *pdev)
+ 	mtk_clk_register_factors(infra_fixed_divs, ARRAY_SIZE(infra_fixed_divs),
+ 				 infra_clk_data);
+ 
++	if (of_property_present(node, "#reset-cells")) {
++		r = mtk_register_reset_controller_with_dev(&pdev->dev,
++							   &mt6797_infra_rst_desc);
++		if (r)
++			return r;
++	}
++
+ 	return of_clk_add_hw_provider(node, of_clk_hw_onecell_get,
+ 				      infra_clk_data);
+ }
+diff --git a/include/dt-bindings/reset/mt6797-resets.h b/include/dt-bindings/reset/mt6797-resets.h
+new file mode 100644
+index 000000000..66341b4d0
+--- /dev/null
++++ b/include/dt-bindings/reset/mt6797-resets.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _DT_BINDINGS_RESET_CONTROLLER_MT6797
++#define _DT_BINDINGS_RESET_CONTROLLER_MT6797
++
++/* INFRACFG resets, INFRA_GLOBALCON_RST0 */
++#define MT6797_INFRA_THERM_CTRL_RST		0
++#define MT6797_INFRA_USB_TOP_RST		1
++#define MT6797_INFRA_PERI_IOMMU_RST		2
++#define MT6797_INFRA_MM_IOMMU_RST		3
++#define MT6797_INFRA_MSDC3_RST			4
++#define MT6797_INFRA_MSDC2_RST			5
++#define MT6797_INFRA_MSDC1_RST			6
++#define MT6797_INFRA_MSDC0_RST			7
++#define MT6797_INFRA_DRAMC_RST			8
++#define MT6797_INFRA_AP_DMA_RST			9
++#define MT6797_INFRA_MIPI_D_RST			10
++#define MT6797_INFRA_MIPI_C_RST			11
++#define MT6797_INFRA_BTIF_RST			12
++#define MT6797_INFRA_CLDMA_RST			13
++#define MT6797_INFRA_DVFS_PROC_0_RST		14
++#define MT6797_INFRA_DVFS_PROC_1_RST		15
++#define MT6797_INFRA_L2C_INFRA_0_RST		16
++
++/* INFRACFG resets, INFRA_GLOBALCON_RST1 */
++#define MT6797_INFRA_SSUSB_TOP_RST		33
++#define MT6797_INFRA_L2C_INFRA_1_RST		48
++
++/* INFRACFG resets, INFRA_GLOBALCON_RST2 */
++#define MT6797_INFRA_PMIC_WRAP_RST		64
++#define MT6797_INFRA_SPM_RST			65
++#define MT6797_INFRA_USBSIF_RST			66
++#define MT6797_INFRA_SCP_RST			67
++#define MT6797_INFRA_CLDMA_AO_RST		68
++#define MT6797_INFRA_SCP_SECURE_RST		69
++#define MT6797_INFRA_SSUSB_DIG_PHY_B_RST	70
++
++#endif /* _DT_BINDINGS_RESET_CONTROLLER_MT6797 */

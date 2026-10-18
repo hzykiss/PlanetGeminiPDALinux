@@ -1,0 +1,12 @@
+# build output
+/out/
+/sources/
+/.toolchain/
+*.ko
+*.o
+*.cmd
+
+# editor/OS noise
+*.swp
+.DS_Store
+/logs/

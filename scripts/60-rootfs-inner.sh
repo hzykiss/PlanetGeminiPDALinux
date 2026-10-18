@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Runs *inside* the arm64 container (see scripts/60-rootfs.sh).
+set -euo pipefail
+
+# Ensure the container itself has e2fsprogs for mke2fs -d.
+if ! command -v mke2fs >/dev/null 2>&1; then
+	pacman -Sy --noconfirm --needed --disable-sandbox e2fsprogs libarchive >/dev/null
+fi
+
+ROOT=/out/rootfs
+TARBALL="/out/cache/$TARBALL_NAME"
+[ -s "$TARBALL" ] || { echo "missing tarball $TARBALL" >&2; exit 1; }
+
+echo "[rootfs] extracting $TARBALL_NAME"
+rm -rf "$ROOT"
+mkdir -p "$ROOT"
+bsdtar -xpf "$TARBALL" -C "$ROOT"
+
+# pacman needs some pseudo filesystems while running post-install scripts.
+# Binding $ROOT onto itself makes it a mount point, which pacman needs for
+# its free-space check when running inside a plain chroot.
+mount --bind "$ROOT" "$ROOT"
+mkdir -p "$ROOT/var/cache/pacman/pkg"
+mkdir -p /out/cache/pacman-pkg
+mount --bind /out/cache/pacman-pkg "$ROOT/var/cache/pacman/pkg"
+mount -t proc proc "$ROOT/proc" 2>/dev/null || true
+mount -t sysfs sysfs "$ROOT/sys" 2>/dev/null || true
+mount --bind /dev "$ROOT/dev" 2>/dev/null || true
+# The ALARM tarball ships /etc/resolv.conf as a symlink to systemd-resolved's
+# runtime file, which does not exist yet; replace it with a real file.
+mkdir -p "$ROOT/run/systemd/resolve"
+rm -f "$ROOT/etc/resolv.conf"
+if ! cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null; then
+	printf 'nameserver 1.1.1.1\nnameserver 223.5.5.5\n' > "$ROOT/etc/resolv.conf"
+fi
+cp "$ROOT/etc/resolv.conf" "$ROOT/etc/resolv.conf.gemini"
+
+if [ ! -f "$ROOT/etc/pacman.d/gnupg/pubring.gpg" ]; then
+	if [ -d /out/cache/gnupg ]; then
+		echo "[rootfs] restoring cached pacman keyring"
+		cp -a /out/cache/gnupg "$ROOT/etc/pacman.d/"
+	else
+		echo "[rootfs] initialising pacman keyring"
+		chroot "$ROOT" pacman-key --init
+		chroot "$ROOT" pacman-key --populate archlinuxarm
+		rm -rf /out/cache/gnupg
+		cp -a "$ROOT/etc/pacman.d/gnupg" /out/cache/gnupg
+	fi
+fi
+
+echo "[rootfs] upgrading base system and installing packages"
+chroot "$ROOT" /bin/bash -euo pipefail -c '
+	# Drop the stock kernel and the (currently useless) firmware blobs
+	# before upgrading: this avoids mkinitcpio running under qemu and
+	# keeps the image small.  Install linux-firmware later if you enable
+	# Wi-Fi/Bluetooth/USB.
+	pacman -Rdd --noconfirm --disable-sandbox linux-aarch64 || true
+	pacman -Qq | grep ^linux-firmware | \
+		xargs -r pacman -Rdd --noconfirm --disable-sandbox || true
+
+	retry() {
+		local n=0
+		until "$@"; do
+			n=$((n + 1))
+			[ "$n" -ge 6 ] && return 1
+			echo "retrying ($n/6): $*" >&2
+			sleep 5
+		done
+	}
+	retry pacman -Syu --noconfirm --needed --disable-download-timeout --disable-sandbox
+	# The filesystem upgrade may replace /etc/resolv.conf with a dangling
+	# systemd-resolved symlink; restore it before downloading more.
+	cp /etc/resolv.conf.gemini /etc/resolv.conf 2>/dev/null || true
+	retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+		sudo openssh vim nano htop less kbd terminus-font \
+		i2c-tools usbutils pciutils evtest \
+		networkmanager dhcpcd zram-generator bash-completion
+
+	# The stock kernel is not used: the Gemini kernel is built by this
+	# project and installed below.
+	if pacman -Q linux-aarch64 >/dev/null 2>&1; then
+		pacman -Rdd --noconfirm --disable-sandbox linux-aarch64 || true
+	fi
+'
+
+rm -f "$ROOT/etc/resolv.conf.gemini"
+
+echo "[rootfs] copying overlay, docs and kernel modules"
+cp -a /overlay/. "$ROOT/"
+mkdir -p "$ROOT/usr/share/doc/gemini"
+cp -a /docs/. "$ROOT/usr/share/doc/gemini/"
+install -d "$ROOT/usr/lib/modules"
+rm -rf "$ROOT/usr/lib/modules/$KVER"
+cp -a "/out/modules/lib/modules/$KVER" "$ROOT/usr/lib/modules/"
+
+# Keep a copy of the current boot image and kernel inside the rootfs so the
+# kernel can be updated from the device with gemini-flash-boot.
+install -d "$ROOT/boot"
+if [ -f /out/gemini-boot.img ]; then
+	install -m 644 /out/gemini-boot.img "$ROOT/boot/gemini-boot.img"
+fi
+[ -f /out/boot/Image.gz ] && install -m 644 /out/boot/Image.gz "$ROOT/boot/Image.gz"
+[ -f "/out/boot/mt6797-gemini-pda.dtb" ] && \
+	install -m 644 /out/boot/mt6797-gemini-pda.dtb "$ROOT/boot/mt6797-gemini-pda.dtb"
+
+echo "[rootfs] configuring system"
+chroot "$ROOT" /bin/bash -euo pipefail -c '
+	set -e
+	ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+	echo "gemini" > /etc/hostname
+	printf "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 gemini.localdomain gemini\n" > /etc/hosts
+	echo "LANG=C.UTF-8" > /etc/locale.conf
+	echo "KEYMAP=us" > /etc/vconsole.conf
+
+	if ! id gemini >/dev/null 2>&1; then
+		useradd -m -G wheel,video,input,audio -s /bin/bash gemini
+	fi
+	echo "gemini:gemini" | chpasswd
+	echo "root:gemini" | chpasswd
+
+	systemctl enable serial-getty@ttyS0.service >/dev/null
+	systemctl enable NetworkManager.service >/dev/null
+	systemctl enable systemd-timesyncd.service >/dev/null
+	systemctl enable fstrim.timer >/dev/null
+	systemctl set-default multi-user.target >/dev/null
+
+	# Keep the serial console alive even if a getty is already running.
+	systemctl disable getty@tty1.service >/dev/null 2>&1 || true
+'
+
+# gpg-agent sockets are runtime artefacts; do not put them in the image.
+rm -f "$ROOT"/etc/pacman.d/gnupg/S.* 2>/dev/null || true
+
+echo "[rootfs] unmounting pseudo filesystems"
+umount "$ROOT/proc" 2>/dev/null || true
+umount "$ROOT/sys" 2>/dev/null || true
+umount "$ROOT/dev" 2>/dev/null || true
+umount "$ROOT/var/cache/pacman/pkg" 2>/dev/null || true
+umount "$ROOT" 2>/dev/null || true
+
+# Files copied from the host/overlay are owned by the build user; the
+# installed system must be root-owned (sudoers, modules, docs, ...).
+# Do not touch /home/gemini, which was created by useradd.
+chown -R 0:0 "$ROOT/etc" "$ROOT/usr" "$ROOT/boot" 2>/dev/null || true
+
+echo "[rootfs] creating ext4 image and tarball"
+ROOTFS_IMG="/out/gemini-rootfs.img"
+rm -f "$ROOTFS_IMG"
+mke2fs -q -t ext4 -F -L "$ROOTFS_LABEL" \
+	-E root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
+	-d "$ROOT" "$ROOTFS_IMG" "$((ROOTFS_SIZE_MB))M"
+
+e2fsck -f -y "$ROOTFS_IMG" >/dev/null 2>&1 || true
+
+tar -C "$ROOT" --numeric-owner -cf - . | zstd -f -T0 -6 -q -o /out/gemini-rootfs.tar.zst -
+
+# Make the results usable (and deletable) by the unprivileged host user.
+chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOT" 2>/dev/null || true
+chown "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst 2>/dev/null || true
+chown -R "${HOST_UID:-0}:${HOST_GID:-0}" /out/cache/pacman-pkg /out/cache/gnupg 2>/dev/null || true
+
+echo "[rootfs] done"
+ls -lh "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst

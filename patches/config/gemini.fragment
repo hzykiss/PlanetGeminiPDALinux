@@ -1,0 +1,82 @@
+# Kernel configuration fragment for the Planet Gemini PDA (MT6797)
+# Used on top of arch/arm64/configs/defconfig
+
+CONFIG_LOCALVERSION="-gemini"
+# CONFIG_LOCALVERSION_AUTO is not set
+CONFIG_DEFAULT_HOSTNAME="gemini"
+
+# The Gemini LK bootloader overwrites /chosen/bootargs with what it got
+# from the boot image; force a known-good command line instead.
+CONFIG_CMDLINE="console=tty0 console=ttyS0,921600n8 console=ttyAMA0,115200 loglevel=7 root=LABEL=GEMINIROOT rootwait rw"
+CONFIG_CMDLINE_FORCE=y
+
+# MediaTek MT6797 clock / power / pinctrl
+CONFIG_COMMON_CLK_MT6797=y
+CONFIG_COMMON_CLK_MT6797_MMSYS=y
+CONFIG_COMMON_CLK_MT6797_IMGSYS=y
+CONFIG_COMMON_CLK_MT6797_VDECSYS=y
+CONFIG_COMMON_CLK_MT6797_VENCSYS=y
+CONFIG_PINCTRL_MT6797=y
+CONFIG_MTK_PMIC_WRAP=y
+CONFIG_MTK_SCPSYS=y
+CONFIG_MTK_IOMMU=y
+CONFIG_NVMEM_MTK_EFUSE=y
+
+# Storage: eMMC (MSDC0) and microSD (MSDC1)
+CONFIG_MMC=y
+CONFIG_MMC_BLOCK=y
+CONFIG_MMC_MTK=y
+CONFIG_EXT4_FS=y
+CONFIG_EXT4_FS_POSIX_ACL=y
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_BLK_DEV_LOOP_MIN_COUNT=8
+CONFIG_TMPFS=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_OVERLAY_FS=y
+
+# Console / framebuffer
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_SERIAL_8250_MT6577=y
+CONFIG_FB=y
+CONFIG_FB_SIMPLE=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER=y
+CONFIG_FRAMEBUFFER_CONSOLE_ROTATION=y
+CONFIG_FONT_8x16=y
+CONFIG_FONTS=y
+CONFIG_FONT_TER16x32=y
+
+# I2C buses and the sensors that mainline supports
+CONFIG_I2C=y
+CONFIG_I2C_MT65XX=y
+CONFIG_I2C_CHARDEV=y
+CONFIG_IIO=y
+CONFIG_BMI160=y
+CONFIG_BMI160_I2C=y
+CONFIG_BMP280=y
+CONFIG_BMP280_I2C=y
+CONFIG_HTS221=y
+CONFIG_HTS221_I2C=y
+
+# Modules (used for gemini_simplefb and for user-built drivers)
+CONFIG_MODULES=y
+CONFIG_MODULE_UNLOAD=y
+CONFIG_MODULE_FORCE_UNLOAD=y
+CONFIG_MODULE_SIG=n
+
+# Smaller/faster build
+CONFIG_DEBUG_INFO_NONE=y
+CONFIG_DEBUG_INFO=n
+CONFIG_GDB_SCRIPTS=n
+
+# Devtmpfs automount so the initramfs has /dev populated
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+
+# Keep the boot image below the 16 MiB boot/recovery partition limit.
+# We do not use DRM (simplefb is enough for the LK framebuffer) and there
+# is no mainline USB support for this SoC yet.
+# CONFIG_DRM is not set
+# CONFIG_USB_SUPPORT is not set
+CONFIG_KERNEL_GZIP=y

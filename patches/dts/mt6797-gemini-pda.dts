@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Planet Computers Gemini PDA (MT6797 / Helio X27)
+ *
+ * Based on the work of:
+ *   - Jasper Mattsson <jasu@njomotys.info> (gemini-pda-buildroot)
+ *   - Adam Boardman / the Gemian project (gemian/linux)
+ *   - The Linux MediaTek community (mt6797.dtsi)
+ *
+ * This device tree targets mainline Linux.  Only devices for which a
+ * mainline driver exists are enabled by default; everything else is
+ * documented in docs/KERNEL-STATUS.md.
+ */
+
+/dts-v1/;
+
+#include "mt6797.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/mt6797-power.h>
+#include <dt-bindings/reset/mt6797-resets.h>
+
+/ {
+	model = "Planet Computers Gemini PDA";
+	compatible = "planet,gemini-pda", "mediatek,mt6797";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:921600n8";
+
+		/*
+		 * The Gemini LK bootloader fills these in at boot time.
+		 * The values below are only sane fallbacks for a 2 GiB
+		 * development setup; the gemini_simplefb driver reads the
+		 * runtime values from /chosen.
+		 */
+		atag,videolfb-fb_base_h = <0x0>;
+		atag,videolfb-fb_base_l = <0x5e605000>;
+		atag,videolfb-islcmfound = <1>;
+		atag,videolfb-islcm_inited = <1>;
+		atag,videolfb-fps = <6000>;
+		atag,videolfb-vramSize = <0x017bb000>;
+		atag,videolfb-lcmname = "nt36672_1080x2160";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		/*
+		 * LK overwrites this node with the real memory map; the
+		 * size here only matters if the kernel is booted by
+		 * something else (kexec, QEMU, ...).
+		 */
+		reg = <0 0x40000000 0 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		minirdump-reserved-memory@444f0000 {
+			compatible = "minirdump-reserve-memory";
+			reg = <0 0x444f0000 0 0x10000>;
+		};
+
+		ram_console-reserved-memory@44400000 {
+			compatible = "ram_console-reserve-memory";
+			reg = <0 0x44400000 0 0x10000>;
+		};
+
+		pstore-reserved-memory@44410000 {
+			compatible = "mediatek,pstore";
+			reg = <0 0x44410000 0 0xe0000>;
+		};
+
+		preloader-reserved-memory@44800000 {
+			compatible = "mediatek,preloader";
+			reg = <0 0x44800000 0 0x100000>;
+		};
+
+		lk-reserved-memory@46000000 {
+			compatible = "mediatek,lk";
+			reg = <0 0x46000000 0 0x400000>;
+		};
+
+		atf-reserved-memory@44600000 {
+			compatible = "mediatek,mt6797-atf-reserved-memory";
+			no-map;
+			reg = <0 0x44600000 0 0x10000>;
+		};
+
+		atf-ramdump-memory@44610000 {
+			compatible = "mediatek,mt6797-atf-ramdump-memory";
+			no-map;
+			reg = <0 0x44610000 0 0x30000>;
+		};
+
+		cache-dump-memory@44640000 {
+			compatible = "mediatek,cache-dump-memory";
+			no-map;
+			reg = <0 0x44640000 0 0x30000>;
+		};
+	};
+
+	/*
+	 * pwrap has no dedicated clock on MT6797.  Feed it a dummy fixed
+	 * clock so that the PMIC wrapper can probe (this gives us access to
+	 * the MT6351 PMIC registers, RTC and, later, regulators).
+	 */
+	pwrap_clk: dummy40m {
+		compatible = "fixed-clock";
+		clock-frequency = <40000000>;
+		#clock-cells = <0>;
+	};
+
+	pwrap: pwrap@1000d000 {
+		compatible = "mediatek,mt6797-pwrap";
+		reg = <0 0x1000d000 0 0x1000>;
+		reg-names = "pwrap";
+		interrupts = <GIC_SPI 178 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&topckgen CLK_TOP_MUX_PMICSPI>, <&pwrap_clk>;
+		clock-names = "spi", "wrap";
+		resets = <&infrasys MT6797_INFRA_PMIC_WRAP_RST>;
+		reset-names = "pwrap";
+		status = "okay";
+
+		pmic: mt6351 {
+			compatible = "mediatek,mt6351";
+		};
+	};
+
+	/*
+	 * The regulators below are controlled by the bootloader and by the
+	 * PMIC itself; mainline has no MT6351 regulator driver (yet), so
+	 * model them as always-on fixed regulators.  This is enough for the
+	 * MMC and I2C controllers to probe.
+	 */
+	vmmc_emmc: regulator-emmc-vmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "vmmc_emmc";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vqmmc_emmc: regulator-emmc-vqmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "vqmmc_emmc";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vmmc_sd: regulator-sd-vmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "vmmc_sd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vqmmc_sd: regulator-sd-vqmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "vqmmc_sd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * eMMC.  The MT6797 MSDC controller is register compatible with the
+	 * MT6795 one, which is supported by the mainline mtk-sd driver.
+	 */
+	mmc0: mmc@11230000 {
+		compatible = "mediatek,mt6795-mmc";
+		reg = <0 0x11230000 0 0x1000>;
+		interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&topckgen CLK_TOP_MUX_MSDC50_0>,
+			 <&infrasys CLK_INFRA_MSDC0>;
+		clock-names = "source", "hclk";
+		vmmc-supply = <&vmmc_emmc>;
+		vqmmc-supply = <&vqmmc_emmc>;
+		bus-width = <8>;
+		max-frequency = <200000000>;
+		non-removable;
+		cap-mmc-highspeed;
+		mmc-ddr-1_8v;
+		mmc-hs200-1_8v;
+		no-sdio;
+		no-sd;
+		status = "okay";
+	};
+
+	/* microSD slot */
+	mmc1: mmc@11240000 {
+		compatible = "mediatek,mt6795-mmc";
+		reg = <0 0x11240000 0 0x1000>;
+		interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&topckgen CLK_TOP_MUX_MSDC30_1>,
+			 <&infrasys CLK_INFRA_MSDC1>;
+		clock-names = "source", "hclk";
+		vmmc-supply = <&vmmc_sd>;
+		vqmmc-supply = <&vqmmc_sd>;
+		bus-width = <4>;
+		max-frequency = <50000000>;
+		cap-sd-highspeed;
+		/*
+		 * Mainline has no MT6797 EINT support, and the polarity of
+		 * the card-detect switch differs between Gemini batches.
+		 * Poll for the card instead of relying on GPIO 67.
+		 */
+		broken-cd;
+		status = "okay";
+	};
+
+	/*
+	 * USB is not enabled yet: the MT6797 MUSB/SSUSB PHYs need a driver
+	 * that does not exist in mainline.  Kept here as documentation.
+	 */
+	usb: usb@11200000 {
+		compatible = "mediatek,mtk-musb";
+		reg = <0 0x11200000 0 0x1000>, <0 0x11210000 0 0x1000>;
+		interrupts = <GIC_SPI 73 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infrasys CLK_INFRA_ICUSB>,
+			 <&infrasys CLK_INFRA_SSUSB_REF>;
+		clock-names = "infra_icusb", "ssusb_ref";
+		status = "disabled";
+	};
+
+	/* Required by the MediaTek LK bootloader. */
+	scp: scp@10020000 {
+		compatible = "mediatek,scp";
+		status = "disabled";
+		reg = <0 0x10020000 0 0x80000>,
+		      <0 0x100a0000 0 0x1000>,
+		      <0 0x100a4000 0 0x1000>;
+		interrupts = <GIC_SPI 199 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};
+
+&{/cpus} {
+	l2_cluster_0: l2-cache-0 {
+		compatible = "cache";
+		cache-level = <2>;
+		cache-size = <0x80000>;
+		cache-line-size = <64>;
+		cache-sets = <512>;
+	};
+
+	l2_cluster_1: l2-cache-1 {
+		compatible = "cache";
+		cache-level = <2>;
+		cache-size = <0x80000>;
+		cache-line-size = <64>;
+		cache-sets = <512>;
+	};
+
+	l2_cluster_2: l2-cache-2 {
+		compatible = "cache";
+		cache-level = <2>;
+		cache-size = <0x80000>;
+		cache-line-size = <64>;
+		cache-sets = <512>;
+	};
+};
+
+/*
+ * clock-frequency must be present on every CPU node, otherwise LK may
+ * read uninitialised memory while patching the device tree.
+ */
+&cpu0 {
+	clock-frequency = <1391000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_0>;
+};
+&cpu1 {
+	clock-frequency = <1391000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_0>;
+};
+&cpu2 {
+	clock-frequency = <1391000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_0>;
+};
+&cpu3 {
+	clock-frequency = <1391000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_0>;
+};
+&cpu4 {
+	clock-frequency = <1950000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_1>;
+};
+&cpu5 {
+	clock-frequency = <1950000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_1>;
+};
+&cpu6 {
+	clock-frequency = <1950000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_1>;
+};
+&cpu7 {
+	clock-frequency = <1950000000>;
+	i-cache-size = <0x8000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&l2_cluster_1>;
+};
+&cpu8 {
+	clock-frequency = <2288000000>;
+	i-cache-size = <0xc000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <256>;
+	next-level-cache = <&l2_cluster_2>;
+};
+&cpu9 {
+	clock-frequency = <2288000000>;
+	i-cache-size = <0xc000>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <0x8000>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <256>;
+	next-level-cache = <&l2_cluster_2>;
+};
+
+&uart0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pins_a>;
+};
+
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins_a>;
+	status = "okay";
+};
+
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins_a>;
+	status = "okay";
+
+	/* Bosch BMI160 accelerometer + gyroscope */
+	bmi160: accel@68 {
+		compatible = "bosch,bmi160";
+		reg = <0x68>;
+	};
+
+	/* Bosch BMP280 barometer */
+	barometer@77 {
+		compatible = "bosch,bmp280";
+		reg = <0x77>;
+	};
+
+	/* ST HTS221 humidity sensor */
+	humidity@5f {
+		compatible = "st,hts221";
+		reg = <0x5f>;
+	};
+};
+
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins_a>;
+	status = "okay";
+};
+
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins_a>;
+	status = "okay";
+};
+
+&i2c4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins_a>;
+	status = "okay";
+};
+
+&i2c5 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c5_pins_a>;
+	status = "okay";
+};
+
+&i2c6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_pins_a>;
+	status = "okay";
+};
+
+&i2c7 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c7_pins_a>;
+	status = "okay";
+};
+
