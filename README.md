@@ -109,7 +109,9 @@ make all
 
 ### 可调参数
 
-编辑 `config.env`，或通过环境变量覆盖，例如：
+内核配置由 `patches/config/gemini.fragment` 叠加在 arm64 `defconfig` 上生成；
+`make prepare` 每次都会重新生成 `.config`，因此请改 fragment 而不是直接
+改 `out/kernel/.config`。其他参数编辑 `config.env`，或用环境变量覆盖：
 
 ```bash
 make KERNEL_REF=v7.4 sources          # 换内核版本/标签
