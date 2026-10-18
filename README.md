@@ -129,6 +129,7 @@ make BOOT_CMDLINE="bootopt=64S3,32N2,64N2" bootimg
 | `out/gemini-rootfs.img` | ext4 根文件系统，卷标 `GEMINIROOT` |
 | `out/gemini-rootfs.tar.zst` | 同样内容的 tar 包，便于手工安装 |
 | `out/gemini-sdcard.img` | MBR + ext4 的整张 SD 卡镜像（推荐先这样试） |
+| `docs/SPFLASH.md` | 使用 MTK SP Flash Tool 刷入的详细指导 |
 | `out/SHA256SUMS`、`out/BUILD-INFO.txt` | 校验和与构建信息 |
 
 注意：
@@ -189,7 +190,9 @@ sudo dd if=out/gemini-boot.img of=/dev/disk/by-partlabel/recovery
 sync
 ```
 
-详细步骤、分区说明和救砖方法见 **[docs/FLASHING.md](docs/FLASHING.md)**。
+详细步骤、分区说明和救砖方法见 **[docs/FLASHING.md](docs/FLASHING.md)**；
+使用 MTK SP Flash Tool 的完整图文流程见 **[docs/SPFLASH.md](docs/SPFLASH.md)**；
+**没有 SD 卡、刷入内部 eMMC** 见 **[docs/SPFLASH-NO-SD.md](docs/SPFLASH-NO-SD.md)**。
 
 ---
 

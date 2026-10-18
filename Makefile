@@ -29,6 +29,7 @@ help:
 	  "all"       "everything above" \
 	  "status"    "show versions, source revisions and built artifacts" \
 	  "test"      "boot the kernel + rootfs in QEMU (requires docker)" \
+	  "plan"      "inspect a scatter file: SCATTER=/path/to/scatter.txt plan" \
 	  "clean"     "remove build output (keeps sources and toolchain)" \
 	  "distclean" "remove build output, sources and toolchain"
 	@printf '\n'
@@ -68,6 +69,9 @@ status:
 
 test:
 	@bash scripts/90-qemu-test.sh
+
+plan:
+	@bash scripts/75-plan-internal.sh "$(SCATTER)"
 
 check:
 	@bash scripts/95-check.sh
