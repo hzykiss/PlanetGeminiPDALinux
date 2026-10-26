@@ -34,6 +34,23 @@ CONFIG_NETCONSOLE_DYNAMIC=y
 CONFIG_NETCONSOLE_EXTENDED_LOG=y
 CONFIG_NETPOLL=y
 
+# Post-mortem: the DT already reserves the Gemini ramoops zone
+# (0x44410000 + 0xe0000) exactly like Gemian, so the previous boot's console
+# survives a warm reset and can be replayed by the initramfs / read from
+# /sys/fs/pstore.  Uncompressed keeps it readable by the stock tools.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y
+# CONFIG_PSTORE_COMPRESS is not set
+# CONFIG_PSTORE_BLK is not set
+
+# Watchdog: the boot firmware may leave TOPRGU running.  Keep it alive until
+# userspace takes over, and drop the open deadline so a slow initramfs can
+# never be rebooted for "not opening /dev/watchdog in time".
+CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y
+CONFIG_WATCHDOG_OPEN_TIMEOUT=0
+CONFIG_WATCHDOG_SYSFS=y
+
 # Firmware loading from /usr/lib/firmware (WMT_SOC.cfg etc.).
 CONFIG_FW_LOADER=y
 CONFIG_FW_LOADER_USER_HELPER=y

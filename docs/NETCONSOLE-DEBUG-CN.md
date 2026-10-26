@@ -72,7 +72,7 @@ sudo ip link set "$NIC" address 42:00:15:19:82:00
 sudo ip link set "$NIC" up
 ```
 
-要么直接让设备侧改发广播 MAC（见 4.4）。**MAC 不对是“宿主机收不到任何包”
+要么直接让设备侧改发广播 MAC（见 5.4）。**MAC 不对是“宿主机收不到任何包”
 最常见的原因。**
 
 ### 第 2 步：给宿主机网卡配上 10.15.19.1/24
@@ -159,11 +159,52 @@ dmesg | while IFS= read -r line; do printf '%s\n' "$line" > /dev/kmsg; sleep 0.0
 
 ---
 
-## 4. 抓不到包时的排查顺序
+## 4. 重启之后取证：pstore / ramoops（上一轮日志）
+
+netconsole 只能看“还在跑”的内核。卡死/panic 之后设备重启（`panic=5` 或
+watchdog），**上一轮的内核控制台日志留在 ramoops 里**：DT 已经保留了
+Gemian 同款区域（`0x44410000` + `0xe0000`，console `0x10000`），内核配了
+`CONFIG_PSTORE_RAM=y` + `CONFIG_PSTORE_CONSOLE=y`，所以不用串口也能事后看。
+
+三条读取路径（按先到后到）：
+
+1. **initramfs 自动回放**：本镜像的 `/init` 在 netconsole 起来之后会
+   `mount -t pstore`，把 `console-ramoops*` 逐行重新注入 kmsg，前缀
+   `PREVBOOT `。也就是说**刷完新镜像开机时，宿主机 netconsole 里会先出现
+   上一次启动的日志**。看到 `pstore=replayed lines=N` 就说明拿到了。
+2. **设备上直接看**（还没被 systemd 收走之前）：
+   ```sh
+   mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+   ls -l /sys/fs/pstore/
+   cat /sys/fs/pstore/console-ramoops-0
+   ```
+3. **用户态归档**：systemd-pstore.service 开机会把上面的内容搬到
+   `/var/lib/systemd/pstore/<boot-id>/`（并清空 ramoops 区），所以进系统后：
+   ```sh
+   ls -lR /var/lib/systemd/pstore/
+   journalctl -b -1 --no-pager | tail -200      # 若持久化日志已启用
+   ```
+   本镜像默认 journal 是易失的（`/run/log/journal`），重启即丢，
+   pstore 是唯一还能拿到上一轮内核日志的地方。
+
+限制（来自同类工程的实测）：
+
+- **只跨“热复位”保留**：`reboot`/panic/`sysrq-b`/watchdog 复位都行；
+  **拔电池/长按断电这种冷启动会丢**；
+- 只有一个 console 区（64 KiB），日志按环形覆盖，panic 前的尾部最可靠；
+- `systemd-pstore` 搬走并清空之后，ramoops 就空了，别指望第二次重启还在。
+
+配合 `panic=5` 的推荐用法：卡死 → 设备自己复位 → 下一轮开机时宿主机
+netconsole 里自动出现 `PREVBOOT ...` 的上轮日志 → 再对照第 6 节定位。
+需要在现场停住不复位时，把 cmdline 的 `panic=5` 改成 `panic=0`
+（`patches/config/gemini-arch-linux-gemini.fragment` 里改完重打包 p22），
+或在 `nc 2323` shell 里先 `cat /sys/fs/pstore/console-ramoops-0` 再动手。
+
+## 5. 抓不到包时的排查顺序
 
 按下面顺序走，每步都有判据，不要跳步。
 
-### 4.1 宿主机有没有收包能力
+### 5.1 宿主机有没有收包能力
 
 ```bash
 ss -lunp | grep 6666                    # 监听是否真的在
@@ -174,7 +215,7 @@ sudo tcpdump -ni "$NIC" -vv udp port 6666
 `tcpdump` 能看到包、`socat` 看不到 → 端口/UDP 校验问题；
 `tcpdump` 也看不到 → 继续下面几步（问题在设备侧或链路）。
 
-### 4.2 防火墙
+### 5.2 防火墙
 
 宿主机若启用 firewalld/ufw/nftables，放行 UDP 6666：
 
@@ -183,7 +224,7 @@ sudo firewall-cmd --add-port=6666/udp        # firewalld
 sudo ufw allow 6666/udp                      # ufw
 ```
 
-### 4.3 设备侧 target 状态（通过 nc 2323 shell）
+### 5.3 设备侧 target 状态（通过 nc 2323 shell）
 
 ```bash
 nc 10.15.19.82 2323            # 进 initramfs/busybox shell（switch_root 后仍可用）
@@ -208,7 +249,7 @@ dmesg | grep -i -e netconsole -e netpoll -e usb0
 - `transmit_errors` 一直在涨 → 包发出去了但对端不可达（MAC 错、IP 错）；
 - `usb0` 没有地址 → `start_usb_debug` 失败，先解决 gadget 本身。
 
-### 4.4 remote_mac 不可靠时直接发广播
+### 5.4 remote_mac 不可靠时直接发广播
 
 RNDIS/CDC 的 MAC 有时会被主机改写。把远端 MAC 改成广播最省事：
 
@@ -221,7 +262,7 @@ echo 1 > $T/enabled
 
 （宿主机若开了 `rp_filter` 或网卡处于非混杂模式，广播帧照样能收到。）
 
-### 4.5 接口名不是 usb0
+### 5.5 接口名不是 usb0
 
 内核 gadget 侧固定叫 `usb0`（`g_ether` 在设备端），但如果换成
 `usb1`/`enp*`，重配：
@@ -234,7 +275,7 @@ echo 10.15.19.82 > $T/local_ip
 echo 1 > $T/enabled
 ```
 
-### 4.6 有日志但断续、丢包严重
+### 5.6 有日志但断续、丢包严重
 
 netconsole 走 `netpoll`：**中断上下文、无重传、无流控**，USB gadget 又
 是慢链路。表现就是脚本里的 `[+N dropped]`。
@@ -245,7 +286,7 @@ netconsole 走 `netpoll`：**中断上下文、无重传、无流控**，USB gad
 - 采集“卡死现场”时不要同时跑 `dmesg | while ... > /dev/kmsg` 回放，
   两类流量会互相淹没。
 
-### 4.7 什么日志都没有，2323 也连不上
+### 5.7 什么日志都没有，2323 也连不上
 
 说明根因在 initramfs 之前：内核没起来、`rdinit=/init` 没跑到、
 或 USB 设备模式根本没枚举（`lsusb` 里没有 Gadget）。此时唯一可靠的
@@ -254,7 +295,7 @@ netconsole 走 `netpoll`：**中断上下文、无重传、无流控**，USB gad
 
 ---
 
-## 5. 读懂日志与定位卡死点
+## 6. 读懂日志与定位卡死点
 
 `tools/netconsole-listen.py` 的输出形如：
 
@@ -289,7 +330,7 @@ netconsole 走 `netpoll`：**中断上下文、无重传、无流控**，USB gad
 
 ---
 
-## 6. 运行期增删 target / 加第二路（WiFi）
+## 7. 运行期增删 target / 加第二路（WiFi）
 
 内核 target 存在就一直在工作，`switch_root` 不影响；用户态可以继续用
 configfs 管理（systemd 会挂 `configfs` 到 `/sys/kernel/config`）。
@@ -320,14 +361,14 @@ echo 1            > /sys/kernel/config/netconsole/target1/enabled
 
 ---
 
-## 7. 兜底手段（netconsole 之外的）
+## 8. 兜底手段（netconsole 之外的）
 
 | 手段 | 适用场景 | 入口 |
 | --- | --- | --- |
 | 串口 `ttyS0,921600n8` | bootloader/内核早期、硬挂 | `docs/SERIAL.md` |
 | initramfs `nc` shell (TCP 2323) | initramfs 之后、能在 shell 里敲命令 | `nc 10.15.19.82 2323` |
 | 设备上 `dmesg` / `journalctl -b` | 系统还能起来 | SSH 或 2323 shell |
-| pstore/ramoops | 崩溃后重启仍想留日志 | 当前镜像未启用，需要时加 `CONFIG_PSTORE_RAM` |
+| pstore/ramoops | 崩溃/重启后仍要上一轮日志 | 已启用：`/sys/fs/pstore/console-ramoops-0`、`/var/lib/systemd/pstore/`，见第 4 节 |
 | 重新刷包 | 镜像本身坏了 | `docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt` |
 
 netconsole 的边界：
@@ -339,7 +380,7 @@ netconsole 的边界：
 
 ---
 
-## 8. 一页速查
+## 9. 一页速查
 
 ```bash
 # 宿主机（每次接设备都跑一遍）
@@ -355,6 +396,10 @@ cat /sys/kernel/config/netconsole/target0/{enabled,dev_name,local_ip,remote_ip,r
 
 # 回放早期日志
 dmesg | while IFS= read -r line; do printf '%s\n' "$line" > /dev/kmsg; sleep 0.02; done
+
+# 上一轮（崩溃/重启前）的日志
+cat /sys/fs/pstore/console-ramoops-0        # 设备上，systemd 收走之前
+ls -lR /var/lib/systemd/pstore/             # 进系统之后
 
 # 归档
 ls -lt logs/netconsole-*.log | head

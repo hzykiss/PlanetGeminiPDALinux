@@ -104,6 +104,35 @@ start_netconsole() {
 }
 start_netconsole
 
+# The DT reserves the Gemini ramoops zone (0x44410000 + 0xe0000, console
+# 0x10000) exactly as Gemian does, so the previous boot's kernel console
+# survives a warm reset (panic / watchdog / reboot).  Replay it into kmsg once
+# netconsole is up: a boot that follows a crash then ships the crashed boot's
+# log to the host automatically.  A cold power-on (battery pull) loses it.
+start_pstore_replay() {
+	mkdir -p /sys/fs/pstore 2>/dev/null || true
+	mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+	n=0
+	found=0
+	for f in /sys/fs/pstore/console-ramoops*; do
+		[ -f "$f" ] || continue
+		found=1
+		msg "pstore=replaying $f"
+		while IFS= read -r line; do
+			printf '%s\n' "PREVBOOT $line" > /dev/kmsg 2>/dev/null || break
+			n=$((n + 1))
+			[ $((n % 20)) -eq 0 ] && sleep 0.05
+			[ "$n" -ge 1200 ] && break
+		done < "$f"
+	done
+	if [ "$found" -eq 0 ]; then
+		msg "pstore=empty (no previous-boot console log)"
+	else
+		msg "pstore=replayed lines=$n (also at /sys/fs/pstore)"
+	fi
+}
+start_pstore_replay
+
 msg "Gemini PDA initramfs, kernel $(uname -r)"
 msg "command line: $(cat /proc/cmdline 2>/dev/null)"
 

@@ -1,0 +1,173 @@
+# ixoo/gemini-pda-mainline 学习笔记（可参考项与不采纳项）
+
+对照对象：<https://github.com/ixoo/gemini-pda-mainline>
+分析时的提交：`a7c69af236d035fc9c8cc61deb59858cc5d4b583`（2026-10-25，
+`wifi: the reconnect gate passed on the WMM/HT tree…`）。
+获取方式：`git -c http.version=HTTP/1.1 clone --depth=1 https://github.com/ixoo/gemini-pda-mainline.git`
+（深层 clone 容易在中途被重置，HTTP/1.1 + depth=1 可稳定拉到，约 114 MB）。
+
+本文只记录**对本工程有用的差异**，并说明每条是否采纳、落在本仓库哪里。
+对方的完整实验记录在其 `experiments/`（554 个目录）与 `docs/hardware/`。
+
+---
+
+## 1. 两个工程是什么关系
+
+| 维度 | ixoo/gemini-pda-mainline | 本工程 |
+| --- | --- | --- |
+| 目标 | 把 Gemini 做成“正统上游设备”（可上游提交的驱动 + DTS） | 把已验证的硬件支持做成**能刷的 Arch 镜像** |
+| 内核 | 主线 7.1.3 + 551 个待上游补丁（`patches/v7.1.3/`） | `linux-gemini 7.2.9`（vendor 血统，WiFi/DRM/USB 已通） |
+| 系统 | 无发行版；initramfs 诊断 shell + 从 Gemian 返回 | Arch Linux ARM rootfs（systemd、NetworkManager、SSH） |
+| 刷写 | **只写非主槽 `boot2`**，从不碰 p22 `boot` | SP Flash Tool 写 p22 `boot` + p29 `linux` (+p32) |
+| 调试通道 | 左口 USB g_ether + netcat 交互 shell、pstore、串口 | 左口 USB g_ether + **netconsole** + nc shell + pstore |
+| 证据风格 | 每个实验预声明判据/停止条件，四态结论 | 以“能开机、能连、能刷”为验收 |
+
+结论：**他们的驱动/DT 研究更深，我们的可交付性更强**。值得抄的是
+调试与安全方法，不是内核树。
+
+---
+
+## 2. 已采纳（本仓库已改）
+
+### 2.1 pstore/ramoops 事后取证（最重要）
+
+对方的 `docs/hardware/gemini-gemian-baseline.md` 给出了 Gemini 上游
+Gemian 的精确 ramoops 布局，并实测“**只跨热复位保留**，冷启动（拔电池）
+会丢”：
+
+```text
+ram console  0x44400000  0x10000
+pstore       0x44410000  0xe0000
+  dmesg 175 × 0x1000   [0x44410000, 0x444bf000)
+  primary console      [0x444bf000, 0x444cf000)   <- 与 Gemian 同一个区
+  ftrace               [0x444df000, 0x444e0000)
+  pmsg                 [0x444e0000, 0x444f0000)
+```
+
+我们的 `linux-gemini` DTS 里早就有**完全相同**的节点
+（`sources/linux-gemini/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts`
+的 `ramoops@44410000`，`record-size 0x1000 / console-size 0x10000 /
+ftrace-size 0x1000 / pmsg-size 0x20000 / no-map`），内核也已经是
+`CONFIG_PSTORE_RAM=y` + `CONFIG_PSTORE_CONSOLE=y` —— 但此前没人用。
+
+已落地：
+
+- `initramfs/init` 新增 `start_pstore_replay`：netconsole 起来后
+  `mount -t pstore`，把 `console-ramoops*` 逐行注入 `/dev/kmsg`（前缀
+  `PREVBOOT `，限速、上限 1200 行），**下一次开机时宿主机 netconsole 里会
+  自动出现上一轮（崩溃前）的日志**；冷启动则是 `pstore=empty`。
+- `patches/config/gemini-arch-linux-gemini.fragment` 显式固化
+  `CONFIG_PSTORE{,_RAM,_CONSOLE}=y`、`PSTORE_COMPRESS=n`，避免默认值漂移。
+- `docs/NETCONSOLE-DEBUG-CN.md` 新增第 4 节，写明三条读取路径与限制。
+
+### 2.2 watchdog 打开期限
+
+对方用 `CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y` +
+`CONFIG_WATCHDOG_OPEN_TIMEOUT=0`，让固件残留的 TOPRGU 在用户态接管前不会
+因为“没人打开 /dev/watchdog”而复位设备；他们的 `/init` 只发**一次**
+ownership-handoff ping，之后故意不再喂狗，用 watchdog 复位当“自动返回”。
+
+我们同样是 `NOWAYOUT=y` + `HANDLE_BOOT_ENABLED=y`，但 `OPEN_TIMEOUT=90`，
+且 initramfs 用 2 秒一次的循环喂狗。已采纳的一半：
+
+- fragment 里显式写 `CONFIG_WATCHDOG_OPEN_TIMEOUT=0`、
+  `CONFIG_WATCHDOG_SYSFS=y`（消除 90 秒窗口这个隐患；**下次重编译生效**）。
+
+未采纳的一半：**保留我们“持续喂狗、不自动复位”的策略**。原因：设备
+无串口/无屏幕时，自动复位意味着现场丢失；我们的核对手段是 netconsole +
+pstore，宁可挂住让人去 `nc 2323`，也不要它自己重启。
+
+### 2.3 键盘 Fn 语义与我们的实现一致（无需改）
+
+对方 `docs/hardware/keyboard.md`：AW9523 @ I2C5 `0x5b`，8 行 × 7 列，
+Fn 物理位在厂商运行态二进制里是 `KEY_LEFTMETA`，用户态把它当 Fn 层修饰键
+（VT 里映射成 `K_ALTGR`），`KEY_UNKNOWN` 的 4 个位置保守省略。
+
+我们 `rootfs/overlay-linux-gemini/usr/share/kbd/keymaps/gemini/*.map` 已
+按同一语义生成（`Meta_*` 层 + `F1..F10` 在 AltGr 列），所以**保持现状**，
+只是把这条结论记录在此，避免以后又去“修” Fn。
+
+---
+
+## 3. 值得参考但本次不改（写下来备查）
+
+### 3.1 调试包建议 `panic=0`
+
+对方所有诊断 cmdline 都是 `panic=0 ignore_loglevel loglevel=8
+log_buf_len=1M initcall_debug`。我们用的是 `panic=5`。
+
+- 想“卡住不复位、一路看 netconsole”时，把 `panic=5` 改 `panic=0`；
+- `initcall_debug` 对“卡在某个 probe”这类问题极有效（每次 initcall 前后
+  都有打印，能指出停在哪一个）；
+- 这两条都在 `patches/config/gemini-arch-linux-gemini.fragment` 的
+  `CONFIG_CMDLINE` 里，改完重打包 p22 即可（不需要改代码）。
+
+### 3.2 刷测试内核先写非主槽
+
+对方 `docs/SAFETY.md` 的铁律：**永不写主 `boot`（p22）**，只用
+`boot2`，写入前用 `scripts/boot2-device-guard.sh` 校验（sysfs 身份、
+非根分区、非整盘、非挂载、大小、写后全分区回读校验），并且**写完干净
+关机、由人物理选择 boot2**。
+
+我们的包目前直接写 p22。可选做法（我们已有先例）：
+`docs/SPFLASH.md` §4.3 就是“把 boot.img 写到 `recovery` 分区，开机按 ESC
+从 recovery 启动”。对 Arch 包同样成立——只要 initramfs 靠
+`root=LABEL=GEMINIROOT` 找根，写到 `recovery`/`boot2` 都能跑，等于给自己
+留一个“换内核不冒险”的通道。**建议以后调试验证新内核时走这条路，
+确认无误再提升到 p22。**
+
+### 3.3 显示（native DRM）的上游补丁索引
+
+对方 7.1.3 系列里有完整的显示链路补丁（可作为将来摆脱 LK simplefb 的
+路线图查阅）：
+
+- `0033`–`0036` OVL/RDMA、`0037`–`0039` DSI host + MIPI-TX PHY、
+  `0040`–`0041` DSI0/pipeline、`0042` 主显示 + 背光、
+  `0043` `panel-novatek-nt36672e` 的 **Gemini 专用 descriptor**、
+  `0044` MT6797 display PWM。
+- 我们目前靠 `linux-gemini` 的 DRM 已能亮屏，**不需要**这些；只在将来要
+  上游化时回头看。
+
+### 3.4 WiFi：他们走主线，我们走 vendor 血统
+
+对方 `docs/HARDWARE_SUPPORT.md` 的 Wi-Fi 一行是极其详细的记录：主线
+自研驱动经历了 `wiphy 注册 → 单信道扫描 → WPA2-PSK 四步握手 → DHCP →
+600 s 单生命周期 → 重连`，最终 WMM/HT 下约 **22.6 Mbit/s TX / 20.5 Mbit/s
+RX**；瓶颈是“接收靠轮询，WLAN HIF 中断线从未触发”，且发现厂商驱动会写
+SDIO function-0 中断使能而主线没写。
+
+对照：Gemian vendor 驱动 14.6 / 31.5 Mbit/s；我们的 `linux-gemini` 驱动
+是 vendor 血统，所以**性能上不必羡慕他们**。只有当我们想“以后能跟着主线
+升级”时，才需要他们的 `docs/hardware/mt6797-wifi*.md` 和 ICU/DMA 分析。
+
+### 3.5 他们的工程纪律（可选借鉴）
+
+- 每个实验先写“假设 → 可区分证据 → 每种结果对应的下一步 → 停止条件”，
+  不允许“只改标记文本”的重复烧机；
+- 结论分 `unknown / enumerates / partial / working / stable / regressed`，
+  `working` 只给“具名验收测试通过”，从不把“能起来”当 support；
+- 硬件事实与实验过程分离（`docs/hardware/` vs `experiments/`）。
+
+我们把这条压缩成一句写进调试手册即可：**一次烧机只验证一个变量，
+先写清“看到什么就说明什么”**。
+
+---
+
+## 4. 明确不采纳
+
+| 他们的做法 | 为什么不跟 |
+| --- | --- |
+| 只写 `boot2`、主 `boot` 永远不碰，靠 Gemian 3.18 作为返回路径 | 我们的目标就是“替掉系统”；但保留 3.2 的“先用 recovery/boot2 验内核”做法 |
+| 内核用主线 7.1.3 + 551 个本地下游补丁 | 我们要的是能日常用的镜像：7.2.9 vendor 血统的 WiFi/DRM/键盘更完整，维护面更小 |
+| 没有用户态发行版（只有诊断 initramfs） | 我们的交付物是 Arch rootfs |
+| 用 netcat 交互 shell 当唯一调试通道 | 我们已有 netconsole（只读、不断线、能抓 panic 前的日志），nc 2323 作为交互补充 |
+| 把 watchdog 当自动复位手段（故意不喂狗） | 现场容易丢；我们用“持续喂狗 + netconsole + pstore”保留现场 |
+
+---
+
+## 5. 一句话总结
+
+对方的**硬件事实档案**（ramoops 精确布局、键盘矩阵语义、WiFi/HIF 行为、
+显示补丁索引、boot2 安全纪律）是这个设备目前最完整的公开资料；
+我们已把其中**能立刻用上的两条**落地（pstore 事后取证、watchdog 打开
+期限），其余按需查阅即可，内核树继续走 `linux-gemini 7.2.9`。
