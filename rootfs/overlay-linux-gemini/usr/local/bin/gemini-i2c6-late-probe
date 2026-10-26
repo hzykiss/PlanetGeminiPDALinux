@@ -1,0 +1,35 @@
+#!/bin/sh
+# I2C6 carries the A72 DA9214 rails and stays gated until mt6797-dvfsp-handoff
+# finishes its 45 s "late" validation (i2c6_policy=requires-ready).  The kernel
+# defers the i2c-mt65xx probe for that whole window; this helper probes it once
+# the handoff reports "ready", retrying a few times because the device links
+# also have to settle.
+set -u
+
+DEV=/sys/bus/platform/devices/1100e000.i2c
+STATE=/sys/devices/platform/11015000.dvfsp-handoff/state
+
+[ -e "$DEV" ] || exit 0
+
+i=0
+while [ "$i" -lt 120 ]; do
+	i=$((i + 1))
+	if [ -e "$DEV/driver" ]; then
+		echo "i2c6: already bound to $(basename "$(readlink "$DEV/driver")")"
+		exit 0
+	fi
+	state=$(cat "$STATE" 2>/dev/null || echo unknown)
+	if [ "$state" = ready ]; then
+		echo 1100e000.i2c > /sys/bus/platform/drivers_probe 2>/dev/null || true
+		sleep 1
+		if [ -e "$DEV/driver" ]; then
+			echo "i2c6: bound after $((i * 2))s (handoff=$state)"
+			exit 0
+		fi
+		echo "i2c6: probe attempt at $((i * 2))s did not bind yet (handoff=$state)"
+	fi
+	sleep 2
+done
+
+echo "i2c6: still unbound after the retry window" >&2
+exit 0
