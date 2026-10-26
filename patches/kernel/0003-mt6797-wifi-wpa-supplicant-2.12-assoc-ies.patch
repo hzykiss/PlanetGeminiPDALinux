@@ -1,0 +1,61 @@
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -1320,6 +1320,30 @@
+ 	mutex_unlock(&radio->connection_lock);
+ }
+ 
++/*
++ * wpa_supplicant 2.12 adds a WMM vendor IE to the association request. This
++ * driver neither negotiates WMM nor implements its admission control, so the
++ * element is dropped instead of being forwarded; SSID, rates and the security
++ * IEs are still built/validated by the driver itself.
++ */
++static size_t mt6797_radio_copy_ies(const u8 *ies, size_t ies_len, u8 *out,
++				    size_t out_cap)
++{
++	size_t offset, copied = 0;
++
++	for (offset = 0; offset + 1 < ies_len; offset += ies[offset + 1] + 2) {
++		size_t len = ies[offset + 1];
++
++		if (ies[offset] == WLAN_EID_VENDOR_SPECIFIC)
++			continue;
++		if (copied + len + 2 > out_cap)
++			break;
++		memcpy(out + copied, ies + offset, len + 2);
++		copied += len + 2;
++	}
++	return copied;
++}
++
+ static int mt6797_radio_connect(struct wiphy *wiphy, struct net_device *netdev,
+ 	struct cfg80211_connect_params *sme)
+ {
+@@ -1387,6 +1411,13 @@
+ 				return -EINVAL;
+ 			continue;
+ 		}
++		/*
++		 * Vendor IEs (WMM, WPS, ...) are tolerated but not forwarded:
++		 * this data path implements neither, and mt6797_radio_copy_ies()
++		 * drops them so the AP is not told otherwise.
++		 */
++		if (sme->ie[offset] == WLAN_EID_VENDOR_SPECIFIC)
++			continue;
+ 		if (sme->ie[offset] != WLAN_EID_RSN && sme->ie[offset] != WLAN_EID_EXT_CAPABILITY)
+ 			return -EOPNOTSUPP;
+ 		if (sme->ie[offset] == WLAN_EID_RSN) {
+@@ -1487,9 +1518,11 @@
+ 		goto put_bss;
+ 	offset += rates_length;
+ 	if (sme->ie_len)
+-		memcpy(connection->ies + offset, sme->ie, sme->ie_len);
++		offset += mt6797_radio_copy_ies(sme->ie, sme->ie_len,
++			connection->ies + offset,
++			sizeof(connection->ies) - offset);
+ 	connection->join.association.ies = connection->ies;
+-	connection->join.association.ies_length = offset + sme->ie_len;
++	connection->join.association.ies_length = offset;
+ 	connection->join.association.listen_interval = params->listen_interval;
+ 	connection->join.association.capability = WLAN_CAPABILITY_ESS |
+ 		(secure ? WLAN_CAPABILITY_PRIVACY : 0) |

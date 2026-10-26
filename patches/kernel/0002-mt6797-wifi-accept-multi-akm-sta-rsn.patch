@@ -1,0 +1,11 @@
+--- a/drivers/net/wireless/mediatek/mt6797/ais_rsn.c
++++ b/drivers/net/wireless/mediatek/mt6797/ais_rsn.c
+@@ -140,7 +140,7 @@
+ 	    sta.group_cipher != MT6797_WIFI_AIS_RSN_CIPHER_CCMP ||
+ 	    sta.n_pairwise != 1 ||
+ 	    get_unaligned_be32(sta.pairwise) != MT6797_WIFI_AIS_RSN_CIPHER_CCMP ||
+-	    sta.n_akm != 1 || get_unaligned_be32(sta.akm) != request->akm)
++	    !sta.n_akm || !mt6797_wifi_ais_rsn_has(sta.akm, sta.n_akm, request->akm))
+ 		return -EOPNOTSUPP;
+ 	sta_mfpc = sta.capabilities & MT6797_WIFI_AIS_RSN_CAP_MFPC;
+ 	sta_mfpr = sta.capabilities & MT6797_WIFI_AIS_RSN_CAP_MFPR;

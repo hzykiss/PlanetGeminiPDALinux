@@ -203,6 +203,7 @@ make BOOT_CMDLINE="bootopt=64S3,32N2,64N2" bootimg
 | `docs/NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md` | WiFi/键盘/显示适配记录（含 NixOS 验证过程） |
 | `docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt` | Arch 版 x25/x27 WiFi 刷机包说明（随包分发） |
 | `docs/NETCONSOLE-DEBUG-CN.md` | 用 netconsole + USB gadget 抓启动日志的调试手册（含 pstore 事后取证） |
+| `docs/ARCH-WIFI-CN.md` | Arch 镜像 WiFi：驱动约束、两个补丁、排错流程 |
 | `docs/IXOO-REFERENCE-CN.md` | 同类工程 `ixoo/gemini-pda-mainline` 的对比笔记（采纳/不采纳项） |
 | `out/SHA256SUMS`、`out/BUILD-INFO.txt` | 校验和与构建信息 |
 | `out/gemini-archlinux-spflash.zip` | **Windows 直接刷机包**：两个 scatter + boot.img + 3 GiB rootfs + 中文说明 |

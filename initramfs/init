@@ -136,6 +136,9 @@ start_pstore_replay
 start_early_replay() {
 	n=0
 	dmesg 2>/dev/null | while IFS= read -r line; do
+		case "$line" in
+		*PREVBOOT*|*EARLY\ *) continue ;;
+		esac
 		printf '%s\n' "EARLY $line" > /dev/kmsg 2>/dev/null || break
 		n=$((n + 1))
 		[ $((n % 20)) -eq 0 ] && sleep 0.05

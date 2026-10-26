@@ -8,16 +8,27 @@ ensure_dirs
 require_kernel_source
 install_bc_if_needed
 
-NETCONSOLE_PATCH="$PROJECT_ROOT/patches/kernel/0001-netconsole-move-outside-net-core.patch"
-if [ -f "$NETCONSOLE_PATCH" ]; then
-	chmod u+w "$LINUX_DIR/drivers/net/Kconfig" 2>/dev/null || true
-	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$NETCONSOLE_PATCH" >/dev/null 2>&1; then
-		log "applying NETCONSOLE Kconfig placement patch"
-		patch -p1 -N --forward -d "$LINUX_DIR" < "$NETCONSOLE_PATCH"
+# Kernel patches that adapt the linux-gemini drivers to this userspace:
+#   0001 NETCONSOLE Kconfig placement (enable it without NET_CORE)
+#   0002 mt6797-wifi: accept a STA RSN IE that lists several AKMs
+#   0003 mt6797-wifi: tolerate/withhold vendor IEs (WMM) from the assoc request
+for p in \
+	patches/kernel/0001-netconsole-move-outside-net-core.patch \
+	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
+	patches/kernel/0003-mt6797-wifi-wpa-supplicant-2.12-assoc-ies.patch; do
+	[ -f "$PROJECT_ROOT/$p" ] || continue
+	for f in drivers/net/Kconfig \
+		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
+		 drivers/net/wireless/mediatek/mt6797/radio.c; do
+		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
+	done
+	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then
+		log "applying $(basename "$p")"
+		patch -p1 -N --forward -d "$LINUX_DIR" < "$PROJECT_ROOT/$p"
 	else
-		log "NETCONSOLE Kconfig patch already applied or not needed"
+		log "$(basename "$p"): already applied or not needed"
 	fi
-fi
+done
 
 log "generating linux-gemini kernel configuration"
 make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" gemini_defconfig </dev/null
