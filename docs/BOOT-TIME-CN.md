@@ -85,3 +85,27 @@ mt6797-dvfsp-handoff 11015000.dvfsp-handoff: state=ready ... late_validation=pas
 | --- | --- | --- |
 | 原始（probe 阻塞 45 s） | 46.3 s | ~56 s |
 | `probe_wait_late_ms=0` | **3.4 s** | **~14 s** |
+
+## 启动 logo（企鹅）与控制台安静模式
+
+`CONFIG_LOGO=y` + `CONFIG_LOGO_LINUX_CLUT224=y` 本来就在内核里（SMP 时每个在线
+CPU 画一只企鹅），之前看不到是因为 cmdline 有 `ignore_loglevel`——所有内核消息
+都打到 VT，启动日志把 logo 冲走了。
+
+现在 cmdline 改成 `quiet loglevel=4`（去掉 `ignore_loglevel`）：
+
+- 屏幕上只留 warning/error 级别的消息，**企鹅停在顶部**，登录提示出现在下面；
+- 进入用户态后 VT 不会再被 info 级内核日志刷屏；
+- 完整日志照旧：`EARLY ...` 回放把整个 ring buffer 以默认（warning）级别重新注入，
+  netconsole 仍然能拿到整轮启动日志；pstack/pstore 也不受影响。
+
+运行时切换：
+
+```sh
+gemini-loglevel quiet      # 回到安静（4，清掉 ignore_loglevel）
+gemini-loglevel verbose    # 全量（8 + ignore_loglevel=Y），bring-up 时用
+gemini-loglevel status
+```
+
+如果 Linux 交互终端下想临时盯内核打印，`gemini-loglevel verbose` 后再
+`dmesg -w` 即可。

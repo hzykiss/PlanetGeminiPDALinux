@@ -1,0 +1,45 @@
+#!/bin/sh
+# Switch how much the kernel prints to the VT (tty0) and the serial console.
+#
+#   gemini-loglevel quiet     # distro default: warnings and worse (keeps the
+#                             # boot logo visible and the tty readable)
+#   gemini-loglevel verbose   # everything, like a bring-up session
+#   gemini-loglevel status    # show the current console loglevel
+#
+# netconsole keeps receiving the whole dmesg ring on every boot anyway: the
+# initramfs re-injects it as "EARLY ..." at the default (warning) level.
+set -eu
+
+state=/proc/sys/kernel/printk
+
+case "${1:-status}" in
+quiet)
+	# ignore_loglevel, if the running kernel was booted with it, overrides
+	# console_loglevel, so clear it first.
+	if [ -w /sys/module/printk/parameters/ignore_loglevel ]; then
+		echo N > /sys/module/printk/parameters/ignore_loglevel
+	fi
+	echo 4 > "$state"
+	echo "console loglevel -> 4 (warnings and errors only)"
+	;;
+verbose)
+	echo 8 > "$state"
+	if [ -w /sys/module/printk/parameters/ignore_loglevel ]; then
+		echo Y > /sys/module/printk/parameters/ignore_loglevel
+	fi
+	echo "console loglevel -> 8 (everything, ignore_loglevel forced on)"
+	;;
+status)
+	read -r console _ <<EOF
+$(cat "$state")
+EOF
+	echo "kernel.printk = $(cat "$state")"
+	echo "console loglevel = $console"
+	[ -r /sys/module/printk/parameters/ignore_loglevel ] &&
+		echo "ignore_loglevel = $(cat /sys/module/printk/parameters/ignore_loglevel)"
+	;;
+*)
+	echo "usage: gemini-loglevel {quiet|verbose|status}" >&2
+	exit 2
+	;;
+esac
