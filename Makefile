@@ -13,7 +13,7 @@ SHELL := /bin/bash
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash \
-        netconsole status check test spflash clean distclean
+        netconsole status check test spflash clean clean-images distclean
 
 help:
 	@printf '\n%s\n\n' "plant-gemini-pda-linux - mainline Linux + Arch Linux ARM for the Gemini PDA"
@@ -36,6 +36,7 @@ help:
 	  "kernel-gemini" "build linux-gemini 7.2.9 (WiFi/DRM/USB) for Arch" \
 	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP" \
 	  "netconsole" "listen on UDP 6666 for the device netconsole (USB gadget)" \
+	  "clean-images" "delete built flash packages/images, keep kernel/rootfs trees" \
 	  "clean"     "remove build output (keeps sources and toolchain)" \
 	  "distclean" "remove build output, sources and toolchain"
 	@printf '\n'
@@ -116,6 +117,20 @@ check:
 clean:
 	rm -rf out .toolchain/bc* 
 	@echo "removed out/ (and cached bc package)"
+
+# Flash packages, zips and packaged images only.  Build trees under out/ and
+# out-gemini/ (kernel, boot, rootfs, modules, cache) are kept, so the next
+# package build does not have to recompile anything.
+clean-images:
+	rm -f out/*.zip out/*.zip.sha256 out-gemini/*.zip out-gemini/*.zip.sha256
+	rm -rf out/spflash-package out/gemini-archlinux-p22-bootfix \
+	       out-gemini/archlinux-x25-spflash-package
+	rm -f out/gemini-archlinux-p22.img out/gemini-archlinux-p22-bootfix.zip \
+	      out/gemini-rootfs-3g.img out/gemini-sdcard.img \
+	      out-gemini/gemini-rootfs-3g.img out-gemini/gemini-archlinux-p32-hostkey.img \
+	      out-gemini/gemini-rootfs.tar.zst out/gemini-rootfs.tar.zst
+	rm -rf out-gemini/p32root
+	@echo "removed flash packages/images (build trees untouched)"
 
 distclean: clean
 	rm -rf sources .toolchain

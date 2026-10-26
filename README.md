@@ -118,12 +118,17 @@ make rootfs-gemini
 make arch-x25-spflash
 ```
 
-产物：
+产物（文件名固定，重新构建就地覆盖，不保留旧副本）：
 
 ```text
-out-gemini/gemini-archlinux-x25-wifi-spflash.zip
-out-gemini/archlinux-x25-spflash-package/
+out-gemini/gemini-archlinux-x25-wifi-spflash.zip   # 完整刷机包
+out-gemini/archlinux-x25-spflash-package/          # 解开的同一份内容
 ```
+
+`make arch-x25-spflash` 每次会先清掉上次的包目录和 zip，并在结束时删除
+3 GiB 打包用临时镜像、p32 暂存镜像，所以不会出现 `-v2`/`-new` 之类的
+副本。已有的旧包用 `make clean-images` 一次性清掉（只删 zip/包目录/打包
+用镜像，保留 kernel/boot/rootfs 构建树，不会触发重编）。
 
 该包适配 **x25/x27 LinuxOnly** 布局，输出与 NixOS 包相同的三分区结构：
 

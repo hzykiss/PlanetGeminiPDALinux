@@ -18,6 +18,16 @@ ZIP="$PROJECT_ROOT/$OUT_DIR/gemini-archlinux-x25-wifi-spflash.zip"
 [ -f "$SCATTER" ] || die "missing x25 scatter: $SCATTER"
 
 log "preparing 3 GiB rootfs image"
+# Staging artefacts are removed when the package is done; drop leftovers from
+# interrupted runs and the obsolete hand-made "bootfix" package so only the
+# canonical zip + package directory ever exist.
+rm -f "$SMALL" "$P32"
+rm -rf "$P32ROOT"
+rm -rf "$PROJECT_ROOT/out/gemini-archlinux-p22-bootfix" \
+       "$PROJECT_ROOT/out/gemini-archlinux-p22-bootfix.zip" \
+       "$PROJECT_ROOT/out/gemini-archlinux-p22.img"
+rm -f "$PROJECT_ROOT/out/"gemini-archlinux-x25-wifi-spflash.zip \
+      "$PROJECT_ROOT/out/"gemini-archlinux-x25-wifi-spflash.zip.sha256
 cp --sparse=always "$ROOTFS" "$SMALL"
 e2fsck -f -y "$SMALL" >/dev/null 2>&1 || true
 resize2fs "$SMALL" 3G >/dev/null
@@ -486,3 +496,8 @@ with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED,
 PY
 log "package: $ZIP"
 unzip -l "$ZIP"
+
+# Keep a single copy of every artefact: the images live in $PKG and inside the
+# zip, so the 3 GiB staging image and the p32 staging tree are dropped here.
+rm -f "$SMALL" "$P32"
+rm -rf "$P32ROOT"
