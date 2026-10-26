@@ -1,0 +1,16 @@
+[Unit]
+Description=Bind the devices gated by the DVFSP handoff late validation
+Documentation=file:/usr/share/doc/gemini/BOOT-TIME-CN.md
+After=multi-user.target
+
+[Service]
+# Type=simple: the helper waits up to ~45 s for the handoff, and a oneshot
+# unit would be counted as boot time by systemd-analyze (31 s here).
+Type=simple
+# i2c6, the CPU clock controller and the CPU SRAM regulator need ~45 s; running
+# after multi-user keeps that off the boot critical path.
+ExecStart=/usr/local/bin/gemini-dvfsp-late-probe
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

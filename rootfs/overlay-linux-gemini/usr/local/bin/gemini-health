@@ -1,0 +1,52 @@
+#!/bin/sh
+# One-shot status of the Gemini: system, power, thermals, network, bluetooth.
+# Read-only; safe to run from a login shell or over ssh.
+set -u
+
+line() { printf '\n== %s ==\n' "$*"; }
+
+line "system"
+printf 'kernel  : %s\n' "$(uname -r)"
+printf 'uptime  : %s\n' "$(cut -d' ' -f1 /proc/uptime)s"
+printf 'state   : %s\n' "$(systemctl is-system-running 2>/dev/null)"
+systemd-analyze 2>/dev/null | head -1
+
+line "power"
+if command -v gemini-battery >/dev/null 2>&1; then
+	gemini-battery
+else
+	echo "(gemini-battery not installed)"
+fi
+
+line "thermal"
+for z in /sys/class/thermal/thermal_zone*; do
+	[ -r "$z/temp" ] || continue
+	printf '%-12s %s C\n' "$(cat "$z/type" 2>/dev/null)" \
+		"$(awk -v t="$(cat "$z/temp")" 'BEGIN{printf "%.1f", t/1000}')"
+done
+
+line "network"
+ip -br addr show 2>/dev/null | grep -vE '^(lo|docker|veth)'
+wlan=/sys/class/net/wlan0
+if [ -d "$wlan" ]; then
+	printf 'wifi    : %s, signal %s dBm\n' \
+		"$(cat "$wlan/operstate")" "$(iw dev wlan0 link 2>/dev/null | sed -n 's/.*signal: //p')"
+fi
+
+line "bluetooth"
+if [ -n "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
+	ls /sys/class/bluetooth | tr '\n' ' '
+	echo
+else
+	echo "(no HCI device; run 'gemini-bt load' after flashing p22-bt)"
+fi
+
+line "storage"
+df -h / /boot 2>/dev/null | grep -v Filesystem
+printf 'swap    : %s\n' "$(free -h 2>/dev/null | awk '/Swap:/{print $3" used / "$2}')"
+
+line "problems"
+failed=$(systemctl --failed --no-legend 2>/dev/null | wc -l)
+printf 'failed units   : %s\n' "$failed"
+printf 'kernel warnings: %s\n' "$(dmesg --level=warn,err 2>/dev/null | wc -l)"
+dmesg --level=err 2>/dev/null | sed 's/^\[[^]]*\] //' | sort -u | tail -5

@@ -66,3 +66,47 @@ out-gemini/p22-bt/gemini-archlinux-p22.img
   因此蓝牙省电/唤醒未验证；
 - 固件自称 4.2 特性但 `LE Read Maximum Data Length` 返回 Unknown Command，
   驱动设置了 `HCI_QUIRK_BROKEN_LE_FEATURES`，按 4.0 LE 使用。
+
+## CPU 频率（cpufreq）
+
+cpufreq 依赖 `clk-mt6797-cpu` 和 `mt6797-cpu-sram-regulator`，而这两个 probe 被
+DVFSP handoff 门控。把 handoff 改成"不阻塞 probe"之后，它们在启动早期被
+`-EHOSTDOWN` 拒绝并且**永久失败**（当时表现为没有 `/sys/.../cpufreq`）。
+
+`gemini-dvfsp-late-probe.service` 现在在 handoff 变成 `ready`（约 45 秒）后，
+把这三个受门控的设备重新交给 platform bus 去 probe：
+
+```text
+1100e000.i2c                 (I2C6 / A72 DA9214 通道)
+1001a000.clock-controller    (MT6797 CPU 时钟控制器 → cpufreq)
+regulator-cpu-sram           (CPU SRAM 稳压器)
+```
+
+实测结果：
+
+```text
+cpus 0 1 2 3    gov=schedutil  cur=897000   min=221000  max=1547000
+cpus 4 5 6 7    gov=schedutil  cur=1703000  min=325000  max=2002000
+```
+
+`gemini-cpufreq.service` 在启动后把策略切成 `schedutil`（默认是 `performance`，
+等于全程满频，费电又发热）。手动操作：
+
+```sh
+gemini-cpufreq                 # 查看各策略的 governor / 当前频率 / 上下限
+gemini-cpufreq set powersave   # ondemand|powersave|performance|schedutil
+gemini-cpufreq max 1000000     # 限制最大频率（kHz）
+```
+
+## 时间同步
+
+`systemd-timesyncd` 在常用的 AP 上一直 `Timed out waiting for reply`（该网络丢弃
+出站 UDP/123）。新增 `gemini-time-sync.service`：用 HTTP `Date:` 头兜底设置系统时间
+（并用 `hwclock --systohc` 写 RTC），实测把 8 天的偏差一次纠正。`timesyncd` 配置里
+仍保留 `ntp.aliyun.com` 等服务器，换到允许 NTP 的网络时会优先用 NTP。
+
+## 日常自检
+
+```sh
+gemini-health     # 系统/电源/温度/网络/蓝牙/存储/告警 一屏概览
+```

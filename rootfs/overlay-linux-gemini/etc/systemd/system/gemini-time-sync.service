@@ -1,0 +1,16 @@
+[Unit]
+Description=Set the clock from an HTTP Date header (NTP fallback)
+Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
+After=NetworkManager.service
+# Only when NTP has not already worked
+ConditionPathExists=!/run/systemd/timesync/synchronized
+
+[Service]
+# Type=simple: the helper waits for a default route by itself, so it must not
+# hold up multi-user.target (it did: userspace took 42 s instead of 10 s).
+Type=simple
+ExecStart=/usr/local/bin/gemini-time-sync
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

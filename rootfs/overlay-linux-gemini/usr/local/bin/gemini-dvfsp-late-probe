@@ -1,0 +1,43 @@
+#!/bin/sh
+# Bind the devices whose probe mt6797-dvfsp-handoff gates on its 45 s "late"
+# validation: I2C6 (A72 DA9214 rails), the MT6797 CPU clock controller and the
+# CPU SRAM regulator.  With probe_wait_late_ms=0 the handoff completes in the
+# background, so these probes are denied during boot and have to be retried once
+# the state turns "ready".
+set -u
+
+STATE=/sys/devices/platform/11015000.dvfsp-handoff/state
+DEVS="1100e000.i2c 1001a000.clock-controller regulator-cpu-sram"
+
+[ -r "$STATE" ] || exit 0
+
+probe_all() {
+	for d in $DEVS; do
+		[ -e "/sys/bus/platform/devices/$d" ] || continue
+		[ -e "/sys/bus/platform/devices/$d/driver" ] && continue
+		echo "$d" > /sys/bus/platform/drivers_probe 2>/dev/null || true
+	done
+}
+
+i=0
+while [ "$i" -lt 120 ]; do
+	i=$((i + 1))
+	state=$(cat "$STATE" 2>/dev/null || echo unknown)
+	if [ "$state" = ready ]; then
+		probe_all
+		sleep 1
+		missing=""
+		for d in $DEVS; do
+			[ -e "/sys/bus/platform/devices/$d" ] || continue
+			[ -e "/sys/bus/platform/devices/$d/driver" ] || missing="$missing $d"
+		done
+		if [ -z "$missing" ]; then
+			echo "dvfsp late probe: all gated devices bound ($((i * 2))s)"
+			exit 0
+		fi
+	fi
+	sleep 2
+done
+
+echo "dvfsp late probe: still unbound:$missing" >&2
+exit 0

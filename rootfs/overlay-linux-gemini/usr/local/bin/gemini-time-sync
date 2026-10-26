@@ -1,0 +1,48 @@
+#!/bin/sh
+# Set the clock from an HTTP "Date:" header.
+#
+# systemd-timesyncd needs UDP/123, which many hotspots and mobile ISPs drop
+# (observed on the BM_WIFI_2.4G network).  HTTP/80 does work, so use it as a
+# fallback: the Date header is accurate to about a second.
+set -u
+
+hosts="example.com www.archlinux.org"
+[ -n "${1:-}" ] && hosts=$1
+
+fetch_date() {
+	timeout 8 bash -c "
+		exec 3<>/dev/tcp/$1/80 || exit 1
+		printf 'HEAD / HTTP/1.0\r\nHost: $1\r\n\r\n' >&3
+		head -8 <&3" 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r'
+}
+
+# NetworkManager may still be associating when this runs: wait for a default
+# route before giving up (up to ~60 s).
+i=0
+while [ "$i" -lt 30 ]; do
+	ip route show default 2>/dev/null | grep -q . && break
+	i=$((i + 1))
+	sleep 2
+done
+
+for attempt in 1 2 3; do
+for h in $hosts; do
+	d=$(fetch_date "$h")
+	[ -n "$d" ] || continue
+	want=$(date -u -d "$d" '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || continue
+	now=$(date -u '+%s')
+	new=$(date -u -d "$want" '+%s')
+	drift=$((new - now))
+	[ "${drift#-}" -lt 2 ] && { echo "clock already correct (drift ${drift}s, $h)"; exit 0; }
+	date -u -s "$want" >/dev/null 2>&1 && {
+		echo "clock set from $h: $want UTC (drift ${drift}s)"
+		command -v hwclock >/dev/null 2>&1 && hwclock --systohc >/dev/null 2>&1 || true
+		exit 0
+	}
+done
+sleep 5
+done
+
+# final attempt against a single host, then give up quietly for systemd
+echo "could not determine the time from any HTTP source" >&2
+exit 1

@@ -1,0 +1,58 @@
+#!/bin/sh
+# Show or set the CPU frequency governor for every cpufreq policy.
+#
+#   gemini-cpufreq                 # show policies, governors and frequencies
+#   gemini-cpufreq set schedutil   # set a governor (ondemand|powersave|performance|schedutil)
+#   gemini-cpufreq max KHZ         # cap scaling_max_freq on every policy
+set -u
+
+BASE=/sys/devices/system/cpu
+
+show() {
+	for p in $(policies); do
+		cpus=$(cat "$p/affected_cpus" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+		[ -n "$cpus" ] || cpus=$(basename "$(dirname "$p")")
+		printf 'cpus %-10s gov=%-12s cur=%-8s min=%-8s max=%-8s\n' \
+			"$cpus" \
+			"$(cat "$p/scaling_governor" 2>/dev/null)" \
+			"$(cat "$p/scaling_cur_freq" 2>/dev/null)" \
+			"$(cat "$p/scaling_min_freq" 2>/dev/null)" \
+			"$(cat "$p/scaling_max_freq" 2>/dev/null)"
+	done
+}
+
+policies() {
+	# policy* covers every policy when the driver exposes them; fall back to the
+	# per-cpu directories on older kernels and de-duplicate by affected CPUs.
+	if ls "$BASE"/cpufreq/policy* >/dev/null 2>&1; then
+		for p in "$BASE"/cpufreq/policy*; do
+			[ -d "$p" ] && echo "$p"
+		done
+		return
+	fi
+	for p in "$BASE"/cpu[0-9]*/cpufreq; do
+		[ -d "$p" ] && echo "$p"
+	done | awk -F/ '!seen[$4]++'
+}
+
+case "${1:-show}" in
+show|"") show ;;
+set)
+	[ $# -ge 2 ] || { echo "usage: gemini-cpufreq set GOVERNOR" >&2; exit 2; }
+	for p in $(policies); do
+		echo "$2" > "$p/scaling_governor" 2>/dev/null || echo "failed: $p" >&2
+	done
+	show
+	;;
+max)
+	[ $# -ge 2 ] || { echo "usage: gemini-cpufreq max KHZ" >&2; exit 2; }
+	for p in $(policies); do
+		echo "$2" > "$p/scaling_max_freq" 2>/dev/null || echo "failed: $p" >&2
+	done
+	show
+	;;
+*)
+	echo "usage: gemini-cpufreq [show|set GOVERNOR|max KHZ]" >&2
+	exit 2
+	;;
+esac
