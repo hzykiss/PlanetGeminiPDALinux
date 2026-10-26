@@ -148,6 +148,22 @@ p29 的 ext4 标签是 `GEMINIROOT`。p32 是可选参考镜像，scatter 默认
 刷机说明见
 [docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt](docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt)。
 
+### 抓启动日志（netconsole）
+
+镜像已内置 USB gadget（`usb0`，设备 `10.15.19.82/24`）+ netconsole，
+宿主机接上左侧 USB-C 口后即可实时收内核日志，不需要串口：
+
+```bash
+NIC=$(ip -br link | awk '$3=="42:00:15:19:82:00"{print $1}')
+sudo ip addr replace 10.15.19.1/24 dev "$NIC" && sudo ip link set "$NIC" up
+make netconsole      # 先起监听，再给设备上电
+```
+
+`make netconsole` 会把日志写到 `logs/netconsole-<时间>.log`，并剥掉
+netconsole 的扩展头、显示内核时间戳和丢包数量。完整流程（含抓不到包时
+的排查顺序、早期日志回放、运行期增删目标）见
+[docs/NETCONSOLE-DEBUG-CN.md](docs/NETCONSOLE-DEBUG-CN.md)。
+
 也可以直接：
 
 ```bash
@@ -181,6 +197,7 @@ make BOOT_CMDLINE="bootopt=64S3,32N2,64N2" bootimg
 | `docs/SPFLASH.md` | 使用 MTK SP Flash Tool 刷入的详细指导 |
 | `docs/NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md` | WiFi/键盘/显示适配记录（含 NixOS 验证过程） |
 | `docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt` | Arch 版 x25/x27 WiFi 刷机包说明（随包分发） |
+| `docs/NETCONSOLE-DEBUG-CN.md` | 用 netconsole + USB gadget 抓启动日志的调试手册 |
 | `out/SHA256SUMS`、`out/BUILD-INFO.txt` | 校验和与构建信息 |
 | `out/gemini-archlinux-spflash.zip` | **Windows 直接刷机包**：两个 scatter + boot.img + 3 GiB rootfs + 中文说明 |
 

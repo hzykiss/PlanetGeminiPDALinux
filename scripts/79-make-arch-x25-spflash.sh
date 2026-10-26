@@ -332,6 +332,9 @@ MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt，只勾选 boot，
     initramfs 启动后就会持续发送内核日志。
     如果没有包，先确认 USB 网卡 MAC 是 42:00:15:19:82:00；也可以在
     nc 2323 shell 里把 target 的 remote_mac 改成 ff:ff:ff:ff:ff:ff。
+    项目仓库里有更好用的监听端（自动剥扩展头 / 时间戳 / 丢包统计）：
+        python3 tools/netconsole-listen.py        # 或 make netconsole
+    完整排查手册：docs/NETCONSOLE-DEBUG-CN.md
 
   方式 B：nc raw shell
         nc 10.15.19.82 2323
