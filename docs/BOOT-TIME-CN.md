@@ -154,7 +154,12 @@ switch_root）。现在改由 `gemini-early-log-forward.service` 在用户态完
 
 | 目录 | cmdline | 说明 |
 | --- | --- | --- |
+| `out-gemini/p22-fastest/` | `loglevel=1` | **启动最快**：VT 几乎不打印（只有 emergency），约 11–12 s 到 multi-user |
 | `out-gemini/p22-logo6/` | `loglevel=6` | 默认：err/warn/notice 上屏（~465 行，约 5 s） |
 | `out-gemini/p22-info/` | `loglevel=7` | 额外显示 info 级（多约 500 行 / 约 6 s），适合盯着看启动细节 |
+
+三个变体除 console loglevel 外完全一致：企鹅固定顶部、netconsole + 启动日志 UDP
+转发、`gemini-quiet-console`、`gemini-i2c6-late-probe`、WiFi 补丁。
+完整日志始终可用：netconsole、`dmesg`、`journalctl -b`、`gemini-loglevel verbose`。
 
 两者其它完全一致（企鹅固定、UDP 转发、静音服务、i2c6 补探、WiFi 修复）。
