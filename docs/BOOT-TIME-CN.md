@@ -65,3 +65,23 @@ mt6797-dvfsp-handoff 11015000.dvfsp-handoff: state=ready ... late_validation=pas
 ## 如果还想再快
 
 剩余的 ~2 秒花在 `mt6351_accdet_work`（耳机检测）和早期 probe 上，已接近内核本身的下限。
+
+## 补充：I2C6 的延迟重试（`patches/kernel/0005`）
+
+不再阻塞 probe 之后，I2C6 的 guard 会因为「handoff 还没 READY」而让
+`i2c-mt65xx` probe 直接失败（`-EHOSTDOWN`），等于整个开机都拿不到 I2C6
+（A72 的 DA9214 通道）。`0005` 把这条路径改成：
+
+- `i2c6` guard 未通过时返回 `-EPROBE_DEFER`（打印 `handoff=pending`），而不是失败；
+- `late_work` 把状态置为 READY 后调用 `bus_rescan_devices(&platform_bus_type)`，
+  让仍在 deferred 列表里的 i2c6 立刻重试成功。
+
+结果：**开机 3.4 秒进内核用户态，I2C6 在 ~45 秒 late 验证通过后自动补上**，
+两边都不牺牲。若不需要 I2C6（A72 相关功能目前未启用），这一步也可省略。
+
+## 实测对比
+
+| 版本 | 内核到 initramfs | 到 multi-user |
+| --- | --- | --- |
+| 原始（probe 阻塞 45 s） | 46.3 s | ~56 s |
+| `probe_wait_late_ms=0` | **3.4 s** | **~14 s** |

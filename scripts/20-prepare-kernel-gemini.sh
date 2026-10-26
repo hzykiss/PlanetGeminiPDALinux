@@ -13,16 +13,19 @@ install_bc_if_needed
 #   0002 mt6797-wifi: accept a STA RSN IE that lists several AKMs
 #   0003 mt6797-wifi: tolerate/withhold vendor IEs (WMM) from the assoc request
 #   0004 mt6797-dvfsp: do not stall probe for the 45 s late sample
+#   0005 i2c6: defer (not fail) while the handoff settles, retry when READY
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
 	patches/kernel/0003-mt6797-wifi-wpa-supplicant-2.12-assoc-ies.patch \
-	patches/kernel/0004-mt6797-dvfsp-do-not-block-probe-on-late-sample.patch; do
+	patches/kernel/0004-mt6797-dvfsp-do-not-block-probe-on-late-sample.patch \
+	patches/kernel/0005-i2c6-defer-until-dvfsp-ready.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
 		 drivers/net/wireless/mediatek/mt6797/radio.c \
-		 drivers/soc/mediatek/mt6797-dvfsp-handoff.c; do
+		 drivers/soc/mediatek/mt6797-dvfsp-handoff.c \
+		 drivers/i2c/busses/i2c-mt65xx.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

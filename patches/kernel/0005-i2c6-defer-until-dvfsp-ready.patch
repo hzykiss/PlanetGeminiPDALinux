@@ -1,0 +1,52 @@
+--- a/drivers/i2c/busses/i2c-mt65xx.c
++++ b/drivers/i2c/busses/i2c-mt65xx.c
+@@ -3062,13 +3062,20 @@
+ 
+ 		ret = mt6797_dvfsp_handoff_require_ready(
+ 			i2c->dvfsp_handoff);
+-		if (ret)
+-			return dev_err_probe(
+-				&pdev->dev, ret,
+-				"GEMINI_MT6797_I2C6_GUARD handoff=denied "
+-				"probe_attempts=%d reason=supplier-not-ready\n",
+-				atomic_read(
+-					&mtk_i2c_handoff_probe_attempts));
++		if (ret) {
++			/*
++			 * The handoff deliberately keeps I2C6 gated until its
++			 * late settling sample passes.  Defer instead of failing
++			 * so the controller still becomes usable on this boot;
++			 * mt6797_dvfsp_handoff() rescans the platform bus once the
++			 * state turns READY.
++			 */
++			dev_info(&pdev->dev,
++				 "GEMINI_MT6797_I2C6_GUARD handoff=pending "
++				 "probe_attempts=%d reason=supplier-not-ready-yet\n",
++				 atomic_read(&mtk_i2c_handoff_probe_attempts));
++			return -EPROBE_DEFER;
++		}
+ 
+ 		dev_pm_set_driver_flags(&pdev->dev,
+ 					DPM_FLAG_NO_DIRECT_COMPLETE);
+--- a/drivers/soc/mediatek/mt6797-dvfsp-handoff.c
++++ b/drivers/soc/mediatek/mt6797-dvfsp-handoff.c
+@@ -20,6 +20,7 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
++#include <linux/device/bus.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm.h>
+ #include <linux/regmap.h>
+@@ -642,6 +643,11 @@
+ 	dev_info(handoff->dev,
+ 		 "state=ready normalization=ungated-to-gated "
+ 		 "late_validation=passed i2c6_policy=requires-ready\n");
++	/*
++	 * I2C6 deferred its probe while this state was pending; retry the
++	 * unbound platform devices now that the guard admits them.
++	 */
++	bus_rescan_devices(&platform_bus_type);
+ 
+ unlock:
+ 	mutex_unlock(&handoff->lock);
