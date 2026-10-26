@@ -1,0 +1,19 @@
+[Unit]
+Description=Restore verbose kernel logging when shutdown begins
+Documentation=file:/usr/share/doc/gemini/BOOT-TIME-CN.md
+DefaultDependencies=no
+Before=shutdown.target reboot.target halt.target kexec.target
+Conflicts=shutdown.target
+# gemini-quiet-console lowers console_loglevel to 1 once userspace is up, and
+# netconsole obeys the same filter, so the shutdown sequence would be lost on
+# both the VT and the netconsole link.  ExecStop runs when this unit is stopped
+# by the conflicting shutdown.target, i.e. right at the beginning of shutdown.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/bin/gemini-loglevel verbose
+
+[Install]
+WantedBy=multi-user.target
