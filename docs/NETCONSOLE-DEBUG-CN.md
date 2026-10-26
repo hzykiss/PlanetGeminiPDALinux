@@ -330,6 +330,47 @@ netconsole 走 `netpoll`：**中断上下文、无重传、无流控**，USB gad
 
 ---
 
+### 6.1 实战案例：`modprobe cfg80211` 把系统打崩（2026-10-26）
+
+netconsole 抓到的一条真实记录，用来演示“日志 → 根因”的过程：
+
+```text
+[...] Internal error: Oops: 0000000096000004 [#1] SMP
+      Modules linked in: cfg80211(+) zstd zstd_compress
+      CPU: 2  Comm: modprobe  Tainted: 7.2.9-gemini-da921x-lkro
+      pc : nl80211_send_iface+0x234/0x550 [cfg80211]
+      Call trace:
+       nl80211_send_iface [cfg80211]
+       nl80211_notify_iface [cfg80211]
+       cfg80211_register_wdev [cfg80211]
+       cfg80211_netdev_notifier_call [cfg80211]
+       call_netdevice_register_net_notifiers
+       register_netdevice_notifier
+       init_module [cfg80211]
+[...] Kernel panic - not syncing: Oops: Fatal exception
+```
+
+**根因**：`cfg80211` 被编成模块，而 USB gadget（`g_ether`）是内建的，
+开机时就已经建好 `usb0`。等到 systemd/NetworkManager 去 `modprobe cfg80211`
+时，`register_netdevice_notifier()` 会把**已存在网卡**的 REGISTER 事件回放给
+cfg80211 的 notifier，此时 `wiphy/rdev` 还没就绪 → `nl80211_send_iface()`
+解引用空指针 → Oops → panic。
+
+**修法**：把注册 netdevice notifier 的模块改成内建
+（`CONFIG_CFG80211=y`、`CONFIG_MAC80211=y`），notifier 在内核启动阶段注册，
+任何网卡创建之前就绪，不再有回放。`patches/config/gemini-arch-linux-gemini.fragment`
+里已经这样改，`scripts/20-prepare-kernel-gemini.sh` 的断言同步更新。
+
+**顺带得到的两个教训**：
+
+- 只给 `boot` 分区换内核、不换 p29 时，rootfs 里旧 `cfg80211.ko` 会和
+  内建符号冲突，所以这类改动必须 **p22 + p29 一起刷**（本次 p29 的
+  `/usr/lib/modules/<kver>` 已整体刷新并重新 `depmod`）。
+- initramfs 里**不要**自己 open `/dev/watchdog` 再喂狗：`switch_root`
+  会杀掉 init 的其他子进程，喂狗循环随之消失，31 秒后设备被硬件看门狗
+  复位——看起来就像“崩溃后几十秒自动重启”。现在改成依赖内核
+  `CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y` 的 keepalive，不再交给用户态。
+
 ## 7. 运行期增删 target / 加第二路（WiFi）
 
 内核 target 存在就一直在工作，`switch_root` 不影响；用户态可以继续用

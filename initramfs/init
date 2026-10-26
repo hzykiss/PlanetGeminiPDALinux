@@ -24,32 +24,26 @@ mount -t proc proc /proc 2>/dev/null || true
 mount -t sysfs sysfs /sys 2>/dev/null || true
 mount -t tmpfs tmpfs /tmp 2>/dev/null || true
 
-# The MT6797 boot firmware may leave the hardware watchdog running, and the
-# linux-gemini kernel is built with CONFIG_WATCHDOG_NOWAYOUT=y.  NixOS stage 1
-# opens /dev/watchdog and pets it before releasing the display gate; do the
-# same here so the 90s watchdog-open timeout cannot reset the device while
-# Arch userspace is still starting.
+# The MT6797 boot firmware may leave the hardware watchdog running and the
+# kernel is built with CONFIG_WATCHDOG_NOWAYOUT=y.  Do NOT open it from the
+# initramfs: a userspace open takes ownership away from the kernel, and
+# busybox switch_root kills every other process, so the petting loop dies at
+# the hand-over and the unit resets ~31s later (that is exactly the "reboots
+# tens of seconds after the failure" we chased).  With
+# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y the kernel keeps pinging on its own
+# until something in userspace opens the device on purpose.
 start_watchdog() {
 	i=0
 	while [ ! -c /dev/watchdog ] && [ "$i" -lt 40 ]; do
 		i=$((i + 1))
 		sleep 0.25
 	done
-	if [ ! -c /dev/watchdog ]; then
+	if [ -c /dev/watchdog ]; then
+		msg "watchdog=present, left to the kernel keepalive (handle-boot-enabled)"
+	else
 		msg "watchdog: /dev/watchdog not present"
-		return 0
 	fi
-	if ! exec 9>/dev/watchdog 2>/dev/null; then
-		msg "watchdog: cannot open /dev/watchdog"
-		return 0
-	fi
-	(
-		while :; do
-			printf '1' >&9 2>/dev/null || exit 0
-			sleep 2
-		done
-	) &
-	msg "watchdog=petting /dev/watchdog pid=$!"
+	return 0
 }
 start_watchdog
 
@@ -119,6 +113,9 @@ start_pstore_replay() {
 		found=1
 		msg "pstore=replaying $f"
 		while IFS= read -r line; do
+			case "$line" in
+			*PREVBOOT*) continue ;;
+			esac
 			printf '%s\n' "PREVBOOT $line" > /dev/kmsg 2>/dev/null || break
 			n=$((n + 1))
 			[ $((n % 20)) -eq 0 ] && sleep 0.05
@@ -132,6 +129,20 @@ start_pstore_replay() {
 	fi
 }
 start_pstore_replay
+
+# netconsole can only forward messages printed after it is enabled, which is
+# already tens of seconds into the boot, so re-inject the kernel log we have so
+# far.  Prefix EARLY makes it distinguishable from live output.
+start_early_replay() {
+	n=0
+	dmesg 2>/dev/null | while IFS= read -r line; do
+		printf '%s\n' "EARLY $line" > /dev/kmsg 2>/dev/null || break
+		n=$((n + 1))
+		[ $((n % 20)) -eq 0 ] && sleep 0.05
+	done
+	msg "early-replay=done"
+}
+start_early_replay
 
 msg "Gemini PDA initramfs, kernel $(uname -r)"
 msg "command line: $(cat /proc/cmdline 2>/dev/null)"
