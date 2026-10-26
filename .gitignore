@@ -10,3 +10,10 @@
 *.swp
 .DS_Store
 /logs/
+/out-gemini/
+/owjdxb/
+/MTK_AllInOne_DA.bin
+
+# python bytecode
+__pycache__/
+*.pyc

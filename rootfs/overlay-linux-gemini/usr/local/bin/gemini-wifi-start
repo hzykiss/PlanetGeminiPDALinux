@@ -1,0 +1,38 @@
+#!/bin/sh
+# Load the Gemini MT6797 WiFi firmware and wait for the wlan netdev.
+# The modules are blacklisted from udev so they are loaded in this order,
+# after firmware_class.path points at the firmware directory.
+set -eu
+
+FW=/usr/lib/firmware
+for f in WMT_SOC.cfg WIFI_RAM_CODE_6797 ROMv3_patch_1_0_hdr.bin ROMv3_patch_1_1_hdr.bin; do
+	if [ ! -r "$FW/$f" ]; then
+		echo "gemini-wifi: missing firmware $FW/$f" >&2
+		exit 1
+	fi
+done
+
+if [ -w /sys/module/firmware_class/parameters/path ]; then
+	echo "$FW" > /sys/module/firmware_class/parameters/path
+fi
+
+modprobe mt6797-btif-pio-platform
+modprobe mt6797-wifi
+
+mkdir -p /run/gemini-wifi
+i=0
+while [ "$i" -lt 30 ]; do
+	set -- /sys/bus/platform/devices/180f0000.wifi/net/*
+	if [ "$#" -eq 1 ] && [ -d "$1" ]; then
+		iface=$(basename "$1")
+		ip link set dev "$iface" up
+		printf '%s\n' "$iface" > /run/gemini-wifi/interface
+		echo "wifi=ready interface=$iface"
+		exit 0
+	fi
+	i=$((i + 1))
+	sleep 1
+done
+
+echo "gemini-wifi: no wlan netdev after 30s" >&2
+exit 1

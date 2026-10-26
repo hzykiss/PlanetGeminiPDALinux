@@ -1,0 +1,14 @@
+[Unit]
+Description=Gemini MT6797 WiFi firmware and wlan0 bring-up
+After=systemd-udevd.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-wifi-start
+TimeoutStartSec=120s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -11,7 +11,8 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-.PHONY: help all deps sources prepare kernel modules initramfs bootimg rootfs image \
+.PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
+        initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash \
         status check test spflash clean distclean
 
 help:
@@ -19,6 +20,7 @@ help:
 	@printf '  %-12s %s\n' \
 	  "deps"      "check host dependencies (clang/lld, cpio, bsdtar, docker, ...)" \
 	  "sources"   "clone/pin the mainline kernel source" \
+	  "sources-gemini" "clone/pin linux-gemini 7.2.9 (WiFi/DRM/USB)" \
 	  "prepare"   "apply Gemini DTS + kernel patches and generate .config" \
 	  "kernel"    "build Image.gz, dtbs and modules" \
 	  "modules"   "build the out-of-tree gemini_simplefb module" \
@@ -31,6 +33,8 @@ help:
 	  "test"      "boot the kernel + rootfs in QEMU (requires docker)" \
 	  "plan"      "inspect a scatter file: SCATTER=/path/to/scatter.txt plan" \
 	  "spflash"   "build the ready-to-flash SP Flash Tool ZIP (3 GiB rootfs)" \
+	  "kernel-gemini" "build linux-gemini 7.2.9 (WiFi/DRM/USB) for Arch" \
+	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP" \
 	  "clean"     "remove build output (keeps sources and toolchain)" \
 	  "distclean" "remove build output, sources and toolchain"
 	@printf '\n'
@@ -44,11 +48,36 @@ deps:
 sources:
 	@bash scripts/10-sources.sh
 
+sources-gemini:
+	@bash scripts/10-sources-gemini.sh
+
 prepare: sources
 	@bash scripts/20-prepare-kernel.sh
 
 kernel: prepare
 	@bash scripts/30-build-kernel.sh
+
+GEMINI_KERNEL_ENV = LINUX_DIR=sources/linux-gemini KERNEL_OUT=out-gemini/kernel OUT_DIR=out-gemini INITRAMFS_DIR=out-gemini/initramfs ROOTFS_DIR=out-gemini/rootfs
+
+prepare-gemini: sources-gemini
+	@$(GEMINI_KERNEL_ENV) bash scripts/20-prepare-kernel-gemini.sh
+
+kernel-gemini: prepare-gemini
+	@$(GEMINI_KERNEL_ENV) bash scripts/30-build-kernel.sh
+
+GEMINI_ARCH_ENV = $(GEMINI_KERNEL_ENV) CACHE_DIR=out-gemini/cache OVERLAY_DIR=rootfs/overlay-linux-gemini
+
+initramfs-gemini: kernel-gemini
+	@$(GEMINI_ARCH_ENV) bash scripts/40-initramfs.sh
+
+bootimg-gemini: initramfs-gemini
+	@$(GEMINI_ARCH_ENV) bash scripts/50-bootimg.sh
+
+rootfs-gemini: bootimg-gemini
+	@$(GEMINI_ARCH_ENV) bash scripts/60-rootfs.sh
+
+arch-x25-spflash: rootfs-gemini
+	@$(GEMINI_ARCH_ENV) bash scripts/79-make-arch-x25-spflash.sh
 
 modules: kernel
 	@bash scripts/32-build-modules.sh

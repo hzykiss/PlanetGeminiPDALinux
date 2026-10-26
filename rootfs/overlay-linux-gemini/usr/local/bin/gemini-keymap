@@ -1,0 +1,11 @@
+#!/bin/sh
+# Switch the Gemini console keymap between the UK (gb) and US variants.
+case "${1:-}" in
+	gb|us)
+		exec loadkeys "/usr/share/kbd/keymaps/gemini/gemini-$1.map"
+		;;
+	*)
+		echo "usage: gemini-keymap gb|us" >&2
+		exit 2
+		;;
+esac

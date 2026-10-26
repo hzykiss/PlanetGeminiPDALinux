@@ -1,0 +1,25 @@
+#!/bin/sh
+echo "=== Planet Gemini PDA ==="
+echo "kernel : $(uname -r)"
+echo "model  : $(sed -n 's/^Model[[:space:]]*: //p' /proc/cpuinfo | head -1)"
+echo
+echo "--- block devices ---"
+lsblk 2>/dev/null || true
+echo
+echo "--- MMC ---"
+dmesg 2>/dev/null | grep -iE 'mmc|msdc' | tail -20 || true
+echo
+echo "--- I2C ---"
+i2cdetect -l 2>/dev/null || true
+echo
+echo "--- framebuffer ---"
+ls -l /dev/fb* 2>/dev/null || echo "no framebuffer"
+cat /sys/class/graphics/fb0/virtual_size 2>/dev/null || true
+echo
+echo "--- kernel command line ---"
+cat /proc/cmdline
+echo
+echo "--- mainline status ---"
+echo "UART, eMMC/SD, I2C and some sensors are enabled."
+echo "Display (simplefb), USB, WiFi/BT, modem, audio and keyboard"
+echo "need more work; see /usr/share/doc/gemini/KERNEL-STATUS.md"

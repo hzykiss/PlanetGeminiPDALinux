@@ -271,7 +271,27 @@ sudo ./flash_tool
 
 如果没有出现，换 USB 口/线，或检查 udev/驱动。
 
-### 5.3 命令行替代：mtkclient
+### 5.3 深色桌面下白字白底的修复
+
+SP Flash Tool v6 在 Linux 上会自己调用 `QPalette::setBrush` 设一套
+“半套”深色配色：背景是深色、文字是白色，但 `Base`/`AlternateBase`
+仍是白色。于是在 KDE 深色主题下会出现白底白字（常见于“下载/读回”
+标签页、列表表头）。它自带 Qt5，改系统主题或 `QT_STYLE_OVERRIDE`
+都没用。
+
+用 `LD_PRELOAD` 忽略它的 `setBrush` 调用即可强制回 Qt 默认浅色配色：
+
+```bash
+cd SPFlashToolV6目录
+gcc -shared -fPIC -O2 -o liblightpalette.so \
+    ~/plant-gemini-pda-linux/tools/spflash-lightpalette.c
+LD_PRELOAD=$PWD/liblightpalette.so QT_QPA_PLATFORM=xcb ./SPFlashToolV6.sh
+```
+
+`tools/spflash-lightpalette.c` 是一个空实现的 `QPalette::setBrush`
+符号，只影响 SPFT 自己构造调色板，不影响扫描/下载逻辑。
+
+### 5.4 命令行替代：mtkclient
 
 如果 SPFT 在 Linux 上依赖太麻烦，可以用开源的
 [mtkclient](https://github.com/bkerler/mtkclient)：

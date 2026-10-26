@@ -22,6 +22,10 @@
 >
 > 日常使用请继续使用 Gemian（3.18 下游内核）或原厂 Android。
 > 刷机有风险，请先按 [docs/FLASHING.md](docs/FLASHING.md) 做好备份。
+>
+> **需要 WiFi / 键盘 / DRM 时**，本工程另提供已验证的
+> `linux-gemini 7.2.9` 构建路径（见下面“WiFi / 键盘 Arch 镜像”），
+> 不再依赖主线 7.3-rc7 的缺失驱动。
 
 ---
 
@@ -99,6 +103,51 @@ make status     # 查看版本与产物
 > getty 登录提示。这不能验证 MT6797 硬件驱动，但能验证镜像/根文件系统
 > 和启动流程本身。`make test` 会自动跑这两项测试。
 
+### WiFi / 键盘 Arch 镜像（linux-gemini 7.2.9）
+
+主线 7.3-rc7 没有 MT6797 WiFi/键盘/DRM 驱动。本工程额外提供
+`linux-gemini 7.2.9` 路径，使用与 NixOS 真机验证相同的
+`gemini_defconfig`、WiFi 固件、NetworkManager 和键映射：
+
+```bash
+make prepare-gemini
+make kernel-gemini JOBS=8
+make initramfs-gemini
+make bootimg-gemini
+make rootfs-gemini
+make arch-x25-spflash
+```
+
+产物：
+
+```text
+out-gemini/gemini-archlinux-x25-wifi-spflash.zip
+out-gemini/archlinux-x25-spflash-package/
+```
+
+该包适配 **x25/x27 LinuxOnly** 布局，输出与 NixOS 包相同的三分区结构：
+
+```text
+gemini-archlinux-p22.img          # boot
+gemini-archlinux-p29-rootfs.img   # Arch rootfs, label GEMINIROOT
+gemini-archlinux-p32-hostkey.img  # NixOS 风格 host-key 参考，可禁用
+```
+
+p29 的 ext4 标签是 `GEMINIROOT`。p32 是可选参考镜像，scatter 默认写入；
+不想覆盖 p32 时把 userdata 的 `is_download` 改成 false。
+
+- 内核 cmdline 沿用 NixOS 已验证的 `clk_ignore_unused`、
+  `regulator_ignore_unused`、`fbcon=rotate:3`、`GEMINI_A72_CI9_M39` 等，
+  并在 initramfs 写入 `14000000.syscon/activate_drm`，复现 NixOS 的显示激活。
+- SSH 已启用，允许 root 密码登录；默认密码 `gemini`（请首次登录后修改）。
+- 控制台默认 `gemini-gb`，`gemini-keymap us` 可切 US。
+- `gemini-wifi.service` 加载 WMT/WIFI 固件，NetworkManager 管理 `wlan0`。
+
+完整适配记录见
+[docs/NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md](docs/NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md)，
+刷机说明见
+[docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt](docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt)。
+
 也可以直接：
 
 ```bash
@@ -130,6 +179,8 @@ make BOOT_CMDLINE="bootopt=64S3,32N2,64N2" bootimg
 | `out/gemini-rootfs.tar.zst` | 同样内容的 tar 包，便于手工安装 |
 | `out/gemini-sdcard.img` | MBR + ext4 的整张 SD 卡镜像（推荐先这样试） |
 | `docs/SPFLASH.md` | 使用 MTK SP Flash Tool 刷入的详细指导 |
+| `docs/NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md` | WiFi/键盘/显示适配记录（含 NixOS 验证过程） |
+| `docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt` | Arch 版 x25/x27 WiFi 刷机包说明（随包分发） |
 | `out/SHA256SUMS`、`out/BUILD-INFO.txt` | 校验和与构建信息 |
 | `out/gemini-archlinux-spflash.zip` | **Windows 直接刷机包**：两个 scatter + boot.img + 3 GiB rootfs + 中文说明 |
 
@@ -245,7 +296,9 @@ plant-gemini-pda-linux/
 │   └── config/gemini.fragment       # 内核配置片段
 ├── src/gemini-simplefb/             # LK framebuffer -> simplefb 模块
 ├── initramfs/init                   # 根文件系统发现 + 救援 Shell
-├── rootfs/overlay/                  # Arch rootfs 的配置文件
+├── rootfs/overlay/                  # 主线 7.3-rc7 路径的 Arch rootfs 配置
+├── rootfs/overlay-linux-gemini/     # linux-gemini 7.2.9 路径的配置（WiFi/键盘）
+├── nixos-adaptation/                # NixOS 侧已验证配置的参考副本
 ├── tools/                           # mkbootimg / unpackbootimg / mksdcard
 ├── scripts/                         # 构建、刷机、备份、检查脚本
 ├── docs/                            # 硬件、状态、刷机、串口、移植笔记
@@ -274,7 +327,8 @@ plant-gemini-pda-linux/
 - 显示（Mediatek DRM/DSI、NT36672 面板、背光）；
 - 键盘（AW9523 矩阵）、触摸（Solomon/Goodix）、按键；
 - USB（MT6797 MUSB/SSUSB PHY、Type-C FUSB301）；
-- Wi-Fi/BT（MT6631/consys）、基带（MT6176/CCCI）；
+- Wi-Fi/BT（MT6631/consys）、基带（MT6176/CCCI）——主线缺失；
+  `linux-gemini` 路径已提供 WiFi，蓝牙仍未启用；
 - 音频（MT6351 codec + mt6797 machine driver）、GPU（Mali-T880）、
   充电/电量计、RTC、振动、LED。
 

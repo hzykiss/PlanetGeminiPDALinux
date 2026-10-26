@@ -25,6 +25,7 @@ KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || kernel_version)"
 [ -d "$MODULES_DIR/lib/modules/$KVER" ] || die "kernel modules missing; run 'make modules' first"
 
 mkdir -p "$ROOTFS_DIR"
+OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 
 log "building rootfs in arm64 container"
 docker run --rm --privileged --platform linux/arm64 \
@@ -35,7 +36,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-e ROOTFS_LABEL="$ROOTFS_LABEL" \
 	-e TARBALL_NAME="$(basename "$TARBALL")" \
 	-v "$PWD/$OUT_DIR:/out" \
-	-v "$PWD/rootfs/overlay:/overlay:ro" \
+	-v "$PWD/$OVERLAY_DIR:/overlay:ro" \
 	-v "$PWD/docs:/docs:ro" \
 	-v "$PWD/scripts/60-rootfs-inner.sh:/inner.sh:ro" \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh

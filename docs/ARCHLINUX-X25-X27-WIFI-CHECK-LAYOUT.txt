@@ -1,0 +1,33 @@
+Gemini PDA x25/x27 LinuxOnly - Arch Linux ARM layout check
+==========================================================
+
+All values are 512-byte sectors.
+
+Expected:
+  p22 boot      start 362496      size 32768      offset 0xB100000
+  p29 linux     start 1376256     size 120635359  offset 0x2A000000
+  p32 userdata  start 122077151   size 32768      offset 0xE8D7FBE00
+
+Check:
+  for p in 22 29 32; do
+    echo p$p start=$(cat /sys/class/block/mmcblk0p$p/start) \
+           size=$(cat /sys/class/block/mmcblk0p$p/size)
+  done
+  cat /sys/class/block/mmcblk0p29/uevent
+
+Must see:
+  p29 uevent: PARTNAME=linux
+  p32 uevent: PARTNAME=userdata
+  p22 size == 32768 sectors
+  p29 size >= 6291456 sectors
+  p32 size >= 32768 sectors
+
+STOP if:
+  p22 start != 362496
+  p29 start != 1376256
+  p29 uevent PARTNAME != linux
+  p29 size < 6291456 sectors
+
+boot/linux/userdata are is_download:true in the generated scatter.
+Set userdata is_download:false if you do not want to overwrite p32.
+Do not load the original Gemini_x25_x27_LinuxOnly.txt.

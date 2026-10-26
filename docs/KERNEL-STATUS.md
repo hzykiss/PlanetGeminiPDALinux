@@ -1,5 +1,9 @@
 # 主线内核支持状态（MT6797 / Gemini PDA）
 
+> 本文描述 **主线 Linux 7.3-rc7**。需要 WiFi / 键盘 / DRM 时，请使用
+> `linux-gemini 7.2.9` 路径，见
+> [NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md](NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md)。
+
 本文件描述本工程生成的内核在 **主线 Linux 7.3-rc7** 上的设备支持情况。
 “可用”指主线有驱动、设备树已启用；“实验”指已接入但尚未在真实设备上
 验证或存在已知不确定性；“缺失”指主线没有驱动，需要后续开发。

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Copy /boot/gemini-boot.img to a Gemini boot partition.
+# Usage: gemini-flash-boot [recovery|boot|boot2|boot3]
+set -e
+
+target="${1:-recovery}"
+case "$target" in
+	boot|recovery|boot2|boot3) ;;
+	*) echo "refusing unknown partition '$target'" >&2; exit 1 ;;
+esac
+
+img=/boot/gemini-boot.img
+part="/dev/disk/by-partlabel/$target"
+[ -f "$img" ] || { echo "missing $img" >&2; exit 1; }
+[ -e "$part" ] || { echo "missing $part" >&2; exit 1; }
+
+echo "About to overwrite $part with $img"
+echo "Make sure you have a backup of the original partition!"
+printf 'Type "yes" to continue: '
+read -r ans
+[ "$ans" = "yes" ] || { echo "aborted"; exit 1; }
+
+dd if="$img" of="$part" bs=4M conv=fsync
+sync
+echo "done - reboot and select '$target' with the bootloader keys"

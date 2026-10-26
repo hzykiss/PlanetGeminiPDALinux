@@ -1,0 +1,2 @@
+# <file system>        <dir>  <type>  <options>          <dump> <pass>
+LABEL=GEMINIROOT       /      ext4    rw,relatime        0      1

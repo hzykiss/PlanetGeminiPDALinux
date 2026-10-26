@@ -1,0 +1,343 @@
+===========================================================================
+ Gemini PDA x25 / x27 - NixOS 精简 bring-up 镜像
+ 基于 Gemini_x25_x27_LinuxOnly 分区布局
+ Windows + MTK SP Flash Tool 刷机说明
+===========================================================================
+
+生成日期: 2026-10-25
+适用设备: Gemini PDA x25 / x27，LinuxOnly 分区布局
+内核:     Linux 7.2.9 (项目锁定版本)
+系统:     NixOS minimal bring-up
+          (无 GNOME / 无 WiFi / 无蓝牙 / 无蜂窝)
+
+===========================================================================
+ 1. 先读：这个包是什么
+===========================================================================
+
+这是一个为 x25/x27 LinuxOnly 布局重新构建的 NixOS 包。它适配的是
+Gemini_x25_x27_LinuxOnly.txt 里的分区地址，但**只启用三个分区**：
+
+  p22 "boot"      <- gemini-nixos-p22.img
+                    16 MiB，Android v0 boot image
+
+  p29 "linux"     <- gemini-nixos-p29-store.img
+                    3 GiB ext4，标签 gemini-data
+                    作为 NixOS 持久化 store：/persist/nixos/nix/store
+
+  p32 "userdata"  <- gemini-nixos-p32-hostkey.img
+                    16 MiB ext4，标签 linux
+                    只放 SSH host key：/etc/ssh/ssh_host_ed25519_key
+
+启动角色已经改成适合这个布局：
+
+  p29 -> /persist  （store + home）
+  p32 -> /gemian   （只读 host key）
+
+注意：这和 factory/Gemian 包的 p29/p32 角色是相反的。不要把本包的镜像
+和 factory/Gemian 的 scatter 混用。
+
+【高危】本包会覆盖：
+  - p22 boot 分区
+  - p29 linux 分区（LinuxOnly 布局里通常是原 Linux rootfs，约 57.5 GiB）
+  - p32 userdata 分区（16 MiB）
+
+不会碰 preloader、lk、nvram、nvdata、protect1/2、persist、GPT。
+但 p29/p32 里的数据会被完全替换。刷机前务必备份！
+
+绝对不要：
+  - 直接把 Downloads/Gemini_x25_x27_LinuxOnly.txt 原文件加载进 SPFT
+    后配本包镜像刷。那个文件里 preloader、recovery、lk、md1img、tee、
+    system、cache、boot2、boot3 等大量条目 is_download: true。
+  - 选择 "Format All + Download"
+  - 选择 "Firmware Upgrade"
+  - 勾选/刷写 preloader、lk、nvram、nvdata、protect1、protect2、persist
+  - 在布局不匹配时强行刷 p29/p32
+
+本包自带已经改好的 scatter：
+
+  MT6797_Android_scatter_x25_x27_LinuxOnly_NIXOS.txt
+
+它只保留 boot/linux/userdata 三个 is_download: true，其余全部 NONE/false。
+
+===========================================================================
+ 2. 包内文件
+===========================================================================
+
+  gemini-nixos-p22.img
+      16,777,216 bytes。
+      p22 boot 镜像，内核 + DTB + initramfs。
+      sha256 = 79648892844f57727e1608f4638d2513ccc968d5cdd2d44830e5438855ade51d
+
+  gemini-nixos-p29-store.img
+      3,221,225,472 bytes (3 GiB)。ext4，标签 gemini-data。
+      包含 home/ 和 nixos/nix/{store,var}，以及完整 system closure：
+      /nix/store/kwq4mykm9xdc9dnbh7dnbxda1xji1j8f-nixos-system-gemini-mainline-nixos-26.11.20260826.9fbb54b
+      sha256 = 5756294f6b22ab736ab00e10c9e7310400be1aaa1e81bb87c45422a54a959e15
+
+  gemini-nixos-p32-hostkey.img
+      16,777,216 bytes (16 MiB)。ext4，标签 linux。
+      只包含 /etc/ssh/ssh_host_ed25519_key（root:root, 0600）。
+      sha256 = 07e14cc3324c1a532ea8581882dd69337e58184643ae92115a3d2f0895f069e5
+
+  MT6797_Android_scatter_x25_x27_LinuxOnly_NIXOS.txt
+      从 Gemini_x25_x27_LinuxOnly.txt 生成。
+      保留 x25/x27 的原始地址/大小，只启用：
+        boot      -> gemini-nixos-p22.img
+        linux     -> gemini-nixos-p29-store.img
+        userdata  -> gemini-nixos-p32-hostkey.img
+      其他全部 file_name: NONE / is_download: false。
+
+  authorized_keys.txt
+      p22 initramfs 和 stage-2 内置的 SSH 公钥（项目原 key）：
+      ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ3UfDQwI0oA+04pmx2d+ekX1wSlTb1jwLDOasLsNesv grw@Georges-MBP.lan.satanic.link
+
+  CHECK-LAYOUT.txt
+      设备端布局核对命令和期望值。
+
+  BUILD-INFO.txt
+      构建来源和限制说明。
+
+  SHA256SUMS.txt
+      全部文件校验和。
+
+p29 镜像只有 3 GiB，而 LinuxOnly 的 p29 分区约 57.5 GiB。启动后可以
+在线扩展 p29 文件系统（见第 7 节）。p32 是 16 MiB，正好等于分区大小，
+不要扩展。
+
+===========================================================================
+ 3. 刷机前：确认 x25/x27 LinuxOnly 布局
+===========================================================================
+
+SP Flash Tool 只按 scatter 里的地址/大小写。必须确认设备匹配：
+
+  p22 start 362496     size 32768      (0xB100000, 16 MiB)
+  p29 start 1376256    size 120635359  (0x2A000000, LinuxOnly linux)
+  p32 start 122077151  size 32768      (0xE8D7FBE00, userdata, 16 MiB)
+
+另外：
+  p29 uevent 必须有 PARTNAME=linux
+  p32 uevent 必须有 PARTNAME=userdata
+  p22 size 必须是 32768 sectors
+  p29 size 必须 >= 6291456 sectors (3 GiB store image)
+  p32 size 必须 >= 32768 sectors (16 MiB host key image)
+
+在已有 Linux / root adb 上检查：
+
+  adb shell 'for p in 22 29 32; do \
+    echo p$p start=$(cat /sys/class/block/mmcblk0p$p/start) \
+           size=$(cat /sys/class/block/mmcblk0p$p/size); done'
+  adb shell cat /sys/class/block/mmcblk0p29/uevent
+  adb shell cat /sys/class/block/mmcblk0p32/uevent
+
+如果 p22/p29/p32 start 不是上面的值：
+  **不要刷本包**。你的布局不是这个 x25/x27 LinuxOnly 布局。
+  请把实际 start/size 发给我，重新生成 scatter 和镜像。
+
+如果 p32 小于 32768 sectors：
+  **不要刷**，16 MiB host key 镜像放不下。
+
+===========================================================================
+ 4. Windows 准备
+===========================================================================
+
+1. 安装 MTK USB VCOM 驱动：
+   - 使用 Planet 官方 Gemini 固件包里的 MTK_USB_VCOM_Drivers /
+     Driver_Auto_Installer；
+   - Windows 10/11 如装不上，先在“高级启动”里禁用驱动程序签名强制；
+   - 设备关机插 USB，设备管理器应短暂出现
+     "MediaTek PreLoader USB VCOM (Android)"。
+
+2. 使用支持 MT6797 的 SP Flash Tool：
+   - 优先 Planet 官方 Gemini 固件包内附带的版本；
+   - 或 v5.1640 / v5.1728 / v5.1752 / v5.1804。
+
+3. 解压本 ZIP 到简单路径，例如：
+       C:\gemini-x25-nixos\
+   不要放在中文、空格、OneDrive 同步目录或网络盘。
+
+4. 可选校验（PowerShell）：
+       Get-FileHash .\gemini-nixos-p22.img -Algorithm SHA256
+       Get-FileHash .\gemini-nixos-p29-store.img -Algorithm SHA256
+       Get-FileHash .\gemini-nixos-p32-hostkey.img -Algorithm SHA256
+   与 SHA256SUMS.txt 对比。
+
+5. 电量 > 50%，使用可靠 USB-C 数据线，优先主板 USB 2.0 口，不要经 Hub。
+   刷机过程中不要拔线、不要断电。
+
+===========================================================================
+ 5. 强烈建议：先备份
+===========================================================================
+
+本包会覆盖 p29 原 Linux rootfs 和 p32 userdata。至少备份 p22 和 p32；
+如果原 p29 里有需要保留的数据，也要备份 p29（约 57.5 GiB，耗时较长）。
+
+A. 在已有 Linux 上：
+
+    sudo dd if=/dev/mmcblk0p22 of=/path/to/backup-p22.img bs=1M
+    sudo dd if=/dev/mmcblk0p29 of=/path/to/backup-p29.img bs=1M
+    sudo dd if=/dev/mmcblk0p32 of=/path/to/backup-p32.img bs=1M
+
+B. 用 SPFT Readback 备份 p22：
+    Start 0xB100000，Length 0x1000000，Region EMMC_USER，
+    保存为 backup-p22.img。
+    p29/p32 也可按各自 start/size 读取，但 p29 很大。
+
+没有备份也能用官方完整固件 "Firmware Upgrade" 救回，但会清空数据。
+
+===========================================================================
+ 6. SP Flash Tool 刷入步骤
+===========================================================================
+
+6.1 加载 scatter
+
+1. 运行 flash_tool.exe。
+2. 点击 "Scatter-loading File"，选择：
+       MT6797_Android_scatter_x25_x27_LinuxOnly_NIXOS.txt
+3. 列表应显示 x25/x27 的分区，并且只有三个是 download 状态：
+
+       boot      -> gemini-nixos-p22.img
+       linux     -> gemini-nixos-p29-store.img
+       userdata  -> gemini-nixos-p32-hostkey.img
+
+   其他条目（preloader、recovery、lk、boot2、boot3、system、cache 等）
+   必须全部是 file_name: NONE / is_download: false。
+
+4. 检查：
+       linux     start 0x2A000000      size 0xE617FBE00
+       userdata  start 0xE8D7FBE00     size 0x1000000
+       boot      start 0xB100000       size 0x1000000
+   不一致就停止，不要下载。
+
+6.2 下载
+
+1. 顶部模式选择 "Download Only"。
+   **不要选 Format All + Download / Firmware Upgrade。**
+2. 点击 "Download"（绿色箭头）。
+3. 设备完全关机。
+4. 立即用 USB-C 线连接电脑。
+5. SPFT：
+      红色：下载 DA
+      黄色：写入 p22/p29/p32
+      绿色圆圈：成功
+   p29 是 3 GiB，写入可能需要 10–25 分钟；中途不要拔线、不要断电。
+6. 绿色圆圈后断开 USB。
+
+如果 SPFT 报 "image is too large"、"partition size mismatch"、
+"storage mismatch"：立即停止。不要强行刷，先核对第 3 节布局。
+
+===========================================================================
+ 7. 首次启动与登录
+===========================================================================
+
+7.1 启动
+
+- 正常开机。LK 加载 p22。
+- p22 initramfs 会打印类似：
+
+      GEMINI_MAINLINE_NIXOS: stage1=entered hostkey=ro store=persistent
+      GEMINI_MAINLINE_NIXOS: hostkey=mounted device=/dev/mmcblk0p32...
+      GEMINI_MAINLINE_NIXOS: persist=mounted device=/dev/mmcblk0p29...
+      GEMINI_MAINLINE_NIXOS: stage1=switch-root system=/nix/store/kwq4...
+
+- 串口参数：921600 8N1。
+- 有 720 秒 watchdog lease；stage1/stage2 未在期限内健康会复位。
+  这是镜像安全机制，不一定是刷机失败。
+
+7.2 SSH
+
+- p22 initramfs 启动 USB gadget usb0：
+      10.15.19.82/24
+  电脑端可设 10.15.19.80/24，然后：
+      ssh -i <你的私钥> root@10.15.19.82
+- 内置公钥是 authorized_keys.txt 里的项目 key（grw@...）。
+  没有对应私钥时，用串口控制台或机身键盘/显示器的 getty：
+  系统设置了 getty autologin root，root 没有密码。
+- 登录后检查：
+      findmnt /
+      findmnt /persist
+      findmnt /gemian
+      lsblk -f
+      systemctl --failed
+      dmesg | tail -50
+
+7.3 扩展 p29（可选）
+
+LinuxOnly 的 p29 分区约 57.5 GiB，本包只写入 3 GiB 文件系统。启动后
+p29 挂载在 /persist，可以尝试在线扩展：
+
+    sudo resize2fs /dev/mmcblk0p29
+
+如果在线扩展不支持，重启后再扩展，或先备份再离线扩展。
+p32 是 16 MiB host key 分区，**不要扩展**。
+
+7.4 这是最小系统
+
+没有 GNOME / WiFi / 蓝牙 / 蜂窝 / 桌面音频。只有 bring-up 所需基础
+用户态、串口/getty、USB gadget 网络和 SSH。不要当日常桌面系统。
+
+===========================================================================
+ 8. 回滚 / 救砖
+===========================================================================
+
+- 只有 p22 出问题：用 SPFT 把 backup-p22.img 写回 boot 分区。
+- p29/p32 写坏：用备份分别写回 linux/userdata。
+- 没有备份：
+    * 使用 Planet 官方完整 Gemini 固件包；
+    * SPFT 加载官方 scatter；
+    * 选择 "Firmware Upgrade"（会清空数据）；
+    * 关机插线，等待完成。
+- 只要电脑还能识别 MTK BROM（USB ID 0e8d:0003），通常还能救回。
+- **不要**在未确认布局时刷 preloader/lk/GPT。
+
+===========================================================================
+ 9. 常见问题
+===========================================================================
+
+* 连不上 / S_TIMEOUT / BROM 超时
+  - 确认设备完全关机；
+  - 点 Download 后立刻插线；
+  - 换 USB 2.0 口/数据线，不要经 Hub；
+  - 关闭 adb、ModemManager、Phone Suite 等占用 USB 的程序；
+  - 确认 VCOM 驱动正常。
+
+* 绿色圆圈但启动不了
+  - 接串口看 LK/内核日志；
+  - 确认 p22 写入 boot 分区；
+  - 确认 p29/p32 也写入成功；
+  - 如果 LK 有启动菜单，选择 boot/p22。
+
+* 日志出现 persist-partition / persist-label
+  - p29 不是 linux，或 p29 镜像没写成功/标签不对；
+  - 本包 p29 标签是 gemini-data；确认写的是 gemini-nixos-p29-store.img。
+
+* 日志出现 hostkey-partition-missing / hostkey-mount
+  - p32 不是 userdata，或 p32 镜像没写成功；
+  - 本包 p32 是 16 MiB ext4，标签 linux。
+
+* 日志出现 persistent-host-key-missing
+  - p32 里没有 /etc/ssh/ssh_host_ed25519_key；
+  - 确认 p32 写入的是 gemini-nixos-p32-hostkey.img。
+
+* 日志出现 persist-layout / persist-database
+  - p29 缺少 home/nixos/nix/store 或 db.sqlite；
+  - 确认 p29 写入的是 gemini-nixos-p29-store.img。
+
+* 日志出现 invalid-nixos-init / nixos-init-missing
+  - p29 store 里没有 p22 需要的 system closure；
+  - 确认 p29 写入的是本包镜像（包含 kwq4... system）。
+
+* 日志出现 p32-not-readonly
+  - p32 的 /gemian 挂载不是只读；
+  - 检查 fstab 是否为 /dev/disk/by-partlabel/userdata -> /gemian ro。
+
+* 启动后自动复位
+  - 720 秒 watchdog lease 到期的安全复位；
+  - 检查 stage1 日志，通常是 p29/p32 布局或镜像问题；
+  - 恢复备份，不要反复盲刷。
+
+===========================================================================
+ 10. 校验和
+===========================================================================
+
+见 SHA256SUMS.txt。刷机前建议逐个核对，尤其是 p29 大文件。
+

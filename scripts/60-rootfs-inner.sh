@@ -74,7 +74,8 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 		sudo openssh vim nano htop less kbd terminus-font \
 		i2c-tools usbutils pciutils evtest \
-		networkmanager dhcpcd zram-generator bash-completion
+		networkmanager dhcpcd zram-generator bash-completion \
+		wpa_supplicant iw iproute2 wireless-regdb dialog
 
 	# The stock kernel is not used: the Gemini kernel is built by this
 	# project and installed below.
@@ -92,6 +93,8 @@ cp -a /docs/. "$ROOT/usr/share/doc/gemini/"
 install -d "$ROOT/usr/lib/modules"
 rm -rf "$ROOT/usr/lib/modules/$KVER"
 cp -a "/out/modules/lib/modules/$KVER" "$ROOT/usr/lib/modules/"
+# Regenerate modules.dep for the actual rootfs path (/usr/lib/modules).
+chroot "$ROOT" depmod -a "$KVER" >/dev/null 2>&1 || true
 
 # Keep a copy of the current boot image and kernel inside the rootfs so the
 # kernel can be updated from the device with gemini-flash-boot.
@@ -110,7 +113,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	echo "gemini" > /etc/hostname
 	printf "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 gemini.localdomain gemini\n" > /etc/hosts
 	echo "LANG=C.UTF-8" > /etc/locale.conf
-	echo "KEYMAP=us" > /etc/vconsole.conf
+	[ -f /etc/vconsole.conf ] || echo "KEYMAP=us" > /etc/vconsole.conf
 
 	if ! id gemini >/dev/null 2>&1; then
 		useradd -m -G wheel,video,input,audio -s /bin/bash gemini
@@ -118,8 +121,24 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	echo "gemini:gemini" | chpasswd
 	echo "root:gemini" | chpasswd
 
+	# SSH: allow root password login for the bring-up image.
+	# The drop-in is also installed by the overlay; append to the main
+	# config so a missing Include cannot disable these settings.
+	cat >> /etc/ssh/sshd_config <<SSHEOF
+
+# Gemini bring-up: root password login
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+SSHEOF
+	mkdir -p /etc/systemd/system/multi-user.target.wants
+	ln -sf /usr/lib/systemd/system/sshd.service /etc/systemd/system/multi-user.target.wants/sshd.service
+
 	systemctl enable serial-getty@ttyS0.service >/dev/null
 	systemctl enable NetworkManager.service >/dev/null
+	if [ -f /etc/systemd/system/gemini-wifi.service ]; then
+		systemctl enable gemini-wifi.service >/dev/null
+	fi
 	systemctl enable systemd-timesyncd.service >/dev/null
 	systemctl enable fstrim.timer >/dev/null
 	systemctl set-default multi-user.target >/dev/null

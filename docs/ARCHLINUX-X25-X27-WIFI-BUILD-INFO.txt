@@ -1,0 +1,33 @@
+Gemini PDA x25/x27 - Arch Linux ARM + WiFi + keyboard
+SP Flash Tool package
+====================================================
+
+Built: 2026-10-26T05:54:24Z
+
+Kernel: 7.2.9-gemini-da921x-lkro (linux-gemini tree, gemini_defconfig)
+Kernel cmdline (CONFIG_CMDLINE_FORCE):
+  console=tty0 console=ttyS0,921600n8 earlycon maxcpus=8 nokaslr
+  loglevel=7 log_buf_len=1M clk_ignore_unused fbcon=rotate:3
+  regulator_ignore_unused ... GEMINI_A72_CI9_M39
+  root=LABEL=GEMINIROOT rootwait rw
+Display: initramfs writes /sys/devices/platform/14000000.syscon/activate_drm
+WiFi: WMT/WIFI firmware + gemini-wifi.service + NetworkManager
+Keyboard: gemini-gb / gemini-us console maps; gemini-keymap switch
+Watchdog: initramfs opens /dev/watchdog and pets every 2s
+          (kernel CONFIG_WATCHDOG_NOWAYOUT=y; bootloader may leave it running)
+Bluetooth: HCI MT6797 disabled via module_blacklist=hci_mt6797,btmtk
+          (only WiFi is enabled; fixes boot hang after hci_mt6797 probe)
+Debug: USB gadget usb0 10.15.19.82/24; initramfs nc shell on port 2323
+       (survives switch_root; use `nc 10.15.19.82 2323`)
+Netconsole: usb0 10.15.19.82:6666 -> host 10.15.19.1:6666
+       loglevel=8 ignore_loglevel (all kernel messages)
+SSH: sshd.service enabled; PermitRootLogin yes; PasswordAuthentication yes
+     default root password: gemini (change after first login)
+
+Images:
+  gemini-archlinux-p22.img           boot (16 MiB partition)
+  gemini-archlinux-p29-rootfs.img    Arch rootfs, 3 GiB ext4 label GEMINIROOT
+  gemini-archlinux-p32-hostkey.img   16 MiB ext4 label linux (optional reference)
+
+Scatter: MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH.txt
+  boot/linux/userdata enabled; set userdata is_download:false to keep p32.
