@@ -174,3 +174,17 @@ switch_root）。现在改由 `gemini-early-log-forward.service` 在用户态完
    启动前把 VT 释放掉（清屏）。drop-in
    `getty@.service.d/10-keep-boot-logo.conf` 设 `TTYVTDisallocate=no`，
    logo 保留在顶部、登录提示出现在下方。
+
+## 为什么 logo 会"进入多用户前消失"
+
+`systemd-vconsole-setup.service` 在启动约 12 秒（用户态早期）按
+`/etc/vconsole.conf` 应用控制台字体（`FONT=ter-v16n`）。设置字体走
+`KDFONTOP/PIO_FONT`，会重置 VT —— 屏幕被清空，fbcon 为 logo 保留的顶部行也随之
+失效，于是企鹅在 getty 启动前消失。
+
+修法：`/etc/vconsole.conf` 里**不再设置 FONT**（内置 8x16 与 `ter-v16n` 的字符
+尺寸相同，观感不变）。需要 Unicode 字形时登录后 `setfont ter-v16n` 即可（同样会
+清屏）。
+
+如果以后确实要在启动阶段就换字体，只能接受 logo 被清掉，或者另做一个用户态
+"画 logo"的工具（当前不需要）。
