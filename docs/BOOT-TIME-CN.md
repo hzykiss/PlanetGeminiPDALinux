@@ -109,3 +109,26 @@ gemini-loglevel status
 
 如果 Linux 交互终端下想临时盯内核打印，`gemini-loglevel verbose` 后再
 `dmesg -w` 即可。
+
+## VT 日志的代价（重要）
+
+DRM fbdev（`drm_fbdev_shmem`）没有实现 `FBINFO_HWACCEL_YPAN`，fbcon 每次滚屏
+都要整屏重贴：2160x1080x4 = **9.3 MB**，实测约 **11-16 ms/行**。
+
+| 打到 VT 的行数 | 额外启动时间 |
+| --- | --- |
+| ~2000（`loglevel=8 ignore_loglevel`，全量） | **+32 s** |
+| ~465（`loglevel=6`，err+warn+notice，当前默认） | ~+5 s |
+| ~6（`loglevel=4`，仅 err） | ~+0.1 s |
+
+同时，initramfs 的 `EARLY`/`PREVBOOT` 回放如果用 `/dev/kmsg` 注入，也会**再刷一遍
+VT**（又是 +30 s）。现在改成直接走 UDP 把整段日志发给宿主机
+（`initramfs/init: send_to_collector()`），VT 完全不受影响；UDP 不可用时才回退到 kmsg。
+
+结论：
+
+- **屏幕**：企鹅固定顶部，下面滚动 err/warn/notice 级别的启动消息，用户态起来后
+  `gemini-quiet-console` 把它静音（`console_loglevel=1`、清 `ignore_loglevel`）。
+- **完整日志**：netconsole（实时 + 启动时整段 UDP dump）、`dmesg`、`journalctl`。
+- 想在屏幕上看到 info 级：`loglevel=7` 重打包（多约 6 秒），或运行时
+  `gemini-loglevel verbose` 之后 `dmesg -w`。

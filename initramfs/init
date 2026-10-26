@@ -103,6 +103,18 @@ start_netconsole
 # survives a warm reset (panic / watchdog / reboot).  Replay it into kmsg once
 # netconsole is up: a boot that follows a crash then ships the crashed boot's
 # log to the host automatically.  A cold power-on (battery pull) loses it.
+# Writing the whole ring buffer to /dev/kmsg would also paint it on the VT,
+# and each line costs ~16 ms there (no hardware ypan on the DRM fbdev).  Send
+# it straight to the netconsole collector over UDP instead, and only fall back
+# to kmsg when that is impossible.
+send_to_collector() {
+	if command -v nc >/dev/null 2>&1; then
+		nc -u -w 2 10.15.19.1 6666 >/dev/null 2>&1
+		return $?
+	fi
+	return 1
+}
+
 start_pstore_replay() {
 	mkdir -p /sys/fs/pstore 2>/dev/null || true
 	mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
@@ -111,6 +123,10 @@ start_pstore_replay() {
 	for f in /sys/fs/pstore/console-ramoops*; do
 		[ -f "$f" ] || continue
 		found=1
+		if grep -v PREVBOOT "$f" 2>/dev/null | send_to_collector; then
+			msg "pstore=sent $f to collector (VT not flooded)"
+			continue
+		fi
 		msg "pstore=replaying $f"
 		while IFS= read -r line; do
 			case "$line" in
@@ -134,6 +150,11 @@ start_pstore_replay
 # already tens of seconds into the boot, so re-inject the kernel log we have so
 # far.  Prefix EARLY makes it distinguishable from live output.
 start_early_replay() {
+	if dmesg 2>/dev/null | send_to_collector; then
+		msg "early-replay=sent $(dmesg 2>/dev/null | wc -l) lines to collector (VT not flooded)"
+		return 0
+	fi
+	msg "early-replay=udp failed, falling back to kmsg"
 	n=0
 	dmesg 2>/dev/null | while IFS= read -r line; do
 		case "$line" in

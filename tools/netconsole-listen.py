@@ -177,7 +177,12 @@ def main() -> int:
                     frag = " [fragmented]"
                 kern = ts_usec / 1_000_000
                 level_ch = LEVELS[level & 7] if (level & 7) < 8 else "?"
-                line = f"{now} [{kern:9.6f}] <{level_ch}>{mark}{frag} {unescape(text).rstrip()}"
+                body = unescape(text).rstrip()
+            first, *rest = body.split("\n")
+            line = f"{now} [{kern:9.6f}] <{level_ch}>{mark}{frag} {first}"
+            # the initramfs hands the whole boot log over as one UDP stream
+            for extra in rest:
+                line += "\n" + extra
 
             print(line, flush=True)
             out.write(line + "\n")
