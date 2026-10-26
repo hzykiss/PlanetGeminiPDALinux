@@ -132,3 +132,29 @@ VT**（又是 +30 s）。现在改成直接走 UDP 把整段日志发给宿主�
 - **完整日志**：netconsole（实时 + 启动时整段 UDP dump）、`dmesg`、`journalctl`。
 - 想在屏幕上看到 info 级：`loglevel=7` 重打包（多约 6 秒），或运行时
   `gemini-loglevel verbose` 之后 `dmesg -w`。
+
+## 早期日志转发移到用户态
+
+busybox `nc` 在 initramfs 里把 ~1000 行 ring buffer 推给宿主机要 ~4 秒（阻塞
+switch_root）。现在改由 `gemini-early-log-forward.service` 在用户态完成：实测
+`real 0m0.145s`，initramfs 只保留 pstore 回放。
+
+时间线（实测，loglevel=6 默认镜像）：
+
+```text
+0.87 s  DRM + 企鹅就绪
+0.96 s  Run /init
+0.99 s  netconsole 启用（[gemini-init] 里程碑）
+~1.0 s  pstore 回放（空则立即返回）
+5.34 s  rootfs 挂载 + switch_root   ← 之前这里被 busybox nc 拖到 5.0 s
+16.0 s  到 multi-user
+```
+
+## 两个可刷变体
+
+| 目录 | cmdline | 说明 |
+| --- | --- | --- |
+| `out-gemini/p22-logo6/` | `loglevel=6` | 默认：err/warn/notice 上屏（~465 行，约 5 s） |
+| `out-gemini/p22-info/` | `loglevel=7` | 额外显示 info 级（多约 500 行 / 约 6 s），适合盯着看启动细节 |
+
+两者其它完全一致（企鹅固定、UDP 转发、静音服务、i2c6 补探、WiFi 修复）。

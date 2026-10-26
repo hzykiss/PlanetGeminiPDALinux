@@ -1,0 +1,17 @@
+[Unit]
+Description=Forward the boot kernel log to the netconsole collector
+Documentation=file:/usr/share/doc/gemini/NETCONSOLE-DEBUG-CN.md
+DefaultDependencies=no
+After=local-fs.target systemd-journald.service
+Before=getty.target
+ConditionPathExists=/sys/class/net/usb0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-forward-early-log
+StandardOutput=null
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

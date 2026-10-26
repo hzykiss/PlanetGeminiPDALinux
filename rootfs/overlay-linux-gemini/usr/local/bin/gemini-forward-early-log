@@ -1,0 +1,18 @@
+#!/bin/sh
+# Forward this boot's kernel log to the netconsole collector on the USB gadget
+# link.  netconsole itself is only enabled in the initramfs (~1 s into boot) and
+# busybox nc blocks for seconds while streaming the ring buffer, so the dump is
+# done here instead: the host still receives the complete boot log, and the
+# initramfs no longer delays switch_root.
+set -u
+
+HOST=10.15.19.1
+PORT=6666
+
+[ -d /sys/class/net/usb0 ] || exit 0
+ip -4 -o addr show usb0 2>/dev/null | grep -q '10\.15\.19\.82' || exit 0
+command -v nc >/dev/null 2>&1 || exit 0
+
+# one stream, ~1000 lines; -w 1 keeps it from hanging if the host is away
+dmesg 2>/dev/null | nc -u -w 1 "$HOST" "$PORT" >/dev/null 2>&1 || true
+exit 0
