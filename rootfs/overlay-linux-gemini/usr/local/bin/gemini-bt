@@ -1,0 +1,55 @@
+#!/bin/sh
+# Load / inspect / unload the MT6797 CONSYS Bluetooth endpoint.
+#
+# The module pair (btmtk + hci_mt6797) is listed in modprobe.blacklist so udev
+# never auto-loads it: bringing hci0 up runs the vendor init sequence, and that
+# is the step that historically could wedge the unit during boot.  Loading it by
+# hand keeps that away from the boot path.
+set -u
+
+KVER=$(uname -r)
+DIR=/usr/lib/modules/$KVER/kernel/drivers/bluetooth
+
+status() {
+	echo "--- modules ---"
+	grep -E '^(btmtk|bluetooth|hci_uart|hci_mt6797)\b' /proc/modules 2>/dev/null || echo "(none loaded)"
+	echo "--- controllers ---"
+	if [ -d /sys/class/bluetooth ] && [ -n "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
+		for h in /sys/class/bluetooth/*; do
+			echo "$(basename "$h"):"
+			for f in address name bus type; do
+				[ -r "$h/$f" ] && printf '  %-8s %s\n' "$f" "$(cat "$h/$f")"
+			done
+		done
+	else
+		echo "(no HCI device)"
+	fi
+	echo "--- recent bluetooth log ---"
+	dmesg | grep -aiE 'bluetooth|mt6797.*(bt|hci)' | tail -6
+}
+
+load() {
+	modprobe bluetooth 2>&1 | tail -1
+	modprobe hci_uart 2>&1 | tail -1
+	modprobe btmtk 2>&1 | tail -1
+	# explicit name: modprobe.blacklist only blocks alias autoload
+	modprobe hci_mt6797 2>&1 | tail -1 || insmod "$DIR/hci_mt6797.ko" 2>&1 | tail -1
+	sleep 1
+	status
+}
+
+unload() {
+	rmmod hci_mt6797 2>/dev/null || true
+	rmmod btmtk 2>/dev/null || true
+	echo "unloaded (hci_mt6797, btmtk)"
+}
+
+case "${1:-status}" in
+load) load ;;
+unload) unload ;;
+status) status ;;
+*)
+	echo "usage: gemini-bt {status|load|unload}" >&2
+	exit 2
+	;;
+esac

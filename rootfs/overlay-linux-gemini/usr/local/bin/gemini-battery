@@ -1,0 +1,69 @@
+#!/bin/sh
+# Compact battery / charger status for the Gemini PDA (MT6351 FGADC + BQ25896).
+#
+#   gemini-battery                 # human readable summary
+#   gemini-battery --watch [SEC]   # refresh every SEC seconds (default 5)
+#   gemini-battery --limit-input MA
+#   gemini-battery --limit-charge MA
+#
+# Limits are written to the charger's standard power_supply attributes; they are
+# not persistent across reboots, by design (the DT defaults in
+# mt6797-gemini-pda.dts stay authoritative).
+set -u
+
+CHG=/sys/class/power_supply/bq25890-charger-0
+BAT=/sys/class/power_supply/mt6351-fgadc
+
+rd() { cat "$1" 2>/dev/null || echo "?"; }
+
+summary() {
+	cap=$(rd "$BAT/capacity")
+	status=$(rd "$BAT/status")
+	v=$(rd "$BAT/voltage_now")
+	i=$(rd "$BAT/current_now")
+	t=$(rd "$BAT/temp")
+	ocv=$(rd "$BAT/voltage_ocv")
+	online=$(rd "$CHG/online")
+	ctype=$(rd "$CHG/charge_type")
+	printf 'battery : %s%%  %s\n' "$cap" "$status"
+	printf 'voltage : %s V (ocv %s V)\n' \
+		"$(awk -v v="$v" 'BEGIN{printf "%.3f", v/1e6}')" \
+		"$(awk -v v="$ocv" 'BEGIN{printf "%.3f", v/1e6}')"
+	printf 'current : %s mA\n' "$(awk -v i="$i" 'BEGIN{printf "%.0f", i/1000}')"
+	printf 'temp    : %s C\n' "$(awk -v t="$t" 'BEGIN{printf "%.1f", t/10}')"
+	printf 'charger : online=%s charge_type=%s\n' "$online" "$ctype"
+	printf 'limits  : input %s mA, charge %s mA, vterm %s V\n' \
+		"$(awk -v i="$(rd "$CHG/input_current_limit")" 'BEGIN{printf "%.0f", i/1000}')" \
+		"$(awk -v i="$(rd "$CHG/constant_charge_current")" 'BEGIN{printf "%.0f", i/1000}')" \
+		"$(awk -v v="$(rd "$CHG/constant_charge_voltage")" 'BEGIN{printf "%.2f", v/1e6}')"
+	case "$cap" in
+	[0-9]*) [ "$cap" -le 10 ] && echo "WARNING: battery at or below 10%, charge soon" ;;
+	esac
+}
+
+case "${1:---summary}" in
+--summary|"") summary ;;
+--watch)
+	every=${2:-5}
+	while :; do
+		date '+%H:%M:%S'
+		summary
+		echo
+		sleep "$every"
+	done
+	;;
+--limit-input)
+	[ $# -ge 2 ] || { echo "usage: gemini-battery --limit-input MA" >&2; exit 2; }
+	v=$(( $2 * 1000 ))
+	echo "$v" > "$CHG/input_current_limit" && echo "input_current_limit -> $2 mA"
+	;;
+--limit-charge)
+	[ $# -ge 2 ] || { echo "usage: gemini-battery --limit-charge MA" >&2; exit 2; }
+	v=$(( $2 * 1000 ))
+	echo "$v" > "$CHG/constant_charge_current" && echo "constant_charge_current -> $2 mA"
+	;;
+*)
+	echo "usage: gemini-battery [--summary|--watch [SEC]|--limit-input MA|--limit-charge MA]" >&2
+	exit 2
+	;;
+esac
