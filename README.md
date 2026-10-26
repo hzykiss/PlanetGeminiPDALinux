@@ -204,6 +204,7 @@ make BOOT_CMDLINE="bootopt=64S3,32N2,64N2" bootimg
 | `docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt` | Arch 版 x25/x27 WiFi 刷机包说明（随包分发） |
 | `docs/NETCONSOLE-DEBUG-CN.md` | 用 netconsole + USB gadget 抓启动日志的调试手册（含 pstore 事后取证） |
 | `docs/ARCH-WIFI-CN.md` | Arch 镜像 WiFi：驱动约束、两个补丁、排错流程 |
+| `docs/BOOT-TIME-CN.md` | 开机 46 秒的去向（dvfsp probe 的 45s 等待）与修复 |
 | `docs/IXOO-REFERENCE-CN.md` | 同类工程 `ixoo/gemini-pda-mainline` 的对比笔记（采纳/不采纳项） |
 | `out/SHA256SUMS`、`out/BUILD-INFO.txt` | 校验和与构建信息 |
 | `out/gemini-archlinux-spflash.zip` | **Windows 直接刷机包**：两个 scatter + boot.img + 3 GiB rootfs + 中文说明 |

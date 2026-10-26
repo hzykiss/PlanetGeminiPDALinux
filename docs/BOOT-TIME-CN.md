@@ -1,0 +1,67 @@
+# 开机为什么慢：46 秒的去向与修复
+
+记录 2026-10-27 用 `initcall_debug` 实测的结果（Gemini PDA / linux-gemini 7.2.9 / Arch 镜像）。
+
+## 结论
+
+**46 秒几乎全部来自一个驱动的 probe**：
+
+```text
+[   48.157] probe of 11015000.dvfsp-handoff returned 0 after 46339390 usecs
+```
+
+`drivers/soc/mediatek/mt6797-dvfsp-handoff.c`：
+
+```c
+#define MT6797_DVFSP_LATE_DELAY_MS    45000   /* 45 s 后才采样 "late" */
+#define MT6797_DVFSP_PROBE_TIMEOUT_MS 50000   /* probe 最多等 50 s      */
+...
+schedule_delayed_work(&handoff->late_work, msecs_to_jiffies(45000));
+...
+wait_for_completion_timeout(&handoff->terminal, 50000ms);   /* 阻塞 45 s */
+```
+
+它先让 I2C6（A72 的 DA9214 稳压器通道）进入 gated，然后**在 probe 里同步等 45 秒**，
+等 `late_work` 做一次 “late” 快照比对，通过后才把状态置为 READY 并放行 I2C6
+（`i2c6_policy=requires-ready`）。
+
+## 排查过程（可复用）
+
+```bash
+# 1) 诊断 cmdline：panic=0 initcall_debug（见 out-gemini/p22-debug、p22-exp 的做法）
+# 2) 抓 netconsole（EARLY 回放会带上前 48 秒的日志），然后：
+grep -a "returned .* after" log | sed -E 's/.*initcall ([^ ]*) returned .* after ([0-9]+) usecs/\2 \1/' | awk '$1>20000' | sort -rn | head
+# 3) initcall 都不慢 → 找 “probe of ... returned ... after N usecs”
+grep -a "probe of .* after" log | sed -E 's/.*probe of ([^ ]*) returned .* after ([0-9]+) usecs/\2 \1/' | sort -rn | head
+```
+
+结果：974 个 initcall 最慢 256 ms，但 `probe of 11015000.dvfsp-handoff ... after 46339390 usecs`。
+**教训：initcall_debug 会同时打印 `probe of ... after N usecs`，别只看 initcall 那一半。**
+
+补充：`CONFIG_DRIVER_DEFERRED_PROBE_TIMEOUT=10` 和 `deferred_probe_timeout=0` 也曾被怀疑，
+实测该参数对本机启动时间**没有影响**（空洞总量不变，只是合并），已从 cmdline 去掉。
+
+## 修复（`patches/kernel/0004`）
+
+不改变硬件安全语义，只把 45 秒的等待从**启动关键路径**上挪走：
+
+- 新增模块参数 `probe_wait_late_ms`（默认 50000，保持原行为）；
+- 设为 0 时 probe 立即返回，`late_work` 继续在后台做“late”验证；期间 I2C6 仍然
+  gated，只有验证通过才放行（`i2c6_policy=requires-ready` 不变）；
+- 镜像 cmdline 里加 `mt6797_dvfsp_handoff.probe_wait_late_ms=0`。
+
+验证要点（下次开机时对照）：
+
+```text
+probe of 11015000.dvfsp-handoff returned 0 after ... usecs      ← 应只剩毫秒级
+... 约 45 s 后（内核时间）：
+mt6797-dvfsp-handoff 11015000.dvfsp-handoff: state=ready ... late_validation=passed i2c6_policy=requires-ready
+```
+
+也就是：**系统 5 秒进用户态，I2C6/DA9214 在 ~50 秒时由后台验证通过后放行**。
+如果 late 验证失败（日志出现 `late-revalidation-failed`），说明运行中状态漂移，
+那属于硬件/时钟问题，与本改动无关。
+
+## 如果还想再快
+
+剩余的 ~2 秒花在 `mt6351_accdet_work`（耳机检测）和早期 probe 上，已接近内核本身的下限。

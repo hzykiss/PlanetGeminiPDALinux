@@ -1,0 +1,37 @@
+--- a/drivers/soc/mediatek/mt6797-dvfsp-handoff.c
++++ b/drivers/soc/mediatek/mt6797-dvfsp-handoff.c
+@@ -72,6 +72,17 @@
+ #define MT6797_DVFSP_SW_RSV_COUNT	7
+ #define MT6797_DVFSP_LATE_DELAY_MS	45000
+ #define MT6797_DVFSP_PROBE_TIMEOUT_MS	50000
++
++/*
++ * The late sample is a settling observation, not a usability precondition.
++ * Blocking probe for it costs ~45 s of boot time; with this parameter at 0 the
++ * driver keeps the observation running in the background and leaves I2C6 gated
++ * until it passes (i2c6_policy=requires-ready).
++ */
++static unsigned int probe_wait_late_ms = MT6797_DVFSP_PROBE_TIMEOUT_MS;
++module_param(probe_wait_late_ms, uint, 0644);
++MODULE_PARM_DESC(probe_wait_late_ms,
++		 "Milliseconds to block probe for the late validation sample (0 = do not block)");
+ #define MT6797_DVFSP_TRANSFER_COOKIE_XOR	0x4d54363739495452ULL
+ 
+ enum mt6797_dvfsp_sample_id {
+@@ -3167,10 +3178,15 @@
+ 				     "cannot publish read-only handoff state\n");
+ 
+ 	mt6797_dvfsp_run_handoff(handoff);
++	if (!completion_done(&handoff->terminal) && !probe_wait_late_ms) {
++		dev_info(&pdev->dev,
++			 "late validation continues in the background; I2C6 stays gated until it passes\n");
++		return 0;
++	}
+ 	if (!completion_done(&handoff->terminal)) {
+ 		timeout = wait_for_completion_timeout(
+ 			&handoff->terminal,
+-			msecs_to_jiffies(MT6797_DVFSP_PROBE_TIMEOUT_MS));
++			msecs_to_jiffies(probe_wait_late_ms));
+ 		if (!timeout) {
+ 			cancel_delayed_work_sync(&handoff->late_work);
+ 			mutex_lock(&handoff->lock);
