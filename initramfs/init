@@ -15,8 +15,16 @@ ROOT_LABEL="GEMINIROOT"
 NEWROOT=/newroot
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 
-msg()  { echo "[gemini-init] $*"; }
-fail() { echo "[gemini-init] ERROR: $*"; }
+# Print to the console (visible on the VT/serial) and also to the kernel log so
+# the milestones show up in netconsole captures and in pstore.
+msg() {
+	echo "[gemini-init] $*"
+	printf 'gemini-init: %s\n' "$*" > /dev/kmsg 2>/dev/null || true
+}
+fail() {
+	echo "[gemini-init] ERROR: $*"
+	printf 'gemini-init: ERROR: %s\n' "$*" > /dev/kmsg 2>/dev/null || true
+}
 
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mkdir -p /dev /proc /sys /tmp /newroot
@@ -236,10 +244,17 @@ try_mount_root() {
 # NixOS writes it from stage 1 before switch_root; do the same here.
 activate_display() {
 	gate=/sys/devices/platform/14000000.syscon/activate_drm
+	# The kernel now registers DRM during boot (no drm-on-demand gate), so the
+	# display is usually already up.  Only wait for the gate when the DT still
+	# opted into on-demand activation, and never for long.
+	if [ ! -e "$gate" ]; then
+		msg "display=already active (no on-demand gate)"
+		return 0
+	fi
 	i=0
-	while [ ! -w "$gate" ] && [ "$i" -lt 30 ]; do
+	while [ ! -w "$gate" ] && [ "$i" -lt 10 ]; do
 		i=$((i + 1))
-		sleep 1
+		sleep 0.2
 	done
 	if [ -w "$gate" ]; then
 		printf '%s\n' 1 > "$gate" 2>/dev/null 			&& msg "display=activated gate=$gate" 			|| msg "display gate write failed"
