@@ -105,7 +105,7 @@ cat > "$PKG/README-FLASH-CN.txt" <<'TXT'
  Windows + MTK SP Flash Tool 刷机说明
 ===========================================================================
 
-生成日期: 2026-10-25
+生成日期: @PACKAGE_DATE@
 适用设备: Gemini PDA x25 / x27，LinuxOnly 分区布局
 内核:     linux-gemini 7.2.9-gemini-da921x-lkro
 系统:     Arch Linux ARM (aarch64)
@@ -164,7 +164,8 @@ GEMINI_A72_CI9_M39 等），并把 root 改成 Arch 的标签：
 
   MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH.txt
 
-只保留 boot/linux 两个 is_download: true，其余全部 NONE/false。
+只保留 boot/linux/userdata 三个 is_download: true（userdata 即 p32 可选），
+其余全部 NONE/false。
 
 ===========================================================================
  2. 包内文件
@@ -462,6 +463,7 @@ Scatter: MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH.txt
   boot/linux/userdata enabled; set userdata is_download:false to keep p32.
 INFO
 sed -i "s/@BUILT@/$(date -u +%Y-%m-%dT%H:%M:%SZ)/" "$PKG/BUILD-INFO.txt"
+sed -i "s/@PACKAGE_DATE@/$(date -u +%Y-%m-%d)/" "$PKG/README-FLASH-CN.txt"
 cp "$PROJECT_ROOT/patches/authorized_keys" "$PKG/authorized_keys.txt"
 chmod 0644 "$PKG/BUILD-INFO.txt" "$PKG/authorized_keys.txt"
 

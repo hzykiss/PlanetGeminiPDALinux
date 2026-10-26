@@ -4,7 +4,7 @@
  Windows + MTK SP Flash Tool 刷机说明
 ===========================================================================
 
-生成日期: 2026-10-25
+生成日期: 2026-10-26
 适用设备: Gemini PDA x25 / x27，LinuxOnly 分区布局
 内核:     linux-gemini 7.2.9-gemini-da921x-lkro
 系统:     Arch Linux ARM (aarch64)
@@ -63,7 +63,8 @@ GEMINI_A72_CI9_M39 等），并把 root 改成 Arch 的标签：
 
   MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH.txt
 
-只保留 boot/linux 两个 is_download: true，其余全部 NONE/false。
+只保留 boot/linux/userdata 三个 is_download: true（userdata 即 p32 可选），
+其余全部 NONE/false。
 
 ===========================================================================
  2. 包内文件
