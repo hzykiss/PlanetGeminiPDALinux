@@ -1,0 +1,19 @@
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1102,7 +1102,15 @@
+  * is known good.
+  */
+ &mmsys {
+-	mediatek,drm-on-demand;
++	/*
++	 * Bring the display up during kernel initcalls instead of waiting for
++	 * userspace to write activate_drm: the boot logo (CONFIG_LOGO) is only
++	 * available until late_initcall_sync marks the logo data as freed, and
++	 * the watchdog is now owned by the kernel watchdog core, so the early
++	 * "userspace health check" ordering this gate provided is no longer
++	 * required.  The display gate stays available for bring-up images that
++	 * still want to opt in.
++	 */
+ 
+ 	port {
+ 		#address-cells = <1>;

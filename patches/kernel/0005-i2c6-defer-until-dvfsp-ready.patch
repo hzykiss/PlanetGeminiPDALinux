@@ -38,15 +38,32 @@
  #include <linux/platform_device.h>
  #include <linux/pm.h>
  #include <linux/regmap.h>
-@@ -642,6 +643,11 @@
+@@ -607,6 +608,7 @@
+ 		&handoff->samples[MT6797_DVFSP_PRE0];
+ 	const struct mt6797_dvfsp_snapshot *late =
+ 		&handoff->samples[MT6797_DVFSP_LATE];
++	bool ready = false;
+ 	int ret;
+ 
+ 	mt6797_dvfsp_cspm_access_lock(&handoff->cspm_access);
+@@ -642,10 +644,20 @@
  	dev_info(handoff->dev,
  		 "state=ready normalization=ungated-to-gated "
  		 "late_validation=passed i2c6_policy=requires-ready\n");
-+	/*
-+	 * I2C6 deferred its probe while this state was pending; retry the
-+	 * unbound platform devices now that the guard admits them.
-+	 */
-+	bus_rescan_devices(&platform_bus_type);
++	ready = true;
  
  unlock:
  	mutex_unlock(&handoff->lock);
+ 	mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
++	/*
++	 * I2C6 deferred its probe while this state was pending.  Retry the
++	 * unbound platform devices only after dropping both locks: the probe
++	 * path takes handoff->lock again in
++	 * mt6797_dvfsp_handoff_require_ready(), so retrying under the lock
++	 * would deadlock this worker.
++	 */
++	if (ready)
++		bus_rescan_devices(&platform_bus_type);
+ }
+ 
+ static void mt6797_dvfsp_run_handoff(struct mt6797_dvfsp_handoff *handoff)

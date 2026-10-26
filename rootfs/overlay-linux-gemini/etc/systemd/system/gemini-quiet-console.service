@@ -1,0 +1,19 @@
+[Unit]
+Description=Stop printing kernel messages to the VT once userspace is up
+Documentation=file:/usr/share/doc/gemini/BOOT-TIME-CN.md
+DefaultDependencies=no
+After=systemd-journald.service local-fs.target
+Before=getty.target getty@tty1.service systemd-user-sessions.service
+ConditionPathExists=/proc/sys/kernel/printk
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# ignore_loglevel (set on the cmdline so the boot log is complete) is cleared
+# here, so the VT stops receiving kernel messages after userspace starts.
+# Run 'gemini-loglevel verbose' to get them back for a bring-up session.
+ExecStart=/usr/local/bin/gemini-loglevel quiet
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

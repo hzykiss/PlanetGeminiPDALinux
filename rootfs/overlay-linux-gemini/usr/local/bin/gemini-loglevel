@@ -19,8 +19,8 @@ quiet)
 	if [ -w /sys/module/printk/parameters/ignore_loglevel ]; then
 		echo N > /sys/module/printk/parameters/ignore_loglevel
 	fi
-	echo 4 > "$state"
-	echo "console loglevel -> 4 (warnings and errors only)"
+	echo 1 > "$state"
+	echo "console loglevel -> 1 (emergencies only: tty stays clean)"
 	;;
 verbose)
 	echo 8 > "$state"
