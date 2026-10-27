@@ -140,9 +140,10 @@ ssh root@<dev> gemini-health          # 一屏概览
 
 ```text
 out-gemini/archlinux-x25-spflash-package/        # 完整包内容（p22/p29/p32 + scatter + 说明）
-  gemini-archlinux-p22.img   791b6fdb031ecd1e…   # 与 p22-info 一致
-  gemini-archlinux-p29-rootfs.img                # 含修好的 mt6797-wifi.ko（5GHz 补丁）
-out-gemini/gemini-archlinux-x25-wifi-spflash.zip # ≈379 MB，9 项校验通过
+  gemini-archlinux-p22.img   791b6fdb031ecd1e…   # 与 p22-info 一致（本轮未改 boot）
+  gemini-archlinux-p29-rootfs.img  ef3347c9e1da…  # 含 WMM/HT 版 mt6797-wifi.ko
+                                                 #   (md5 3d9f55eb2c70…)
+out-gemini/gemini-archlinux-x25-wifi-spflash.zip # ≈362 MB，10 项校验通过
 out-gemini/p22-info/                             # 单独刷 boot（loglevel=7，推荐）
 out-gemini/p22-fastest/                          # 单独刷 boot（loglevel=1）
 ```
@@ -163,3 +164,10 @@ ssh root@10.15.19.82 'gemini-audit | tail -20'
 
 如果设备起不来：SPFT（3.2 节）刷 `out-gemini/p22-info/gemini-archlinux-p22.img`，
 必要时刷 `p29`（3 GiB rootfs）。
+
+WiFi 提速后（2026-10-27）设备上的模块已经是新版（md5 `3d9f55eb…`），
+包里的 p29 也已同步；**没有再刷整机**，因为刷 p29 会把 rootfs 回滚到镜像里的
+状态（SSH host key、machine-id→蓝牙地址、NM 连接配置都会变），而模块热替换
+已经验证过（三次重启 + 200 MB/100 MB 灌流）。真要重刷，用 3.2 节的 SPFT
+console mode 选 `MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt`
+只刷 p22 最安全。
