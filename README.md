@@ -193,6 +193,7 @@ out-gemini/                   # 构建产物（不提交）
 
 | 文档 | 内容 |
 | --- | --- |
+| [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/KERNEL-STATUS.md](docs/KERNEL-STATUS.md) | 主线 7.3-rc7 路径的驱动支持矩阵（历史基线） |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | 硬件与引导要点（分区、PMIC、键盘、面板） |
 | [docs/BOOT-TIME-CN.md](docs/BOOT-TIME-CN.md) | 46 s → 1.9 s 的完整分析、VT 日志开销、logo/console 细节 |
