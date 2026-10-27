@@ -153,10 +153,12 @@ ssh root@<dev> gemini-health          # 一屏概览
 
 ```text
 out-gemini/archlinux-x25-spflash-package/        # 完整包内容（p22/p29/p32 + scatter + 说明）
-  gemini-archlinux-p22.img   791b6fdb031ecd1e…   # 与 p22-info 一致（本轮未改 boot）
-  gemini-archlinux-p29-rootfs.img  63f80ae9f7c9…  # WMM/HT 版 mt6797-wifi.ko (md5 3d9f55eb…)
-                                                 # + 新版 gemini-audit
-out-gemini/gemini-archlinux-x25-wifi-spflash.zip # ≈362 MB，10 项校验通过
+  gemini-archlinux-p22.img   72cb0f1bbb1a440b…   # cpuidle-free + 面板 0013/0014
+                                                 # （A 用 NT36672，B 用 SSD2092）
+  gemini-archlinux-p29-rootfs.img  ec68fc5e1fc4ad8a… # WMM/HT wifi、gemini-audit、
+                                                 # alsa-utils+alsa-restore、静态 resolv.conf
+out-gemini/gemini-archlinux-x25-wifi-spflash.zip # ≈355 MB，10 项校验通过
+docs/VALIDATION-CN.md                            # 两台设备全量刷机后的实测矩阵
 out-gemini/p22-info/                             # 单独刷 boot（loglevel=7，推荐）
 out-gemini/p22-fastest/                          # 单独刷 boot（loglevel=1）
 ```
