@@ -1,0 +1,939 @@
+--- a/drivers/net/wireless/mediatek/mt6797/ais_hif.c
++++ b/drivers/net/wireless/mediatek/mt6797/ais_hif.c
+@@ -495,6 +495,7 @@
+ 
+ 	params.channel.band = request->target->band;
+ 	params.channel.primary = request->target->channel;
++	params.channel.sco = request->rf_sco;
+ 	params.bss_index = request->bss_index;
+ 	params.own_mac_index = request->own_mac_index;
+ 	params.response_timeout_ms = request->response_timeout_ms;
+@@ -778,6 +779,13 @@
+ 		response.capability, &params);
+ 	if (ret)
+ 		goto out;
++	/* WMM/HT are answered in the association response; an omitted element
++	 * keeps what the BSS already told us. HT40 stays admitted only when the
++	 * join channel was already granted with a secondary offset. */
++	ret = mt6797_wifi_ais_join_ht_parse(response.ies, response.ies_length,
++		&params, request->negotiated.rf_sco != 0);
++	if (ret)
++		goto out;
+ 	ret = mt6797_wifi_ais_join_bss_build(&ais->runtime.bss, &ais->runtime.sta,
+ 		&params, sequence, packet, MT6797_WIFI_RUNTIME_MAX_PACKET_LENGTH);
+ 	if (ret)
+--- a/drivers/net/wireless/mediatek/mt6797/ais_hif.h
++++ b/drivers/net/wireless/mediatek/mt6797/ais_hif.h
+@@ -37,6 +37,8 @@
+ 	unsigned int response_timeout_ms;
+ 	u8 bss_index;
+ 	u8 own_mac_index;
++	/* Secondary channel offset requested for the join: 0, 1 (SCA) or 3 (SCB). */
++	u8 rf_sco;
+ };
+ 
+ struct mt6797_wifi_ais_hif_auth_request {
+--- a/drivers/net/wireless/mediatek/mt6797/ais_join.c
++++ b/drivers/net/wireless/mediatek/mt6797/ais_join.c
+@@ -217,6 +217,161 @@
+ 	return 0;
+ }
+ 
++#define MT6797_JOIN_HT_CAP_LENGTH	26U
++#define MT6797_JOIN_HT_OP_LENGTH	22U
++#define MT6797_JOIN_WMM_INFO_LENGTH	7U
++#define MT6797_JOIN_WMM_PARAM_LENGTH	24U
++#define MT6797_JOIN_HT_CAP_40MHZ		BIT(1)
++#define MT6797_JOIN_HT_CAP_CCK_40MHZ	BIT(12)
++#define MT6797_JOIN_HT_OP_40MHZ		BIT(2)
++#define MT6797_JOIN_HT_OP_SCO		GENMASK(1, 0)
++
++static bool mt6797_join_wmm_element(const u8 *ie, bool parameter)
++{
++	u8 length = ie[1];
++
++	return length == (parameter ? MT6797_JOIN_WMM_PARAM_LENGTH :
++		MT6797_JOIN_WMM_INFO_LENGTH) &&
++		ie[2] == 0x00 && ie[3] == 0x50 && ie[4] == 0xf2 &&
++		ie[5] == 2 && ie[6] == parameter;
++}
++
++int mt6797_wifi_ais_join_ht_parse(const u8 *ies, size_t length,
++	struct mt6797_wifi_ais_join_params *params, bool allow_40mhz)
++{
++	bool have_cap = false, wmm = false;
++	u16 cap_info = params ? params->ht_cap_info : 0;
++	u16 ext_cap = params ? params->ht_ext_cap : 0;
++	u16 op_info2 = params ? params->ht_op_info2 : 0;
++	u16 op_info3 = params ? params->ht_op_info3 : 0;
++	u8 ampdu = params ? params->ht_ampdu : 0;
++	u8 mcs[10] = {};
++	u8 op_info1 = params ? params->ht_op_info1 : 0;
++	u8 op_primary = params ? params->ht_primary : 0;
++	size_t offset = 0;
++	u8 sco;
++
++	if (!params || (!ies && length) ||
++	    length > MT6797_WIFI_RUNTIME_MAX_PACKET_LENGTH)
++		return -EINVAL;
++	if (params->ht)
++		memcpy(mcs, params->ht_mcs, sizeof(mcs));
++	while (offset + 2 <= length) {
++		u8 id = ies[offset], size = ies[offset + 1];
++
++		if (size > length - offset - 2)
++			return -EPROTO;
++		switch (id) {
++		case WLAN_EID_VENDOR_SPECIFIC:
++			/* WMM parameter (AP) or information (association) element. */
++			if (mt6797_join_wmm_element(ies + offset, true) ||
++			    mt6797_join_wmm_element(ies + offset, false))
++				wmm = true;
++			break;
++		case WLAN_EID_HT_CAPABILITY:
++			if (size != MT6797_JOIN_HT_CAP_LENGTH)
++				break;
++			have_cap = true;
++			cap_info = get_unaligned_le16(ies + offset + 2);
++			ampdu = ies[offset + 4];
++			memcpy(mcs, ies + offset + 5, sizeof(mcs));
++			ext_cap = get_unaligned_le16(ies + offset + 21);
++			break;
++		case WLAN_EID_HT_OPERATION:
++			if (size != MT6797_JOIN_HT_OP_LENGTH)
++				break;
++			op_primary = ies[offset + 2];
++			op_info1 = ies[offset + 3];
++			op_info2 = get_unaligned_le16(ies + offset + 4);
++			op_info3 = get_unaligned_le16(ies + offset + 6);
++			break;
++		default:
++			break;
++		}
++		offset += size + 2;
++	}
++	params->qos = params->qos || wmm || have_cap;
++	if (!have_cap && !params->ht)
++		return 0;
++	/* Only a single receive stream (MCS 0-7) is implemented. */
++	if (have_cap && !(mcs[0] & BIT(0)))
++		return -EOPNOTSUPP;
++	params->ht_cap_info = cap_info;
++	params->ht_ext_cap = ext_cap;
++	params->ht_ampdu = ampdu;
++	memcpy(params->ht_mcs, mcs, sizeof(params->ht_mcs));
++	params->ht_op_info1 = op_info1;
++	params->ht_op_info2 = op_info2;
++	params->ht_op_info3 = op_info3;
++	params->ht_primary = op_primary;
++	sco = op_info1 & MT6797_JOIN_HT_OP_SCO;
++	if (allow_40mhz && (op_info1 & MT6797_JOIN_HT_OP_40MHZ) &&
++	    (cap_info & MT6797_JOIN_HT_CAP_40MHZ) &&
++	    (sco == 1 || sco == 3))
++		params->rf_sco = sco;
++	else
++		params->rf_sco = 0;
++	if (!params->rf_sco)
++		params->ht_op_info1 &= ~(MT6797_JOIN_HT_OP_SCO |
++			MT6797_JOIN_HT_OP_40MHZ);
++	params->ht = true;
++	params->phy_types |= MT6797_WIFI_AIS_PHY_HT;
++	return 0;
++}
++
++int mt6797_wifi_ais_join_wmm_ies_build(u8 *ies, size_t capacity,
++	size_t *length)
++{
++	static const u8 wmm[] = {
++		WLAN_EID_VENDOR_SPECIFIC, MT6797_JOIN_WMM_INFO_LENGTH,
++		0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00,
++	};
++
++	if (length)
++		*length = 0;
++	if (!ies || !length)
++		return -EINVAL;
++	if (capacity < sizeof(wmm))
++		return -EMSGSIZE;
++	memcpy(ies, wmm, sizeof(wmm));
++	*length = sizeof(wmm);
++	return 0;
++}
++
++int mt6797_wifi_ais_join_ht_ies_build(
++	const struct mt6797_wifi_ais_join_params *params,
++	u8 *ies, size_t capacity, size_t *length)
++{
++	u16 info;
++
++	if (length)
++		*length = 0;
++	if (!params || !ies || !length)
++		return -EINVAL;
++	if (!params->ht || !(params->phy_types & MT6797_WIFI_AIS_PHY_HT))
++		return 0;
++	if (capacity < MT6797_JOIN_HT_CAP_LENGTH + 2)
++		return -EMSGSIZE;
++	memset(ies, 0, MT6797_JOIN_HT_CAP_LENGTH + 2);
++	info = 0;
++	if (params->rf_sco) {
++		info |= MT6797_JOIN_HT_CAP_40MHZ;
++		/* 2.4 GHz-only capability; 5 GHz has no DSSS/CCK in 40 MHz. */
++		if (params->channel.band == MT6797_WIFI_AIS_BAND_2GHZ)
++			info |= MT6797_JOIN_HT_CAP_CCK_40MHZ;
++	}
++	ies[0] = WLAN_EID_HT_CAPABILITY;
++	ies[1] = MT6797_JOIN_HT_CAP_LENGTH;
++	put_unaligned_le16(info, ies + 2);
++	/* Smallest A-MPDU window, no restriction on density. */
++	ies[4] = 0;
++	ies[5] = 0xff; /* one spatial stream: MCS 0-7 */
++	/* Tx MCS set defined and equal to Rx. */
++	ies[17] = 1;
++	*length = MT6797_JOIN_HT_CAP_LENGTH + 2;
++	return 0;
++}
++
+ static bool mt6797_join_params_valid(const struct mt6797_wifi_ais_join_params *p)
+ {
+ 	if (!p || !p->ssid_length || p->ssid_length > sizeof(p->ssid) ||
+@@ -229,12 +384,20 @@
+ 	    (p->security != MT6797_WIFI_AIS_SECURITY_OPEN &&
+ 	     p->security != MT6797_WIFI_AIS_SECURITY_WPA2_PSK_CCMP))
+ 		return false;
++	if (p->rf_sco && (!p->ht || !(p->rf_sco == 1 || p->rf_sco == 3)))
++		return false;
++	if (p->ht && !(p->phy_types & MT6797_WIFI_AIS_PHY_HT))
++		return false;
+ 	if (p->channel.band == MT6797_WIFI_AIS_BAND_2GHZ)
+ 		return p->channel.primary >= 1 && p->channel.primary <= 14 &&
+-			p->phy_types && !(p->phy_types & ~3U) &&
++			p->phy_types &&
++			!(p->phy_types & ~(3U | MT6797_WIFI_AIS_PHY_HT)) &&
+ 			p->basic_phy <= 1 && (p->phy_types & (1U << p->basic_phy));
+ 	if (p->channel.band == MT6797_WIFI_AIS_BAND_5GHZ)
+-		return p->channel.primary && p->phy_types == 8 && p->basic_phy == 3 &&
++		return p->channel.primary &&
++			p->phy_types == (MT6797_WIFI_AIS_PHY_OFDM |
++				(p->ht ? MT6797_WIFI_AIS_PHY_HT : 0)) &&
++			p->basic_phy == 3 &&
+ 			!(p->operational_rates & MT6797_JOIN_CCK_RATES) &&
+ 			!p->erp_protection && !p->short_preamble;
+ 	return false;
+@@ -275,13 +438,21 @@
+ 	body[53] = params->security == MT6797_WIFI_AIS_SECURITY_OPEN ? 0 : 7;
+ 	body[54] = params->security == MT6797_WIFI_AIS_SECURITY_OPEN ? 1 : 6;
+ 	body[55] = params->phy_types;
++	/* CMD_SET_BSS_INFO byte 42 ucIsQBSS. */
++	body[42] = params->qos;
+ 	body[58] = bss->bmc.index;
+ 	body[60] = params->disconnect_threshold;
+ 	rlm = body + 68;
+ 	rlm[0] = bss->bss_index;
+ 	rlm[1] = params->channel.band;
+ 	rlm[2] = params->channel.primary;
++	rlm[3] = params->rf_sco;
+ 	rlm[4] = params->erp_protection;
++	rlm[5] = params->ht_op_info2 & GENMASK(1, 0);
++	/* RLM tail: u2HtOpInfo3, u2HtOpInfo2 then ucHtOpInfo1 (vendor ORDER). */
++	put_unaligned_le16(params->ht_op_info3, rlm + 8);
++	put_unaligned_le16(params->ht_op_info2, rlm + 10);
++	rlm[12] = params->ht_op_info1;
+ 	rlm[13] = params->short_preamble;
+ 	rlm[14] = params->short_slot;
+ 	/* GEN3 rlmFillSyncCmdParam copies basic legacy rates here even without VHT. */
+@@ -316,10 +487,30 @@
+ 	body[13] = params->phy_types;
+ 	put_unaligned_le16(params->desired_rates, body + 14);
+ 	put_unaligned_le16(params->basic_rates, body + 16);
++	body[18] = params->qos;
++	/* ucIsUapsdSupported stays zero: this link never uses U-APSD. */
+ 	body[20] = 2; /* STA_STATE_3 */
++	if (params->ht) {
++		body[21] = params->ht_mcs[0];
++		body[22] = params->ht_mcs[4] & BIT(0);
++		memcpy(body + 24, params->ht_mcs, sizeof(params->ht_mcs));
++		put_unaligned_le16(params->ht_cap_info, body + 40);
++		put_unaligned_le16(params->ht_ext_cap, body + 42);
++	}
+ 	body[50] = params->rcpi;
+ 	body[51] = 1; /* Require matching EVENT_ID_ACTIVATE_STA_REC. */
+ 	put_unaligned_le16(params->default_rate, body + 74);
++	/* Transmit A-MPDU stays disabled: the firmware's transmit aggregation
++	 * loses frames (TCP collapses). Receive A-MPDU is enabled on HT: the
++	 * firmware owns the block-ack session and the host admits out-of-order
++	 * sub-frames with a replay window.
++	 */
++	body[76] = 1;
++	body[77] = params->ht ? 2 : 1; /* ucTxAmpdu / ucRxAmpdu */
++	if (params->ht) {
++		body[90] = 64; /* ucTxBaSize */
++		body[91] = 64; /* ucRxBaSize */
++	}
+ 	*pending = owner;
+ 	return 0;
+ }
+--- a/drivers/net/wireless/mediatek/mt6797/ais_join.h
++++ b/drivers/net/wireless/mediatek/mt6797/ais_join.h
+@@ -28,9 +28,13 @@
+ 	MT6797_WIFI_AIS_SECURITY_WPA2_PSK_CCMP,
+ };
+ 
+-/* Negotiated 20 MHz non-HT parameters, matching the current radio capability.
+- * Rate sets use GEN3 software indices (including holes at bits 4 and 5),
+- * not positions in cfg80211's rate array. Regulatory admission is owner policy.
++#define MT6797_WIFI_AIS_PHY_HT		0x10U
++#define MT6797_WIFI_AIS_PHY_OFDM	0x08U
++
++/* Negotiated parameters. Rate sets use GEN3 software indices (including holes
++ * at bits 4 and 5), not positions in cfg80211's rate array. Regulatory
++ * admission is owner policy. WMM/HT fields are zero for a legacy link (the
++ * vendor's CMD_SET_BSS_INFO/CMD_UPDATE_STA_RECORD layouts are byte-exact).
+  */
+ struct mt6797_wifi_ais_join_params {
+ 	struct mt6797_wifi_ais_channel channel;
+@@ -50,6 +54,20 @@
+ 	bool erp_protection;
+ 	bool short_preamble;
+ 	bool short_slot;
++	/* WMM: ucIsQBSS and the station record's ucIsQoS. */
++	bool qos;
++	/* HT20/HT40: peer's HT capability and the AP's HT operation. */
++	bool ht;
++	u16 ht_cap_info;
++	u16 ht_ext_cap;
++	u8 ht_ampdu;
++	u8 ht_mcs[10];
++	u8 ht_op_info1;
++	u16 ht_op_info2;
++	u16 ht_op_info3;
++	u8 ht_primary;
++	/* RLM/join channel secondary offset: 0 = 20 MHz, 1 = above, 3 = below. */
++	u8 rf_sco;
+ };
+ 
+ /* Parse peer IEs into the negotiated rate/PHY/protection fields only.
+@@ -62,6 +80,19 @@
+ 	const struct mt6797_wifi_ais_join_params *params,
+ 	u8 *ies, size_t capacity, size_t *length);
+ 
++/* Parse the peer's WMM parameter and HT capability/operation elements. An HT
++ * capability element implies QoS, as vendor mqmProcessAssocRsp() does. Only
++ * 20 MHz is admitted unless allow_40mhz is set. */
++int mt6797_wifi_ais_join_ht_parse(const u8 *ies, size_t length,
++	struct mt6797_wifi_ais_join_params *params, bool allow_40mhz);
++/* WMM information element for our association request (no U-APSD). */
++int mt6797_wifi_ais_join_wmm_ies_build(u8 *ies, size_t capacity,
++	size_t *length);
++/* HT capabilities element matching what the driver admitted above. */
++int mt6797_wifi_ais_join_ht_ies_build(
++	const struct mt6797_wifi_ais_join_params *params,
++	u8 *ies, size_t capacity, size_t *length);
++
+ /* BSS update precedes STA state3; entry to state3 requires its activation event.
+  * State1->state2 is local only, as in vendor cnmStaRecChangeState().
+  */
+--- a/drivers/net/wireless/mediatek/mt6797/ais_protocol.c
++++ b/drivers/net/wireless/mediatek/mt6797/ais_protocol.c
+@@ -23,6 +23,8 @@
+ #define MT6797_WIFI_AIS_CHANNEL_ABORT		1U
+ #define MT6797_WIFI_AIS_CHANNEL_GRANT		0U
+ #define MT6797_WIFI_AIS_CHANNEL_SCO_NONE	0U
++#define MT6797_WIFI_AIS_CHANNEL_SCO_ABOVE	1U
++#define MT6797_WIFI_AIS_CHANNEL_SCO_BELOW	3U
+ #define MT6797_WIFI_AIS_CHANNEL_WIDTH_20_40	0U
+ #define MT6797_WIFI_AIS_CHANNEL_REQUEST_JOIN	0U
+ #define MT6797_WIFI_AIS_JOIN_GRANT_GUARD_MS	10U
+@@ -227,11 +229,20 @@
+ 	command[MT6797_WIFI_AIS_CHANNEL_ACTION_OFFSET] =
+ 		MT6797_WIFI_AIS_CHANNEL_REQUEST;
+ 	command[MT6797_WIFI_AIS_CHANNEL_PRIMARY_OFFSET] = channel->primary;
+-	command[MT6797_WIFI_AIS_CHANNEL_SCO_OFFSET] =
+-		MT6797_WIFI_AIS_CHANNEL_SCO_NONE;
++	if (channel->sco != MT6797_WIFI_AIS_CHANNEL_SCO_NONE &&
++	    channel->sco != MT6797_WIFI_AIS_CHANNEL_SCO_ABOVE &&
++	    channel->sco != MT6797_WIFI_AIS_CHANNEL_SCO_BELOW)
++		return -EINVAL;
++	command[MT6797_WIFI_AIS_CHANNEL_SCO_OFFSET] = channel->sco;
+ 	command[MT6797_WIFI_AIS_CHANNEL_BAND_OFFSET] = channel->band;
+ 	command[MT6797_WIFI_AIS_CHANNEL_WIDTH_OFFSET] =
+ 		MT6797_WIFI_AIS_CHANNEL_WIDTH_20_40;
++	if (channel->sco) {
++		u8 centre = channel->sco == MT6797_WIFI_AIS_CHANNEL_SCO_ABOVE ?
++			channel->primary + 2 : channel->primary - 2;
++
++		command[MT6797_WIFI_AIS_CHANNEL_CENTER1_OFFSET] = centre;
++	}
+ 	command[MT6797_WIFI_AIS_CHANNEL_TYPE_OFFSET] =
+ 		MT6797_WIFI_AIS_CHANNEL_REQUEST_JOIN;
+ 	put_unaligned_le32(MT6797_WIFI_AIS_JOIN_MAX_INTERVAL_MS,
+@@ -244,6 +255,7 @@
+ 	candidate.bss_index = bss->bss_index;
+ 	candidate.band = channel->band;
+ 	candidate.primary = channel->primary;
++	candidate.sco = channel->sco;
+ 	*pending = candidate;
+ 	return 0;
+ }
+@@ -360,15 +372,19 @@
+ 		return -EPROTO;
+ 	payload = event->payload;
+ 	if (payload[2] != MT6797_WIFI_AIS_CHANNEL_GRANT ||
+-	    payload[4] != MT6797_WIFI_AIS_CHANNEL_SCO_NONE ||
+-	    payload[6] != MT6797_WIFI_AIS_CHANNEL_WIDTH_20_40 || payload[7] ||
+-	    payload[8] || payload[9] != MT6797_WIFI_AIS_CHANNEL_REQUEST_JOIN ||
++	    (payload[4] != MT6797_WIFI_AIS_CHANNEL_SCO_NONE &&
++	     payload[4] != MT6797_WIFI_AIS_CHANNEL_SCO_ABOVE &&
++	     payload[4] != MT6797_WIFI_AIS_CHANNEL_SCO_BELOW) ||
++	    payload[6] != MT6797_WIFI_AIS_CHANNEL_WIDTH_20_40 || payload[8] ||
++	    payload[9] != MT6797_WIFI_AIS_CHANNEL_REQUEST_JOIN ||
+ 	    payload[10] || payload[11])
+ 		return -EPROTO;
+ 	channel_event->bss_index = payload[0];
+ 	channel_event->token = payload[1];
+ 	channel_event->primary = payload[3];
+ 	channel_event->band = payload[5];
++	channel_event->sco = payload[4];
++	channel_event->center1 = payload[7];
+ 	channel_event->grant_interval_ms = get_unaligned_le32(payload + 12);
+ 	if (!mt6797_wifi_ais_channel_valid(channel_event->band,
+ 					    channel_event->primary) ||
+@@ -404,6 +420,10 @@
+ 		goto terminal;
+ 	if (channel_event.band != pending->band ||
+ 	    channel_event.primary != pending->primary ||
++	    channel_event.sco != pending->sco ||
++	    (pending->sco && channel_event.center1 !=
++	     (pending->sco == MT6797_WIFI_AIS_CHANNEL_SCO_ABOVE ?
++	      pending->primary + 2 : pending->primary - 2)) ||
+ 	    channel_event.grant_interval_ms > pending->max_interval_ms)
+ 		goto terminal_protocol;
+ 	*disposition = MT6797_WIFI_AIS_EVENT_COMPLETE;
+--- a/drivers/net/wireless/mediatek/mt6797/ais_protocol.h
++++ b/drivers/net/wireless/mediatek/mt6797/ais_protocol.h
+@@ -29,6 +29,8 @@
+ struct mt6797_wifi_ais_channel {
+ 	u8 band;
+ 	u8 primary;
++	/* RLM/HT secondary offset: 0 = 20 MHz, 1 = above (SCA), 3 = below (SCB). */
++	u8 sco;
+ };
+ 
+ /*
+@@ -56,6 +58,7 @@
+ 	u8 bss_index;
+ 	u8 band;
+ 	u8 primary;
++	u8 sco;
+ };
+ 
+ struct mt6797_wifi_ais_sta_event {
+@@ -70,6 +73,8 @@
+ 	u8 bss_index;
+ 	u8 band;
+ 	u8 primary;
++	u8 sco;
++	u8 center1;
+ };
+ 
+ /* The single owner must pass currently live handles from ais_resources. */
+--- a/drivers/net/wireless/mediatek/mt6797/data_rx.c
++++ b/drivers/net/wireless/mediatek/mt6797/data_rx.c
+@@ -27,6 +27,27 @@
+ 	return 0;
+ }
+ 
++int mt6797_wifi_data_rx_replay_window(u64 *last, u64 *seen, u64 pn)
++{
++	u64 age;
++
++	if (!last || !seen || !pn || pn > 0xffffffffffffULL)
++		return -EINVAL;
++	if (pn > *last) {
++		age = pn - *last;
++		*seen = age >= 64 ? 0 : *seen << age;
++		*seen |= BIT(0);
++		*last = pn;
++		return 0;
++	}
++	/* A block-ack retransmission keeps its PN; admit it once. */
++	age = *last - pn;
++	if (age >= 64 || (*seen & BIT(age)))
++		return -EALREADY;
++	*seen |= BIT(age);
++	return 0;
++}
++
+ int mt6797_wifi_data_rx_decode(const u8 *packet, size_t available,
+ 	struct mt6797_wifi_data_rx *data)
+ {
+@@ -72,6 +93,7 @@
+ 		transmitter = group4 + 2;
+ 		sequence = group4 + 8;
+ 		qos_control = group4 + 10;
++		candidate.sequence = get_unaligned_le16(sequence) >> 4;
+ 		memcpy(candidate.ethernet, frame.payload, ETH_HLEN);
+ 		candidate.payload = frame.payload + ETH_HLEN;
+ 		candidate.length = frame.payload_length;
+@@ -86,6 +108,7 @@
+ 		transmitter = frame.payload + 10;
+ 		sequence = frame.payload + 22;
+ 		qos_control = frame.payload + 24;
++		candidate.sequence = get_unaligned_le16(sequence) >> 4;
+ 		/* GEN3 strips the CCMP IV/MIC on decrypted, unfragmented RX.
+ 		 * Only complete RFC1042/bridge-tunnel SNAP Ethernet-II is admitted.
+ 		 * Never interpret an arbitrary LLC or still-encrypted body as EAPOL.
+@@ -141,6 +164,8 @@
+ 	candidate.bss_index = packet[7] >> 2;
+ 	candidate.wlan_index = frame.wlan_index;
+ 	candidate.key_index = packet[4] >> 6;
++	/* GEN3 inverts the A-MPDU flags: a clear bit marks an aggregate. */
++	candidate.ampdu = !(status & BIT(14));
+ 	*data = candidate;
+ 	return 0;
+ }
+--- a/drivers/net/wireless/mediatek/mt6797/data_rx.h
++++ b/drivers/net/wireless/mediatek/mt6797/data_rx.h
+@@ -15,6 +15,9 @@
+ 	u8 wlan_index;
+ 	u8 key_index;
+ 	u8 tid; /* Non-QoS data shares the priority-zero counter. */
++	/* 802.11 sequence number of this MPDU and whether it was aggregated. */
++	u16 sequence;
++	bool ampdu;
+ 	bool protected;
+ 	bool multicast;
+ 	bool eapol;
+@@ -29,5 +32,11 @@
+ u64 mt6797_wifi_data_rx_pn(const u8 sequence[6]);
+ /* Caller serializes per-key/per-TID counters. Reject duplicate/older/zero PN. */
+ int mt6797_wifi_data_rx_replay(u64 *last, u64 pn);
++/* Replay check that tolerates out-of-order delivery (A-MPDU + block-ack): a
++ * frame is admitted once even when its PN is below the highest one seen, as
++ * long as it is inside the 64-frame window. `seen` tracks the delivered PNs
++ * up to `last`; the stack reorders the admitted frames.
++ */
++int mt6797_wifi_data_rx_replay_window(u64 *last, u64 *seen, u64 pn);
+ 
+ #endif
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+@@ -21,6 +21,7 @@
+ #include "hif_pump.h"
+ #include "hif_regs.h"
+ #include "hif_runtime.h"
++#include "protocol.h"
+ 
+ #define MT6797_WIFI_HIF_RX_APPEND_LENGTH	4U
+ /* Diagnostic only: a slower pass is reported, never treated as a fault. */
+@@ -762,10 +763,14 @@
+ 	if (address != MT6797_WIFI_MCR_WTDR1)
+ 		return -EINVAL;
+ 	if (get_unaligned_le16(packet + 2) == 0x8000 ||
+-	    (length >= MT6797_WIFI_TX_DESCRIPTOR_LENGTH && packet[3] == 0x88))
++	    (length >= MT6797_WIFI_TX_DESCRIPTOR_LENGTH &&
++	     packet[3] == MT6797_WIFI_TX_QUEUE_EAPOL))
+ 		queue = MT6797_WIFI_TX_CREDIT_CPU;
+ 	else if (length >= MT6797_WIFI_TX_DESCRIPTOR_LENGTH &&
+-		 packet[3] == (4U << 3))
++		 packet[3] == MT6797_WIFI_TX_QUEUE_QOS_DATA)
++		queue = MT6797_WIFI_TX_CREDIT_QOS;
++	else if (length >= MT6797_WIFI_TX_DESCRIPTOR_LENGTH &&
++		 packet[3] == MT6797_WIFI_TX_QUEUE_DATA)
+ 		queue = MT6797_WIFI_TX_CREDIT_DATA;
+ 	else
+ 		return -EINVAL;
+--- a/drivers/net/wireless/mediatek/mt6797/protocol.c
++++ b/drivers/net/wireless/mediatek/mt6797/protocol.c
+@@ -28,8 +28,6 @@
+ #define MT6797_WIFI_RX_STATUS_ERROR_MASK		(BIT(1) | BIT(3) | BIT(4))
+ 
+ #define MT6797_WIFI_TX_ETHERTYPE_WORD_OFFSET	20U
+-#define MT6797_WIFI_TX_QUEUE_DATA		(4U << 3)
+-#define MT6797_WIFI_TX_QUEUE_EAPOL		(BIT(7) | BIT(3))
+ #define MT6797_WIFI_TX_HEADER_ETHERNET_LONG	(BIT(7) | BIT(4))
+ #define MT6797_WIFI_TX_PROTECTED		BIT(7)
+ #define MT6797_WIFI_TX_FIXED_RATE		BIT(7)
+@@ -246,7 +244,8 @@
+ 		if (ether_type == ETH_P_PAE || ether_type == ETH_P_ARP ||
+ 		    params->fixed_rate)
+ 			return -EINVAL;
+-		queue = MT6797_WIFI_TX_QUEUE_DATA;
++		queue = params->qos ? MT6797_WIFI_TX_QUEUE_QOS_DATA :
++			MT6797_WIFI_TX_QUEUE_DATA;
+ 		break;
+ 	case MT6797_WIFI_TX_EAPOL:
+ 		if (ether_type != ETH_P_PAE)
+@@ -256,11 +255,16 @@
+ 	case MT6797_WIFI_TX_ARP:
+ 		if (ether_type != ETH_P_ARP)
+ 			return -EINVAL;
+-		queue = MT6797_WIFI_TX_QUEUE_DATA;
++		/* ARP is ordinary data on a WMM link; it is not a QoS control frame. */
++		queue = params->qos ? MT6797_WIFI_TX_QUEUE_QOS_DATA :
++			MT6797_WIFI_TX_QUEUE_DATA;
+ 		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
++	if (params->tid > MT6797_WIFI_TX_TID_MAX ||
++	    (!params->qos && params->tid))
++		return -EINVAL;
+ 	if (params->traffic != MT6797_WIFI_TX_DATA &&
+ 	    params->fixed_rate > MT6797_WIFI_TX_FIXED_RATE_MAX)
+ 		return -EINVAL;
+@@ -274,10 +278,10 @@
+ 	packet[7] = params->own_mac_index << 2;
+ 	if (params->protected)
+ 		packet[6] |= MT6797_WIFI_TX_PROTECTED;
+-	/* This radio negotiates non-QoS only. Keep descriptor TID0 for every
+-	 * EtherType, as GEN3's shared non-QoS TX template does; ARP's host
+-	 * scheduling priority must not become a CCMP priority on the link.
++	/* ucHeaderPadding: TID in bits 4-6. TID 0 keeps the non-QoS template, and
++	 * a WMM link carries each frame's TID so the firmware builds QoS data.
+ 	 */
++	packet[6] |= (params->qos ? params->tid << 4 : 0) & MT6797_WIFI_TX_TID_MASK;
+ 	put_unaligned_le16(MT6797_WIFI_TX_RETRY_LIMIT, packet + 12);
+ 	if (params->traffic != MT6797_WIFI_TX_DATA) {
+ 		packet[11] = MT6797_WIFI_TX_FIXED_RATE;
+--- a/drivers/net/wireless/mediatek/mt6797/protocol.h
++++ b/drivers/net/wireless/mediatek/mt6797/protocol.h
+@@ -47,11 +47,21 @@
+ 	bool header_translated;
+ };
+ 
++/* TX descriptor port/port-index byte (ucPortIdx_QueueIdx). */
++#define MT6797_WIFI_TX_QUEUE_DATA		(4U << 3) /* TC5 -> LMAC AC4 */
++#define MT6797_WIFI_TX_QUEUE_QOS_DATA		(1U << 3) /* TC1 -> LMAC AC1 */
++#define MT6797_WIFI_TX_QUEUE_EAPOL		(BIT(7) | BIT(3)) /* MCU Q1 */
++#define MT6797_WIFI_TX_TID_MASK			GENMASK(6, 4)
++#define MT6797_WIFI_TX_TID_MAX			7U
++
+ struct mt6797_wifi_tx_params {
+ 	enum mt6797_wifi_tx_traffic traffic;
+ 	u16 fixed_rate;
+ 	u8 wlan_index;
+ 	u8 own_mac_index;
++	/* WMM link: the descriptor TID (0-7) becomes the QoS control field. */
++	u8 tid;
++	bool qos;
+ 	bool protected;
+ };
+ 
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -27,6 +27,8 @@
+ 	u8 material[MT6797_WIFI_AIS_CCMP_KEY_LENGTH];
+ 	u8 receive_sequence[6];
+ 	u64 rx_pn[16];
++	/* Block-ack retransmissions keep their PN: admit each one once. */
++	u64 rx_pn_seen[16];
+ 	u64 mgmt_rx_pn; /* Robust management has a distinct CCMP replay space. */
+ 	u8 index;
+ 	bool installed;
+@@ -118,6 +120,14 @@
+ 	u16 reason;
+ };
+ 
++/* Receive-side link counters, snapshotted under radio->lock. */
++struct mt6797_radio_link_stats {
++	u64 rx_20mhz;
++	u64 rx_40mhz;
++	u64 rx_ampdu;
++	u64 rx_replay_drops;
++};
++
+ struct mt6797_wifi_radio {
+ 	struct wireless_dev wdev;
+ 	struct net_device *netdev;
+@@ -132,6 +142,7 @@
+ 	struct delayed_work sa_query_work;
+ 	struct sk_buff_head tx_queue;
+ 	struct mt6797_radio_tx_diag tx_diag;
++	struct mt6797_radio_link_stats link;
+ 	struct work_struct scan_work;
+ 	spinlock_t lock;
+ 	struct completion scan_done;
+@@ -282,12 +293,34 @@
+ 	offset = mt6797_radio_tx_diag_span_emit(buf, offset, "credit_wait", &snapshot.credit_wait);
+ 	return mt6797_radio_tx_diag_span_emit(buf, offset, "worker_duration", &snapshot.worker_duration);
+ }
++static ssize_t link_diagnostics_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct net_device *netdev = to_net_dev(dev);
++	struct mt6797_wifi_radio *radio = wiphy_priv(netdev->ieee80211_ptr->wiphy);
++	struct mt6797_radio_link_stats snapshot;
++	unsigned long flags;
++
++	spin_lock_irqsave(&radio->lock, flags);
++	snapshot = radio->link;
++	spin_unlock_irqrestore(&radio->lock, flags);
++
++	return sysfs_emit(buf,
++		"version=1\nrx_20mhz=%llu\nrx_40mhz=%llu\nrx_ampdu=%llu\n"
++		"rx_replay_drops=%llu\n",
++		(unsigned long long)snapshot.rx_20mhz,
++		(unsigned long long)snapshot.rx_40mhz,
++		(unsigned long long)snapshot.rx_ampdu,
++		(unsigned long long)snapshot.rx_replay_drops);
++}
+ static DEVICE_ATTR_RO(tx_diagnostics);
+ static DEVICE_ATTR_RO(hif_diagnostics);
++static DEVICE_ATTR_RO(link_diagnostics);
+ 
+ static struct attribute *mt6797_radio_tx_diag_attrs[] = {
+ 	&dev_attr_tx_diagnostics.attr,
+ 	&dev_attr_hif_diagnostics.attr,
++	&dev_attr_link_diagnostics.attr,
+ 	NULL,
+ };
+ 
+@@ -370,7 +403,7 @@
+ 			dev_warn_ratelimited(wiphy_dev(radio->wdev.wiphy),
+ 					     "scan: frame rejected band=%d ch=%u len=%u fc=%#x rcpi=%u\n",
+ 					     metadata.band, metadata.channel,
+-					     metadata.frame_length,
++					     (unsigned int)metadata.frame_length,
+ 					     get_unaligned_le16(metadata.frame),
+ 					     metadata.rcpi);
+ 		return 0;
+@@ -648,6 +681,12 @@
+ 	mt6797_radio_cancel_scan(wiphy_priv(wiphy));
+ }
+ 
++/* Diagnostic switch: HT40 receive is admitted only when the access point's
++ * HT operation allows it and this is enabled. */
++static bool mt6797_radio_ht40 = true;
++module_param_named(ht40, mt6797_radio_ht40, bool, 0644);
++MODULE_PARM_DESC(ht40, "Admit HT40 when the access point offers it (default on)");
++
+ static bool mt6797_radio_connection_cancelled(struct mt6797_wifi_radio *radio)
+ {
+ 	unsigned long flags;
+@@ -840,6 +879,7 @@
+ 		 * data frames that keep arriving instead (iw link / station dump).
+ 		 */
+ 		struct mt6797_wifi_rx_metadata metadata;
++		u32 vector;
+ 
+ 		if (!mt6797_wifi_rx_metadata_decode(view->packet, view->packet_length,
+ 						  &metadata)) {
+@@ -847,6 +887,16 @@
+ 			connection->signal_at_ns = ktime_get_boottime_ns();
+ 			connection->signal_valid = true;
+ 		}
++		if (!mt6797_wifi_rx_vector_word(view->packet, view->packet_length,
++						&vector)) {
++			/* Frame mode, bit 15 of the first receive vector word. */
++			if (vector & BIT(15))
++				radio->link.rx_40mhz++;
++			else
++				radio->link.rx_20mhz++;
++		}
++		if (data.ampdu)
++			radio->link.rx_ampdu++;
+ 	}
+ 	secure = connection->join.negotiated.security != MT6797_WIFI_AIS_SECURITY_OPEN;
+ 	key = data.multicast ? &connection->group_key : &connection->pairwise_key;
+@@ -866,8 +916,12 @@
+ 		goto reject;
+ 	if (!connection->authorized && !data.eapol)
+ 		goto reject;
+-	if (data.protected && mt6797_wifi_data_rx_replay(&key->rx_pn[data.tid], data.pn))
++	if (data.protected &&
++	    mt6797_wifi_data_rx_replay_window(&key->rx_pn[data.tid],
++					      &key->rx_pn_seen[data.tid], data.pn)) {
++		radio->link.rx_replay_drops++;
+ 		goto reject;
++	}
+ 	/* GEN3 secSetKeyCmdAction: reply to plaintext M3 with plaintext M4,
+ 	 * even if the supplicant installs PTK/GTK before queuing its reply.
+ 	 * Keep the choice for retransmitted M4; a later M3 replaces it.
+@@ -1247,6 +1301,7 @@
+ 	start.target = &scan_result.target;
+ 	start.now_ms = ktime_to_ms(ktime_get());
+ 	start.response_timeout_ms = 1000;
++	start.rf_sco = connection->join.negotiated.rf_sco;
+ 	ret = mt6797_wifi_ais_hif_start(&connection->ais, &start);
+ 	if (ret || mt6797_radio_connection_cancelled(radio))
+ 		goto cleanup;
+@@ -1271,6 +1326,11 @@
+ 	if (ret || mt6797_radio_connection_cancelled(radio))
+ 		goto cleanup;
+ 	connection->join.negotiated = negotiated;
++	dev_info(wiphy_dev(radio->wdev.wiphy),
++		 "joined qos=%u ht=%u sco=%u ht_op_info1=%#x ht_cap=%#x mcs0=%#x primary=%u\n",
++		 negotiated.qos, negotiated.ht, negotiated.rf_sco,
++		 negotiated.ht_op_info1, negotiated.ht_cap_info,
++		 negotiated.ht_mcs[0], negotiated.ht_primary);
+ 	mutex_lock(&radio->irq->lifecycle_lock);
+ 	ret = mt6797_wifi_hif_runtime_sink_attach(radio->irq, &sink);
+ 	connection->link_attached = !ret;
+@@ -1470,11 +1530,13 @@
+ 			continue;
+ 		}
+ 		/*
+-		 * Vendor IEs (WMM, WPS, ...) are tolerated but not forwarded:
+-		 * this data path implements neither, and mt6797_radio_copy_ies()
+-		 * drops them so the AP is not told otherwise.
++		 * Vendor IEs (WMM, WPS, ...) are tolerated but not forwarded: the
++		 * driver builds its own WMM information element once the access
++		 * point answered with WMM parameters. HT capabilities are rebuilt
++		 * too, from the same capability this driver admits below.
+ 		 */
+-		if (sme->ie[offset] == WLAN_EID_VENDOR_SPECIFIC)
++		if (sme->ie[offset] == WLAN_EID_VENDOR_SPECIFIC ||
++		    sme->ie[offset] == WLAN_EID_HT_CAPABILITY)
+ 			continue;
+ 		if (sme->ie[offset] != WLAN_EID_RSN && sme->ie[offset] != WLAN_EID_EXT_CAPABILITY)
+ 			return -EOPNOTSUPP;
+@@ -1554,6 +1616,10 @@
+ 	peer_ies = rcu_dereference(connection->bss->ies);
+ 	ret = peer_ies ? mt6797_wifi_ais_join_rates_parse(peer_ies->data, peer_ies->len,
+ 		connection->bss->capability, params) : -ENOENT;
++	/* WMM/HT the access point advertises; 40 MHz is admitted when offered. */
++	if (!ret)
++		ret = mt6797_wifi_ais_join_ht_parse(peer_ies->data, peer_ies->len,
++			params, mt6797_radio_ht40);
+ 	if (!ret && secure) {
+ 		policy.ap_ie = cfg80211_find_ie(WLAN_EID_RSN, peer_ies->data, peer_ies->len);
+ 		ret = mt6797_wifi_ais_rsn_policy(&policy, &negotiated);
+@@ -1575,6 +1641,20 @@
+ 	if (ret)
+ 		goto put_bss;
+ 	offset += rates_length;
++	if (params->ht) {
++		ret = mt6797_wifi_ais_join_ht_ies_build(params, connection->ies + offset,
++			sizeof(connection->ies) - offset, &rates_length);
++		if (ret)
++			goto put_bss;
++		offset += rates_length;
++	}
++	if (params->qos) {
++		ret = mt6797_wifi_ais_join_wmm_ies_build(connection->ies + offset,
++			sizeof(connection->ies) - offset, &rates_length);
++		if (ret)
++			goto put_bss;
++		offset += rates_length;
++	}
+ 	if (sme->ie_len)
+ 		offset += mt6797_radio_copy_ies(sme->ie, sme->ie_len,
+ 			connection->ies + offset,
+@@ -2478,6 +2558,7 @@
+ 		memcpy(key->material, params->key, sizeof(key->material));
+ 		if (params->seq_len)
+ 			memcpy(key->receive_sequence, params->seq, params->seq_len);
++		memset(key->rx_pn_seen, 0, sizeof(key->rx_pn_seen));
+ 		for (tid = 0; tid < ARRAY_SIZE(key->rx_pn); tid++)
+ 			key->rx_pn[tid] = mt6797_wifi_data_rx_pn(key->receive_sequence);
+ 		key->mgmt_rx_pn = mt6797_wifi_data_rx_pn(key->receive_sequence);
+@@ -2887,6 +2968,12 @@
+ 	/* Even multicast Ethernet travels to this AP over the pairwise link. */
+ 	params.wlan_index = connection->ais.runtime.sta.pairwise.index;
+ 	params.own_mac_index = connection->ais.runtime.bss.own_mac_index;
++	/* WMM: the firmware builds the QoS control field from descriptor TID. */
++	params.qos = connection->join.negotiated.qos;
++	if (params.qos && params.traffic == MT6797_WIFI_TX_DATA)
++		params.tid = skb->priority & MT6797_WIFI_TX_TID_MAX;
++	else if (params.qos && params.traffic == MT6797_WIFI_TX_EAPOL)
++		params.tid = 6; /* EAPOL carries voice-class QoS (802.11-2012). */
+ 	if (params.traffic != MT6797_WIFI_TX_DATA)
+ 		params.fixed_rate = connection->join.negotiated.default_rate;
+ 	ret = 0;
+--- a/drivers/net/wireless/mediatek/mt6797/rx_metadata.c
++++ b/drivers/net/wireless/mediatek/mt6797/rx_metadata.c
+@@ -100,6 +100,29 @@
+ 	return 0;
+ }
+ 
++int mt6797_wifi_rx_vector_word(const u8 *packet, size_t available, u32 *word)
++{
++	size_t packet_length, group3, frame;
++	u16 packet_type;
++	u8 groups;
++
++	if (!packet || !word || available < MT6797_WIFI_RX_DESCRIPTOR_LENGTH)
++		return -EINVAL;
++	packet_length = get_unaligned_le16(packet);
++	if (packet_length < MT6797_WIFI_RX_DESCRIPTOR_LENGTH ||
++	    packet_length > MT6797_WIFI_RUNTIME_MAX_PACKET_LENGTH ||
++	    packet_length > available)
++		return -EMSGSIZE;
++	packet_type = get_unaligned_le16(packet + 2);
++	groups = (packet_type & MT6797_WIFI_RX_GROUPS_MASK) >>
++		MT6797_WIFI_RX_GROUPS_SHIFT;
++	if (mt6797_wifi_rx_group3_offset(groups, &group3, &frame) ||
++	    group3 + 4 > packet_length)
++		return -ENODATA;
++	*word = get_unaligned_le32(packet + group3);
++	return 0;
++}
++
+ int mt6797_wifi_rx_metadata_decode(const u8 *packet, size_t available,
+ 				   struct mt6797_wifi_rx_metadata *metadata)
+ {
+@@ -158,6 +181,7 @@
+ 					    &decoded.channel);
+ 	if (ret)
+ 		return ret;
++	decoded.rate_word = get_unaligned_le32(packet + group3);
+ 	vector2 = get_unaligned_le32(packet + group3 +
+ 				     MT6797_WIFI_RX_GROUP_3_VECTOR_2_OFFSET);
+ 	decoded.rcpi = (vector2 >> MT6797_WIFI_RX_RCPI_SHIFT) & 0xff;
+--- a/drivers/net/wireless/mediatek/mt6797/rx_metadata.h
++++ b/drivers/net/wireless/mediatek/mt6797/rx_metadata.h
+@@ -23,6 +23,8 @@
+ 	s32 signal_mbm;
+ 	u8 channel;
+ 	u8 rcpi;
++	/* First receive-vector word when group 3 is present. */
++	u32 rate_word;
+ };
+ 
+ /* All pointers are borrowed from metadata->frame and must not be retained. */
+@@ -41,6 +43,10 @@
+ 	enum mt6797_wifi_rx_band *band, u8 *channel);
+ int mt6797_wifi_rx_metadata_decode(const u8 *packet, size_t available,
+ 				   struct mt6797_wifi_rx_metadata *metadata);
++/* First receive-vector word of any frame that carries group 3: RX_RATE bits
++ * 0-6, RX_MODE bits 12-14 and the 20/40 MHz frame mode in bit 15.
++ */
++int mt6797_wifi_rx_vector_word(const u8 *packet, size_t available, u32 *word);
+ int mt6797_wifi_bss_parse(const struct mt6797_wifi_rx_metadata *metadata,
+ 			  struct mt6797_wifi_bss_view *bss);
+ 
+--- a/drivers/net/wireless/mediatek/mt6797/tx_credit.c
++++ b/drivers/net/wireless/mediatek/mt6797/tx_credit.c
+@@ -11,6 +11,8 @@
+ 	memset(credit, 0, sizeof(*credit));
+ 	credit->limit[MT6797_WIFI_TX_CREDIT_DATA] = 13;
+ 	credit->limit[MT6797_WIFI_TX_CREDIT_CPU] = 13;
++	credit->limit[MT6797_WIFI_TX_CREDIT_QOS] =
++		MT6797_WIFI_TX_CREDIT_QOS_PAGES;
+ 	memcpy(credit->free, credit->limit, sizeof(credit->free));
+ }
+ 
+--- a/drivers/net/wireless/mediatek/mt6797/tx_credit.h
++++ b/drivers/net/wireless/mediatek/mt6797/tx_credit.h
+@@ -6,13 +6,17 @@
+ 
+ #define MT6797_WIFI_TX_CREDIT_QUEUES 16U
+ #define MT6797_WIFI_TX_CREDIT_DATA 4U /* Non-QoS TC5 -> LMAC AC4. */
++#define MT6797_WIFI_TX_CREDIT_QOS 1U /* WMM TC1 -> LMAC AC1 (AC_BE). */
+ #define MT6797_WIFI_TX_CREDIT_CPU 15U /* TC4 -> MCU Q1. */
+ #define MT6797_WIFI_TX_CREDIT_FFA 14U
+ #define MT6797_WIFI_TX_PAGE_SIZE 128U
++/* GEN3 runtime defaults: TC1 = 36 buffers x 13 pages (468), TC5/TC4 = 1/2. */
++#define MT6797_WIFI_TX_CREDIT_QOS_PAGES 156U /* 12 maximum-size frames. */
+ 
+-/* Caller serializes acquire/release. Conservative initial admission: one
+- * maximum Ethernet frame (13 pages) on each used queue, below GEN3 runtime
+- * default TC5=13/TC4=26 pages. This does not program hardware allocation.
++/* Caller serializes acquire/release. Admission is per GEN3 runtime TC page
++ * defaults: one maximum Ethernet frame on the legacy and MCU queues, twelve
++ * on the WMM AC_BE queue so the firmware can pipeline frames. This does not
++ * program hardware allocation.
+  */
+ struct mt6797_wifi_tx_credit {
+ 	u64 available;

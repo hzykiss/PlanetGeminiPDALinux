@@ -11,8 +11,11 @@ nmcli device wifi list
 nmcli device wifi connect "SSID" password "密码"
 ```
 
-实测（Gemini + 2.4 GHz AP）：DHCP 拿到 `192.168.88.x`，外网 ping 39 ms，
-HTTP 下载约 2.5 Mbit/s。
+实测（Gemini + 5 GHz AP，局域网对宿主机，2026-10-27，WMM+HT40+接收聚合已开）：
+下行 **36.6 Mbit/s**（200 MB）、上行 **20.4 Mbit/s**（100 MB）；2.4 GHz 上
+下行 **51.3** / 上行 **24.0 Mbit/s**。外网 ping 39 ms。
+（更早的 “2.5 Mbit/s” 是当时很慢的 `mirrors.aliyun.com`，不是链路能力；
+WMM/HT/聚合的实现与分阶段实测见 `docs/WIFI-RATE-CN.md`。）
 
 ## 为什么原版连不上
 
@@ -48,8 +51,10 @@ wpa_supplicant: Association request to the driver failed
 
 **`0003-mt6797-wifi-wpa-supplicant-2.12-assoc-ies.patch`**
 `radio.c`：关联请求里**容忍但不转发**厂商 IE（WMM/WPS 等），并新增
-`mt6797_radio_copy_ies()` 在拷贝用户 IE 时把它们过滤掉——这条数据通路不实现
-WMM，也不能让 AP 以为实现了。
+`mt6797_radio_copy_ies()` 在拷贝用户 IE 时把它们过滤掉——当时这条数据通路不实现
+WMM，也不能让 AP 以为实现了。**补丁 `0012` 之后 WMM 由驱动自己协商**（见下节
+“WMM/HT/接收聚合”），`0003` 仍然保留用于回退：它的过滤逻辑现在只作用于
+wpa_supplicant 送来的那份 IE，驱动会按 AP 的能力重建一份。
 
 两个补丁由 `scripts/20-prepare-kernel-gemini.sh` 自动应用（幂等，重复运行会跳过），
 所以重新拉源码/重编都不会丢。
@@ -84,8 +89,29 @@ iw dev wlan0 link
 ## 已知限制
 
 - 只支持 **WPA2-PSK + CCMP**（驱动 `ais_rsn` 的严格策略），WPA3/SAE 只有实验路径；
-- 不支持 WMM/QoS 协商（厂商 IE 被丢弃），因此吞吐不高（~2.5 Mbit/s 量级）；
+- **支持 WMM/QoS + HT20/HT40 + 接收 A-MPDU**（补丁 `0012`）：实测 5 GHz RX 36.6 /
+  TX 20.4 Mbit/s，2.4 GHz RX 51.3 / TX 24.0 Mbit/s。发送侧受固件每帧处理
+  （≈600 µs/帧）限制；**发端聚合未启用**（固件发端 A-MPDU 会让 TCP 崩，见
+  `docs/WIFI-RATE-CN.md`）；
 - 驱动对 `CONNECT` 参数挑剔：新增 wpa_supplicant 版本如果又改变 IE 集合，需要再看一次调试打印。
+
+## WMM / HT / 接收聚合（`0011` + `0012`）
+
+- 关联：驱动自建 WMM Information IE 与 HT Capabilities IE（1 流 MCS0-7；
+  AP 的 HT operation 允许时用 HT40），wpa_supplicant 的同类 IE 不重复转发；
+- 记录：`CMD_SET_BSS_INFO` 的 `ucIsQBSS`/`ucPhyTypeSet`/RLM HT 字段，
+  `CMD_UPDATE_STA_RECORD` 的 `ucIsQoS`/MCS 掩码/HT 能力/`ucRxAmpdu`=2/`ucRxBaSize`=64
+  （字段偏移与 vendor GEN3 结构体一致）；
+- 发送：数据走 **TC1/AC_BE**（queue 0x08）并把 TID 写进描述符，TC1 页信用
+  13→156 页（≈12 帧在飞）；EAPOL 用 TID 6，其它队列不变；
+- 接收：QoS-Data + 块确认子帧，按 64 帧滑动窗口做重放检查（重传洞只放行一次，
+  报文按到达顺序交给内核）；
+- 现场 A/B：`echo 0 > /sys/module/mt6797_wifi/parameters/ht40` 后
+  `nmcli device disconnect/connect`；
+- 诊断：`/sys/class/net/wlan0/{link,hif,tx}_diagnostics`。
+
+实测：5 GHz RX **36.6** / TX **20.4** Mbit/s；2.4 GHz RX **51.3** / TX **24.0** Mbit/s。
+发端聚合故意关闭（固件 A-MPDU 会让 TCP 崩）。
 
 ## 5 GHz：可用（`0010` 补丁）
 
@@ -127,4 +153,5 @@ $ ping 223.5.5.5            → 39 ms, 0% loss
 $ curl mirrors.aliyun.com   → HTTP 200, ≈309 KB/s
 ```
 
-吞吐仍然 ≈2.5 Mbit/s：与频段无关，是驱动没有 WMM/HT 数据通路（详见下文"已知限制"）。
+现在两个频段都在 WMM+HT40+接收聚合下工作：5 GHz RX 36.6 / TX 20.4 Mbit/s，
+2.4 GHz RX 51.3 / TX 24.0 Mbit/s（详见 `docs/WIFI-RATE-CN.md`）。

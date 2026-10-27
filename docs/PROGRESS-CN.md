@@ -11,7 +11,8 @@
 内核     7.2.9-gemini-da921x-lkro（linux-gemini 树 + patches/kernel/ 下 10 个补丁）
 启动     1.876s (kernel) + 10.656s (userspace) = 12.5s 到 multi-user
 CPU      0-9（8×A53 + 2×A72，A72 启动约 46s 后自动上线，最高 2.587 GHz，schedutil）
-WiFi     BM_WIFI_5G @ 5180 MHz（-45 dBm），192.168.88.155/24，ping 39 ms，HTTP ≈309 KB/s
+WiFi     BM_WIFI_5G @ 5180 MHz（-45 dBm），WMM+HT40+接收聚合；RX 36.6 / TX 20.4 Mbit/s
+         （2.4 GHz ch6：RX 51.3 / TX 24.0）；ping 39 ms
 蓝牙     hci0 地址 62:C1:29:17:48:D5，经典 BR/EDR + BLE 扫描可用，默认不上电
 音频     mt6797-mt6351 声卡；播放/录音已实测；路由由 asound.state 开机恢复
 电池     bq25890 + mt6351-fgadc，100% / Full / 4.30 V / 37 ℃
@@ -35,6 +36,7 @@ WiFi     BM_WIFI_5G @ 5180 MHz（-45 dBm），192.168.88.155/24，ping 39 ms，H
 | WiFi 信号显示 | 固件关联后不再上报 beacon，改由数据帧刷新 RSSI | 补丁 `0008` |
 | WiFi 管制域 | `regulatory.db` + `.p7s` 放进 initramfs（cfg80211 内建，早在 rootfs 之前请求） | `7453b97` |
 | **WiFi 5 GHz** | `mt6797_wifi_bss_channel_check()` 拒绝所有带 DS Parameter Set 的 5GHz beacon | 补丁 `0010`（**扫描/关联/数据通路都实测通过**） |
+| **WiFi 速率** | WMM/QoS + HT20/HT40 + 接收 A-MPDU；TC1 深队列；按 64 帧窗口容忍块确认乱序 | 补丁 `0011`/`0012`，实测 RX 21.7→36.6、TX 14.9→20.4 Mbit/s（5 GHz） |
 | i2c6 / CPU 时钟 | dvfsp 门控设备在 handoff ready 后重探；内核侧改为 `-EPROBE_DEFER` | 补丁 `0005`、`0007`、`gemini-dvfsp-late-probe` |
 | cpufreq | 之前完全缺失（clk controller 没绑上）；现在三档策略 `schedutil` | `c0159f6`、`a638fc6` |
 | A72 | 供电/时钟就绪后可上线；`gemini-a72-online` 后台轮询自动上线（注意不能加 `After=`，会形成 ordering cycle） | `fa626cc`、`39cc7ec` |
@@ -62,6 +64,11 @@ ssh root@10.15.19.82 'depmod -a $(uname -r) && systemctl reboot'
 
 注意：`mt6797_consys` 相关的（WiFi/BT）在**同一次启动内只能初始化一次**，`rmmod`+`insmod`
 会 `-ETIMEDOUT`，必须重启。
+
+2026-10-27 的 WiFi 提速就是这样部署的：本地 `make ... modules` 后把
+`mt6797-wifi.ko` 拷到 `/usr/lib/modules/7.2.9-gemini-da921x-lkro/kernel/drivers/net/wireless/mediatek/mt6797/`
+（旧文件保成 `mt6797-wifi.ko.orig`），`depmod -a`，重启，然后用
+`curl` + `/sys/class/net/wlan0/link_diagnostics` 验收。p22/boot 完全没动。
 
 ### 3.2 改内核/initramfs/cmdline → 刷 p22（可全自动，无需物理插拔）
 
@@ -100,6 +107,18 @@ ssh root@<dev> gemini-health          # 一屏概览
 8. `bus.mgmt` 的 BD 地址不能用 wlan0 MAC 推导（NM 每次随机化）；用 `md5(machine-id)`。
 9. systemd：长跑的 oneshot 单元会算进 `systemd-analyze` 的启动时间；用 `Type=simple`。
 10. `fbcon` logo 会被三样东西清掉：`ignore_loglevel` 刷屏、`TTYVTDisallocate=yes`、`vconsole.conf` 的 `FONT`。
+11. **WMM 链路的数据必须走 TC1（描述符 queue `0x08`）**，不是非 QoS 的 TC5（`0x20`）：
+    TC5 只有 13 页信用（1 帧在飞），TX 会被“发一帧等一个 TX-done”卡在 ~15 Mbit/s。
+    换成 TC1 + 156 页后同一套代码到 ~20 Mbit/s。
+12. **QoS AP 会把 EAPOL 放在 TID 6**；RX 必须按 QoS-Data 接受（否则四次握手静默失败），
+    我们自身发 EAPOL 也用 TID 6（仍走 MCU 队列 + 固定速率）。
+13. **块确认会把重传的洞延后送达**：严格“PN 必须递增”会把它们当 replay 丢掉，
+    TCP 就一直在补洞（ixoo 实测 RX 从 19.9 掉到 8.7）。现在用 64 帧滑动窗口
+    （`mt6797_wifi_data_rx_replay_window()`），重传洞只放行一次。
+14. HT40 的 join 信道请求要带 `ucRfSco` + 中心信道，**固件授权必须原样回显**，否则
+    驱动主动终止 join；5 GHz 上是 SCA(1)、2.4 GHz ch6 上是 SCB(3)。
+15. 现场开关 40 MHz：`echo 0 > /sys/module/mt6797_wifi/parameters/ht40`，
+    然后 `nmcli device disconnect/connect`（改完不重启也生效）。
 
 ---
 
@@ -108,7 +127,7 @@ ssh root@<dev> gemini-health          # 一屏概览
 | 优先级 | 任务 | 已有的线索 |
 | --- | --- | --- |
 | 1 | **触摸方向确认** | 驱动/10 点都正常（`event4`，x 0–1079 / y 0–2159）；需要人手指划一下 + `evtest` 抓包，必要时 DT 加 `touchscreen-swapped-x-y` / `invert-x` / `invert-y`（需刷 p22） |
-| 2 | **WiFi 吞吐（WMM/HT）** | 现在两个频段都 ≈2.5 Mbit/s。补丁 `0003` 目前**丢弃** WMM 厂商 IE；要提速需：assoc 带 HT/WMM IE、TX 加 QoS 控制字段、RX 处理 A-MPDU。参考 `docs/IXOO-REFERENCE-CN.md`（对方主线驱动 WMM/HT 下 22.6/20.5 Mbit/s） |
+| ~~2~~ | ~~WiFi 吞吐（WMM/HT）~~ ✅ 已做（补丁 `0011`/`0012`） | 5 GHz RX 21.7→**36.6**、TX 14.9→**20.4** Mbit/s，2.4 GHz RX **51.3** / TX **24.0**。发射侧仍受固件每帧处理（≈600 µs/帧）限制；发端聚合会让 TCP 崩，未启用。细节与坑见 `docs/WIFI-RATE-CN.md` 与本文第 4 节 11–15 条 |
 | 3 | **BLE 配对** | 扫描已验证；需要一个 BLE 外设（耳机/温湿度计）测 `bluetoothctl pair/connect`；固件拒绝 LE event mask 高位（驱动 `HCI_QUIRK_BROKEN_LE_FEATURES`） |
 | 4 | **cpuidle（续航）** | 需新写 MT6797 SPM/CPUSYS idle 驱动；DT 无 idle-states、psci 无 `cpu_suspend`。**风险：空闲态写错会挂死，需要人在机器旁断电** |
 | 5 | suspend/resume | 依赖 SPM/时钟/稳压器/唤醒源；现在 sleep targets 已 mask |

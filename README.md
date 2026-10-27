@@ -26,7 +26,7 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351` 声卡，播放（`speaker-test`）与录音（`arecord`）均验证 |
 | 电池 | `bq25890` 充电器 + `mt6351-fgadc` 电量（4.30 V / 37 ℃ / capacity） |
-| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm），吞吐 ≈2.5 Mbit/s |
+| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用：5 GHz 实测 **RX 36.6 / TX 20.4 Mbit/s**，2.4 GHz 实测 **RX 51 / TX 24 Mbit/s**（见 `docs/WIFI-RATE-CN.md`） |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
 | 引导 | LK Android-v0 boot image（p22，16 MiB），initramfs 找 `LABEL=GEMINIROOT` |
@@ -178,8 +178,8 @@ out-gemini/                   # 构建产物（不提交）
 | --- | --- | --- |
 | **cpuidle** | 空闲不进低功耗态，待机更耗电（估续航 −10~30%） | 本内核树无 MediaTek cpuidle 驱动、DT 无 idle-states、psci 无 `cpu_suspend` |
 | **suspend/resume** | 合盖不睡眠；`systemctl suspend` 会被 cleanly 拒绝 | 已将 `sleep/suspend/hibernate/hybrid-sleep.target` **mask**，避免"睡死" |
-| ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐仍受 WMM/HT 缺失限制 |
-| **WiFi 吞吐** | ≈2.5 Mbit/s（未协商 WMM/HT） | 驱动未实现 WMM/HT 数据通路 |
+| ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
+| ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，5 GHz RX 21.7→**36.6**、TX 14.9→**20.4** Mbit/s；2.4 GHz RX **51** / TX **24** | 发射侧受固件每帧处理限制（约 600 µs/帧），发端聚合会让 TCP 崩，未启用 |
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |

@@ -19,6 +19,8 @@ install_bc_if_needed
 #   0008 mt6797-wifi: report signal from data frames (beacons are filtered)
 #   0009 AFE: register one component that carries the DAIs and the platform ops
 #   0010 mt6797-wifi: accept 5 GHz beacons that carry a DS Parameter Set
+#   0011 mt6797-wifi: continue a bounded RX backlog (upstream rx_work rearm)
+#   0012 mt6797-wifi: WMM/QoS, HT20/HT40 and receive A-MPDU (rate fix)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -29,10 +31,25 @@ for p in \
 	patches/kernel/0007-defer-cpu-clock-and-sram-probe-until-handoff-ready.patch \
 	patches/kernel/0008-mt6797-wifi-report-signal-from-data-frames.patch \
 	patches/kernel/0009-afe-register-one-component-with-dais.patch \
-	patches/kernel/0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params.patch; do
+	patches/kernel/0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params.patch \
+	patches/kernel/0011-mt6797-wifi-rx-continuation.patch \
+	patches/kernel/0012-mt6797-wifi-wmm-ht-aggregation.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
+		 drivers/net/wireless/mediatek/mt6797/ais_hif.c \
+		 drivers/net/wireless/mediatek/mt6797/ais_hif.h \
+		 drivers/net/wireless/mediatek/mt6797/ais_join.c \
+		 drivers/net/wireless/mediatek/mt6797/ais_join.h \
+		 drivers/net/wireless/mediatek/mt6797/ais_protocol.c \
+		 drivers/net/wireless/mediatek/mt6797/ais_protocol.h \
+		 drivers/net/wireless/mediatek/mt6797/data_rx.c \
+		 drivers/net/wireless/mediatek/mt6797/data_rx.h \
+		 drivers/net/wireless/mediatek/mt6797/hif_runtime.c \
+		 drivers/net/wireless/mediatek/mt6797/protocol.c \
+		 drivers/net/wireless/mediatek/mt6797/protocol.h \
+		 drivers/net/wireless/mediatek/mt6797/tx_credit.c \
+		 drivers/net/wireless/mediatek/mt6797/tx_credit.h \
 		 drivers/net/wireless/mediatek/mt6797/radio.c \
 		 drivers/soc/mediatek/mt6797-dvfsp-handoff.c \
 		 drivers/i2c/busses/i2c-mt65xx.c \

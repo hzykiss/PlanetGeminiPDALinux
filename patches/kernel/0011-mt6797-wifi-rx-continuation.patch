@@ -1,0 +1,631 @@
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_pump.c b/drivers/net/wireless/mediatek/mt6797/hif_pump.c
+index 461fbd7d7f90..f1794b3a436a 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_pump.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_pump.c
+@@ -85,12 +85,29 @@ int mt6797_wifi_hif_pump_dispatch(
+ 	}
+ 	stats->rx_packets = packets;
+ 	if (ret)
+-		return ret;
+-	if (deliver && ops && ops->deliver_event)
+-		return ops->deliver_event(ops->context, &event);
++		return ret > 0 ? -EPROTO : ret;
++	if (deliver && ops && ops->deliver_event) {
++		ret = ops->deliver_event(ops->context, &event);
++		return ret > 0 ? -EPROTO : ret;
++	}
+ 	return 0;
+ }
+ 
++static int mt6797_wifi_hif_pump_more(struct mt6797_wifi_hif_pump_stats *stats)
++{
++	u64 yields;
++
++	if (check_add_overflow(stats->rx_budget_yields, 1ULL, &yields))
++		return -EOVERFLOW;
++	/* WRPLR is a non-consuming head-length query; unread FIFO entries
++	 * remain in their ports even when a pass stops between the two ports.
++	 * WHISR is read-clear, so remember the unconsumed RX work explicitly.
++	 */
++	stats->rx_budget_yields = yields;
++	stats->rx_pending = true;
++	return MT6797_WIFI_HIF_PUMP_MORE;
++}
++
+ /*
+  * One pass is bounded by work, never by wall-clock time: one WHISR read, eight
+  * WTQCR reads and at most MT6797_WIFI_HIF_RX_BUDGET FIFO packets. GEN3 bounds
+@@ -117,9 +134,9 @@ int mt6797_wifi_hif_pump_run(const struct mt6797_wifi_hif_pump_ops *ops,
+ 		return -EINVAL;
+ 	ret = ops->read_status(ops->context, &status);
+ 	if (ret)
+-		return ret;
++		return ret > 0 ? -EPROTO : ret;
+ 	*acknowledged_status = status;
+-	if (!status)
++	if (!status && !stats->rx_pending)
+ 		return ops->allow_empty_status ? 0 : -ENODATA;
+ 	if (status & ~MT6797_WIFI_WHIER_DEFAULT)
+ 		return -EPROTO;
+@@ -130,20 +147,29 @@ int mt6797_wifi_hif_pump_run(const struct mt6797_wifi_hif_pump_ops *ops,
+ 	if (status & MT6797_WIFI_WHISR_TX_DONE) {
+ 		ret = ops->read_tx_released(ops->context, released);
+ 		if (ret)
+-			return ret;
++			return ret > 0 ? -EPROTO : ret;
+ 		ret = mt6797_wifi_hif_pump_account_tx(stats, released);
+ 		if (ret)
+-			return ret;
++			return ret > 0 ? -EPROTO : ret;
+ 	}
+-	if (!(status & MT6797_WIFI_WHISR_RX_DONE))
++	if (!(status & MT6797_WIFI_WHISR_RX_DONE) && !stats->rx_pending)
+ 		return 0;
+ 
+ 	while (packets < MT6797_WIFI_HIF_RX_BUDGET) {
+ 		ret = ops->read_lengths(ops->context, lengths);
+ 		if (ret)
+-			return ret;
+-		if (!lengths[0] && !lengths[1])
+-			return saw_length ? 0 : -ENODATA;
++			return ret > 0 ? -EPROTO : ret;
++		if (!lengths[0] && !lengths[1]) {
++			bool continued = stats->rx_pending;
++
++			stats->rx_pending = false;
++			/* Deferred read-clear work may already be empty. A new
++			 * RX indication still requires a corresponding FIFO item.
++			 */
++			if (!saw_length && (status & MT6797_WIFI_WHISR_RX_DONE))
++				return -ENODATA;
++			return saw_length || continued ? 0 : -ENODATA;
++		}
+ 		saw_length = true;
+ 
+ 		for (port = 0; port < ARRAY_SIZE(lengths); port++) {
+@@ -154,11 +180,11 @@ int mt6797_wifi_hif_pump_run(const struct mt6797_wifi_hif_pump_ops *ops,
+ 			if (lengths[port] > MT6797_WIFI_RUNTIME_MAX_PACKET_LENGTH)
+ 				return -EMSGSIZE;
+ 			if (packets == MT6797_WIFI_HIF_RX_BUDGET)
+-				return -EOVERFLOW;
++				return mt6797_wifi_hif_pump_more(stats);
+ 			ret = ops->read_packet(ops->context, port,
+ 					       lengths[port], &packet);
+ 			if (ret)
+-				return ret;
++				return ret > 0 ? -EPROTO : ret;
+ 			ret = mt6797_wifi_rx_parse(packet, lengths[port], &frame);
+ 			if (ret) {
+ 				if (ops->reject_packet)
+@@ -178,13 +204,16 @@ int mt6797_wifi_hif_pump_run(const struct mt6797_wifi_hif_pump_ops *ops,
+ 			}
+ 			ret = mt6797_wifi_hif_pump_dispatch(ops, stats, &frame);
+ 			if (ret)
+-				return ret;
++				return ret > 0 ? -EPROTO : ret;
+ 			packets++;
+ 		}
+ 	}
+ 
+ 	ret = ops->read_lengths(ops->context, lengths);
+ 	if (ret)
+-		return ret;
+-	return lengths[0] || lengths[1] ? -EOVERFLOW : 0;
++		return ret > 0 ? -EPROTO : ret;
++	if (lengths[0] || lengths[1])
++		return mt6797_wifi_hif_pump_more(stats);
++	stats->rx_pending = false;
++	return 0;
+ }
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_pump.h b/drivers/net/wireless/mediatek/mt6797/hif_pump.h
+index b59c8691b267..611ba7f40879 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_pump.h
++++ b/drivers/net/wireless/mediatek/mt6797/hif_pump.h
+@@ -7,10 +7,14 @@
+ #include "protocol.h"
+ 
+ #define MT6797_WIFI_HIF_RX_BUDGET	32U
++/* Valid bounded progress; unread RX remains owned, never a transport fault. */
++#define MT6797_WIFI_HIF_PUMP_MORE	1
+ #define MT6797_WIFI_HIF_TX_QUEUES	16U
+ 
+ struct mt6797_wifi_hif_pump_stats {
+ 	u64 interrupts;
++	u64 rx_budget_yields;
++	bool rx_pending;
+ 	u64 tx_released[MT6797_WIFI_HIF_TX_QUEUES];
+ 	u64 rx_packets;
+ 	u64 rx_dropped;
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_pump_test.c b/drivers/net/wireless/mediatek/mt6797/hif_pump_test.c
+index 1efbeb53a08e..a125cd3e6359 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_pump_test.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_pump_test.c
+@@ -190,7 +190,7 @@ static void mt6797_wifi_hif_pump_malformed_test(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, stats.rx_packets, 0ULL);
+ }
+ 
+-static void mt6797_wifi_hif_pump_overflow_test(struct kunit *test)
++static void mt6797_wifi_hif_pump_backlog_test(struct kunit *test)
+ {
+ 	struct mt6797_wifi_hif_pump_test_context context = {
+ 		.status = MT6797_WIFI_WHISR_RX0_DONE,
+@@ -203,7 +203,9 @@ static void mt6797_wifi_hif_pump_overflow_test(struct kunit *test)
+ 	mt6797_wifi_hif_pump_test_event(&context);
+ 	mt6797_wifi_hif_pump_test_ops(&context, &ops);
+ 	KUNIT_EXPECT_EQ(test,
+-		mt6797_wifi_hif_pump_run(&ops, &stats, &status), -EOVERFLOW);
++		mt6797_wifi_hif_pump_run(&ops, &stats, &status), MT6797_WIFI_HIF_PUMP_MORE);
++	KUNIT_EXPECT_TRUE(test, stats.rx_pending);
++	KUNIT_EXPECT_EQ(test, stats.rx_budget_yields, 1ULL);
+ 	KUNIT_EXPECT_EQ(test, stats.rx_packets,
+ 			(u64)MT6797_WIFI_HIF_RX_BUDGET);
+ }
+@@ -344,7 +346,7 @@ static struct kunit_case mt6797_wifi_hif_pump_cases[] = {
+ 	KUNIT_CASE(mt6797_wifi_hif_pump_success_test),
+ 	KUNIT_CASE(mt6797_wifi_hif_pump_startup_rx_test),
+ 	KUNIT_CASE(mt6797_wifi_hif_pump_malformed_test),
+-	KUNIT_CASE(mt6797_wifi_hif_pump_overflow_test),
++	KUNIT_CASE(mt6797_wifi_hif_pump_backlog_test),
+ 	KUNIT_CASE(mt6797_wifi_hif_pump_packet_fault_test),
+ 	KUNIT_CASE(mt6797_wifi_hif_pump_status_fault_test),
+ 	KUNIT_CASE(mt6797_wifi_hif_pump_tx_overflow_test),
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+index 2aaee9b9f50b..071e4badc13c 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+@@ -296,17 +296,14 @@ static void mt6797_wifi_hif_runtime_publish(
+ 	struct mt6797_wifi_hif_irq *irq = context;
+ 	unsigned long flags;
+ 
+-	/* Release publishes all prepared session state before opening a gate. */
+-	if (mode == MT6797_WIFI_HIF_IRQ_TERMINAL) {
+-		spin_lock_irqsave(&irq->terminal_lock, flags);
+-		if (READ_ONCE(irq->terminal_reason) >= 0)
+-			WRITE_ONCE(irq->terminal_reason, -ESHUTDOWN);
+-		/* Status readers acquire the reason with this terminal mode. */
+-		smp_store_release(&irq->mode, mode);
+-		spin_unlock_irqrestore(&irq->terminal_lock, flags);
+-		return;
+-	}
++	/* Serialize every gate-closing publication with rearm/continuation. */
++	spin_lock_irqsave(&irq->terminal_lock, flags);
++	if (mode == MT6797_WIFI_HIF_IRQ_TERMINAL &&
++	    READ_ONCE(irq->terminal_reason) >= 0)
++		WRITE_ONCE(irq->terminal_reason, -ESHUTDOWN);
++	/* Release publishes prepared state (or the terminal reason). */
+ 	smp_store_release(&irq->mode, mode);
++	spin_unlock_irqrestore(&irq->terminal_lock, flags);
+ }
+ 
+ static int mt6797_wifi_hif_runtime_enable_device(void *context)
+@@ -331,11 +328,31 @@ static int mt6797_wifi_hif_runtime_enable_linux(void *context)
+ 		0 : -EIO;
+ }
+ 
++/* Called with rx_lock held. MMIO gate writes and queue_work do not sleep. */
++static void mt6797_wifi_hif_runtime_rearm(struct mt6797_wifi_hif_irq *irq)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&irq->terminal_lock, flags);
++	if (READ_ONCE(irq->mode) == MT6797_WIFI_HIF_IRQ_RUNTIME) {
++		if (irq->pump_stats.rx_pending)
++			schedule_work(&irq->rx_work);
++		else
++			mt6797_wifi_ahb_irq_unmask(irq->hif);
++	}
++	spin_unlock_irqrestore(&irq->terminal_lock, flags);
++}
++
+ static void mt6797_wifi_hif_runtime_unmask(void *context)
+ {
+ 	struct mt6797_wifi_hif_irq *irq = context;
+ 
+-	mt6797_wifi_ahb_irq_unmask(irq->hif);
++	/* Linux IRQ was enabled before this last startup step. Join its FIFO
++	 * owner before deciding whether startup backlog still needs draining.
++	 */
++	mutex_lock(&irq->rx_lock);
++	mt6797_wifi_hif_runtime_rearm(irq);
++	mutex_unlock(&irq->rx_lock);
+ }
+ 
+ static int mt6797_wifi_hif_runtime_disable_device(void *context)
+@@ -354,6 +371,11 @@ static void mt6797_wifi_hif_runtime_disable_linux(void *context)
+ 	struct mt6797_wifi_hif_irq *irq = context;
+ 
+ 	disable_irq(irq->irq);
++	/* Mode is already QUIESCING/TERMINAL. Drain bounded continuation before
++	 * register restoration, power-off FIFO ownership or devres teardown.
++	 * The worker never takes lifecycle_lock: command waiters hold it.
++	 */
++	cancel_work_sync(&irq->rx_work);
+ }
+ 
+ static int mt6797_wifi_hif_runtime_restore(void *context)
+@@ -948,15 +970,27 @@ static int mt6797_wifi_hif_runtime_pump_event(
+ 	int ret;
+ 
+ 	ret = mt6797_wifi_hif_wait_event_offer(&irq->wait_event, event);
++	if (!ret)
++		ret = mt6797_wifi_hif_runtime_sink_event(irq, event);
+ 	if (ret)
+-		return ret;
+-	return mt6797_wifi_hif_runtime_sink_event(irq, event);
++		/* Error metadata only; do not log firmware event payloads. */
++		dev_warn_ratelimited(irq->dev,
++			"HIF event dispatch failed error=%d id=%u sequence=%u payload_length=%zu\n",
++			ret, event->id, event->sequence, event->payload_length);
++	return ret;
+ }
+ 
+ static int mt6797_wifi_hif_runtime_pump_frame(
+ 	void *context, const struct mt6797_wifi_rx_view *frame)
+ {
+-	return mt6797_wifi_hif_runtime_sink_frame(context, frame);
++	struct mt6797_wifi_hif_irq *irq = context;
++	int ret = mt6797_wifi_hif_runtime_sink_frame(irq, frame);
++
++	if (ret)
++		dev_warn_ratelimited(irq->dev,
++			"HIF frame dispatch failed error=%d kind=%u channel=%u packet_length=%zu\n",
++			ret, frame->kind, frame->channel, frame->packet_length);
++	return ret;
+ }
+ 
+ static int mt6797_wifi_hif_runtime_clear_status(void *context)
+@@ -982,12 +1016,16 @@ static int mt6797_wifi_hif_runtime_clear_status(void *context)
+ 	 */
+ 	memset(irq->rx_buffer[0], 0, MT6797_WIFI_EVENT_HEADER_LENGTH);
+ 	memset(irq->rx_buffer[1], 0, MT6797_WIFI_EVENT_HEADER_LENGTH);
++	irq->pump_stats.rx_pending = false;
++	/* Preserve remaining FIFO work across the read-clear status. Runtime
++	 * publication and Linux IRQ enable must precede queuing its continuation.
++	 */
+ 	ret = mt6797_wifi_hif_pump_run(&ops, &irq->pump_stats,
+ 				     &irq->acknowledged_status);
+ 	dev_info(irq->dev, "HIF startup result=%d status=%#x rx=%llu events=%llu rx0_header=%8ph rx1_header=%8ph\n",
+ 		 ret, irq->acknowledged_status, irq->pump_stats.rx_packets,
+ 		 irq->pump_stats.events, irq->rx_buffer[0], irq->rx_buffer[1]);
+-	return ret;
++	return ret == MT6797_WIFI_HIF_PUMP_MORE ? 0 : ret;
+ }
+ 
+ static int mt6797_wifi_hif_power_off_send(void *context)
+@@ -1038,8 +1076,8 @@ static int mt6797_wifi_hif_power_off_drain(void *context, bool *pending)
+ 	int ret;
+ 
+ 	ret = mt6797_wifi_hif_pump_run(&ops, &irq->pump_stats, &status);
+-	*pending = status;
+-	return ret;
++	*pending = status || ret == MT6797_WIFI_HIF_PUMP_MORE;
++	return ret == MT6797_WIFI_HIF_PUMP_MORE ? 0 : ret;
+ }
+ 
+ static int mt6797_wifi_hif_power_off_ready(void *context, bool *ready)
+@@ -1101,66 +1139,92 @@ static int mt6797_wifi_hif_runtime_power_off(void *context)
+ 	return ret;
+ }
+ 
+-static irqreturn_t mt6797_wifi_hif_irq_thread(int linux_irq, void *data)
++/*
++ * One bounded FIFO owner, independent of lifecycle_lock so an RX event can
++ * complete a command whose sleeping sender already holds that lock.
++ */
++static void mt6797_wifi_hif_runtime_service(struct mt6797_wifi_hif_irq *irq,
++					 const void *caller, bool from_irq)
+ {
+-	struct mt6797_wifi_hif_irq *irq = data;
+-	irqreturn_t (*thread)(void *context);
+ 	struct mt6797_wifi_hif_pump_ops ops;
+ 	u64 interrupts;
+-	void *context;
+ 	ktime_t started;
+ 	s64 elapsed;
+ 	int ret;
+ 
+-	(void)linux_irq;
+-	/* Pairs with release publication before either IRQ gate is opened. */
+-	ret = smp_load_acquire(&irq->mode);
+-	if (ret == MT6797_WIFI_HIF_IRQ_RUNTIME) {
+-		if (check_add_overflow(irq->pump_stats.interrupts, 1ULL,
+-				       &interrupts)) {
+-			mt6797_wifi_hif_runtime_terminal(irq, -EOVERFLOW,
+-							 mt6797_wifi_hif_irq_thread);
+-			return IRQ_HANDLED;
++	mutex_lock(&irq->rx_lock);
++	if (mt6797_wifi_hif_irq_mode(irq) != MT6797_WIFI_HIF_IRQ_RUNTIME)
++		goto unlock;
++	/* A queued continuation may outlive an IRQ pass that drained the FIFO
++	 * and rearmed the wrapper. Reacquire the mask before consuming status.
++	 */
++	mt6797_wifi_ahb_irq_mask(irq->hif);
++	if (from_irq) {
++		if (check_add_overflow(irq->pump_stats.interrupts, 1ULL, &interrupts)) {
++			mt6797_wifi_hif_runtime_terminal(irq, -EOVERFLOW, caller);
++			goto unlock;
+ 		}
+ 		irq->pump_stats.interrupts = interrupts;
+-		started = ktime_get();
+-		ops = (struct mt6797_wifi_hif_pump_ops) {
+-			.read_status = mt6797_wifi_hif_runtime_pump_status,
+-			.read_tx_released = mt6797_wifi_hif_runtime_pump_tx,
+-			.read_lengths = mt6797_wifi_hif_runtime_pump_lengths,
+-			.read_packet = mt6797_wifi_hif_runtime_pump_packet,
+-			.deliver_event = mt6797_wifi_hif_runtime_pump_event,
+-			.deliver_frame = mt6797_wifi_hif_runtime_pump_frame,
+-			.reject_packet = mt6797_wifi_hif_runtime_reject_packet,
+-			.context = irq,
+-		};
+-		ret = mt6797_wifi_hif_pump_run(&ops, &irq->pump_stats,
+-						&irq->acknowledged_status);
+-		elapsed = ktime_to_ns(ktime_sub(ktime_get(), started));
+-		if (ret) {
+-			dev_err(irq->dev,
+-				"HIF pump failed %d status=%#x after %lld us\n",
+-				ret, irq->acknowledged_status,
+-				elapsed / NSEC_PER_USEC);
+-			mt6797_wifi_hif_runtime_terminal(irq, ret,
+-							 mt6797_wifi_hif_irq_thread);
+-			return IRQ_HANDLED;
+-		}
+-		if (elapsed > MT6797_WIFI_HIF_PUMP_SLOW_NS)
+-			dev_warn_ratelimited(irq->dev,
+-				"HIF pump took %lld ms status=%#x\n",
+-				elapsed / NSEC_PER_MSEC,
+-				irq->acknowledged_status);
+-		dev_dbg(irq->dev,
+-			"HIF irq status=%#x total=%llu rx=%llu events=%llu\n",
+-			irq->acknowledged_status, irq->pump_stats.interrupts,
+-			irq->pump_stats.rx_packets, irq->pump_stats.events);
+-		if (mt6797_wifi_hif_irq_mode(irq) ==
+-		    MT6797_WIFI_HIF_IRQ_RUNTIME)
+-			mt6797_wifi_ahb_irq_unmask(irq->hif);
++	}
++	started = ktime_get();
++	ops = (struct mt6797_wifi_hif_pump_ops) {
++		.read_status = mt6797_wifi_hif_runtime_pump_status,
++		.read_tx_released = mt6797_wifi_hif_runtime_pump_tx,
++		.read_lengths = mt6797_wifi_hif_runtime_pump_lengths,
++		.read_packet = mt6797_wifi_hif_runtime_pump_packet,
++		.deliver_event = mt6797_wifi_hif_runtime_pump_event,
++		.deliver_frame = mt6797_wifi_hif_runtime_pump_frame,
++		.reject_packet = mt6797_wifi_hif_runtime_reject_packet,
++		/* IRQ and queued continuation may coalesce after WHISR was read.
++		 * Empty status is then harmless; RX_DONE with no length still fails.
++		 */
++		.allow_empty_status = true,
++		.context = irq,
++	};
++	ret = mt6797_wifi_hif_pump_run(&ops, &irq->pump_stats,
++				     &irq->acknowledged_status);
++	elapsed = ktime_to_ns(ktime_sub(ktime_get(), started));
++	if (ret < 0) {
++		dev_err(irq->dev, "HIF pump failed %d status=%#x after %lld us\n",
++			ret, irq->acknowledged_status, elapsed / NSEC_PER_USEC);
++		mt6797_wifi_hif_runtime_terminal(irq, ret, caller);
++		goto unlock;
++	}
++	if (elapsed > MT6797_WIFI_HIF_PUMP_SLOW_NS)
++		dev_warn_ratelimited(irq->dev, "HIF pump took %lld ms status=%#x\n",
++			elapsed / NSEC_PER_MSEC, irq->acknowledged_status);
++	dev_dbg(irq->dev, "HIF pump status=%#x total=%llu rx=%llu events=%llu yields=%llu pending=%u\n",
++		irq->acknowledged_status, irq->pump_stats.interrupts,
++		irq->pump_stats.rx_packets, irq->pump_stats.events,
++		irq->pump_stats.rx_budget_yields, irq->pump_stats.rx_pending);
++	/* A MORE pass retains the wrapper mask and schedules bounded work. */
++	mt6797_wifi_hif_runtime_rearm(irq);
++unlock:
++	mutex_unlock(&irq->rx_lock);
++}
++
++static void mt6797_wifi_hif_rx_work(struct work_struct *work)
++{
++	struct mt6797_wifi_hif_irq *irq =
++		container_of(work, struct mt6797_wifi_hif_irq, rx_work);
++
++	mt6797_wifi_hif_runtime_service(irq, mt6797_wifi_hif_rx_work, false);
++}
++
++static irqreturn_t mt6797_wifi_hif_irq_thread(int linux_irq, void *data)
++{
++	struct mt6797_wifi_hif_irq *irq = data;
++	irqreturn_t (*thread)(void *context);
++	void *context;
++	int mode;
++
++	(void)linux_irq;
++	mode = smp_load_acquire(&irq->mode);
++	if (mode == MT6797_WIFI_HIF_IRQ_RUNTIME) {
++		mt6797_wifi_hif_runtime_service(irq, mt6797_wifi_hif_irq_thread, true);
+ 		return IRQ_HANDLED;
+ 	}
+-	if (ret != MT6797_WIFI_HIF_IRQ_CAPABILITY)
++	if (mode != MT6797_WIFI_HIF_IRQ_CAPABILITY)
+ 		return IRQ_HANDLED;
+ 	thread = READ_ONCE(irq->capability_thread);
+ 	context = READ_ONCE(irq->capability_context);
+@@ -1189,6 +1253,8 @@ int mt6797_wifi_hif_irq_init(struct mt6797_wifi_hif_irq *irq,
+ 	if (!irq->rx_buffer[1])
+ 		return -ENOMEM;
+ 	mutex_init(&irq->lifecycle_lock);
++	mutex_init(&irq->rx_lock);
++	INIT_WORK(&irq->rx_work, mt6797_wifi_hif_rx_work);
+ 	spin_lock_init(&irq->sink_lock);
+ 	spin_lock_init(&irq->terminal_lock);
+ 	spin_lock_init(&irq->tx_credit_lock);
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_runtime.h b/drivers/net/wireless/mediatek/mt6797/hif_runtime.h
+index 4e0aeece82c2..675bd06c6290 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.h
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.h
+@@ -114,10 +114,14 @@ struct mt6797_wifi_hif_irq {
+ 	struct device *dev;
+ 	struct mt6797_wifi_ahb_hif *hif;
+ 	struct mt6797_wifi_boot *boot;
++	struct mutex rx_lock; /* IRQ/continuation FIFO ownership; never lifecycle_lock. */
++	struct work_struct rx_work;
+ 	struct mutex lifecycle_lock; /* Serializes runtime start/stop/worker. */
+ 	/* Publishes terminal mode and its reason as one observable state. */
+ 	spinlock_t terminal_lock;
+-	/* Lock order: lifecycle_lock -> terminal_lock -> sink_lock. */
++	/* Lock order: lifecycle_lock -> rx_lock -> terminal_lock -> sink_lock.
++	 * RX owners never acquire lifecycle_lock (command waiters hold it).
++	 */
+ 	spinlock_t sink_lock;
+ 	spinlock_t tx_credit_lock;
+ 	struct mt6797_wifi_tx_credit tx_credit;
+diff --git a/drivers/net/wireless/mediatek/mt6797/radio.c b/drivers/net/wireless/mediatek/mt6797/radio.c
+index fae9a6f87671..ac99f7691a3d 100644
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -192,6 +192,36 @@ static int mt6797_radio_tx_diag_span_emit(char *buf, int offset, const char *nam
+ 	return offset + sysfs_emit_at(buf, offset, "\n");
+ }
+ 
++static ssize_t hif_diagnostics_show(struct device *dev,
++				    struct device_attribute *attr, char *buf)
++{
++	struct net_device *netdev = to_net_dev(dev);
++	struct mt6797_wifi_radio *radio = wiphy_priv(netdev->ieee80211_ptr->wiphy);
++	struct mt6797_wifi_hif_irq *irq = radio->irq;
++	struct mt6797_wifi_hif_pump_stats snapshot;
++
++	/* Netdev sysfs readers keep radio/irq alive through unregister. No RTNL,
++	 * radio lock or register access: lifecycle excludes start/stop/reset;
++	 * rx_lock excludes the IRQ and its bounded continuation worker.
++	 */
++	mutex_lock(&irq->lifecycle_lock);
++	mutex_lock(&irq->rx_lock);
++	snapshot = irq->pump_stats;
++	mutex_unlock(&irq->rx_lock);
++	mutex_unlock(&irq->lifecycle_lock);
++
++	return sysfs_emit(buf,
++		"version=1\nlifetime_start_ns=%llu\ninterrupts=%llu\n"
++		"rx_packets=%llu\nrx_dropped=%llu\nrx_budget_yields=%llu\n"
++		"rx_pending=%u\n",
++		(unsigned long long)radio->tx_diag.lifetime_start_ns,
++		(unsigned long long)snapshot.interrupts,
++		(unsigned long long)snapshot.rx_packets,
++		(unsigned long long)snapshot.rx_dropped,
++		(unsigned long long)snapshot.rx_budget_yields,
++		snapshot.rx_pending);
++}
++
+ static ssize_t tx_diagnostics_show(struct device *dev,
+ 				   struct device_attribute *attr, char *buf)
+ {
+@@ -253,9 +283,11 @@ static ssize_t tx_diagnostics_show(struct device *dev,
+ 	return mt6797_radio_tx_diag_span_emit(buf, offset, "worker_duration", &snapshot.worker_duration);
+ }
+ static DEVICE_ATTR_RO(tx_diagnostics);
++static DEVICE_ATTR_RO(hif_diagnostics);
+ 
+ static struct attribute *mt6797_radio_tx_diag_attrs[] = {
+ 	&dev_attr_tx_diagnostics.attr,
++	&dev_attr_hif_diagnostics.attr,
+ 	NULL,
+ };
+ 
+diff --git a/drivers/net/wireless/mediatek/mt6797/scan_hif.c b/drivers/net/wireless/mediatek/mt6797/scan_hif.c
+index 010b8cdf4ae7..03cb1f93f4ed 100644
+--- a/drivers/net/wireless/mediatek/mt6797/scan_hif.c
++++ b/drivers/net/wireless/mediatek/mt6797/scan_hif.c
+@@ -104,6 +104,8 @@ static int mt6797_wifi_scan_hif_frame(
+ 	void *context, const struct mt6797_wifi_rx_view *frame)
+ {
+ 	struct mt6797_wifi_scan_hif *scan = context;
++	struct mt6797_wifi_rx_metadata metadata;
++	struct mt6797_wifi_bss_view bss;
+ 	enum mt6797_wifi_scan_target_update update;
+ 	unsigned long flags;
+ 	s64 now_ms;
+@@ -120,6 +122,16 @@ static int mt6797_wifi_scan_hif_frame(
+ 		ret = mt6797_wifi_scan_hif_claim_terminal(scan, -ERANGE);
+ 		goto out;
+ 	}
++	/* Air frames are observations, not replies to our scan command. A bad
++	 * beacon or an adjacent-channel observation must not poison that command
++	 * exchange or replace the selected target. The borrowed packet remains
++	 * stable throughout this synchronous sink callback. */
++	if (mt6797_wifi_rx_metadata_decode(frame->packet, frame->packet_length,
++					  &metadata) ||
++	    mt6797_wifi_bss_parse(&metadata, &bss) ||
++	    metadata.band != scan->expected_band ||
++	    metadata.channel != scan->expected_channel)
++		goto out;
+ 	ret = mt6797_wifi_scan_target_observe(&scan->target_owner,
+ 		frame->packet, frame->packet_length, now_ms, &update);
+ 	if (ret) {
+diff --git a/drivers/net/wireless/mediatek/mt6797/scan_hif_test.c b/drivers/net/wireless/mediatek/mt6797/scan_hif_test.c
+index 04da6be6f9c6..514fc5714097 100644
+--- a/drivers/net/wireless/mediatek/mt6797/scan_hif_test.c
++++ b/drivers/net/wireless/mediatek/mt6797/scan_hif_test.c
+@@ -216,6 +216,9 @@ static unsigned long mt6797_wifi_scan_hif_test_wait(
+ 	case MT6797_WIFI_SCAN_HIF_TEST_MALFORMED:
+ 		context->delivery_error =
+ 			mt6797_wifi_scan_hif_test_malformed(context);
++		if (!context->delivery_error)
++			context->delivery_error =
++				mt6797_wifi_scan_hif_test_done(context);
+ 		break;
+ 	case MT6797_WIFI_SCAN_HIF_TEST_TIMEOUT:
+ 		return 0;
+@@ -232,6 +235,9 @@ static unsigned long mt6797_wifi_scan_hif_test_wait(
+ 		context->delivery_error = mt6797_wifi_scan_hif_test_frame(
+ 			context, mt6797_wifi_scan_hif_test_bssid, "test", 4,
+ 			context->scan->expected_channel + 1, 100);
++		if (!context->delivery_error)
++			context->delivery_error =
++				mt6797_wifi_scan_hif_test_done(context);
+ 		break;
+ 	}
+ 	return completion_done(completion);
+@@ -347,7 +353,7 @@ static void mt6797_wifi_scan_hif_foreign_hidden_test(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, fixture.context.terminals, 0U);
+ }
+ 
+-static void mt6797_wifi_scan_hif_malformed_terminal_test(struct kunit *test)
++static void mt6797_wifi_scan_hif_malformed_observation_test(struct kunit *test)
+ {
+ 	struct mt6797_wifi_scan_hif_test_fixture fixture;
+ 	struct mt6797_wifi_scan_hif_result result;
+@@ -355,10 +361,11 @@ static void mt6797_wifi_scan_hif_malformed_terminal_test(struct kunit *test)
+ 	mt6797_wifi_scan_hif_test_init(test, &fixture,
+ 		MT6797_WIFI_SCAN_HIF_TEST_MALFORMED);
+ 	KUNIT_EXPECT_EQ(test, mt6797_wifi_scan_hif_run(&fixture.scan,
+-		&fixture.request, &result), -ERANGE);
+-	KUNIT_EXPECT_EQ(test, fixture.context.delivery_error, -ERANGE);
+-	KUNIT_EXPECT_EQ(test, fixture.context.terminals, 1U);
+-	KUNIT_EXPECT_EQ(test, fixture.context.terminal_reason, -ERANGE);
++		&fixture.request, &result), -ENODATA);
++	KUNIT_EXPECT_EQ(test, fixture.context.delivery_error, 0);
++	KUNIT_EXPECT_EQ(test, fixture.context.terminals, 0U);
++	KUNIT_EXPECT_TRUE(test, result.scan_done);
++	KUNIT_EXPECT_FALSE(test, result.target_seen);
+ 	KUNIT_EXPECT_FALSE(test, result.cancel_sent);
+ }
+ 
+@@ -439,9 +446,10 @@ static void mt6797_wifi_scan_hif_wrong_channel_test(struct kunit *test)
+ 	mt6797_wifi_scan_hif_test_init(test, &fixture,
+ 		MT6797_WIFI_SCAN_HIF_TEST_WRONG_CHANNEL);
+ 	KUNIT_EXPECT_EQ(test, mt6797_wifi_scan_hif_run(&fixture.scan,
+-		&fixture.request, &result), -EPROTO);
+-	KUNIT_EXPECT_EQ(test, fixture.context.delivery_error, -EPROTO);
+-	KUNIT_EXPECT_EQ(test, fixture.context.terminals, 1U);
++		&fixture.request, &result), -ENODATA);
++	KUNIT_EXPECT_EQ(test, fixture.context.delivery_error, 0);
++	KUNIT_EXPECT_EQ(test, fixture.context.terminals, 0U);
++	KUNIT_EXPECT_TRUE(test, result.scan_done);
+ 	KUNIT_EXPECT_FALSE(test, result.target_seen);
+ }
+ 
+@@ -449,7 +457,7 @@ static struct kunit_case mt6797_wifi_scan_hif_cases[] = {
+ 	KUNIT_CASE(mt6797_wifi_scan_hif_success_lifetime_test),
+ 	KUNIT_CASE(mt6797_wifi_scan_hif_done_before_target_test),
+ 	KUNIT_CASE(mt6797_wifi_scan_hif_foreign_hidden_test),
+-	KUNIT_CASE(mt6797_wifi_scan_hif_malformed_terminal_test),
++	KUNIT_CASE(mt6797_wifi_scan_hif_malformed_observation_test),
+ 	KUNIT_CASE(mt6797_wifi_scan_hif_timeout_cancel_test),
+ 	KUNIT_CASE(mt6797_wifi_scan_hif_late_done_wins_test),
+ 	KUNIT_CASE(mt6797_wifi_scan_hif_abort_spurious_test),
