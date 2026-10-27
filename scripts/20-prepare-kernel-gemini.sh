@@ -22,6 +22,7 @@ install_bc_if_needed
 #   0011 mt6797-wifi: continue a bounded RX backlog (upstream rx_work rearm)
 #   0012 mt6797-wifi: WMM/QoS, HT20/HT40 and receive A-MPDU (rate fix)
 #   0013 panel: add the Gemini SSD2092 LCM variant (second panel batch)
+#   0014 mtk-dsi: recover video output (PHY re-arm + one restart after enable)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -35,7 +36,8 @@ for p in \
 	patches/kernel/0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params.patch \
 	patches/kernel/0011-mt6797-wifi-rx-continuation.patch \
 	patches/kernel/0012-mt6797-wifi-wmm-ht-aggregation.patch \
-	patches/kernel/0013-panel-add-the-gemini-ssd2092-lcm-variant.patch; do
+	patches/kernel/0013-panel-add-the-gemini-ssd2092-lcm-variant.patch \
+	patches/kernel/0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -60,7 +62,8 @@ for p in \
 		 drivers/regulator/mt6797-cpu-sram-regulator.c \
 		 sound/soc/mediatek/mt6797/mt6797-afe-pcm.c \
 		 drivers/net/wireless/mediatek/mt6797/rx_metadata.c \
-		 drivers/gpu/drm/panel/panel-novatek-nt36672e.c; do
+		 drivers/gpu/drm/panel/panel-novatek-nt36672e.c \
+		 drivers/gpu/drm/mediatek/mtk_dsi.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

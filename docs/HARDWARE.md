@@ -10,7 +10,7 @@
 | GPU | ARM Mali-T880 MP4 |
 | RAM | 4 GiB LPDDR3 |
 | 存储 | 64 GiB eMMC 5.1 + microSD |
-| 屏幕 | 5.99" 1080×2160（NT36672 面板） |
+| 屏幕 | 5.99" 1080×2160；**出厂有两种模组**：Novatek NT36672（信利）或 Solomon SSD2092，见 [DISPLAY-LCM-CN.md](DISPLAY-LCM-CN.md) |
 | PMIC | MediaTek MT6351 |
 | 充电 | Richtek BQ24261（部分批次 RT9466） |
 | Type-C | FUSB301 |
@@ -120,7 +120,10 @@ atag,videolfb-fps        = <6000>;
 atag,videolfb-lcmname    = "r63419_wqhd_truly_phantom_2k_cmd_ok";
 ```
 
-实际面板是 NT36672，1080×2160。`fb_base` 在不同内存配置的机器上
+实际面板至少有两种：NT36672（信利，burst video）与 SSD2092（Solomon，
+sync-pulse video）。LK 检测到的 LCM 驱动名会写进 `/chosen/atag,videolfb`，
+内核据此选描述符，详见 [DISPLAY-LCM-CN.md](DISPLAY-LCM-CN.md)。
+`fb_base` 在不同内存配置的机器上
 可能不同，所以 `gemini_simplefb` 只在运行时读取，不写死。
 
 ## 8. 参考

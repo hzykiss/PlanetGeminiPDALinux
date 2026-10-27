@@ -1,0 +1,145 @@
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -28,6 +28,9 @@
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_simple_kms_helper.h>
+ 
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
++
+ #include "mtk_ddp_comp.h"
+ #include "mtk_disp_drv.h"
+ #include "mtk_drm_drv.h"
+@@ -239,6 +242,7 @@
+ 	int irq;
+ 	bool enabled;
+ 	bool lanes_ready;
++	struct delayed_work video_kick;
+ 	u32 irq_data;
+ 	wait_queue_head_t irq_wait_queue;
+ 	const struct mtk_dsi_driver_data *driver_data;
+@@ -698,6 +702,13 @@
+ 
+ 		mtk_dsi_enable(dsi);
+ 		mtk_dsi_reset_engine(dsi);
++		/*
++		 * The engine reset also drops the PHY lane state, so force the
++		 * next mtk_dsi_lane_ready() to programme it again.  lane_ready is
++		 * otherwise only cleared on power off, which leaves the command
++		 * channel recovered but the video output dead.
++		 */
++		dsi->lanes_ready = false;
+ 	}
+ 
+ 	return ret;
+@@ -857,15 +868,44 @@
+ 	dsi->lanes_ready = false;
+ }
+ 
++/*
++ * Some panels (the Gemini SSD2092 in particular) do not latch the very first
++ * video stream: the DSI reports itself started, the panel has been initialised
++ * over LP and the picture still stays black until the engine is reset and the
++ * video restarted once.  Do that automatically a moment after the stream has
++ * been enabled instead of waiting for an unrelated DSI command to trigger it.
++ */
++static void mtk_dsi_video_kick(struct work_struct *work)
++{
++	struct mtk_dsi *dsi =
++		container_of(to_delayed_work(work), struct mtk_dsi, video_kick);
++
++	if (!dsi->refcount || !dsi->enabled)
++		return;
++
++	mtk_dsi_stop(dsi);
++	mtk_dsi_reset_engine(dsi);
++	dsi->lanes_ready = false;
++	mtk_dsi_lane_ready(dsi);
++	mtk_dsi_clk_hs_mode(dsi, 1);
++	mtk_dsi_set_mode(dsi);
++	mtk_dsi_start(dsi);
++}
++
+ static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
+ {
+ 	if (dsi->enabled)
+ 		return;
+ 
++	/* A failed command may have reset the PHY: arm the lanes again. */
++	mtk_dsi_lane_ready(dsi);
++
+ 	mtk_dsi_set_mode(dsi);
+ 	mtk_dsi_start(dsi);
+ 
+ 	dsi->enabled = true;
++
++	schedule_delayed_work(&dsi->video_kick, msecs_to_jiffies(300));
+ }
+ 
+ static void mtk_output_dsi_disable(struct mtk_dsi *dsi)
+@@ -873,6 +913,8 @@
+ 	if (!dsi->enabled)
+ 		return;
+ 
++	cancel_delayed_work_sync(&dsi->video_kick);
++
+ 	dsi->enabled = false;
+ }
+ 
+@@ -1268,6 +1310,38 @@
+ 	.transfer = mtk_dsi_host_transfer,
+ };
+ 
++static int mtk_dsi_regs_show(struct seq_file *m, void *unused)
++{
++	struct mtk_dsi *dsi = m->private;
++
++	if (!dsi->refcount) {
++		seq_puts(m, "dsi powered off\n");
++		return 0;
++	}
++
++	seq_printf(m, "start=%#08x intsta=%#08x con=%#08x mode=%#08x txrx=%#08x\n",
++		   readl(dsi->regs + DSI_START),
++		   readl(dsi->regs + DSI_INTSTA),
++		   readl(dsi->regs + DSI_CON_CTRL),
++		   readl(dsi->regs + DSI_MODE_CTRL),
++		   readl(dsi->regs + DSI_TXRX_CTRL));
++	seq_printf(m, "cmdq_size=%#08x cmdq0=%#08x lcc=%#08x ld0=%#08x\n",
++		   readl(dsi->regs + DSI_CMDQ_SIZE),
++		   readl(dsi->regs + dsi->driver_data->reg_cmdq_off),
++		   readl(dsi->regs + DSI_PHY_LCCON),
++		   readl(dsi->regs + DSI_PHY_LD0CON));
++	seq_printf(m, "timcon=%#08x/%#08x/%#08x/%#08x\n",
++		   readl(dsi->regs + DSI_PHY_TIMECON0),
++		   readl(dsi->regs + DSI_PHY_TIMECON1),
++		   readl(dsi->regs + DSI_PHY_TIMECON2),
++		   readl(dsi->regs + DSI_PHY_TIMECON3));
++	seq_printf(m, "lanes_ready=%d enabled=%d refcount=%d data_rate=%llu VM=%ux%u\n",
++		   dsi->lanes_ready, dsi->enabled, dsi->refcount, dsi->data_rate,
++		   dsi->vm.hactive, dsi->vm.vactive);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(mtk_dsi_regs);
++
+ static int mtk_dsi_probe(struct platform_device *pdev)
+ {
+ 	struct mtk_dsi *dsi;
+@@ -1317,6 +1391,8 @@
+ 	platform_set_drvdata(pdev, dsi);
+ 
+ 	dsi->irq = irq_num;
++
++	INIT_DELAYED_WORK(&dsi->video_kick, mtk_dsi_video_kick);
+ 	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
+ 			       dsi->driver_data->irq_needs_power ? IRQF_NO_AUTOEN :
+ 			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
+@@ -1336,6 +1412,8 @@
+ 	dsi->bridge.of_node = dev->of_node;
+ 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
+ 
++	debugfs_create_file("mtk_dsi_regs", 0444, NULL, dsi, &mtk_dsi_regs_fops);
++
+ 	return 0;
+ }
+ 

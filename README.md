@@ -22,7 +22,7 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
 | 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略） |
 | 温度 | 空闲 SOC 46–48 ℃，10 核满载 90 s → 57 ℃，无报错 |
-| 显示 | 1080×2160（DRM/DSI + NT36672E + PWM 背光），fbcon `rotate:3` |
+| 显示 | 1080×2160（DRM/DSI + PWM 背光），fbcon `rotate:3`；两种面板自动识别：NT36672 / SSD2092，见 [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) |
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351` 声卡，播放（`speaker-test`）与录音（`arecord`）均验证 |
 | 电池 | `bq25890` 充电器 + `mt6351-fgadc` 电量（4.30 V / 37 ℃ / capacity） |
@@ -147,6 +147,8 @@ ssh root@<device> 'systemctl reboot'
 | `0008-mt6797-wifi-report-signal-from-data-frames` | 固件关联后不再上报 beacon，RSSI 改由数据帧刷新（`iw link` 才有信号） |
 | `0009-afe-register-one-component-with-dais` | AFE 拆成两个组件注册造成竞态（`CPU DAI DL1 not registered`）；改为单组件 → **音频可用** |
 | `0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params` | 5 GHz beacon 只要带 DS Parameter Set 就被丢（多数 AP 都带）→ **5 GHz 扫描/关联可用** |
+| `0013-panel-add-the-gemini-ssd2092-lcm-variant` | Gemini 出厂有两种 LCM（NT36672 / SSD2092）；按 LK 写下的 `/chosen/atag,videolfb` 在运行时选描述符，**同一个镜像两台机器都能出图** |
+| `0014-mtk-dsi-restart-the-video-stream-once-after-enable` | DSI 超时/复位后 PHY lane 不再重新武装、SSD2092 又不会锁上第一帧视频流 → 恢复动作 + 启用后 300 ms 重启一次视频流，并附 `mtk_dsi_regs` 调试节点 |
 
 补丁由 `scripts/20-prepare-kernel-gemini.sh` 自动、幂等地应用。
 
@@ -199,6 +201,7 @@ out-gemini/                   # 构建产物（不提交）
 | [docs/BOOT-TIME-CN.md](docs/BOOT-TIME-CN.md) | 46 s → 1.9 s 的完整分析、VT 日志开销、logo/console 细节 |
 | [docs/BT-BATTERY-CN.md](docs/BT-BATTERY-CN.md) | 蓝牙（含 BD 地址坑）、电池/充电/限压、音频、cpufreq、A72、5 GHz 现状 |
 | [docs/ARCH-WIFI-CN.md](docs/ARCH-WIFI-CN.md) | WiFi 驱动约束（RSN/AKM/WMM）与两个 wpa_supplicant 补丁 |
+| [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) | **两种屏幕（NT36672 / SSD2092）的识别、时序、黑屏排查顺序** |
 | [docs/NETCONSOLE-DEBUG-CN.md](docs/NETCONSOLE-DEBUG-CN.md) | netconsole + pstore 调试手册（含真实 panic 案例） |
 | [docs/IXOO-REFERENCE-CN.md](docs/IXOO-REFERENCE-CN.md) | 同类工程 `ixoo/gemini-pda-mainline` 的对照与取舍 |
 | [docs/SPFLASH.md](docs/SPFLASH.md) | SP Flash Tool 全流程（含 Linux console mode 自动化） |
