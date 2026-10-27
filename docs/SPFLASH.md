@@ -306,6 +306,62 @@ mtk w linux    out/gemini-rootfs.img
 
 ---
 
+### 5.5 Linux 命令行自动化（console mode，无需手工插拔）
+
+SPFT v5 自带 **console mode**：`flash_tool -i <配置 xml>`，完全无 GUI。配合
+"设备复位时 preloader 会枚举约 3 秒"这一点，可以做成**远程迭代**：
+
+```bash
+# 1) 配置（console_mode.xsd 约束）：只刷 boot
+cat > /tmp/p22-download.xml <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<flashtool-config version="1.0">
+  <general>
+    <chip-name>MT6797</chip-name>
+    <storage-type>EMMC</storage-type>
+    <download-agent>/path/to/MTK_AllInOne_DA.bin</download-agent>
+    <scatter>/path/to/MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt</scatter>
+    <connection type="BromUSB" high-speed="true"/>
+  </general>
+  <commands>
+    <download-only/>
+  </commands>
+</flashtool-config>
+XML
+
+# 2) 启动 SPFT（需要 root 访问 USB 设备；DISPLAY 只用于生成窗口，console mode 无需交互）
+sudo -S env DISPLAY=:0 HOME=$HOME LD_LIBRARY_PATH=/path/to/spflash \
+     /path/to/spflash/flash_tool -i /tmp/p22-download.xml > /tmp/flash.log 2>&1 &
+
+# 3) 让设备复位（SPFT 在 120 s 内扫描 USB，复位后 1–3 s 会看到 preloader）
+ssh root@10.15.19.82 'sync; systemctl reboot'
+
+# 4) 看结果
+grep -E "BROM connected|WRITE TO PARTITION|Download Succeeded" /tmp/flash.log
+```
+
+实测输出：
+
+```text
+Begin  MediaTek SP Flash Tool v5.1720.00
+Connecting to BROM...
+BROM connected → Downloading & Connecting to DA... → DA Connected
+[23] WRITE TO PARTITION [ boot ]
+download speed: 26.40MB/s
+Download Succeeded.
+```
+
+要点与坑：
+
+- scatter 里的 `file_name` 必须是镜像的**相对文件名**（例如
+  `gemini-archlinux-p22.img`），所以把这个文件名对应的镜像放在 scatter 同目录；
+- `-c download` 可以覆盖配置里的命令，`-s <scatter>` 可覆盖 scatter 路径；
+- 如果这次没抓到 preloader，设备会正常开机回到系统（**不会变砖**），重试即可；
+- 一旦进入下载模式，设备会停在 preloader 直到 SPFT 完成或超时——所以中途失败可以
+  再跑一遍，不需要物理干预；
+- **驱动模块**（如 `mt6797-wifi.ko`）不需要刷机：`scp` 到
+  `/usr/lib/modules/<kver>/kernel/...` 后 `depmod -a` + 重启即可，迭代更快。
+
 ## 6. 首次启动
 
 1. 刷完 recovery 后，断开 USB；
