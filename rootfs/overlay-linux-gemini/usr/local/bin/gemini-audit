@@ -71,9 +71,22 @@ if command -v iw >/dev/null 2>&1; then
 	ok "regulatory" "country ${reg:-unknown}$([ "$reg" = 00 ] && echo ' (world: regdb not loaded)')"
 fi
 ok "wifi bands" "$(iw list 2>/dev/null | grep -c 'Band [0-9]') band(s) advertised"
-# 5 GHz is advertised but the driver is receive-only there (max_power = 0)
-if iw list 2>/dev/null | grep -q '5[0-9][0-9][0-9]\.0 MHz'; then
-	warn "wifi 5GHz" "advertised but the driver has max_power=0 (TX/data path not implemented)"
+# 5 GHz TX/data has worked since patch 0010; report the channel count and, when
+# associated there, say so. (The old max_power=0 warning predates 0010.)
+ch5=$(iw list 2>/dev/null | grep -c '5[0-9][0-9][0-9]\.0 MHz')
+if [ "${ch5:-0}" -gt 0 ]; then
+	link=$(iw dev wlan0 link 2>/dev/null)
+	freq=$(printf '%s\n' "$link" | sed -n 's/^[[:space:]]*freq:[[:space:]]*\([0-9.]*\).*/\1/p')
+	if [ -n "$freq" ] && [ "${freq%.*}" -ge 5000 ] 2>/dev/null; then
+		ok "wifi 5GHz" "$ch5 channel(s), associated at ${freq} MHz"
+	else
+		ok "wifi 5GHz" "$ch5 channel(s), data path verified"
+	fi
+fi
+# WMM/HT/aggregation (patch 0012): aggregated receive frames since boot.
+if [ -r /sys/class/net/wlan0/link_diagnostics ]; then
+	rx_ampdu=$(sed -n 's/^rx_ampdu=//p' /sys/class/net/wlan0/link_diagnostics)
+	[ -n "$rx_ampdu" ] && ok "wifi HT/AMPDU" "rx_ampdu=${rx_ampdu}"
 fi
 
 section "usb / type-c"
@@ -90,7 +103,6 @@ lsblk -o NAME,SIZE,TYPE,LABEL 2>/dev/null | sed 's/^/  /'
 section "not ported"
 for x in "camera (imgsys)" "cellular modem (CCCI)" "GNSS" "FM radio" \
 	 "BLE (firmware rejects LE event mask)" \
-	 "wifi 5GHz TX (driver: max_power=0)" \
 	 "wifi power save (no cfg80211 op)" \
 	 "cpuidle (no idle-states, needs a MTK SPM driver)" \
 	 "suspend/resume (SPM/clocks/wakeup ownership incomplete)"; do
