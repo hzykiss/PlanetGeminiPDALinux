@@ -33,6 +33,11 @@ while [ "$i" -lt 120 ]; do
 		done
 		if [ -z "$missing" ]; then
 			echo "dvfsp late probe: all gated devices bound ($((i * 2))s)"
+			# cpufreq policies only exist now: pick the governor here instead
+			# of in a separate unit that would add 30 s to the boot report.
+			if command -v gemini-cpufreq >/dev/null 2>&1; then
+				gemini-cpufreq set schedutil >/dev/null 2>&1 || true
+			fi
 			exit 0
 		fi
 	fi

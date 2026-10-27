@@ -1,0 +1,32 @@
+#!/bin/sh
+# Panel backlight control (MT6797 display PWM via pwm-backlight).
+#
+#   gemini-brightness            # show the current level
+#   gemini-brightness 60         # set 60 %
+#   gemini-brightness +10 / -10  # relative step (per cent of the full range)
+set -u
+
+BL=$(ls -d /sys/class/backlight/* 2>/dev/null | head -1)
+[ -n "$BL" ] || { echo "no backlight device" >&2; exit 1; }
+max=$(cat "$BL/max_brightness" 2>/dev/null || echo 0)
+cur=$(cat "$BL/brightness" 2>/dev/null || echo 0)
+[ "$max" -gt 0 ] || { echo "invalid max_brightness" >&2; exit 1; }
+
+pct() { awk -v c="$1" -v m="$max" 'BEGIN{printf "%d", (c*100)/m}'; }
+
+case "${1:-}" in
+"")  printf 'backlight %s%% (%s/%s)\n' "$(pct "$cur")" "$cur" "$max" ;;
+*)
+	v=$1
+	case "$v" in
+	+*) p=$(( $(pct "$cur") + ${v#+} )) ;;
+	-*) p=$(( $(pct "$cur") - ${v#-} )) ;;
+	*)  p=$v ;;
+	esac
+	[ "$p" -lt 1 ] && p=1
+	[ "$p" -gt 100 ] && p=100
+	new=$(( (max * p) / 100 ))
+	echo "$new" > "$BL/brightness" || { echo "cannot write $BL/brightness" >&2; exit 1; }
+	printf 'backlight %s%% (%s/%s)\n' "$(pct "$new")" "$new" "$max"
+	;;
+esac
