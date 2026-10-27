@@ -23,6 +23,7 @@ install_bc_if_needed
 #   0012 mt6797-wifi: WMM/QoS, HT20/HT40 and receive A-MPDU (rate fix)
 #   0013 panel: add the Gemini SSD2092 LCM variant (second panel batch)
 #   0014 mtk-dsi: recover video output (PHY re-arm + one restart after enable)
+#   0015 console: build Terminus 12x24 into the kernel (fbcon=font:TER12x24)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -37,7 +38,8 @@ for p in \
 	patches/kernel/0011-mt6797-wifi-rx-continuation.patch \
 	patches/kernel/0012-mt6797-wifi-wmm-ht-aggregation.patch \
 	patches/kernel/0013-panel-add-the-gemini-ssd2092-lcm-variant.patch \
-	patches/kernel/0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch; do
+	patches/kernel/0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch \
+	patches/kernel/0015-console-add-terminus-12x24-as-a-built-in-font.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -63,7 +65,9 @@ for p in \
 		 sound/soc/mediatek/mt6797/mt6797-afe-pcm.c \
 		 drivers/net/wireless/mediatek/mt6797/rx_metadata.c \
 		 drivers/gpu/drm/panel/panel-novatek-nt36672e.c \
-		 drivers/gpu/drm/mediatek/mtk_dsi.c; do
+		 drivers/gpu/drm/mediatek/mtk_dsi.c \
+		 include/linux/font.h \
+		 lib/fonts/Kconfig lib/fonts/Makefile lib/fonts/font.h lib/fonts/fonts.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

@@ -4,9 +4,15 @@
 # Arch-specific kernel command line and build-size choices.
 
 # The Arch initramfs/rootfs lives on the partition labelled GEMINIROOT.
-CONFIG_CMDLINE="console=tty0 console=ttyS0,921600n8 earlycon maxcpus=8 nokaslr loglevel=7 log_buf_len=1M rdinit=/init panic=5 mt6797_dvfsp_handoff.probe_wait_late_ms=0 g_ether.dev_addr=42:00:15:19:82:01 g_ether.host_addr=42:00:15:19:82:00 g_ether.iManufacturer=gemini-pda-mainline g_ether.iProduct=Gemini-L-DA921x-Bind g_ether.iSerialNumber=GEMINI_DA921X_BIND_20260729 clk_ignore_unused fbcon=rotate:3 consoleblank=0 regulator_ignore_unused modprobe.blacklist=mt6797_spm,clk_mt6797_cam,clk_mt6797_seninf_mclk,hi556,hci_mt6797,btmtk fw_devlink=rpm GEMINI_A72_CI9_M39 root=LABEL=GEMINIROOT rootwait rw"
+CONFIG_CMDLINE="console=tty0 console=ttyS0,921600n8 earlycon maxcpus=8 nokaslr loglevel=7 log_buf_len=1M rdinit=/init panic=5 mt6797_dvfsp_handoff.probe_wait_late_ms=0 g_ether.dev_addr=42:00:15:19:82:01 g_ether.host_addr=42:00:15:19:82:00 g_ether.iManufacturer=gemini-pda-mainline g_ether.iProduct=Gemini-L-DA921x-Bind g_ether.iSerialNumber=GEMINI_DA921X_BIND_20260729 clk_ignore_unused fbcon=rotate:3,font:TER12x24 consoleblank=0 regulator_ignore_unused modprobe.blacklist=mt6797_spm,clk_mt6797_cam,clk_mt6797_seninf_mclk,hi556,hci_mt6797,btmtk fw_devlink=rpm GEMINI_A72_CI9_M39 root=LABEL=GEMINIROOT rootwait rw"
 # CONFIG_CMDLINE_EXTEND is not set
 CONFIG_CMDLINE_FORCE=y
+
+# Text console font: Terminus 12x24 is built into the kernel (patch 0015) and
+# selected on the command line above, so fbcon uses it from the first console;
+# no user-space KDFONTOP reset is needed (that reset cleared the boot logo).
+# 1080x2160 rotated to 2160x1080 gives a 180x45 grid; 16x32 was 135x33.
+CONFIG_FONT_TER12x24=y
 
 # Keep the image small; the NixOS build uses the same setting.
 CONFIG_DEBUG_INFO_NONE=y
