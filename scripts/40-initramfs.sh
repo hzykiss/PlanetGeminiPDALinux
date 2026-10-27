@@ -53,6 +53,20 @@ for f in modules.dep modules.alias modules.builtin modules.order modules.devname
 			"$INITRAMFS_DIR/lib/modules/$KVER/$f"
 done
 
+# cfg80211 is built in, so it requests regulatory.db during kernel initcalls -
+# long before the rootfs is mounted - and falls back to the world regulatory
+# domain when the file is missing, which leaves every 5 GHz channel "no IR".
+# Shipping the database inside the initramfs lets that first request succeed.
+for f in regulatory.db regulatory.db.p7s; do
+	src="$PROJECT_ROOT/$ROOTFS_DIR/usr/lib/firmware/$f"
+	[ -f "$src" ] || src="$PROJECT_ROOT/rootfs/overlay-linux-gemini/usr/lib/firmware/$f"
+	if [ -f "$src" ]; then
+		install -Dm 644 "$src" "$INITRAMFS_DIR/lib/firmware/$f"
+	else
+		log "warning: $f not found; cfg80211 will use the world regulatory domain"
+	fi
+done
+
 OUT="$BOOT_DIR/initramfs.cpio.gz"
 ( cd "$INITRAMFS_DIR" && find . -print0 | cpio --null -o -H newc 2>/dev/null | gzip -9 ) > "$OUT"
 log "initramfs: $OUT ($(du -h "$OUT" | cut -f1))"

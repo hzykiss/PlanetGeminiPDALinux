@@ -256,3 +256,41 @@ gemini-audio record /tmp/a.wav 5
 - 通话/蓝牙音频（SCO）未涉及；
 - 录音电平需要 `ADC L/R Mux` + PGA 增益调整，默认偏小。
 
+
+## 5GHz：管制域已修好，但驱动只有接收侧
+
+**已完成**：`cfg80211` 是内核内建的，它在 initcall 阶段（约 1.2 s，rootfs 还没挂载）
+就去加载 `regulatory.db`，失败后退回 world 管制域，于是所有 5 GHz 信道都是
+`no IR`（不能主动发起）。现在把 `regulatory.db` + `.p7s` 打进 initramfs
+（`scripts/40-initramfs.sh`），实测：
+
+```text
+[1.175] cfg80211: Loading compiled-in X.509 certificates for regulatory database
+$ iw reg get
+country CN: DFS-FCC
+  (5150 - 5250 @ 80), (N/A, 23), (N/A), NO-OUTDOOR, AUTO-BW
+$ iw list | grep 5180
+  * 5180.0 MHz [36] (23.0 dBm)          ← 不再是 no IR
+```
+
+**未完成**：mt6797-wifi 驱动里 5 GHz 频段是**只读描述**：
+
+```c
+/* Receive-only until the TX power policy and data path exist. */
+channel->max_power = 0;
+```
+
+所以 `iw dev wlan0 scan freq 5180 …` 拿不到任何 5 GHz 报文（只返回 2.4 GHz 缓存结果），
+也无法关联 5 GHz AP（实测主机能看到 `BM_WIFI_5G` 的 ch36/56/64，Gemini 侧完全看不见）。
+要用 5 GHz 必须补驱动的 TX 功率策略与 5 GHz 数据通路——这是驱动开发任务。
+
+## 热节流：本来就是好的（已实测）
+
+DT 里已有 85 ℃/95 ℃/117 ℃ 三档与 CPU/GPU cooling map，`CONFIG_CPU_FREQ_THERMAL=y`：
+
+```text
+cooling_device1..3  type=cpufreq-cpu0/4/8  max_state=15
+thermal_zone2 (soc-thermal, step_wise) trips: 85000 passive / 95000 passive / 117000 critical
+# echo 8 > cooling_device1/cur_state  → policy0 max_freq 1547000 → 1014000
+# echo 0 > …                          → 恢复 1547000
+```

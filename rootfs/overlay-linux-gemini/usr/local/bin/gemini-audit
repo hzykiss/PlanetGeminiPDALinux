@@ -41,6 +41,13 @@ for p in /sys/class/power_supply/*; do
 	ok "$(basename "$p")" "type=$t status=$s"
 done
 [ -d /sys/class/thermal/thermal_zone0 ] && ok "thermal zones" "$(ls -d /sys/class/thermal/thermal_zone* | wc -l)" || no "thermal zones" "-"
+cool=$(ls -d /sys/class/thermal/cooling_device* 2>/dev/null | wc -l)
+if [ "$cool" -gt 0 ]; then
+	trips=$(ls /sys/class/thermal/thermal_zone*/trip_point_*_temp 2>/dev/null | wc -l)
+	ok "thermal throttling" "${cool} cooling devices, ${trips} trips (85/95/117 C)"
+else
+	no "thermal throttling" "no cooling device"
+fi
 [ -d /sys/devices/system/cpu/cpu0/cpufreq ] && ok "cpufreq" "$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null | sort -u | tr '\n' ' ')" || no "cpufreq" "no policy"
 [ -d /sys/devices/system/cpu/cpu0/cpuidle ] && ok "cpuidle" "states=$(ls /sys/devices/system/cpu/cpu0/cpuidle | grep -c state)" || no "cpuidle" "no idle states (needs a mtk SPM cpuidle driver)"
 has /sys/power/state && warn "suspend" "state=[$(cat /sys/power/state)] (not validated)"
@@ -59,6 +66,15 @@ for n in wlan0 usb0; do
 	[ -d "/sys/class/net/$n" ] && ok "$n" "$(cat "/sys/class/net/$n/operstate")" || no "$n" "-"
 done
 [ -d /sys/class/bluetooth ] && ok "bluetooth" "hci=$(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ')" || no "bluetooth" "no hci device"
+if command -v iw >/dev/null 2>&1; then
+	reg=$(iw reg get 2>/dev/null | sed -n 's/^country \([A-Z0-9]*\):.*/\1/p' | head -1)
+	ok "regulatory" "country ${reg:-unknown} (regdb $(dmesg | grep -q 'Loaded X.509' && echo loaded || echo 'not loaded'))"
+fi
+ok "wifi bands" "$(iw list 2>/dev/null | grep -c '^Band') bands advertised, "
+# 5 GHz is advertised but the driver is receive-only there (max_power = 0)
+if iw list 2>/dev/null | grep -q '5[0-9][0-9][0-9]\.0 MHz'; then
+	warn "wifi 5GHz" "advertised but the driver has max_power=0 (TX/data path not implemented)"
+fi
 
 section "usb / type-c"
 [ -d /sys/class/typec ] && ok "typec" "$(ls /sys/class/typec | tr '\n' ' ')" || no "typec" "-"
@@ -72,6 +88,11 @@ lsblk -o NAME,SIZE,TYPE,LABEL 2>/dev/null | sed 's/^/  /'
 [ -d /sys/class/mmc_host/mmc1 ] && ok "microSD (msdc1)" "$(ls /sys/class/mmc_host/mmc1/ | grep -c mmc1)" || no "microSD (msdc1)" "no card/controller"
 
 section "not ported"
-for x in "camera (imgsys)" "cellular modem (CCCI)" "GNSS" "FM radio" "BLE (firmware rejects LE)" "wifi power save (no cfg80211 op)" "thermal throttling (no cooling device)"; do
+for x in "camera (imgsys)" "cellular modem (CCCI)" "GNSS" "FM radio" \
+	 "BLE (firmware rejects LE event mask)" \
+	 "wifi 5GHz TX (driver: max_power=0)" \
+	 "wifi power save (no cfg80211 op)" \
+	 "cpuidle (no idle-states, needs a MTK SPM driver)" \
+	 "suspend/resume (SPM/clocks/wakeup ownership incomplete)"; do
 	no "$x" "-"
 done
