@@ -1,0 +1,48 @@
+--- a/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
++++ b/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
+@@ -381,10 +381,6 @@
+ 	{"UL_MONO_2_CH1", "ADDA_UL_CH2", "ADDA Capture"},
+ };
+ 
+-static const struct snd_soc_component_driver mt6797_afe_pcm_dai_component = {
+-	.name = "mt6797-afe-pcm-dai",
+-};
+-
+ static const struct mtk_base_memif_data memif_data[MT6797_MEMIF_NUM] = {
+ 	[MT6797_MEMIF_DL1] = {
+ 		.name = "DL1",
+@@ -841,23 +837,23 @@
+ 	if (ret < 0)
+ 		goto err_pm_disable;
+ 
+-	/* register component */
++	/*
++	 * Register ONE component that carries both the platform operations and
++	 * the AFE DAIs.  Splitting them (a DAI-less platform component plus a
++	 * DAIs-only component) races with the machine driver's card probe: the
++	 * card could bind between the two registrations, which left
++	 * "ASoC: CPU DAI DL1 not registered" for the front-end links and, when
++	 * the order was reversed, a card without the AFE mixer routes.
++	 * Upstream MediaTek AFE drivers register a single component like this.
++	 */
+ 	ret = devm_snd_soc_register_component(dev, &mtk_afe_pcm_platform,
+-					      NULL, 0);
++					      afe->dai_drivers,
++					      afe->num_dai_drivers);
+ 	if (ret) {
+ 		dev_warn(dev, "err_platform\n");
+ 		goto err_pm_put;
+ 	}
+ 
+-	ret = devm_snd_soc_register_component(afe->dev,
+-				     &mt6797_afe_pcm_dai_component,
+-				     afe->dai_drivers,
+-				     afe->num_dai_drivers);
+-	if (ret) {
+-		dev_warn(dev, "err_dai_component\n");
+-		goto err_pm_put;
+-	}
+-
+ 	return 0;
+ 
+ err_pm_put:

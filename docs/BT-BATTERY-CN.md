@@ -203,42 +203,56 @@ gemini-wifi-power                        # WiFi 省电状态
   `set_power_save`/`get_power_save`，所以 `gemini-wifi-power` 只做状态提示。
 - 传感器（`gemini-health` 里可见）：bmi160 加速度/陀螺、stk3310 光照/接近，读数正常。
 
-## 音频（2026-10-27 诊断：驱动侧缺 FE→BE 路由）
+## 音频：已修好（播放 + 录音都在真机验证）
 
-声卡本身起来了：
+### 两个根因
+
+1. **AFE 把组件拆成了两个**：一个没有 DAIs 的 platform 组件 + 一个只有 DAIs 的组件。
+   机器驱动的声卡 probe 正好撞在两次注册之间，于是
+   `ASoC: CPU DAI DL1 not registered`，前端的 PCM 打不开。
+   修法（`patches/kernel/0009`）：按 upstream 写法**只注册一个组件**，同时带
+   platform ops 和 `afe->dai_drivers`。
+2. **DAPM 互连开关默认是关的**：DPCM 需要 `DL1 → ADDA_DL_CHx → ADDA Playback`
+   的 mixer 路径是"on"才算有效后端，否则报
+   `no backend DAIs enabled for Playback_1, possibly missing ALSA mixer-based routing`。
+
+### 生效方式（已固化）
+
+`/var/lib/alsa/asound.state` 由 `alsa-restore.service` 在开机时恢复，里面已保存：
 
 ```text
-mt6797-audio 11220000.audio-controller: mtk_afe_combine_sub_dai(), num of dai 13
-mt6797-mt6351 sound: ASoC: CPU DAI DL1 not registered
- /proc/asound/cards: 0 [mt6797mt6351]: mt6797-mt6351
- /dev/snd: controlC0 pcmC0D0p pcmC0D1p pcmC0D2p pcmC0D3c
+ADDA_DL_CH1 DL1_CH1   on     # 播放：DL1 -> ADDA
+ADDA_DL_CH2 DL1_CH2   on
+UL1_CH1 ADDA_UL_CH1   on     # 录音：ADDA -> UL1
+Speaker               on
+Headphone Volume      80%
 ```
 
-但**任何播放都失败**：
+实测（重启后不执行任何 amixer 命令）：
 
 ```text
-aplay: main:850: audio open error: Invalid argument
-Playback_1: ASoC: no backend DAIs enabled for Playback_1,
-            possibly missing ALSA mixer-based routing or UCM profile
+$ speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1
+0 - Front Left / 1 - Front Right / Time per period = 4.99s   → 播放正常
+
+$ arecord -D hw:0,3 -f S16_LE -r 48000 -c 1 -d 2 /tmp/rec.wav
+Recording WAVE ... 192044 bytes                              → 录音 DMA 通路正常
 ```
 
-诊断结论：
+### 工具
 
-1. `mt6797-mt6351.c` 里的 FE dai_link（Playback_1..3 / Capture_1..3）用
-   `COMP_CPU("DL1"/"DL2"/"DL3"/"UL1"...)`，而 AFE 注册的 memif DAI 名字是
-   `DL1..UL_MONO_1`（`mt6797-afe-pcm.c: mt6797_memif_dai_driver[]`），
-   开机日志里 `ASoC: CPU DAI DL1 not registered` 说明至少有一条链路没绑上；
-2. 更关键的是 **DAPM 图里没有 FE→BE 的路径**：机器驱动只注册了
-   Speaker/Headphone/麦克风 的路由，而 DPCM 需要从 FE 走到 BE（"Primary Codec"）。
-   AFE 的互连开关（mixer 里的 `PCM_x_PB_CHy DLz_CHw`、`ADDA_DL_CHx ...`）即使全部
-   打开（已实测），`dpcm_be_dai_startup()` 仍然找不到可用的 BE → `-EINVAL`。
+```sh
+gemini-audio status             # 声卡 + 路由状态
+gemini-audio speaker            # 切扬声器
+gemini-audio headphone          # 切耳机
+gemini-audio test               # 播 2 秒 440Hz 测试音
+gemini-audio record /tmp/a.wav 5
+```
 
-下一步（需要 1–2 轮刷机验证）：
+### 已知限制
 
-- 在 `gemini_routes[]` 里补上显式 FE→BE / FE→memif 路由（例如
-  `{"Playback_1", NULL, "DL1"}`、`{"ADDA", NULL, "Primary Codec"}` 之类的组合），
-  对照 mt8183-mt6358 / mt8195-mt6359 的写法；
-- 同时修正 `Playback_3`/`Capture_2,3`/`Capture_Mono_1` 这些引用不存在 DAI 的链路
-  （要么补 memif DAI，要么删掉）。
-- 声卡 mixer 控件齐全（56 个，含 Speaker/Headphone/Headset Jack），ALSA 工具
-  `alsa-utils` 已装，硬件通路（PGA/ADDA）在驱动里是有的。
+- 只验证了 48 kHz / S16_LE / 双声道；其它采样率未逐一测试；
+- 耳机插拔由 MT6351 的 headset detector 上报（`Headphone Jack`/`Headset Mic Jack`），
+  jack 自动切换策略还没写成 udev/ALSA UCM 规则，目前用 `gemini-audio speaker|headphone` 手动切；
+- 通话/蓝牙音频（SCO）未涉及；
+- 录音电平需要 `ADC L/R Mux` + PGA 增益调整，默认偏小。
+

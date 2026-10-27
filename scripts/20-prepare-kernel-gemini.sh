@@ -17,6 +17,7 @@ install_bc_if_needed
 #   0006 gemini DTS: register DRM during boot so the Tux logo can be drawn
 #   0007 clk/regulator: defer (not fail) while the DVFSP handoff is settling
 #   0008 mt6797-wifi: report signal from data frames (beacons are filtered)
+#   0009 AFE: register one component that carries the DAIs and the platform ops
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -25,7 +26,8 @@ for p in \
 	patches/kernel/0005-i2c6-defer-until-dvfsp-ready.patch \
 	patches/kernel/0006-gemini-dts-register-drm-at-boot-for-the-logo.patch \
 	patches/kernel/0007-defer-cpu-clock-and-sram-probe-until-handoff-ready.patch \
-	patches/kernel/0008-mt6797-wifi-report-signal-from-data-frames.patch; do
+	patches/kernel/0008-mt6797-wifi-report-signal-from-data-frames.patch \
+	patches/kernel/0009-afe-register-one-component-with-dais.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -34,7 +36,8 @@ for p in \
 		 drivers/i2c/busses/i2c-mt65xx.c \
 		 arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts \
 		 drivers/clk/mediatek/clk-mt6797-cpu.c \
-		 drivers/regulator/mt6797-cpu-sram-regulator.c; do
+		 drivers/regulator/mt6797-cpu-sram-regulator.c \
+		 sound/soc/mediatek/mt6797/mt6797-afe-pcm.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

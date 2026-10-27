@@ -1,0 +1,32 @@
+--- a/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
++++ b/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
+@@ -841,14 +841,6 @@
+ 	if (ret < 0)
+ 		goto err_pm_disable;
+ 
+-	/* register component */
+-	ret = devm_snd_soc_register_component(dev, &mtk_afe_pcm_platform,
+-					      NULL, 0);
+-	if (ret) {
+-		dev_warn(dev, "err_platform\n");
+-		goto err_pm_put;
+-	}
+-
+ 	ret = devm_snd_soc_register_component(afe->dev,
+ 				     &mt6797_afe_pcm_dai_component,
+ 				     afe->dai_drivers,
+@@ -858,6 +850,14 @@
+ 		goto err_pm_put;
+ 	}
+ 
++	/* register component */
++	ret = devm_snd_soc_register_component(dev, &mtk_afe_pcm_platform,
++					      NULL, 0);
++	if (ret) {
++		dev_warn(dev, "err_platform\n");
++		goto err_pm_put;
++	}
++
+ 	return 0;
+ 
+ err_pm_put:
