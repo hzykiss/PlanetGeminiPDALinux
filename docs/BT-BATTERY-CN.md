@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 充电器 | ✅ 工作 | `/sys/class/power_supply/bq25890-charger-0`（bq25890 内建驱动，i2c0 @0x6b，DT `ti,bq25896`），online=1 / Full / 4.284 V / 37 ℃ |
 | 电量计 | ✅ 工作 | `/sys/class/power_supply/mt6351-fgadc`（MT6351 FGADC + `simple-battery` OCV 表），capacity / voltage_now / voltage_ocv / current_now / temp |
-| 蓝牙 | ⚠️ 可用但默认关闭 | 驱动 `hci_mt6797`（CONSYS BT 端点）+ `btmtk` 都是模块；cmdline 的 `module_blacklist=hci_mt6797,btmtk` 会让内核**拒绝加载**（EPERM），这是为规避历史"开机卡在蓝牙初始化" |
+| 蓝牙 | ⚠️ 可用但默认不加载 | 驱动 `hci_mt6797`（CONSYS BT 端点）+ `btmtk` 都是模块，**可以从默认镜像直接加载**；`modprobe.blacklist` + `/etc/modprobe.d/gemini-bluetooth.conf` 让 udev 不在开机时自动加载（规避历史"开机卡在蓝牙初始化"） |
 
 ## 电量 / 充电
 
@@ -44,17 +44,16 @@ systemctl enable --now bluetooth
 bluetoothctl          # power on / agent on / scan on / pair ...
 ```
 
-### 需要 p22-bt 镜像
+### 默认镜像即可，无需额外变体
 
-默认镜像的 cmdline 仍带 `module_blacklist=hci_mt6797,btmtk`（内核级拒绝，运行时无法绕过），
-所以要让蓝牙驱动能加载，必须刷一个去掉了该参数的 p22：
+内核 cmdline 只保留 `modprobe.blacklist=...,hci_mt6797,btmtk`（会影响 udev 的
+alias 自动加载），**不再有内核级 `module_blacklist`**，所以默认 p22 里：
 
-```text
-out-gemini/p22-bt/gemini-archlinux-p22.img
+```sh
+gemini-bt load      # 显式 modprobe，即可加载 btmtk + hci_mt6797
 ```
 
-它只删掉 `module_blacklist=...`，`modprobe.blacklist=...` 保留，因此**开机不会自动加载**蓝牙，
-风险仍然可控：刷完先 `gemini-bt load` 观察 `dmesg`，确认没有卡死再启用 bluez。
+刷机后先 `gemini-bt load` 观察 `dmesg`，确认没有卡死再启用 BlueZ。
 
 ### 已知边界（来自驱动源码）
 

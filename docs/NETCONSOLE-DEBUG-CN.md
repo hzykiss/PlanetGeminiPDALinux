@@ -325,7 +325,7 @@ netconsole 走 `netpoll`：**中断上下文、无重传、无流控**，USB gad
 常见的“已知噪音”，不要误判：
 
 - `KIdleTime`/`watchdog` 之类重复打印；
-- `module_blacklist=hci_mt6797,btmtk` 相关提示（蓝牙是故意禁用的）；
+- 蓝牙相关提示（`hci_mt6797`/`btmtk` 默认不自动加载，`gemini-bt load` 手动加载）；
 - `usb0: ... link up/down` 抖动（RNDIS 重新枚举）。
 
 ---
