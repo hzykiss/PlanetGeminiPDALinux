@@ -68,9 +68,9 @@ done
 [ -d /sys/class/bluetooth ] && ok "bluetooth" "hci=$(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ')" || no "bluetooth" "no hci device"
 if command -v iw >/dev/null 2>&1; then
 	reg=$(iw reg get 2>/dev/null | sed -n 's/^country \([A-Z0-9]*\):.*/\1/p' | head -1)
-	ok "regulatory" "country ${reg:-unknown} (regdb $(dmesg | grep -q 'Loaded X.509' && echo loaded || echo 'not loaded'))"
+	ok "regulatory" "country ${reg:-unknown}$([ "$reg" = 00 ] && echo ' (world: regdb not loaded)')"
 fi
-ok "wifi bands" "$(iw list 2>/dev/null | grep -c '^Band') bands advertised, "
+ok "wifi bands" "$(iw list 2>/dev/null | grep -c 'Band [0-9]') band(s) advertised"
 # 5 GHz is advertised but the driver is receive-only there (max_power = 0)
 if iw list 2>/dev/null | grep -q '5[0-9][0-9][0-9]\.0 MHz'; then
 	warn "wifi 5GHz" "advertised but the driver has max_power=0 (TX/data path not implemented)"
