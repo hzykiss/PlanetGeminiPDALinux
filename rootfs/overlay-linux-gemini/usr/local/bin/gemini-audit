@@ -1,0 +1,77 @@
+#!/bin/sh
+# Enumerate every subsystem this port cares about and say, per line, whether it
+# is present / bound / usable.  Read-only.
+set -u
+
+ok()   { printf '  [ok]      %-22s %s\n' "$1" "$2"; }
+warn() { printf '  [partial] %-22s %s\n' "$1" "$2"; }
+no()   { printf '  [missing] %-22s %s\n' "$1" "$2"; }
+
+has() { [ -e "$1" ]; }
+drv() { basename "$(readlink "$1/driver" 2>/dev/null)" 2>/dev/null || true; }
+
+section() { printf '\n== %s ==\n' "$*"; }
+
+section "display"
+if [ -d /sys/class/drm/card0 ]; then
+	d=$(cat /sys/class/drm/card0-*/modes 2>/dev/null | head -1)
+	ok "drm" "card0 connected, mode ${d:-?}"
+else
+	no "drm" "no /sys/class/drm/card0"
+fi
+has /sys/class/backlight/backlight && ok "backlight" "max=$(cat /sys/class/backlight/backlight/max_brightness)" || no "backlight" "-"
+[ -e /sys/class/graphics/fb0 ] && ok "fbcon" "$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null)" || no "fbcon" "-"
+
+section "input"
+grep -h "Name=" /proc/bus/input/devices 2>/dev/null | sed 's/^/  /'
+[ -d /sys/bus/i2c/devices/3-0062 ] && ok "touch (nt36xxx)" "$(drv /sys/bus/i2c/devices/3-0062)" || no "touch (nt36xxx)" "i2c3@0x62 absent"
+[ -d /sys/bus/i2c/devices/6-005b ] && ok "keyboard (aw9523)" "$(drv /sys/bus/i2c/devices/6-005b)" || no "keyboard (aw9523)" "-"
+
+section "sensors"
+for d in /sys/bus/iio/devices/iio:device*; do
+	[ -r "$d/name" ] || continue
+	ok "$(cat "$d/name")" "$(ls "$d" | grep -c '^in_') channels"
+done
+
+section "power"
+for p in /sys/class/power_supply/*; do
+	[ -d "$p" ] || continue
+	t=$(cat "$p/type" 2>/dev/null)
+	s=$(cat "$p/status" 2>/dev/null)
+	ok "$(basename "$p")" "type=$t status=$s"
+done
+[ -d /sys/class/thermal/thermal_zone0 ] && ok "thermal zones" "$(ls -d /sys/class/thermal/thermal_zone* | wc -l)" || no "thermal zones" "-"
+[ -d /sys/devices/system/cpu/cpu0/cpufreq ] && ok "cpufreq" "$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null | sort -u | tr '\n' ' ')" || no "cpufreq" "no policy"
+[ -d /sys/devices/system/cpu/cpu0/cpuidle ] && ok "cpuidle" "states=$(ls /sys/devices/system/cpu/cpu0/cpuidle | grep -c state)" || no "cpuidle" "no idle states (needs a mtk SPM cpuidle driver)"
+has /sys/power/state && warn "suspend" "state=[$(cat /sys/power/state)] (not validated)"
+has /dev/rtc0 && ok "rtc" "$(cat /sys/class/rtc/rtc0/name 2>/dev/null)"
+
+section "audio"
+if [ -d /proc/asound ]; then
+	cards=$(grep -c '^\s*[0-9]' /proc/asound/cards 2>/dev/null)
+	ok "alsa" "cards=${cards:-0} pcm=$(ls /dev/snd 2>/dev/null | grep -c pcm)"
+else
+	no "alsa" "no /proc/asound"
+fi
+
+section "network"
+for n in wlan0 usb0; do
+	[ -d "/sys/class/net/$n" ] && ok "$n" "$(cat "/sys/class/net/$n/operstate")" || no "$n" "-"
+done
+[ -d /sys/class/bluetooth ] && ok "bluetooth" "hci=$(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ')" || no "bluetooth" "no hci device"
+
+section "usb / type-c"
+[ -d /sys/class/typec ] && ok "typec" "$(ls /sys/class/typec | tr '\n' ' ')" || no "typec" "-"
+[ -d /sys/class/udc ] && ok "gadget" "$(ls /sys/class/udc | tr '\n' ' ')" || no "gadget" "-"
+
+section "gpu"
+has /sys/class/drm/renderD128 && ok "panfrost" "$(cat /sys/class/drm/renderD128/device/uevent 2>/dev/null | sed -n 's/^DRIVER=//p')" || no "panfrost" "no renderD128"
+
+section "storage"
+lsblk -o NAME,SIZE,TYPE,LABEL 2>/dev/null | sed 's/^/  /'
+[ -d /sys/class/mmc_host/mmc1 ] && ok "microSD (msdc1)" "$(ls /sys/class/mmc_host/mmc1/ | grep -c mmc1)" || no "microSD (msdc1)" "no card/controller"
+
+section "not ported"
+for x in "camera (imgsys)" "cellular modem (CCCI)" "GNSS" "FM radio" "BLE (firmware rejects LE)" "wifi power save (no cfg80211 op)" "thermal throttling (no cooling device)"; do
+	no "$x" "-"
+done
