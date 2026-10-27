@@ -294,3 +294,19 @@ thermal_zone2 (soc-thermal, step_wise) trips: 85000 passive / 95000 passive / 11
 # echo 8 > cooling_device1/cur_state  → policy0 max_freq 1547000 → 1014000
 # echo 0 > …                          → 恢复 1547000
 ```
+
+## suspend 未实现：已屏蔽系统睡眠路径
+
+内核把 `freeze mem disk` 都列在 `/sys/power/state` 里，但 SPM/时钟/稳压器/唤醒源
+所有权并不完整 —— 真去 `mem` 很可能"一睡不醒"（需要长按电源恢复）。所以在镜像和
+设备上都把 systemd 的睡眠入口屏蔽掉了：
+
+```text
+/etc/systemd/system/{sleep,suspend,hibernate,hybrid-sleep}.target -> /dev/null
+$ systemctl is-enabled suspend.target
+masked
+```
+
+这样 `systemctl suspend`、桌面/脚本里的休眠请求会**干净地失败**，而不是把机器挂死。
+合盖/闲置策略因此只能用"关屏/锁屏"，不能用睡眠（见 `docs/` 里电源策略一节）。
+等将来 cpuidle/SPM 驱动完成后再解除 mask。
