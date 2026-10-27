@@ -1,0 +1,320 @@
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36672e.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36672e.c
+@@ -6,6 +6,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/string.h>
+ 
+ #include <drm/drm_mipi_dsi.h>
+ #include <drm/drm_modes.h>
+@@ -664,6 +665,205 @@
+ 	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x36, 0x03 }, 2);
+ }
+ 
++/*
++ * Transcribed, in order, from init_setting[] in the Planet vendor source:
++ * drivers/misc/mediatek/lcm/aeon_ssd2092_fhd_dsi_solomon/
++ * aeon_ssd2092_fhd_dsi_solomon.c.  The Gemini was shipped with two different
++ * LCMs; this is the Solomon Systech SSD2092 one, the NT36672E sequence above is
++ * the other.  Keep this in lockstep with the vendor source.
++ */
++static void nt36672e_ssd2092_1080x2160_init(struct mipi_dsi_multi_context *ctx)
++{
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x28 }, 1);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x10 }, 1);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb5, 0x00, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x03, 0x96 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb4, 0x21, 0xff }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xe1, 0x00, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xe1, 0x03, 0x00, 0x10 }, 4);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x04, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x07, 0x14 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc6, 0x04, 0x2d }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x0e, 0x44 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc1, 0x0c, 0x26 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc1, 0x08, 0x99 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x23, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc2, 0x04, 0x0f }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x11, 0x22 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x12, 0x22 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x13, 0x22 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x19, 0x0b }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x3d, 0xc8 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x0f, 0x20 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x36, 0x02 }, 2);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc7, 0x01, 0x09 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x15, 0x80 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x1e, 0x02 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x14, 0xc0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x16, 0x50 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x1c, 0xe4 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x28, 0x09 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x24, 0x19 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x12, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x13, 0x14 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x1a, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x1b, 0x14 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc1, 0x0d, 0x87 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc1, 0x0e, 0x87 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc3, 0x00, 0x10, 0x2e, 0x3e, 0x48, 0x5e, 0x6b, 0x7a, 0x83, 0x97, 0xa3, 0xa8, 0xa5, 0xac, 0xad, 0xb5, 0xc1, 0xc4, 0x4e, 0x4f, 0x59, 0x5a }, 23);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc3, 0x15, 0x10, 0x2e, 0x3e, 0x48, 0x5e, 0x6b, 0x7a, 0x83, 0x97, 0xa3, 0xa8, 0xa5, 0xac, 0xad, 0xb5, 0xc1, 0xc4, 0x4e, 0x4f, 0x59, 0x5a }, 23);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x01, 0x8a }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x02, 0x23 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x03, 0xbc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x04, 0xc0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x05, 0x19 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x06, 0x37 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x07, 0xee }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x08, 0xdd }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x09, 0xcc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x0a, 0x36 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x0b, 0x70 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x0c, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x0d, 0x8a }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x0e, 0x23 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x0f, 0xbc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x10, 0xc0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x11, 0x18 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x12, 0xa7 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x13, 0xee }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x14, 0xdd }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x15, 0xcc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x16, 0x36 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x17, 0x70 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x18, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x31, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x00, 0xf0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x01, 0xf0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x02, 0xf0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x03, 0xf0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x1a, 0x02 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x1b, 0x24 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x1d, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x1e, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x21, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x1f, 0x79 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x20, 0x14 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x22, 0x89 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x23, 0x13 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x24, 0x35 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x26, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x27, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x2a, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x28, 0x79 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x29, 0x14 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x2b, 0x89 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x2c, 0x33 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x2d, 0x33 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x2e, 0x11 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x2f, 0x11 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x31, 0x22 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x32, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x33, 0x04 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x34, 0x11 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x35, 0x11 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x37, 0x22 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x38, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x39, 0x04 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x3a, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x3b, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x3c, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x3d, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x40, 0xaa }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x42, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x43, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x44, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x45, 0x1e }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x48, 0xaa }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x02, 0x05 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x03, 0x01 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x1e, 0x71 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x24, 0x83 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb8, 0x03, 0xa9 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x15, 0x41 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x19, 0x8a }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x1a, 0x32 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x1b, 0xbc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x1c, 0xc2 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x1d, 0x39 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x1e, 0x37 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x1f, 0xee }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x20, 0xdd }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x21, 0xcc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x22, 0x36 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x23, 0x70 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x24, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x25, 0x8a }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x26, 0x32 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x27, 0xbc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x28, 0xc2 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x29, 0x38 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x2a, 0xa7 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x2b, 0xee }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x2c, 0xdd }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x2d, 0xcc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x2e, 0x36 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x2f, 0x70 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbb, 0x30, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb8, 0x15, 0xa2 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x39, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc6, 0x00, 0x03, 0x40 }, 4);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x18, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x17, 0x28 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x23, 0x15 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x06, 0x2c }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x17, 0x28 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x23, 0x15 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x16, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x28, 0x02, 0x02 }, 4);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x0f, 0x8c }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x10, 0x0c }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x11, 0x23 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x12, 0x9d, 0x9d, 0x9d }, 5);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x25, 0x22 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x0d, 0x40, 0x02 }, 4);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x2f, 0x8c }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc2, 0x04, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc2, 0x05, 0xc0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, 11);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x15, 0x33 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x00, 0x5f, 0x5f, 0x61, 0x0a }, 6);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x08, 0x07 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x09, 0x07 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x03, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x04, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x05, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x07, 0x10 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x08, 0x10 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbc, 0x09, 0x10 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x11, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x12, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x13, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x1d, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x1e, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x1f, 0x00 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc2, 0x00, 0x07 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc1, 0x0b, 0x1f }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb1, 0x05, 0x2f }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x35, 0x00 }, 2);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb0, 0x01, 0x08, 0x70 }, 4);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb9, 0x25, 0xa0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xba, 0x2f, 0xcc }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xc1, 0x02, 0xb0 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x1c, 0xc4 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x1d, 0x80 }, 3);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x11, 0x02, 0x22 }, 4);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x36, 0x09 }, 2);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x11, 0x00 }, 2);
++	mipi_dsi_msleep(ctx, 120);
++	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x29, 0x00 }, 2);
++	mipi_dsi_msleep(ctx, 50);
++}
++
+ static void nt36672e_delay_ms(unsigned int delay_ms)
+ {
+ 	if (delay_ms)
+@@ -890,6 +1090,51 @@
+ 	.display_on_delay_ms = 10,
+ };
+ 
++static const struct drm_display_mode gemini_ssd2092_1080x2160 = {
++	.name = "1080x2160",
++	/*
++	 * The vendor LCM (aeon_ssd2092_fhd_dsi_solomon) gives PLL_CLOCK = 502,
++	 * which the MT6797 DSI block doubles to a 1004 MHz lane data rate, so
++	 * RGB888 over four lanes is 167333 kHz.  The vendor porches are
++	 * hsa=4/hbp=20/hfp=26 and vsa=1/vbp=43/vfp=76, mapped the same way as
++	 * the NT36672 mode above.
++	 */
++	.clock = 167333,
++	.hdisplay = 1080,
++	.hsync_start = 1084,
++	.hsync_end = 1104,
++	.htotal = 1130,
++	.vdisplay = 2160,
++	.vsync_start = 2161,
++	.vsync_end = 2204,
++	.vtotal = 2280,
++	.flags = 0,
++};
++
++static const struct panel_desc gemini_ssd2092_panel_desc = {
++	.supply_names = gemini_regulator_names,
++	.num_supplies = ARRAY_SIZE(gemini_regulator_names),
++	.sequential_supply_enable = true,
++	.display_mode = &gemini_ssd2092_1080x2160,
++	.width_mm = 0,
++	.height_mm = 0,
++	/* The vendor specifies SYNC_PULSE_VDO_MODE: video mode, not burst. */
++	.mode_flags = MIPI_DSI_MODE_VIDEO,
++	.format = MIPI_DSI_FMT_RGB888,
++	.lanes = 4,
++	.panel_name = "Gemini SSD2092 1080x2160 panel",
++	.init_sequence = nt36672e_ssd2092_1080x2160_init,
++	/* The vendor asserts reset, enables the LP3101 bias, then waits 20 ms. */
++	.power_on_delay_ms = 20,
++	.reset_high_delay_ms = 10,
++	.reset_low_delay_ms = 10,
++	.reset_final_high_delay_ms = 20,
++	.display_off_delay_ms = 50,
++	.sleep_in_delay_ms = 120,
++	.exit_sleep_delay_ms = 120,
++	.display_on_delay_ms = 50,
++};
++
+ static int nt36672e_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector)
+ {
+ 	struct nt36672e_panel *ctx = to_nt36672e_panel(panel);
+@@ -923,6 +1168,41 @@
+ 	.get_orientation = nt36672e_panel_get_orientation,
+ };
+ 
++/*
++ * The Gemini PDA was shipped with two different LCMs (NT36672 from Xinli and
++ * SSD2092 from Solomon).  The LK bootloader detects the fitted panel and
++ * publishes the vendor LCM driver name it matched in /chosen/atag,videolfb,
++ * a binary blob that ends with that name, for example
++ * "aeon_nt36672_fhd_dsi_vdo_x600_xinli" or "aeon_ssd2092_fhd_dsi_solomon".
++ * Read it back so that a single image can drive either panel.
++ */
++static bool gemini_lk_lcm_is_ssd2092(void)
++{
++	static const char needle[] = "ssd2092";
++	struct device_node *chosen;
++	const void *prop;
++	int len, i;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return false;
++
++	prop = of_get_property(chosen, "atag,videolfb", &len);
++	if (prop && len > 0) {
++		const char *name = prop;
++
++		for (i = 0; i + (int)sizeof(needle) - 1 <= len; i++) {
++			if (!memcmp(name + i, needle, sizeof(needle) - 1)) {
++				of_node_put(chosen);
++				return true;
++			}
++		}
++	}
++
++	of_node_put(chosen);
++	return false;
++}
++
+ static int nt36672e_panel_probe(struct mipi_dsi_device *dsi)
+ {
+ 	struct device *dev = &dsi->dev;
+@@ -941,6 +1221,9 @@
+ 		return -ENODEV;
+ 	}
+ 
++	if (ctx->desc == &gemini_panel_desc && gemini_lk_lcm_is_ssd2092())
++		ctx->desc = &gemini_ssd2092_panel_desc;
++
+ 	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to get orientation\n");

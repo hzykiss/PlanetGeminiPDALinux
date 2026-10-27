@@ -119,6 +119,15 @@ ssh root@<dev> gemini-health          # 一屏概览
     驱动主动终止 join；5 GHz 上是 SCA(1)、2.4 GHz ch6 上是 SCB(3)。
 15. 现场开关 40 MHz：`echo 0 > /sys/module/mt6797_wifi/parameters/ht40`，
     然后 `nmcli device disconnect/connect`（改完不重启也生效）。
+16. **不要给 Gemini 配 vendor DTS 里的 PSCI idle 状态**（`0x0010000`/`0x1010000`）：
+    BL31 收到 CPU_SUSPEND 只是把核停在 WFI 等 SPM 程序断电，没 SPM 程序就
+    永不返回；表现为“ping 通、SSH 能连但不执行”，10 个核陆续进 idle 后全挂死。
+    详见 `docs/CPUIDLE-CN.md`。
+17. `cpuidle-psci` 只要有一个 present CPU 的 `enable-method` 不是 `"psci"` 就整体
+    放弃注册，**而且不打日志**（A72 用的是 `mediatek,mt6797-psci`）。排查方法：
+    `dynamic_debug` 打开 `file cpuidle-psci.c +p` 后手动 bind 设备。
+18. 刷机前先 `pgrep -ax flash_tool` 确认没有残留实例，否则新实例抓不到 preloader；
+    清理用 `pkill -x flash_tool`（`pkill -f` 会连自己的 shell 一起杀）。
 
 ---
 
@@ -129,7 +138,7 @@ ssh root@<dev> gemini-health          # 一屏概览
 | 1 | **触摸方向确认** | 驱动/10 点都正常（`event4`，x 0–1079 / y 0–2159）；需要人手指划一下 + `evtest` 抓包，必要时 DT 加 `touchscreen-swapped-x-y` / `invert-x` / `invert-y`（需刷 p22） |
 | ~~2~~ | ~~WiFi 吞吐（WMM/HT）~~ ✅ 已做（补丁 `0011`/`0012`） | 5 GHz RX 21.7→**36.6**、TX 14.9→**20.4** Mbit/s，2.4 GHz RX **51.3** / TX **24.0**。发射侧仍受固件每帧处理（≈600 µs/帧）限制；发端聚合会让 TCP 崩，未启用。细节与坑见 `docs/WIFI-RATE-CN.md` 与本文第 4 节 11–15 条 |
 | 3 | **BLE 配对** | 扫描已验证；需要一个 BLE 外设（耳机/温湿度计）测 `bluetoothctl pair/connect`；固件拒绝 LE event mask 高位（驱动 `HCI_QUIRK_BROKEN_LE_FEATURES`） |
-| 4 | **cpuidle（续航）** | 需新写 MT6797 SPM/CPUSYS idle 驱动；DT 无 idle-states、psci 无 `cpu_suspend`。**风险：空闲态写错会挂死，需要人在机器旁断电** |
+| 4 | **cpuidle（续航）** | 2026-10-27 已试过 vendor 的 PSCI 状态（`0x0010000`），**会挂死**：BL31 只是把核停在 WFI 等 SPM 程序关机，没 SPM 就永不返回。已回滚，见 `docs/CPUIDLE-CN.md`。真要做必须走 SPM（SODI/DeepIdle）+ 唤醒源，几天量级、有挂死风险 |
 | 5 | suspend/resume | 依赖 SPM/时钟/稳压器/唤醒源；现在 sleep targets 已 mask |
 | 6 | 蜂窝基带 / GNSS / FM / 摄像头 | 无驱动（CCCI probe 长期 deferred） |
 | 7 | 图形桌面 | panfrost 内核侧就绪，缺 Mesa/Wayland 集成 |

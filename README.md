@@ -176,7 +176,7 @@ out-gemini/                   # 构建产物（不提交）
 
 | 缺口 | 影响 | 状态 |
 | --- | --- | --- |
-| **cpuidle** | 空闲不进低功耗态，待机更耗电（估续航 −10~30%） | 本内核树无 MediaTek cpuidle 驱动、DT 无 idle-states、psci 无 `cpu_suspend` |
+| **cpuidle** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有更深的省电态 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md` |
 | **suspend/resume** | 合盖不睡眠；`systemctl suspend` 会被 cleanly 拒绝 | 已将 `sleep/suspend/hibernate/hybrid-sleep.target` **mask**，避免"睡死" |
 | ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
 | ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，5 GHz RX 21.7→**36.6**、TX 14.9→**20.4** Mbit/s；2.4 GHz RX **51** / TX **24** | 发射侧受固件每帧处理限制（约 600 µs/帧），发端聚合会让 TCP 崩，未启用 |
