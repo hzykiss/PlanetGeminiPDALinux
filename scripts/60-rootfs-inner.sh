@@ -75,7 +75,8 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		sudo openssh vim nano htop less kbd terminus-font \
 		i2c-tools usbutils pciutils evtest \
 		networkmanager dhcpcd zram-generator bash-completion \
-		wpa_supplicant iw iproute2 wireless-regdb dialog
+		wpa_supplicant iw iproute2 wireless-regdb dialog \
+		bluez bluez-utils
 
 	# The stock kernel is not used: the Gemini kernel is built by this
 	# project and installed below.

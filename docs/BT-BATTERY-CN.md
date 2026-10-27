@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 充电器 | ✅ 工作 | `/sys/class/power_supply/bq25890-charger-0`（bq25890 内建驱动，i2c0 @0x6b，DT `ti,bq25896`），online=1 / Full / 4.284 V / 37 ℃ |
 | 电量计 | ✅ 工作 | `/sys/class/power_supply/mt6351-fgadc`（MT6351 FGADC + `simple-battery` OCV 表），capacity / voltage_now / voltage_ocv / current_now / temp |
-| 蓝牙 | ⚠️ 可用但默认不加载 | 驱动 `hci_mt6797`（CONSYS BT 端点）+ `btmtk` 都是模块，**可以从默认镜像直接加载**；`modprobe.blacklist` + `/etc/modprobe.d/gemini-bluetooth.conf` 让 udev 不在开机时自动加载（规避历史"开机卡在蓝牙初始化"） |
+| 蓝牙 | ✅ 可用（经典 BR/EDR），默认不自动加载 | 驱动 `hci_mt6797`（CONSYS BT 端点）+ `btmtk` 都是模块，**可以从默认镜像直接加载**；`modprobe.blacklist` + `/etc/modprobe.d/gemini-bluetooth.conf` 让 udev 不在开机时自动加载（规避历史"开机卡在蓝牙初始化"） |
 
 ## 电量 / 充电
 
@@ -25,35 +25,58 @@ gemini-battery --limit-charge 1000   # 限制充电电流（mA，临时）
   从厂商固件导入的 OCV 表换算容量；没有库仑计校准，长期精度取决于放电曲线；
 - 想验证放电数据：拔掉 USB，`gemini-battery --watch 60` 记录容量/电压曲线。
 
-## 蓝牙
+## 蓝牙（实测已通）
 
-蓝牙默认不加载，原因：`hci0` 一旦被"上电"，驱动会跑厂商初始化（WMT BT function-on、
-BD address 校验、`bt_set_radio`、`bt_set_tx_pwr_offset`），这一步在过去会卡住整机。
-现在把它挪出启动路径：
-
-1. `/etc/modprobe.d/gemini-bluetooth.conf` 里 `blacklist hci_mt6797` / `blacklist btmtk`
-   → udev 不会按 DT modalias 自动加载；
-2. 需要时手动：`gemini-bt load`（显式 modprobe，blacklist 只拦 alias 自动加载）；
-3. `gemini-bt status` 看 hci0/地址/最近日志，`gemini-bt unload` 卸载。
-
-要真正使用（配对键鼠/耳机）还需要 BlueZ：
+默认镜像里驱动可以加载，但**不会自动加载**（避免历史"开机卡在蓝牙初始化"）。用一条命令：
 
 ```sh
-pacman -S --needed bluez bluez-utils
+gemini-bt load          # 加载 btmtk + hci_mt6797，并自动给 hci0 一个稳定地址
+gemini-bt power on      # 上电（触发厂商初始化序列）
+gemini-bt scan 20       # 经典 BR/EDR 主动扫描
+gemini-bt status
+gemini-bt unload
+```
+
+实测（2026-10-27，默认镜像）：
+
+```text
+Bluetooth: hci0: HCI ver 8 rev 0x0010, LMP ver 8 subver 0x0307, manufacturer 70
+hci0  addr D8:99:10:BD:A9:6D  version 8  manufacturer 70
+hci0 Set Powered complete, settings: powered br/edr
+hci0 dev_found: F8:43:EF:CA:17:FE type BR/EDR rssi -91  name Xiaomi 17 Pro Max
+```
+
+### BD 地址
+
+控制器每次上电都报未编程地址（`00:00:46:02:79:01`），驱动因此设置
+`HCI_QUIRK_USE_BDADDR_PROPERTY` 等待用户态提供地址。`gemini-bt load` 会用 **wlan0 的
+MAC + 2**（保证 locally-administered 位）推导一个稳定地址并写入
+（`btmgmt public-addr`）；想固定成别的值就 `BT_ADDR=xx:xx:... gemini-bt load`。
+
+地址由控制器保存，模块 reload 不会丢；整机断电后需要重新写（`gemini-bt load` 会自动做）。
+
+### LE / BLE 的限制
+
+LE 扫描会被拒绝（`Unable to start discovery. status 0x0b (Rejected)`）——固件拒绝
+LE event mask 高于 bit 4 的位，驱动为此设置了 `HCI_QUIRK_BROKEN_LE_FEATURES`。
+因此**经典蓝牙（音频、键鼠 HID、串口）可用，BLE 设备（多数手环/温湿度计）不可用**。
+
+### 配对使用
+
+```sh
+pacman -S --needed --disable-sandbox bluez bluez-utils   # 镜像里已包含
 systemctl enable --now bluetooth
-bluetoothctl          # power on / agent on / scan on / pair ...
+bluetoothctl
+  power on
+  agent on
+  default-agent
+  scan on
+  pair XX:XX:XX:XX:XX:XX
+  trust XX:XX:XX:XX:XX:XX
+  connect XX:XX:XX:XX:XX:XX
 ```
 
-### 默认镜像即可，无需额外变体
-
-内核 cmdline 只保留 `modprobe.blacklist=...,hci_mt6797,btmtk`（会影响 udev 的
-alias 自动加载），**不再有内核级 `module_blacklist`**，所以默认 p22 里：
-
-```sh
-gemini-bt load      # 显式 modprobe，即可加载 btmtk + hci_mt6797
-```
-
-刷机后先 `gemini-bt load` 观察 `dmesg`，确认没有卡死再启用 BlueZ。
+（`--disable-sandbox` 是必要的：本内核没有 `CONFIG_SECURITY_LANDLOCK`，pacman 默认沙箱会直接报错。）
 
 ### 已知边界（来自驱动源码）
 

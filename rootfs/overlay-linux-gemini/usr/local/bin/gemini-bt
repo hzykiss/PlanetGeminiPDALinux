@@ -1,55 +1,94 @@
 #!/bin/sh
-# Load / inspect / unload the MT6797 CONSYS Bluetooth endpoint.
+# Load / inspect / control the MT6797 CONSYS Bluetooth endpoint.
 #
 # The module pair (btmtk + hci_mt6797) is listed in modprobe.blacklist so udev
 # never auto-loads it: bringing hci0 up runs the vendor init sequence, and that
-# is the step that historically could wedge the unit during boot.  Loading it by
-# hand keeps that away from the boot path.
+# is the step that historically could wedge the unit during boot.
+#
+#   gemini-bt load            load modules and give hci0 a stable address
+#   gemini-bt power on|off    power the controller
+#   gemini-bt scan [SEC]      classic BR/EDR discovery (default 20 s)
+#   gemini-bt status          modules / controller / address / last log
+#   gemini-bt unload          unload the driver
+#
+# The controller reports an unprogrammed public address after every reload, so
+# "load" derives one from the wlan0 MAC (locally administered bit set) unless
+# BT_ADDR is exported.  LE is not usable: the firmware rejects LE event masks
+# beyond bit 4 and the driver sets HCI_QUIRK_BROKEN_LE_FEATURES.
 set -u
 
 KVER=$(uname -r)
 DIR=/usr/lib/modules/$KVER/kernel/drivers/bluetooth
+IDX=${BT_INDEX:-0}
+DEFAULT_ADDR=00:00:46:02:79:01
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+derive_addr() {
+	[ -n "${BT_ADDR:-}" ] && { echo "$BT_ADDR"; return; }
+	w=$(cat /sys/class/net/wlan0/address 2>/dev/null) || return 1
+	echo "$w" | awk -F: '{h=strtonum("0x" $1); h=h+2; if (h>255) h-=256;
+		printf "%02x:%s:%s:%s:%s:%s\n", h, $2, $3, $4, $5, $6}'
+}
+
+bt() { btmgmt --index "$IDX" "$@" 2>&1; }
+
+ensure_addr() {
+	have btmgmt || return 0
+	cur=$(bt info 2>/dev/null | awk '/^hci[0-9]+:/{getline; print $2; exit}')
+	[ -n "$cur" ] || return 0
+	[ "$cur" != "$DEFAULT_ADDR" ] && [ "$cur" != "00:00:00:00:00:00" ] && return 0
+	new=$(derive_addr) || return 0
+	bt power off >/dev/null 2>&1
+	bt public-addr "$new" >/dev/null 2>&1 && echo "bt: address set to $new"
+}
 
 status() {
 	echo "--- modules ---"
 	grep -E '^(btmtk|bluetooth|hci_uart|hci_mt6797)\b' /proc/modules 2>/dev/null || echo "(none loaded)"
-	echo "--- controllers ---"
-	if [ -d /sys/class/bluetooth ] && [ -n "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
-		for h in /sys/class/bluetooth/*; do
-			echo "$(basename "$h"):"
-			for f in address name bus type; do
-				[ -r "$h/$f" ] && printf '  %-8s %s\n' "$f" "$(cat "$h/$f")"
-			done
-		done
+	echo "--- controller ---"
+	if have btmgmt && [ -d /sys/class/bluetooth/hci$IDX ]; then
+		bt info | sed -n '1,8p'
 	else
-		echo "(no HCI device)"
+		echo "(no hci$IDX; run 'gemini-bt load')"
 	fi
-	echo "--- recent bluetooth log ---"
-	dmesg | grep -aiE 'bluetooth|mt6797.*(bt|hci)' | tail -6
+	echo "--- recent log ---"
+	dmesg | grep -aiE 'bluetooth|hci_mt6797' | tail -5
 }
 
 load() {
 	modprobe bluetooth 2>&1 | tail -1
 	modprobe hci_uart 2>&1 | tail -1
 	modprobe btmtk 2>&1 | tail -1
-	# explicit name: modprobe.blacklist only blocks alias autoload
 	modprobe hci_mt6797 2>&1 | tail -1 || insmod "$DIR/hci_mt6797.ko" 2>&1 | tail -1
 	sleep 1
+	ensure_addr
 	status
-}
-
-unload() {
-	rmmod hci_mt6797 2>/dev/null || true
-	rmmod btmtk 2>/dev/null || true
-	echo "unloaded (hci_mt6797, btmtk)"
 }
 
 case "${1:-status}" in
 load) load ;;
-unload) unload ;;
+unload)
+	bt power off >/dev/null 2>&1
+	rmmod hci_mt6797 2>/dev/null || true
+	rmmod btmtk 2>/dev/null || true
+	echo "unloaded (hci_mt6797, btmtk)"
+	;;
+power)
+	case "${2:-}" in
+	on) bt power on | tail -2 ;;
+	off) bt power off | tail -2 ;;
+	*) echo "usage: gemini-bt power {on|off}" >&2; exit 2 ;;
+	esac
+	;;
+scan)
+	secs=${2:-20}
+	echo "classic discovery for ${secs}s (Ctrl-C to stop)"
+	timeout "$secs" btmgmt --index "$IDX" find -b 2>&1 | grep -aE "Discovery|dev_found|name " || true
+	;;
 status) status ;;
 *)
-	echo "usage: gemini-bt {status|load|unload}" >&2
+	echo "usage: gemini-bt {status|load|unload|power on|power off|scan [SEC]}" >&2
 	exit 2
 	;;
 esac
