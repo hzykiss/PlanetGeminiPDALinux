@@ -202,3 +202,43 @@ gemini-wifi-power                        # WiFi 省电状态
   `Operation not supported (-95)`——mt6797-wifi 驱动没有实现
   `set_power_save`/`get_power_save`，所以 `gemini-wifi-power` 只做状态提示。
 - 传感器（`gemini-health` 里可见）：bmi160 加速度/陀螺、stk3310 光照/接近，读数正常。
+
+## 音频（2026-10-27 诊断：驱动侧缺 FE→BE 路由）
+
+声卡本身起来了：
+
+```text
+mt6797-audio 11220000.audio-controller: mtk_afe_combine_sub_dai(), num of dai 13
+mt6797-mt6351 sound: ASoC: CPU DAI DL1 not registered
+ /proc/asound/cards: 0 [mt6797mt6351]: mt6797-mt6351
+ /dev/snd: controlC0 pcmC0D0p pcmC0D1p pcmC0D2p pcmC0D3c
+```
+
+但**任何播放都失败**：
+
+```text
+aplay: main:850: audio open error: Invalid argument
+Playback_1: ASoC: no backend DAIs enabled for Playback_1,
+            possibly missing ALSA mixer-based routing or UCM profile
+```
+
+诊断结论：
+
+1. `mt6797-mt6351.c` 里的 FE dai_link（Playback_1..3 / Capture_1..3）用
+   `COMP_CPU("DL1"/"DL2"/"DL3"/"UL1"...)`，而 AFE 注册的 memif DAI 名字是
+   `DL1..UL_MONO_1`（`mt6797-afe-pcm.c: mt6797_memif_dai_driver[]`），
+   开机日志里 `ASoC: CPU DAI DL1 not registered` 说明至少有一条链路没绑上；
+2. 更关键的是 **DAPM 图里没有 FE→BE 的路径**：机器驱动只注册了
+   Speaker/Headphone/麦克风 的路由，而 DPCM 需要从 FE 走到 BE（"Primary Codec"）。
+   AFE 的互连开关（mixer 里的 `PCM_x_PB_CHy DLz_CHw`、`ADDA_DL_CHx ...`）即使全部
+   打开（已实测），`dpcm_be_dai_startup()` 仍然找不到可用的 BE → `-EINVAL`。
+
+下一步（需要 1–2 轮刷机验证）：
+
+- 在 `gemini_routes[]` 里补上显式 FE→BE / FE→memif 路由（例如
+  `{"Playback_1", NULL, "DL1"}`、`{"ADDA", NULL, "Primary Codec"}` 之类的组合），
+  对照 mt8183-mt6358 / mt8195-mt6359 的写法；
+- 同时修正 `Playback_3`/`Capture_2,3`/`Capture_Mono_1` 这些引用不存在 DAI 的链路
+  （要么补 memif DAI，要么删掉）。
+- 声卡 mixer 控件齐全（56 个，含 Speaker/Headphone/Headset Jack），ALSA 工具
+  `alsa-utils` 已装，硬件通路（PGA/ADDA）在驱动里是有的。
