@@ -33,10 +33,33 @@ if [ -d "$wlan" ]; then
 		"$(cat "$wlan/operstate")" "$(iw dev wlan0 link 2>/dev/null | sed -n 's/.*signal: //p')"
 fi
 
+line "sensors"
+for d in /sys/bus/iio/devices/iio:device*; do
+	[ -r "$d/name" ] || continue
+	name=$(cat "$d/name")
+	extra=""
+	for f in accel_x_raw illuminance_raw proximity_raw; do
+		[ -r "$d/in_$f" ] && extra="$extra ${f%%_raw}=$(cat "$d/in_$f")"
+	done
+	printf '%-10s %s\n' "$name" "$extra"
+done
+
+line "cpu"
+printf 'online  : %s\n' "$(cat /sys/devices/system/cpu/online)"
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	[ -d "$p" ] || continue
+	printf 'cpus %-8s gov=%-11s max=%-8s\n' "$(cat "$p/affected_cpus" | tr '\n' ',' | sed 's/,$//')" \
+		"$(cat "$p/scaling_governor")" "$(cat "$p/scaling_max_freq")"
+done
+
 line "bluetooth"
 if [ -n "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
-	ls /sys/class/bluetooth | tr '\n' ' '
-	echo
+	if command -v btmgmt >/dev/null 2>&1; then
+		btmgmt --index 0 info 2>/dev/null | sed -n '1,4p'
+	else
+		ls /sys/class/bluetooth | tr '\n' ' '
+		echo
+	fi
 else
 	echo "(no HCI device; run 'gemini-bt load' after flashing p22-bt)"
 fi

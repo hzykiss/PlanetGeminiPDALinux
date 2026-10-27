@@ -25,22 +25,44 @@ DEFAULT_ADDR=00:00:46:02:79:01
 have() { command -v "$1" >/dev/null 2>&1; }
 
 derive_addr() {
+	# BT_ADDR wins; otherwise hash the machine-id, which is stable for this
+	# installation.  Do NOT use the wlan0 MAC: NetworkManager randomises it on
+	# every connection, which would give the controller a new address each boot.
 	[ -n "${BT_ADDR:-}" ] && { echo "$BT_ADDR"; return; }
-	w=$(cat /sys/class/net/wlan0/address 2>/dev/null) || return 1
-	echo "$w" | awk -F: '{h=strtonum("0x" $1); h=h+2; if (h>255) h-=256;
-		printf "%02x:%s:%s:%s:%s:%s\n", h, $2, $3, $4, $5, $6}'
+	id=$(cat /etc/machine-id 2>/dev/null)
+	[ -n "$id" ] || return 1
+	command -v md5sum >/dev/null 2>&1 || return 1
+	printf '%s' "$id" | md5sum | cut -c1-12 | awk '{
+		# locally administered unicast address
+		printf "%02x:%s:%s:%s:%s:%s\n",
+			or(strtonum("0x" substr($0,1,2)), 2),
+			substr($0,3,2), substr($0,5,2),
+			substr($0,7,2), substr($0,9,2), substr($0,11,2)
+	}'
 }
 
 bt() { btmgmt --index "$IDX" "$@" 2>&1; }
 
 ensure_addr() {
 	have btmgmt || return 0
-	cur=$(bt info 2>/dev/null | awk '/^hci[0-9]+:/{getline; print $2; exit}')
-	[ -n "$cur" ] || return 0
-	[ "$cur" != "$DEFAULT_ADDR" ] && [ "$cur" != "00:00:00:00:00:00" ] && return 0
+	sys=/sys/class/bluetooth/hci$IDX/address
+	[ -d "/sys/class/bluetooth/hci$IDX" ] || return 0
+	# An unconfigured controller has no address attribute at all and mgmt
+	# answers "Invalid Index" to Read Info, so look at sysfs instead:
+	# MGMT_OP_SET_PUBLIC_ADDRESS is the command that configures it.
+	cur=$(cat "$sys" 2>/dev/null)
+	if [ -n "$cur" ] && [ "$cur" != "$DEFAULT_ADDR" ] && [ "$cur" != "00:00:00:00:00:00" ]; then
+		echo "bt: controller address already $cur"
+		return 0
+	fi
 	new=$(derive_addr) || return 0
-	bt power off >/dev/null 2>&1
-	bt public-addr "$new" >/dev/null 2>&1 && echo "bt: address set to $new"
+	if bt public-addr "$new" >/dev/null 2>&1; then
+		echo "bt: address set to $new"
+		sleep 0.5
+		[ -n "$(cat "$sys" 2>/dev/null)" ] && echo "bt: controller now configured ($(cat "$sys"))"
+	else
+		echo "bt: setting the address failed (mgmt: $(bt public-addr "$new" 2>&1 | head -1))"
+	fi
 }
 
 status() {
@@ -61,7 +83,14 @@ load() {
 	modprobe hci_uart 2>&1 | tail -1
 	modprobe btmtk 2>&1 | tail -1
 	modprobe hci_mt6797 2>&1 | tail -1 || insmod "$DIR/hci_mt6797.ko" 2>&1 | tail -1
-	sleep 1
+	# the platform probe is asynchronous: wait for hci0 to show up
+	i=0
+	while [ ! -d "/sys/class/bluetooth/hci$IDX" ] && [ "$i" -lt 40 ]; do
+		i=$((i + 1))
+		sleep 0.25
+	done
+	[ -d "/sys/class/bluetooth/hci$IDX" ] || echo "bt: hci$IDX did not appear"
+	sleep 0.5
 	ensure_addr
 	status
 }

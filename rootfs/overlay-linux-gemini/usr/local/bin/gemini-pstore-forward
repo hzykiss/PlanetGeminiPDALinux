@@ -1,0 +1,24 @@
+#!/bin/sh
+# Forward the previous boot's pstore console log to the netconsole collector.
+#
+# The initramfs used to do this and blocked switch_root for ~4 s (busybox nc).
+# Running it here keeps the boot path short; the unit is ordered before
+# systemd-pstore.service, which would otherwise archive and clear the zone.
+set -u
+
+HOST=10.15.19.1
+PORT=6666
+
+[ -d /sys/fs/pstore ] || exit 0
+[ -d /sys/class/net/usb0 ] || exit 0
+ip -4 -o addr show usb0 2>/dev/null | grep -q '10\.15\.19\.82' || exit 0
+command -v nc >/dev/null 2>&1 || exit 0
+
+found=0
+for f in /sys/fs/pstore/console-ramoops*; do
+	[ -f "$f" ] || continue
+	found=1
+	grep -v PREVBOOT "$f" 2>/dev/null | nc -u -w 1 "$HOST" "$PORT" >/dev/null 2>&1 || true
+done
+[ "$found" -eq 1 ] && echo "pstore: forwarded previous-boot console log" || true
+exit 0

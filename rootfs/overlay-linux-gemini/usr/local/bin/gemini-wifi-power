@@ -1,0 +1,31 @@
+#!/bin/sh
+# Wi-Fi power save (mac80211 dynamic PS).  Power save lowers idle power draw but
+# adds latency; the mt6797 driver keeps the link alive either way.
+#
+#   gemini-wifi-power            # show the current state
+#   gemini-wifi-power on|off
+set -u
+
+IF=${WIFI_IF:-wlan0}
+show() {
+	[ -d "/sys/class/net/$IF" ] || { echo "no $IF" >&2; exit 1; }
+	if ! out=$(iw dev "$IF" get power_save 2>&1); then
+		case "$out" in
+		*"not supported"*)
+			echo "$IF power_save: not supported by the mt6797-wifi driver"
+			return 0 ;;
+		esac
+	fi
+	state=$(printf '%s\n' "$out" | sed -n 's/.*: //p')
+	wake=$(cat "/sys/class/net/$IF/statistics/tx_packets" 2>/dev/null)
+	printf '%s power_save=%s tx_packets=%s\n' "$IF" "${state:-unknown}" "${wake:-?}"
+}
+
+case "${1:-show}" in
+show|"") show ;;
+on|off)
+	command -v iw >/dev/null 2>&1 || { echo "iw not installed" >&2; exit 1; }
+	iw dev "$IF" set power_save "$1" && show
+	;;
+*) echo "usage: gemini-wifi-power [show|on|off]" >&2; exit 2 ;;
+esac

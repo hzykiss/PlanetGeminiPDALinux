@@ -1,0 +1,15 @@
+[Unit]
+Description=Load the MT6797 Bluetooth endpoint (adapter stays powered off)
+Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# modules only; BlueZ has AutoEnable=false so nothing powers the controller
+ExecStart=/usr/local/bin/gemini-bt load
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

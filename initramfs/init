@@ -123,33 +123,17 @@ send_to_collector() {
 	return 1
 }
 
+# The previous boot's console log (ramoops) is forwarded to the netconsole
+# collector by gemini-pstore-forward.service in the rootfs, before
+# systemd-pstore consumes it.  Doing it here cost ~4 s: busybox nc blocks while
+# streaming, and the initramfs must not delay switch_root.
 start_pstore_replay() {
 	mkdir -p /sys/fs/pstore 2>/dev/null || true
 	mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
-	n=0
-	found=0
-	for f in /sys/fs/pstore/console-ramoops*; do
-		[ -f "$f" ] || continue
-		found=1
-		if grep -v PREVBOOT "$f" 2>/dev/null | send_to_collector; then
-			msg "pstore=sent $f to collector (VT not flooded)"
-			continue
-		fi
-		msg "pstore=replaying $f"
-		while IFS= read -r line; do
-			case "$line" in
-			*PREVBOOT*) continue ;;
-			esac
-			printf '%s\n' "PREVBOOT $line" > /dev/kmsg 2>/dev/null || break
-			n=$((n + 1))
-			[ $((n % 20)) -eq 0 ] && sleep 0.05
-			[ "$n" -ge 1200 ] && break
-		done < "$f"
-	done
-	if [ "$found" -eq 0 ]; then
-		msg "pstore=empty (no previous-boot console log)"
+	if ls /sys/fs/pstore/console-ramoops* >/dev/null 2>&1; then
+		msg "pstore=present (forwarded by gemini-pstore-forward.service)"
 	else
-		msg "pstore=replayed lines=$n (also at /sys/fs/pstore)"
+		msg "pstore=empty (no previous-boot console log)"
 	fi
 }
 start_pstore_replay

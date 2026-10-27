@@ -57,13 +57,23 @@ case "${1:---summary}" in
 	v=$(( $2 * 1000 ))
 	echo "$v" > "$CHG/input_current_limit" && echo "input_current_limit -> $2 mA"
 	;;
+--limit-voltage)
+	[ $# -ge 2 ] || { echo "usage: gemini-battery --limit-voltage MV   (e.g. 4100000 for ~80%%)" >&2; exit 2; }
+	echo "$2" > "$CHG/constant_charge_voltage" && \
+		echo "constant_charge_voltage -> $2 uV (now $(rd "$CHG/constant_charge_voltage"))"
+	echo "note: this is not persistent; the DT default (4352000) returns on reboot"
+	;;
+--restore)
+	echo 4352000 > "$CHG/constant_charge_voltage" && \
+		echo "constant_charge_voltage -> DT default 4352000 uV"
+	;;
 --limit-charge)
 	[ $# -ge 2 ] || { echo "usage: gemini-battery --limit-charge MA" >&2; exit 2; }
 	v=$(( $2 * 1000 ))
 	echo "$v" > "$CHG/constant_charge_current" && echo "constant_charge_current -> $2 mA"
 	;;
 *)
-	echo "usage: gemini-battery [--summary|--watch [SEC]|--limit-input MA|--limit-charge MA]" >&2
+	echo "usage: gemini-battery [--summary|--watch [SEC]|--limit-input MA|--limit-charge MA|--limit-voltage UV|--restore]" >&2
 	exit 2
 	;;
 esac

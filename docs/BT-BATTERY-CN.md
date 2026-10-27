@@ -46,14 +46,25 @@ hci0 Set Powered complete, settings: powered br/edr
 hci0 dev_found: F8:43:EF:CA:17:FE type BR/EDR rssi -91  name Xiaomi 17 Pro Max
 ```
 
-### BD 地址
+### BD 地址（重要）
 
-控制器每次上电都报未编程地址（`00:00:46:02:79:01`），驱动因此设置
-`HCI_QUIRK_USE_BDADDR_PROPERTY` 等待用户态提供地址。`gemini-bt load` 会用 **wlan0 的
-MAC + 2**（保证 locally-administered 位）推导一个稳定地址并写入
-（`btmgmt public-addr`）；想固定成别的值就 `BT_ADDR=xx:xx:... gemini-bt load`。
+控制器上电时只有未编程地址（`00:00:46:02:79:01`），驱动设置
+`HCI_QUIRK_USE_BDADDR_PROPERTY` 等用户态提供地址。两个坑：
 
-地址由控制器保存，模块 reload 不会丢；整机断电后需要重新写（`gemini-bt load` 会自动做）。
+1. **未配置的控制器对 mgmt 不可见**：`btmgmt --index 0 info` 会返回
+   `Invalid Index (0x11)`，`bluetoothctl list` 也是空的；能用的命令是
+   `MGMT_OP_SET_PUBLIC_ADDRESS`（`btmgmt public-addr`），设完地址控制器才出现在 mgmt 里。
+   `gemini-bt` 因此**先看 `/sys/class/bluetooth/hci0/address` 是否为空**，而不是用 `info` 判断。
+2. **不能用 wlan0 的 MAC 推导**：NetworkManager 每次连接会随机化 WiFi MAC（实测
+   `d6:99:…` → `7a:37:…`），地址会每轮启动都变。现在改成对 `/etc/machine-id` 取 md5，
+   取前 12 个 hex 作为 6 个字节并置 locally-administered 位：
+
+```text
+machine-id  →  md5  →  62:C1:29:17:48:D5
+```
+
+同一份 rootfs 上这个地址恒定；想固定成自己的值：`BT_ADDR=xx:xx:xx:xx:xx:xx gemini-bt load`
+（更彻底的做法是在 DTS 的 `bluetooth` 节点加 `local-bd-address`，需要重编内核）。
 
 ### LE / BLE 的限制
 
@@ -176,3 +187,18 @@ echo 0 > /sys/devices/system/cpu/cpu9/online   # 离线
 驱动只在**beacon** 上更新 RSSI，而固件在关联后会过滤 beacon，所以 `iw link` 经常
 显示不出 signal。`patches/kernel/0008` 让数据帧也刷新 RSSI，并把"最后有效值"的
 有效期从 5 秒放宽到 120 秒；空闲链路也会显示最近一次测量值。
+
+## 其他电源相关的小工具
+
+```sh
+gemini-battery --limit-voltage 4100000   # 限制充电终止电压（≈80%，电池保养）
+gemini-battery --restore                 # 恢复 DT 默认 4.352 V
+gemini-wifi-power                        # WiFi 省电状态
+```
+
+- `--limit-voltage` 直接写 `bq25890` 的 `constant_charge_voltage`（实测 4.10 V 被量化成
+  4.096 V，可随时恢复），重启后回 DT 默认；
+- **WiFi 省电不可用**：`iw dev wlan0 set power_save on` 返回
+  `Operation not supported (-95)`——mt6797-wifi 驱动没有实现
+  `set_power_save`/`get_power_save`，所以 `gemini-wifi-power` 只做状态提示。
+- 传感器（`gemini-health` 里可见）：bmi160 加速度/陀螺、stk3310 光照/接近，读数正常。
