@@ -1,0 +1,5 @@
+# Arch Linux ARM mirrors.  The default mirror.archlinuxarm.org was measured at
+# <1 B/s from this network, which makes pacman unusable, so prefer the Chinese
+# mirrors.  (%{arch}/%{repo} expansion is handled by pacman.)
+Server = https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/$arch/$repo
+Server = https://mirrors.ustc.edu.cn/archlinuxarm/$arch/$repo
