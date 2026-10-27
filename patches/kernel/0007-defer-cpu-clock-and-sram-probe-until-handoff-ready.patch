@@ -1,0 +1,40 @@
+--- a/drivers/clk/mediatek/clk-mt6797-cpu.c
++++ b/drivers/clk/mediatek/clk-mt6797-cpu.c
+@@ -1454,9 +1454,17 @@
+ 				     "cannot acquire CSPM owner\n");
+ 
+ 	ret = mt6797_dvfsp_handoff_require_ready(observer->handoff);
+-	if (ret)
+-		return dev_err_probe(&pdev->dev, ret,
+-				     "CSPM owner denied CPU clock access\n");
++	if (ret) {
++		/*
++		 * The handoff takes its late validation sample in the background
++		 * (~45 s), so access is denied here during boot.  Defer instead
++		 * of failing: a failed probe would leave the platform without a
++		 * CPU clock provider, and therefore without cpufreq.
++		 */
++		dev_info(&pdev->dev,
++			 "CSPM owner not ready yet, deferring CPU clock probe\n");
++		return -EPROBE_DEFER;
++	}
+ 
+ 	observer->mcumixed =
+ 		devm_platform_ioremap_resource_byname(pdev, "mcumixed");
+--- a/drivers/regulator/mt6797-cpu-sram-regulator.c
++++ b/drivers/regulator/mt6797-cpu-sram-regulator.c
+@@ -222,8 +222,12 @@
+ 	if (IS_ERR(sram->handoff))
+ 		return dev_err_probe(dev, PTR_ERR(sram->handoff), "CSPM owner unavailable\n");
+ 	ret = mt6797_dvfsp_handoff_require_ready(sram->handoff);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "CSPM owner denied access\n");
++	if (ret) {
++		/* Same as the CPU clock provider: the late sample runs in the
++		 * background, so wait for it instead of failing for this boot. */
++		dev_info(dev, "CSPM owner not ready yet, deferring probe\n");
++		return -EPROBE_DEFER;
++	}
+ 	sram->infracfg = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,infracfg");
+ 	if (IS_ERR(sram->infracfg))
+ 		return dev_err_probe(dev, PTR_ERR(sram->infracfg), "INFRACFG unavailable\n");

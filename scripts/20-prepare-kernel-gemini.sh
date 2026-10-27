@@ -15,20 +15,24 @@ install_bc_if_needed
 #   0004 mt6797-dvfsp: do not stall probe for the 45 s late sample
 #   0005 i2c6: defer (not fail) while the handoff settles, retry when READY
 #   0006 gemini DTS: register DRM during boot so the Tux logo can be drawn
+#   0007 clk/regulator: defer (not fail) while the DVFSP handoff is settling
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
 	patches/kernel/0003-mt6797-wifi-wpa-supplicant-2.12-assoc-ies.patch \
 	patches/kernel/0004-mt6797-dvfsp-do-not-block-probe-on-late-sample.patch \
 	patches/kernel/0005-i2c6-defer-until-dvfsp-ready.patch \
-	patches/kernel/0006-gemini-dts-register-drm-at-boot-for-the-logo.patch; do
+	patches/kernel/0006-gemini-dts-register-drm-at-boot-for-the-logo.patch \
+	patches/kernel/0007-defer-cpu-clock-and-sram-probe-until-handoff-ready.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
 		 drivers/net/wireless/mediatek/mt6797/radio.c \
 		 drivers/soc/mediatek/mt6797-dvfsp-handoff.c \
 		 drivers/i2c/busses/i2c-mt65xx.c \
-		 arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts; do
+		 arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts \
+		 drivers/clk/mediatek/clk-mt6797-cpu.c \
+		 drivers/regulator/mt6797-cpu-sram-regulator.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then
