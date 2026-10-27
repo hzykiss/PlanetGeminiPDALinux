@@ -110,3 +110,45 @@ gemini-cpufreq max 1000000     # 限制最大频率（kHz）
 ```sh
 gemini-health     # 系统/电源/温度/网络/蓝牙/存储/告警 一屏概览
 ```
+
+## A72 大核（cpu8/9）现在可以上线了
+
+`maxcpus=8` 只是限制**启动时**的 CPU 数量；A72 需要 DA9214 供电（I2C6）和 CPU 时钟
+控制器，而这两者都要等 DVFSP handoff 的 45 秒延迟验证通过。之前它们 probe 失败，
+所以 cpu8/9 无法上线。修好受门控设备的重试之后：
+
+```text
+# echo 1 > /sys/devices/system/cpu/cpu8/online
+mt6797-a72-preflight a72-power: CPU8 PSCI CPU_ON committed with CPU4 prerequisite
+cpufreq: CPU8: Running at unlisted initial frequency: 750000 kHz, changing to: 845000 kHz
+# echo 1 > /sys/devices/system/cpu/cpu9/online
+mt6797-a72-preflight a72-power: CPU9 PSCI CPU_ON committed with CPU8 prerequisite
+```
+
+实测 10 核（0-9）在线、A72 最高 2.587 GHz、90 秒满载无任何错误、SOC 57 ℃。
+`gemini-a72-online.service` 在 `gemini-dvfsp-late-probe` 完成（约 46 秒）之后自动上线
+这两个核；预检不通过时脚本直接跳过，不会影响启动。
+
+手动控制：
+
+```sh
+gemini-a72-online                 # 上线 cpu8/9（预检就绪才会做）
+echo 0 > /sys/devices/system/cpu/cpu9/online   # 离线
+```
+
+## cpuidle / suspend 为什么还不行
+
+- **cpuidle**：`CONFIG_CPU_IDLE` 未开启，DT 里没有任何 `idle-states`，而且
+  `psci` 节点只有 `compatible = "arm,psci-0.2", method = "smc"`，**没有声明
+  `cpu_suspend`**，所以 `ARM_PSCI_CPUIDLE` / `cpuidle-arm` 都用不了。MT6797 的低功耗
+  状态属于 MediaTek SPM/CPUSYS 私有实现，本内核树里没有对应的 cpuidle 驱动
+  （`drivers/cpuidle/` 里没有 mtk 驱动）。要支持需要**新写驱动 + DT 描述 + 真机验证**。
+- **suspend/resume**：依赖 SPM、时钟、稳压器和唤醒源的完整所有权，官方/同类研究
+  （ixoo/gemini-pda-mainline）也把它列为未完成项，风险是"睡眠后无法唤醒"。
+  当前不建议尝试。
+
+## `iw dev wlan0 link` 的信号强度
+
+驱动只在**beacon** 上更新 RSSI，而固件在关联后会过滤 beacon，所以 `iw link` 经常
+显示不出 signal。`patches/kernel/0008` 让数据帧也刷新 RSSI，并把"最后有效值"的
+有效期从 5 秒放宽到 120 秒；空闲链路也会显示最近一次测量值。

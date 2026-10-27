@@ -1,0 +1,37 @@
+#!/bin/sh
+# Bring the two Cortex-A72 cores (cpu8/9) online once their power rails and the
+# CPU clock are admitted.
+#
+# The kernel boots with maxcpus=8 on purpose: the A72 cluster needs the DA9214
+# rails (I2C6) and the CPU clock provider, both of which the DVFSP handoff only
+# releases ~45 s after boot.  mt6797-a72-preflight then reports
+# "CPU8-admission=ready" and the PSCI CPU_ON is committed with the documented
+# CPU4 -> CPU8 -> CPU9 ordering.
+set -u
+
+PRE=/sys/devices/platform/a72-power
+BASE=/sys/devices/system/cpu
+
+[ -d "$PRE" ] || { echo "a72: no preflight device"; exit 0; }
+[ -e "$PRE/driver" ] || { echo "a72: preflight driver not bound (rails not ready)"; exit 0; }
+
+online_one() {
+	cpu=$1
+	[ -e "$BASE/cpu$cpu/online" ] || { echo "a72: cpu$cpu not present"; return 0; }
+	[ "$(cat "$BASE/cpu$cpu/online")" = "1" ] && return 0
+	echo 1 > "$BASE/cpu$cpu/online" 2>/dev/null || { echo "a72: cpu$cpu online failed"; return 1; }
+	return 0
+}
+
+# CPU8 first, CPU9 after it (the PSCI CPU_ON contract in the preflight log).
+online_one 8 || exit 0
+sleep 1
+online_one 9 || exit 0
+
+echo "a72: online cpus=$(cat "$BASE/online")"
+for c in 8 9; do
+	[ -r "$BASE/cpu$c/cpufreq/scaling_cur_freq" ] &&
+		printf 'a72: cpu%s cur=%s max=%s\n' "$c" \
+			"$(cat "$BASE/cpu$c/cpufreq/scaling_cur_freq")" \
+			"$(cat "$BASE/cpu$c/cpufreq/scaling_max_freq")"
+done

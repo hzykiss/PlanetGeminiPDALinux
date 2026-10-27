@@ -1,0 +1,40 @@
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -790,6 +790,21 @@
+ 	    data.bss_index != connection->ais.runtime.bss.bss_index ||
+ 	    (!data.multicast && !ether_addr_equal(data.ethernet, radio->netdev->dev_addr)))
+ 		goto reject;
++	{
++		/*
++		 * The firmware stops delivering beacons to the host once the
++		 * station is joined, so refresh the reported signal from the
++		 * data frames that keep arriving instead (iw link / station dump).
++		 */
++		struct mt6797_wifi_rx_metadata metadata;
++
++		if (!mt6797_wifi_rx_metadata_decode(view->packet, view->packet_length,
++						  &metadata)) {
++			connection->signal = metadata.signal_mbm / 100;
++			connection->signal_at_ns = ktime_get_boottime_ns();
++			connection->signal_valid = true;
++		}
++	}
+ 	secure = connection->join.negotiated.security != MT6797_WIFI_AIS_SECURITY_OPEN;
+ 	key = data.multicast ? &connection->group_key : &connection->pairwise_key;
+ 	if (data.wlan_index != (data.multicast ? connection->ais.runtime.sta.ap_bmc_group.index :
+@@ -2639,9 +2654,13 @@
+ 	if (connection->authorized)
+ 		sinfo->sta_flags.set |= BIT(NL80211_STA_FLAG_AUTHORIZED);
+ 
+-	/* Firmware may filter beacons after joining; do not report stale RSSI. */
++	/*
++	 * Firmware may filter beacons after joining; data frames refresh this.
++	 * Keep the last measurement visible for two minutes so an idle link still
++	 * reports something instead of nothing.
++	 */
+ 	if (connection->signal_valid &&
+-	    now - connection->signal_at_ns <= 5ULL * NSEC_PER_SEC) {
++	    now - connection->signal_at_ns <= 120ULL * NSEC_PER_SEC) {
+ 		sinfo->signal = connection->signal;
+ 		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
+ 	}

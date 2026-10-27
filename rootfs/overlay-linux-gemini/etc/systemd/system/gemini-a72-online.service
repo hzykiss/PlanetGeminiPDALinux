@@ -1,0 +1,14 @@
+[Unit]
+Description=Bring the Cortex-A72 cores online once the rails are admitted
+Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
+After=gemini-dvfsp-late-probe.service
+Wants=gemini-dvfsp-late-probe.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-a72-online
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
