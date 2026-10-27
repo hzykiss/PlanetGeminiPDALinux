@@ -7,9 +7,9 @@
 initramfs、刷机包、调试通道全部可复现，并且每一项适配都记录实测证据。
 
 > **一句话状态（2026-10-27）**：显示、触摸、键盘、音频（播放+录音）、电池/充电、
-> SD 卡、8×A53 + 2×A72（自动上线）、cpufreq、热节流、2.4 GHz WiFi、经典蓝牙 + BLE
-> 扫描、SSH/USB 调试通道都已验证可用；**缺 cpuidle/suspend**（故已屏蔽系统睡眠）、
-> WiFi 5 GHz 与 BLE 连接、蜂窝基带/GPS/摄像头。
+> SD 卡、8×A53 + 2×A72（自动上线）、cpufreq、热节流、**2.4 GHz + 5 GHz WiFi**、
+> 经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；**缺 cpuidle/suspend**（故已
+> 屏蔽系统睡眠）、BLE 配对连接、WiFi WMM/HT 吞吐、蜂窝基带/GPS/摄像头。
 
 ---
 
@@ -26,7 +26,7 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351` 声卡，播放（`speaker-test`）与录音（`arecord`）均验证 |
 | 电池 | `bq25890` 充电器 + `mt6351-fgadc` 电量（4.30 V / 37 ℃ / capacity） |
-| WiFi | 2.4 GHz WPA2-PSK，HTTP 下载 ≈ 2.5 Mbit/s，26 分钟连续在线 |
+| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm），吞吐 ≈2.5 Mbit/s |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
 | 引导 | LK Android-v0 boot image（p22，16 MiB），initramfs 找 `LABEL=GEMINIROOT` |
@@ -146,6 +146,7 @@ ssh root@<device> 'systemctl reboot'
 | `0007-defer-cpu-clock-and-sram-probe-until-handoff-ready` | `clk-mt6797-cpu` / `cpu-sram-regulator` 失败改为延迟，配合用户态补探恢复 cpufreq |
 | `0008-mt6797-wifi-report-signal-from-data-frames` | 固件关联后不再上报 beacon，RSSI 改由数据帧刷新（`iw link` 才有信号） |
 | `0009-afe-register-one-component-with-dais` | AFE 拆成两个组件注册造成竞态（`CPU DAI DL1 not registered`）；改为单组件 → **音频可用** |
+| `0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params` | 5 GHz beacon 只要带 DS Parameter Set 就被丢（多数 AP 都带）→ **5 GHz 扫描/关联可用** |
 
 补丁由 `scripts/20-prepare-kernel-gemini.sh` 自动、幂等地应用。
 
@@ -177,7 +178,7 @@ out-gemini/                   # 构建产物（不提交）
 | --- | --- | --- |
 | **cpuidle** | 空闲不进低功耗态，待机更耗电（估续航 −10~30%） | 本内核树无 MediaTek cpuidle 驱动、DT 无 idle-states、psci 无 `cpu_suspend` |
 | **suspend/resume** | 合盖不睡眠；`systemctl suspend` 会被 cleanly 拒绝 | 已将 `sleep/suspend/hibernate/hybrid-sleep.target` **mask**，避免"睡死" |
-| **WiFi 5 GHz** | 只能连 2.4 GHz；5 GHz AP 扫描不可见 | 管制域已修（`country CN`，ch36 等不再 `no IR`）；5 GHz 帧其实能收到，但被 `mt6797_wifi_bss_parse()` 拒绝 → 正在定位 |
+| ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐仍受 WMM/HT 缺失限制 |
 | **WiFi 吞吐** | ≈2.5 Mbit/s（未协商 WMM/HT） | 驱动未实现 WMM/HT 数据通路 |
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |

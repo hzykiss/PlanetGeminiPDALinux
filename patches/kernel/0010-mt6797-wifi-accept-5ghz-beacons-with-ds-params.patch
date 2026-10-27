@@ -1,0 +1,42 @@
+--- a/drivers/net/wireless/mediatek/mt6797/rx_metadata.c
++++ b/drivers/net/wireless/mediatek/mt6797/rx_metadata.c
+@@ -183,7 +183,13 @@
+ 		return -EPROTO;
+ 	if (metadata->band == MT6797_WIFI_RX_BAND_2GHZ)
+ 		return advertised <= 14 ? 0 : -EPROTO;
+-	return have_ds ? -EPROTO : 0;
++	/*
++	 * 5 GHz: both sources are already validated against the channel the
++	 * firmware reported, so accept either.  The previous code rejected every
++	 * 5 GHz frame that carried a DS Parameter Set - which most real 5 GHz APs
++	 * do - and therefore dropped all 5 GHz beacons ("bss parse failed").
++	 */
++	return advertised >= 36 ? 0 : -EPROTO;
+ }
+ 
+ int mt6797_wifi_bss_parse(const struct mt6797_wifi_rx_metadata *metadata,
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -329,9 +329,20 @@
+ 	    frame->kind != MT6797_WIFI_RX_IEEE80211 || !frame->packet)
+ 		return 0;
+ 	if (mt6797_wifi_rx_metadata_decode(frame->packet,
+-					  frame->packet_length, &metadata) ||
+-	    mt6797_wifi_bss_parse(&metadata, &view))
++					  frame->packet_length, &metadata))
+ 		return 0;
++	if (mt6797_wifi_bss_parse(&metadata, &view)) {
++		/* Keep the reason visible: a rejected beacon silently removes the
++		 * BSS from scan results (this is how 5 GHz used to vanish). */
++		if (radio->armed)
++			dev_warn_ratelimited(wiphy_dev(radio->wdev.wiphy),
++					     "scan: frame rejected band=%d ch=%u len=%u fc=%#x rcpi=%u\n",
++					     metadata.band, metadata.channel,
++					     metadata.frame_length,
++					     get_unaligned_le16(metadata.frame),
++					     metadata.rcpi);
++		return 0;
++	}
+ 	band = metadata.band == MT6797_WIFI_RX_BAND_2GHZ ?
+ 		NL80211_BAND_2GHZ : NL80211_BAND_5GHZ;
+ 	frequency = ieee80211_channel_to_frequency(metadata.channel, band);

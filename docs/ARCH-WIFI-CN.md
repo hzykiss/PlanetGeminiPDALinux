@@ -86,3 +86,45 @@ iw dev wlan0 link
 - 只支持 **WPA2-PSK + CCMP**（驱动 `ais_rsn` 的严格策略），WPA3/SAE 只有实验路径；
 - 不支持 WMM/QoS 协商（厂商 IE 被丢弃），因此吞吐不高（~2.5 Mbit/s 量级）；
 - 驱动对 `CONNECT` 参数挑剔：新增 wpa_supplicant 版本如果又改变 IE 集合，需要再看一次调试打印。
+
+## 5 GHz：可用（`0010` 补丁）
+
+修好管制域之后 5 GHz 信道不再 `no IR`，但扫描仍然看不到任何 5 GHz AP。驱动加了
+诊断后定位到 `drivers/net/wireless/mediatek/mt6797/rx_metadata.c`：
+
+```c
+/* 旧代码 */
+if (metadata->band == MT6797_WIFI_RX_BAND_2GHZ)
+	return advertised <= 14 ? 0 : -EPROTO;
+return have_ds ? -EPROTO : 0;      /* 5 GHz：带 DS Parameter Set 就拒绝 */
+```
+
+而绝大多数 5 GHz AP 的 beacon **都带 DS Parameter Set**（指向主信道），于是所有
+5 GHz 帧都在 `mt6797_wifi_bss_parse()` 被丢掉，扫描结果里自然只剩 2.4 GHz。
+
+修法（`0010`）：5 GHz 分支改为按信道号校验（两个来源都已与固件报告的信道比对过）：
+
+```c
+return advertised >= 36 ? 0 : -EPROTO;
+```
+
+另外把这个拒绝原因保留成 `dev_warn_ratelimited`，以后再出现"某个 BSS 莫名不见"
+可以直接在 `dmesg` 里看到 `scan: frame rejected band=… ch=… len=… fc=… rcpi=…`。
+
+实测（2026-10-27）：
+
+```text
+$ nmcli -t -f SSID,FREQ device wifi list | grep ':5[0-9][0-9][0-9] MHz'
+BM_WIFI_5G:5180 MHz   BM_WIFI_5G:5320 MHz   BM_WIFI_5G:5280 MHz   (共 8 个 5 GHz BSS)
+
+$ nmcli device wifi connect BM_WIFI_5G password …
+Device 'wlan0' successfully activated
+$ iw dev wlan0 link
+Connected to 50:b3:b4:47:f0:9f (on wlan0)  SSID: BM_WIFI_5G  freq: 5180.0  signal: -45 dBm
+$ ip -br addr show wlan0
+wlan0  UP  192.168.88.248/24
+$ ping 223.5.5.5            → 39 ms, 0% loss
+$ curl mirrors.aliyun.com   → HTTP 200, ≈309 KB/s
+```
+
+吞吐仍然 ≈2.5 Mbit/s：与频段无关，是驱动没有 WMM/HT 数据通路（详见下文"已知限制"）。
