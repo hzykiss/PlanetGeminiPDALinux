@@ -13,7 +13,15 @@ PRE=/sys/devices/platform/a72-power
 BASE=/sys/devices/system/cpu
 
 [ -d "$PRE" ] || { echo "a72: no preflight device"; exit 0; }
-[ -e "$PRE/driver" ] || { echo "a72: preflight driver not bound (rails not ready)"; exit 0; }
+
+# The preflight only binds once the DA9214 rails are admitted (~46 s), and
+# "After=" on a Type=simple unit does not wait for that, so poll for it.
+i=0
+while [ ! -e "$PRE/driver" ] && [ "$i" -lt 150 ]; do
+	i=$((i + 1))
+	sleep 1
+done
+[ -e "$PRE/driver" ] || { echo "a72: preflight never bound (rails not ready)"; exit 0; }
 
 online_one() {
 	cpu=$1

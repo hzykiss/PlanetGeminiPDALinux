@@ -126,8 +126,10 @@ mt6797-a72-preflight a72-power: CPU9 PSCI CPU_ON committed with CPU8 prerequisit
 ```
 
 实测 10 核（0-9）在线、A72 最高 2.587 GHz、90 秒满载无任何错误、SOC 57 ℃。
-`gemini-a72-online.service` 在 `gemini-dvfsp-late-probe` 完成（约 46 秒）之后自动上线
-这两个核；预检不通过时脚本直接跳过，不会影响启动。
+`gemini-a72-online.service` 用 `Type=simple` 在后台轮询预检设备，出现后（约 46 秒）
+自动上线 cpu8/9，不影响启动关键路径。注意**不要**给它加
+`After=gemini-dvfsp-late-probe.service`：那个服务自己 `Before=multi-user.target` 且长时间
+运行，会形成 ordering cycle（systemd 会直接丢掉任务，表现为"服务 inactive、CPU 仍 0-7"）。
 
 手动控制：
 

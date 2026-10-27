@@ -1,14 +1,15 @@
 [Unit]
 Description=Bring the Cortex-A72 cores online once the rails are admitted
 Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
-After=gemini-dvfsp-late-probe.service
-Wants=gemini-dvfsp-late-probe.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+# Type=simple, no ordering against gemini-dvfsp-late-probe: that unit is also
+# long running and ordered before multi-user.target, so "After=" it created an
+# ordering cycle (systemd then discarded this job).  The helper polls for the
+# preflight device itself and onlines cpu8/9 as soon as it appears (~46 s).
+Type=simple
 ExecStart=/usr/local/bin/gemini-a72-online
-TimeoutStartSec=60
+TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
