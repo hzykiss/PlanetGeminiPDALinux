@@ -188,3 +188,25 @@ switch_root）。现在改由 `gemini-early-log-forward.service` 在用户态完
 
 如果以后确实要在启动阶段就换字体，只能接受 logo 被清掉，或者另做一个用户态
 "画 logo"的工具（当前不需要）。
+
+## 最终实测（2026-10-27，默认 loglevel=7 镜像）
+
+```text
+Startup finished in 5.880s (kernel) + 10.821s (userspace) = 16.701s
+multi-user.target @10.786s
+```
+
+- 内核 5.9 s 里约 4 s 是把启动日志以 UDP 交给宿主机的开销（可在 initramfs 里关掉）；
+- 用户态 10.8 s 由 mmc/udev/wifi/NetworkManager 构成；
+- `gemini-dvfsp-late-probe`（约 45 s）与 `gemini-time-sync` 都是 `Type=simple`，
+  不进入启动关键路径，也不再计入 `systemd-analyze`；
+- 无失败单元。
+
+### 已知遗留
+
+| 项 | 状态 |
+| --- | --- |
+| cpuidle | ❌ 没有 idle 状态（DT 未描述 PSCI/SCPSYS 的低功耗态），CPU 空闲时不会降压降频 |
+| suspend/resume | ❌ 未实现（SPM/时钟/唤醒源不完整） |
+| A72 (cpu8/9) | ⚪ 默认离线（`maxcpus=8` + GEMINI_A72_CI9_M39 策略） |
+| `iw dev wlan0 link` | ⚠️ 驱动未实现 station dump，只显示 SSID/RX 字节，没有 signal/bitrate |
