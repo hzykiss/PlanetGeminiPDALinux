@@ -119,6 +119,9 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	if ! id gemini >/dev/null 2>&1; then
 		useradd -m -G wheel,video,input,audio -s /bin/bash gemini
 	fi
+	# The image must carry the target's uid, not whatever the build container
+	# assigned: resolving by name here keeps /home/gemini usable on first boot.
+	chown -R gemini:gemini /home/gemini
 	echo "gemini:gemini" | chpasswd
 	echo "root:gemini" | chpasswd
 
@@ -144,8 +147,10 @@ SSHEOF
 	systemctl enable fstrim.timer >/dev/null
 	systemctl set-default multi-user.target >/dev/null
 
-	# Keep the serial console alive even if a getty is already running.
-	systemctl disable getty@tty1.service >/dev/null 2>&1 || true
+	# The panel is the primary console (there is no display manager), so the
+	# login prompt must come up on tty1.  The overlay's getty@.service.d
+	# drop-in keeps the VT allocated so agetty does not clear the boot logo.
+	systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 '
 
 # gpg-agent sockets are runtime artefacts; do not put them in the image.

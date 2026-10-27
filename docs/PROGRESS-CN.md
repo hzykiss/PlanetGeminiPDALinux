@@ -38,6 +38,10 @@ WiFi     BM_WIFI_5G @ 5180 MHz（-45 dBm），WMM+HT40+接收聚合；RX 36.6 / 
 | **WiFi 5 GHz** | `mt6797_wifi_bss_channel_check()` 拒绝所有带 DS Parameter Set 的 5GHz beacon | 补丁 `0010`（**扫描/关联/数据通路都实测通过**） |
 | **WiFi 速率** | WMM/QoS + HT20/HT40 + 接收 A-MPDU；TC1 深队列；按 64 帧窗口容忍块确认乱序 | 补丁 `0011`/`0012`，实测 RX 21.7→36.6、TX 14.9→20.4 Mbit/s（5 GHz） |
 | i2c6 / CPU 时钟 | dvfsp 门控设备在 handoff ready 后重探；内核侧改为 `-EPROBE_DEFER` | 补丁 `0005`、`0007`、`gemini-dvfsp-late-probe` |
+| **第二种屏幕（SSD2092）** | 出厂有两种 LCM；LK 把检测到的名字写进 `/chosen/atag,videolfb`，内核据此选描述符（NT36672 burst / SSD2092 sync-pulse），**同一个 boot.img 两台机器都出图** | 补丁 `0013`，详见 [DISPLAY-LCM-CN.md](DISPLAY-LCM-CN.md) |
+| **DSI 视频输出不自愈** | 超时/复位后 `lanes_ready` 不清零导致 PHY lane 再也不重新武装；SSD2092 还不锁第一帧视频流 → 复位后重武装 + 启用 300 ms 后重启一次视频流；附带 `mtk_dsi_regs` 调试节点 | 补丁 `0014` |
+| 内屏无登录提示 / 家目录属主错 | `60-rootfs-inner.sh` 里 `systemctl disable getty@tty1` 覆盖了 overlay 的 enable；`useradd -m` 在容器里给 `/home/gemini` 写了错误的 uid | `60-rootfs-inner.sh`（enable getty@tty1 + `chown -R gemini:gemini`） |
+| 控制台字号 | 8×16 在 1080×2160 上只有 270×67 格、极小 → `FONT=ter-v32n`（135×33），代价是开机 logo 被 VT 重置清掉 | `rootfs/overlay-linux-gemini/etc/vconsole.conf` |
 | cpufreq | 之前完全缺失（clk controller 没绑上）；现在三档策略 `schedutil` | `c0159f6`、`a638fc6` |
 | A72 | 供电/时钟就绪后可上线；`gemini-a72-online` 后台轮询自动上线（注意不能加 `After=`，会形成 ordering cycle） | `fa626cc`、`39cc7ec` |
 | 音频 | AFE 拆成两个组件造成竞态 → 单组件；DAPM 互连开关存进 `asound.state` | 补丁 `0009`、`gemini-audio` |
