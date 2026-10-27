@@ -76,7 +76,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		i2c-tools usbutils pciutils evtest \
 		networkmanager dhcpcd zram-generator bash-completion \
 		wpa_supplicant iw iproute2 wireless-regdb dialog \
-		bluez bluez-utils
+		bluez bluez-utils alsa-utils
 
 	# The stock kernel is not used: the Gemini kernel is built by this
 	# project and installed below.
@@ -86,6 +86,11 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 '
 
 rm -f "$ROOT/etc/resolv.conf.gemini"
+# The build container replaces resolv.conf with its own (docker) copy; put a
+# static one in the image.  NetworkManager overwrites it once a link is up.
+rm -f "$ROOT/etc/resolv.conf"
+printf 'nameserver 223.5.5.5\nnameserver 1.1.1.1\n' > "$ROOT/etc/resolv.conf"
+chmod 0644 "$ROOT/etc/resolv.conf"
 
 echo "[rootfs] copying overlay, docs and kernel modules"
 cp -a /overlay/. "$ROOT/"
@@ -108,6 +113,10 @@ fi
 	install -m 644 /out/boot/mt6797-gemini-pda.dtb "$ROOT/boot/mt6797-gemini-pda.dtb"
 
 echo "[rootfs] configuring system"
+# NOTE: this block is a single-quoted shell string.  Never put an apostrophe in
+# it (not even in a comment): the quote closes the string and the remaining
+# lines silently run in the *container* instead of the target rootfs.  That is
+# how a chown of /home/gemini once failed with "invalid user".
 chroot "$ROOT" /bin/bash -euo pipefail -c '
 	set -e
 	ln -sf /usr/share/zoneinfo/UTC /etc/localtime
@@ -119,9 +128,11 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	if ! id gemini >/dev/null 2>&1; then
 		useradd -m -G wheel,video,input,audio -s /bin/bash gemini
 	fi
-	# The image must carry the target's uid, not whatever the build container
-	# assigned: resolving by name here keeps /home/gemini usable on first boot.
-	chown -R gemini:gemini /home/gemini
+	# The image must carry the uid/gid of the target user, not whatever the
+	# build container assigned.  Resolve numerically: useradd inside the
+	# container may not leave a matching group name behind.
+	# (Keep this block free of apostrophes.)
+	chown -R "$(id -u gemini):$(id -g gemini)" /home/gemini
 	echo "gemini:gemini" | chpasswd
 	echo "root:gemini" | chpasswd
 
@@ -146,9 +157,14 @@ SSHEOF
 	systemctl enable systemd-timesyncd.service >/dev/null
 	systemctl enable fstrim.timer >/dev/null
 	systemctl set-default multi-user.target >/dev/null
+	# alsa-utils: restore the AFE/DAPM routing from /var/lib/alsa/asound.state
+	# at boot.  Without this the Speaker switch stays off and every playback
+	# opens with EINVAL.
+	systemctl enable alsa-restore.service >/dev/null 2>&1 || true
+	alsactl restore >/dev/null 2>&1 || true
 
 	# The panel is the primary console (there is no display manager), so the
-	# login prompt must come up on tty1.  The overlay's getty@.service.d
+	# login prompt must come up on tty1.  The drop-in from the overlay
 	# drop-in keeps the VT allocated so agetty does not clear the boot logo.
 	systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 '
@@ -166,7 +182,7 @@ umount "$ROOT" 2>/dev/null || true
 # Files copied from the host/overlay are owned by the build user; the
 # installed system must be root-owned (sudoers, modules, docs, ...).
 # Do not touch /home/gemini, which was created by useradd.
-chown -R 0:0 "$ROOT/etc" "$ROOT/usr" "$ROOT/boot" 2>/dev/null || true
+chown -R 0:0 "$ROOT/etc" "$ROOT/usr" "$ROOT/boot" "$ROOT/var" 2>/dev/null || true
 
 echo "[rootfs] creating ext4 image and tarball"
 ROOTFS_IMG="/out/gemini-rootfs.img"
