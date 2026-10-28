@@ -98,3 +98,42 @@
   sudo iptables -A FORWARD -i wlp2s0 -o enp0s20f0u5 -m state --state RELATED,ESTABLISHED -j ACCEPT
   # 设备上：ip route add default via 10.15.19.1
   ```
+
+## 5. 设备 B 的触摸控制器排查（2026-10-28）
+
+设备 B（SSD2092 面板）触摸完全不可用。逐层排查结论：
+
+| 检查 | 设备 A（NT36672） | 设备 B（SSD2092） |
+| --- | --- | --- |
+| `novatek-nt36xxx` 驱动绑定 | `3-0062` 绑定，识别成功：`firmware 0x05, INT mode 0x01`、`NT36772 trim … detected` | `3-0062` 绑定，但识别失败：`failed to read NT36xxx trim` (-ENXIO)，重试 5 次放弃 |
+| 触摸 IRQ 计数 | 128（有中断） | 0 |
+| i2c3 0x62 是否存在器件 | 是（驱动正常通信） | **否**（NAK） |
+| i2c1–6 上 0x53 / 0x62 / 0x48 / 0x38 / 0x5d（内核模块按 Solomon 协议读、SMBus 读） | 无 ACK（注：A 的 Novatek 也只应答自己的协议，通用探测测不出） | 同样无 ACK |
+| 电源 | `vio18` 1800 mV 使能 | 同左 |
+
+关键事实（来自 Gemian 3.18 vendor 源码）：
+
+- 工厂 Gemini 内核**同时**启用两颗触摸驱动：
+  `CONFIG_TOUCHSCREEN_MTK_NT36xxx=y`（Novatek）与
+  `CONFIG_TOUCHSCREEN_MTK_SSL_SSD20XX=y`（Solomon Systech SSD20xx）；
+- SSD20xx 驱动（`drivers/input/touchscreen/mediatek/SSD209XX/`）用 **I2C 地址 0x53**
+  （驱动里强制 `client->addr = 0x53`），寄存器 16 位小端，读法为“先写 2 字节寄存器地址、
+  再 `i2c_master_recv`”；关键寄存器：`0x0050` 触摸模式、`0x0056/0x0057` X/Y 分辨率、
+  `0x0058` 方向、`0x0059` 触点数、`0x0AF0` 状态长度、`0x0AF1` 点数据、`0x0043` 清中断；
+- SSD20xx 驱动用 `vio18` 1.8 V 供电（我们的 DT 里 `vio18` 已使能）。
+
+**结论**：B 的触摸不是（在当前 0x62 地址上可用的）Novatek——控制器在 0x62 上 NAK；
+最可能是同批次改用 **Solomon SSD20xx @ 0x53**，而我们的 DT/驱动只声明了
+`novatek,nt36xxx @ 0x62`，没有对应驱动；也可能是该控制器需要专用上电/复位序列
+（vendor 用 LCM 的 RESX 复位 TDDI，驱动里另有被 `#if 0` 掉的 `P_GPIO_CTP_RST_PIN`）。
+
+### 要真正点亮 B 的触摸，需要做（下一步）
+
+1. 在 Gemini DTS 增加 `touchscreen@53 { compatible = "solomon,ssd20xx"; reg = <0x53>;
+   vio18-supply = <&mt6351_vio18_reg>; interrupts = <8 IRQ_TYPE_EDGE_FALLING>;
+   panel = <&gemini_panel>; }`（保留 0x62 的 Novatek 节点，两者互斥：探测失败即退出）；
+2. 写一个精简 mainline 驱动（~300 行）：2 字节小端寄存器读写、panel-follower 复位后
+   读 `0x0050/0x0056/0x0057/0x0058/0x0059` 确认芯片与分辨率、IRQ 线程里读
+   `0x0AF0`(状态) + `0x0AF1`(点数据) 解析、`0x0043` 清中断，按 MT slot 上报；
+3. 若仍无 ACK，则按 vendor 的 `P_GPIO_CTP_RST_PIN`（board 私有）或在面板 prepare
+   之后加延时/脉冲再试，并考虑这颗 TDDI 需要写 `0x0044` SWRESET 才会应答。

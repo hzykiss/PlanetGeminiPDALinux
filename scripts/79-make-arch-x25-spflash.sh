@@ -17,7 +17,7 @@ ZIP="$PROJECT_ROOT/$OUT_DIR/gemini-archlinux-x25-wifi-spflash.zip"
 [ -f "$ROOTFS" ] || die "missing $ROOTFS (run 'make rootfs')"
 [ -f "$SCATTER" ] || die "missing x25 scatter: $SCATTER"
 
-log "preparing 3 GiB rootfs image"
+log "preparing $P29_SIZE rootfs image"
 # Staging artefacts are removed when the package is done; drop leftovers from
 # interrupted runs and the obsolete hand-made "bootfix" package so only the
 # canonical zip + package directory ever exist.
@@ -30,8 +30,8 @@ rm -f "$PROJECT_ROOT/out/"gemini-archlinux-x25-wifi-spflash.zip \
       "$PROJECT_ROOT/out/"gemini-archlinux-x25-wifi-spflash.zip.sha256
 cp --sparse=always "$ROOTFS" "$SMALL"
 e2fsck -f -y "$SMALL" >/dev/null 2>&1 || true
-resize2fs "$SMALL" 3G >/dev/null
-truncate -s 3G "$SMALL"
+resize2fs "$SMALL" "${P29_SIZE:-3G}" >/dev/null
+truncate -s "${P29_SIZE:-3G}" "$SMALL"
 e2fsck -f -y "$SMALL" >/dev/null 2>&1 || true
 
 log "creating p32 host-key image (NixOS-style reference; Arch rootfs does not depend on it)"

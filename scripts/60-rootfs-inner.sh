@@ -77,6 +77,13 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		networkmanager dhcpcd zram-generator bash-completion \
 		wpa_supplicant iw iproute2 wireless-regdb dialog \
 		bluez bluez-utils alsa-utils
+	if [ "${KDE:-0}" = 1 ]; then
+		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+			plasma-meta konsole dolphin mesa \
+			pipewire pipewire-pulse wireplumber \
+			xdg-desktop-portal xdg-desktop-portal-kde \
+			noto-fonts noto-fonts-cjk ttf-dejavu
+	fi
 
 	# The stock kernel is not used: the Gemini kernel is built by this
 	# project and installed below.
@@ -168,6 +175,29 @@ SSHEOF
 	# drop-in keeps the VT allocated so agetty does not clear the boot logo.
 	systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 '
+
+# Optional KDE desktop: no display manager on this GPU (the Wayland greeter
+# fails), so autologin on tty1 and start Plasma from the login shell.
+if [ "${KDE:-0}" = 1 ]; then
+	echo "[rootfs] configuring KDE autologin"
+	install -d "$ROOT/etc/systemd/system/getty@tty1.service.d"
+	cat > "$ROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<'CONF'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --noreset --noclear --autologin gemini %I $TERM
+CONF
+	cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
+
+# Start Plasma on the panel console.  The display is the mediatek DRM device
+# (card0, no Mesa driver), rendering happens on the Mali T880 via panfrost
+# (card1); KWin needs both, rendering device first.
+if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    export KWIN_DRM_DEVICES=/dev/dri/card1:/dev/dri/card0
+    startplasma-wayland
+fi
+PROF
+	chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.bash_profile' 2>/dev/null || true
+fi
 
 # gpg-agent sockets are runtime artefacts; do not put them in the image.
 rm -f "$ROOT"/etc/pacman.d/gnupg/S.* 2>/dev/null || true
