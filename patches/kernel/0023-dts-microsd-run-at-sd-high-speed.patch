@@ -1,0 +1,29 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: run the microSD card at SD high speed
+
+The SD slot was pinned at default speed (25 MHz, 4 bit) and measured
+4.9 MB/s.  High speed is 50 MHz with unchanged 3.3 V signalling, and the same
+pads already carry the eMMC at 48 MHz DDR52, so enable cap-sd-highspeed and
+raise max-frequency.  UHS stays disabled (no-1-8-v).
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -2772,8 +2772,14 @@
+ 	/* No electrical UHS transition is permitted; retain the 3.0 V state. */
+ 	pinctrl-1 = <&microsd_mmc1_pins>;
+ 	bus-width = <4>;
+-	/* Legacy SD default speed: below the unmodelled high-speed pad contract. */
+-	max-frequency = <25000000>;
++	/*
++	 * Default speed (25 MHz) only gives 4.9 MB/s.  SD high speed is 50 MHz
++	 * at 3.3 V, i.e. no 1.8 V signalling transition, and the same pads run
++	 * the eMMC at 48 MHz DDR52 without trouble, so enable it.  UHS stays
++	 * off (no-1-8-v below).
++	 */
++	max-frequency = <50000000>;
++	cap-sd-highspeed;
+ 	broken-cd;
+ 	no-1-8-v;
+ 	vmmc-supply = <&mt6351_vmch_reg>;

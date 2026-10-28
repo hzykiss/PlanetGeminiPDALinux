@@ -30,6 +30,8 @@ install_bc_if_needed
 #   0020 dts: eMMC DDR52/HS200 (fast app start-up)
 #   0021 dts: CPU cluster capacities (scheduler uses the A72 cores)
 #   0022 touch: skip the touch controller this board does not have
+#   0023 dts: microSD at SD high speed (50 MHz, 3.3 V)
+#   0024 mmc: mtk-sd board sampling setup (iocon/pad-tune) + debugfs knob
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -51,7 +53,9 @@ for p in \
 	patches/kernel/0019-dts-disable-the-ambient-light-sensor.patch \
 	patches/kernel/0020-dts-emmc-use-ddr52-hs200-instead-of-high-speed.patch \
 	patches/kernel/0021-dts-give-the-cpu-clusters-their-real-capacity.patch \
-	patches/kernel/0022-touch-skip-the-absent-touch-controller.patch; do
+	patches/kernel/0022-touch-skip-the-absent-touch-controller.patch \
+	patches/kernel/0023-dts-microsd-run-at-sd-high-speed.patch \
+	patches/kernel/0024-mmc-mtk-sd-board-sampling-setup-and-tuning-knob.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -81,7 +85,8 @@ for p in \
 		 include/linux/font.h \
 		 lib/fonts/Kconfig lib/fonts/Makefile lib/fonts/font.h lib/fonts/fonts.c \
 		 drivers/input/touchscreen/Kconfig drivers/input/touchscreen/Makefile \
-		 drivers/input/touchscreen/novatek-nt36xxx.c; do
+		 drivers/input/touchscreen/novatek-nt36xxx.c \
+		 drivers/mmc/host/mtk-sd.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

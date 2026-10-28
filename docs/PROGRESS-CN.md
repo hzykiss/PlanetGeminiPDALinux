@@ -324,3 +324,33 @@ systemsettings --version 473 ms
 ```
 
 B 设备待物理重启后刷同一版内核（`/home/hzy/boot-only-fix/` 只写 p22 的 SPFT 包）。
+
+## 2026-10-28 深夜：SD 提速 + HS200 现场扫参结果
+
+**microSD（mmc1）**：原来固定在 legacy 25 MHz，实测 4.9 MB/s；改成 SD high speed
+（50 MHz、3.3 V，不涉及 1.8 V 切换，patch 0023）后 `sd high-speed`，实测 6–8 MB/s。
+写 9.7 MB/s。这块卡（CID 厂商串 "SDU1"，无品牌）本身偏慢，而且 SD 分区当前没挂载，
+所以影响有限。
+
+**HS200 现场扫参**：为免每次刷机，给 `mtk-sd` 加了 debugfs 旋钮（patch 0024）：
+`/sys/kernel/debug/11230000.mmc` 可读 `cfg/iocon/patch_bit2/pad_tune/pad_tune0`，
+可写 `iocon|pad_tune|pad_tune0|patch_bit2`，同时支持 DT 属性
+`mediatek,iocon` / `mediatek,pad-tune` 覆盖默认采样设置。HS200 下当前值是
+
+```
+cfg=0x02000093 iocon=0x0 patch_bit2=0x548a180d
+pad_tune0=0x002a2a00   -> DATRRDLY=10 CMDRDLY=10 RD_SEL=1 CMD_SEL=1
+```
+
+即驱动 CMD21 tuning 选的是 10/10，但吞吐只有 1.8 MB/s —— 说明选出来的采样点落在
+重传区。现场扫 `DATRRDLY × CMDRDLY × RXDLYSEL` 的结果**不可复现**：
+同一组 `(21,22)` 一次 34 MB/s、多次 1–3 MB/s，说明整条链路处在 CRC 重传边缘，
+逐个试 pad 延时不是可靠路线。
+
+结论：HS200 必须拿到 vendor 板上那套完整采样配置（vendor 用运行时 autok 校准 +
+私有 pad 表，寄存器只能通过 `/proc/msdc_debug` 访问，`/dev/mem` 被拒、读命令会把内核
+搞挂）。**下一步只能做离线逆向**：从 `debian_boot.img` 里 3.18 的 `Image` 反汇编，
+定位 `msdc` 驱动的 `register_setting`/`pinctl` 表，翻译成 `mediatek,iocon`/`pad-tune`。
+
+当前状态：A 已回退到 DDR52（`timing spec: 8`），SD 保持 high speed；patch
+0023/0024 已入库，`mediatek,iocon`/`pad-tune` 支持保留但 DT 里不设值。

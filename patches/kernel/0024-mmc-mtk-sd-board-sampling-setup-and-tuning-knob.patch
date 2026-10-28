@@ -1,0 +1,168 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] mmc: mtk-sd: allow board sampling setup and expose a tuning knob
+
+HS200 negotiates on the Gemini eMMC but the data path keeps retransmitting
+(cmd-int-delay 0/1/13/26 gave 2.3/2.3/7.5/4.4 MB/s against 60-76 MB/s on
+DDR52), so the sampling delays have to be found for this board.  Add optional
+mediatek,iocon / mediatek,pad-tune properties that override the captured
+hardware defaults, and a debugfs file (named after the platform device) that
+dumps CFG/IOCON/PATCH_BIT2/PAD_TUNE/PAD_TUNE0 and lets a value be written while
+the card is live - a sweep then costs seconds instead of a reflash per value.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -31,6 +31,8 @@
+ #include <linux/mmc/mmc.h>
+ #include <linux/mmc/sd.h>
+ #include <linux/mmc/sdio.h>
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
+ #include <linux/mmc/slot-gpio.h>
+ 
+ #include "cqhci.h"
+@@ -524,6 +526,10 @@
+ 	u32 hs400_ds_delay;
+ 	u32 hs400_ds_dly3;
+ 	u32 hs200_cmd_int_delay; /* cmd internal delay for HS200/SDR104 */
++	u32 dt_iocon;		/* optional board sampling setup */
++	bool dt_iocon_set;
++	u32 dt_pad_tune;
++	bool dt_pad_tune_set;
+ 	u32 hs400_cmd_int_delay; /* cmd internal delay for HS400 */
+ 	u32 tuning_step;
+ 	bool hs400_cmd_resp_sel_rising;
+@@ -2399,7 +2405,11 @@
+ 
+ 	host->def_tune_para.iocon = readl(host->base + MSDC_IOCON);
+ 	host->saved_tune_para.iocon = readl(host->base + MSDC_IOCON);
+-
++	if (host->dt_iocon_set) {
++		writel(host->dt_iocon, host->base + MSDC_IOCON);
++		host->def_tune_para.iocon = host->dt_iocon;
++		host->saved_tune_para.iocon = host->dt_iocon;
++	}
+ 	if (host->top_base) {
+ 		host->def_tune_para.emmc_top_control =
+ 			readl(host->top_base + EMMC_TOP_CONTROL);
+@@ -2412,7 +2422,11 @@
+ 	} else {
+ 		host->def_tune_para.pad_tune = readl(host->base + tune_reg);
+ 		host->saved_tune_para.pad_tune = readl(host->base + tune_reg);
+-
++		if (host->dt_pad_tune_set) {
++			writel(host->dt_pad_tune, host->base + tune_reg);
++			host->def_tune_para.pad_tune = host->dt_pad_tune;
++			host->saved_tune_para.pad_tune = host->dt_pad_tune;
++		}
+ 	}
+ 	dev_dbg(host->dev, "init hardware done!");
+ 	host->reset_error = 0;
+@@ -3334,7 +3348,12 @@
+ 
+ 	of_property_read_u32(pdev->dev.of_node, "mediatek,hs200-cmd-int-delay",
+ 			     &host->hs200_cmd_int_delay);
+-
++	host->dt_iocon_set = !of_property_read_u32(pdev->dev.of_node,
++						   "mediatek,iocon",
++						   &host->dt_iocon);
++	host->dt_pad_tune_set = !of_property_read_u32(pdev->dev.of_node,
++						      "mediatek,pad-tune",
++						      &host->dt_pad_tune);
+ 
+ 	of_property_read_u32(pdev->dev.of_node, "mediatek,hs400-cmd-int-delay",
+ 			     &host->hs400_cmd_int_delay);
+@@ -3414,6 +3433,81 @@
+ }
+ 
+ 
++/*
++ * Bring-up knob: the MT6797 HS200 sampling delays cannot be derived from the
++ * mainline defaults (HS200 negotiates, but the data path keeps retransmitting),
++ * so expose the registers for a live sweep instead of reflashing for every
++ * value.  Read dumps the sampling registers, "name value" writes one of
++ * iocon/pad_tune/pad_tune0/patch_bit2.
++ */
++static struct msdc_host *msdc_dbg_host;
++
++static int msdc_tune_show(struct seq_file *s, void *unused)
++{
++	struct msdc_host *host = msdc_dbg_host;
++	u32 tune_reg;
++
++	if (!host)
++		return 0;
++	tune_reg = host->dev_comp->pad_tune_reg;
++	seq_printf(s, "cfg=0x%08x iocon=0x%08x patch_bit2=0x%08x pad_tune=0x%08x pad_tune0=0x%08x timing=%u\n",
++		   readl(host->base + MSDC_CFG),
++		   readl(host->base + MSDC_IOCON),
++		   readl(host->base + MSDC_PATCH_BIT2),
++		   readl(host->base + MSDC_PAD_TUNE),
++		   readl(host->base + MSDC_PAD_TUNE0),
++		   mmc_from_priv(host)->ios.timing);
++	seq_printf(s, "def: iocon=0x%08x pad_tune=0x%08x | saved: iocon=0x%08x pad_tune=0x%08x (reg 0x%x)\n",
++		   host->def_tune_para.iocon, host->def_tune_para.pad_tune,
++		   host->saved_tune_para.iocon, host->saved_tune_para.pad_tune,
++		   tune_reg);
++	return 0;
++}
++
++static int msdc_tune_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, msdc_tune_show, inode->i_private);
++}
++
++static ssize_t msdc_tune_write(struct file *file, const char __user *ubuf,
++			       size_t len, loff_t *off)
++{
++	struct msdc_host *host = msdc_dbg_host;
++	char buf[64], name[24];
++	u32 value;
++
++	if (!host || len >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++	buf[len] = '\0';
++	if (sscanf(buf, "%23s %x", name, &value) != 2)
++		return -EINVAL;
++
++	if (!strcmp(name, "iocon"))
++		writel(value, host->base + MSDC_IOCON);
++	else if (!strcmp(name, "pad_tune"))
++		writel(value, host->base + MSDC_PAD_TUNE);
++	else if (!strcmp(name, "pad_tune0"))
++		writel(value, host->base + MSDC_PAD_TUNE0);
++	else if (!strcmp(name, "patch_bit2"))
++		writel(value, host->base + MSDC_PATCH_BIT2);
++	else
++		return -EINVAL;
++
++	dev_info(host->dev, "debugfs: %s = 0x%08x\n", name, value);
++	return len;
++}
++
++static const struct file_operations msdc_tune_fops = {
++	.owner = THIS_MODULE,
++	.open = msdc_tune_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++	.write = msdc_tune_write,
++};
++
+ static int msdc_drv_probe(struct platform_device *pdev)
+ {
+ 	struct mmc_host *mmc;
+@@ -3547,6 +3641,10 @@
+ 	mmc_dev(mmc)->dma_mask = &host->dma_mask;
+ 
+ 	host->timeout_clks = 3 * 1048576;
++	msdc_dbg_host = host;
++	debugfs_create_file(dev_name(&pdev->dev), 0600, NULL, host,
++			    &msdc_tune_fops);
++
+ 	host->dma.gpd = dma_alloc_coherent(&pdev->dev,
+ 				2 * sizeof(struct mt_gpdma_desc),
+ 				&host->dma.gpd_addr, GFP_KERNEL);
