@@ -269,3 +269,26 @@ SSD20xx touchscreen detected: 1080x2160
 **仍可再提的空间**：eMMC HS200/HS400（vendor 用 HS400）需要 vendor 的采样/焊盘延时表，
 mainline 默认值下模式能协商但读只有 2 MB/s；要拿这部分收益得先从 Gemian 系统里 dump
 MSDC 寄存器。
+
+### eMMC HS200 试探结果（2026-10-28 晚）
+
+在 DDR52 之上再往上一档需要 HS200/HS400。mainline `mtk-sd` 只要求 DT 打开
+`mmc-hs200-1_8v` + 板级采样延时，实测（同一块 64 GiB eMMC，同一 `mmcblk0p29` 直读）：
+
+| `mediatek,hs200-cmd-int-delay` | 协商结果 | 64 MiB 直读 |
+| --- | --- | --- |
+| 0（默认） | HS200 | 2.3 MB/s |
+| 1（mt6795 参考值） | HS200 | 2.3 MB/s |
+| 13 | HS200 | 7.5 MB/s |
+| 26（mt8173 参考值） | HS200 | 4.4 MB/s |
+| —（DDR52，当前） | DDR52 | **60 MB/s** |
+
+模式都能协商上，但数据通路在重传（速度 ≤7.5 MB/s），说明缺的是 vendor 的整套
+**pad tune / cmd-int-delay / HS400 DS delay** 表（vendor 用
+`pinctl = <0x03>, register_setting = <0x04>` 两张表，代码不在我们能拿到的 3.18
+树里）。继续盲试没有意义，`mmc-ddr-1_8v` 保留。
+
+要拿到 HS200/HS400 的收益，下一步是：刷 Gemian Debian 启动（vendor 内核跑 HS400），
+用 `/dev/mem` dump MSDC 0x11230000 的 PAD_TUNE/PAD_TUNE0/PAD_DS_TUNE/…
+寄存器（mainline 同名寄存器偏移见 `drivers/mmc/host/mtk-sd.c`），再翻译成
+`mediatek,pad-tune` / `hs200-cmd-int-delay` / `hs400-ds-delay`。
