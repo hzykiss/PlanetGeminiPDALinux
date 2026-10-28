@@ -6,8 +6,11 @@ require_kernel_source
 install_bc_if_needed
 
 log "building kernel ($(kernel_version)) with LLVM=1, -j$JOBS"
+# KALLSYMS_EXTRA_PASS: the link occasionally reports "Inconsistent kallsyms
+# data" (seen once the touch drivers were added); the documented extra pass
+# makes kallsyms converge.
 make -C "$LINUX_DIR" O="$PWD/$KERNEL_OUT" ARCH=arm64 LLVM=1 -j"$JOBS" \
-	Image.gz modules dtbs
+	KALLSYMS_EXTRA_PASS=1 Image.gz modules dtbs
 
 KVER="$(kernel_version)"
 log "kernel release: $KVER"

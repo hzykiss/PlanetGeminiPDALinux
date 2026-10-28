@@ -1,0 +1,26 @@
+#!/bin/sh
+# Pick the panel rotation for the running KWin session.
+#
+# Both Gemini batches use the same DT rotation (270 -> "Left Side Up"), but
+# the SSD2092 batch is assembled with the panel turned by 180 degrees.  KWin
+# derives its own transform from the DRM panel orientation, which the kernel
+# already flips for that batch (patch 0016); its auto-rotation ("InTabletMode",
+# with no orientation sensor) then tends to fall back to a portrait 180 degree
+# transform, so set the landscape transform explicitly here.
+#
+# Mapping: NT36672 -> left (90 CCW), SSD2092 -> right (90 CW).
+[ -x /usr/bin/kscreen-doctor ] || exit 0
+
+lcm=$(tr -d '\0' < /proc/device-tree/chosen/atag,videolfb 2>/dev/null)
+case "$lcm" in
+*ssd2092*) rot=right ;;
+*)         rot=left ;;
+esac
+
+i=0
+while [ $i -lt 60 ]; do
+	kscreen-doctor -o 2>/dev/null | grep -q 'DSI-1' && break
+	i=$((i + 1))
+	sleep 0.5
+done
+exec kscreen-doctor "output.DSI-1.rotation.$rot"

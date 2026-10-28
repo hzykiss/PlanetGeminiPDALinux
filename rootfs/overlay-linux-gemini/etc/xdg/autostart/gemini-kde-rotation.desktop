@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini panel rotation
+Comment=Set the KWin output transform for the installed LCM batch
+Exec=/usr/local/bin/gemini-kde-rotation
+OnlyShowIn=KDE;
+X-KDE-autostart-after=panel
+NoDisplay=true

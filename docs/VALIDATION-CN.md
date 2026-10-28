@@ -127,7 +127,29 @@
 `novatek,nt36xxx @ 0x62`，没有对应驱动；也可能是该控制器需要专用上电/复位序列
 （vendor 用 LCM 的 RESX 复位 TDDI，驱动里另有被 `#if 0` 掉的 `P_GPIO_CTP_RST_PIN`）。
 
-### 要真正点亮 B 的触摸，需要做（下一步）
+### 已实施（2026-10-28，补丁 `0017`）
+
+- 新增 `drivers/input/touchscreen/solomon-ssd20xx.c`（精简 mainline 驱动，~300 行）：
+  I2C 0x53、2 字节小端寄存器、panel-follower 复位后识别、读 `0x0AF0`/`0x0AF1`
+  的 6 字节点数协议、`0x0043` 清中断；因 EINT 与 Novatek 共用，第一版先轮询
+  （20 ms；未识别时 1 s 重试，芯片一旦应答会自动打印 “SSD20xx touchscreen detected”）；
+- DTS 增加 `touchscreen@53` 节点（`solomon,ssd20xx`，`panel = <&gemini_panel>`），
+  与 0x62 的 Novatek 节点并存，谁探测成功谁生效；
+- `CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX=y` + `CONFIG_TOUCHSCREEN_SOLOMON_SSD20XX=y`
+  一起编进内核（工厂 kernel 也是这么做的）。
+
+实测：两台都注册了 “Solomon SSD20xx touchscreen”(event5)，但 **B 的控制器在 0x53 上仍然 NAK**
+（A 上没有该芯片，NAK 属正常）。也就是说驱动链路已经就位，只要芯片有应答就会自动接管；
+目前 B 的触摸芯片要么需要 vendor 的私有复位/上电序列（`P_GPIO_CTP_RST_PIN`，board 私有，
+vendor 源码里也是 `#if 0`），要么这颗 SSD2092 机型的触摸 IC 型号/地址与推断不同。
+
+### 下一步可试（按代价排序）
+
+1. 面板 prepare 后再等更久/多发几次 `SWRESET(0x0044)` 再读（现在已按 1 s 重试）；
+2. 找 Gemini 的触摸复位 GPIO（vendor board 配置里的 `P_GPIO_CTP_RST_PIN`），
+   在 panel prepare 后给一个低→高脉冲；
+3. 若有 Gemian 备份镜像/可回刷，先在 B 上跑 vendor 系统确认触摸是否本来就能用，
+   再从其 dmesg/`/proc` 里读出真实的触摸 IC 名与地址。
 
 1. 在 Gemini DTS 增加 `touchscreen@53 { compatible = "solomon,ssd20xx"; reg = <0x53>;
    vio18-supply = <&mt6351_vio18_reg>; interrupts = <8 IRQ_TYPE_EDGE_FALLING>;

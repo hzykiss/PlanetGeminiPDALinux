@@ -25,6 +25,7 @@ install_bc_if_needed
 #   0014 mtk-dsi: recover video output (PHY re-arm + one restart after enable)
 #   0015 console: build Terminus 12x24 into the kernel (fbcon=font:TER12x24)
 #   0016 panel: flip the SSD2092 panel orientation (second LCM batch is upside down)
+#   0017 touch: Solomon SSD20xx driver + node (second LCM batch touch controller)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -41,7 +42,8 @@ for p in \
 	patches/kernel/0013-panel-add-the-gemini-ssd2092-lcm-variant.patch \
 	patches/kernel/0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch \
 	patches/kernel/0015-console-add-terminus-12x24-as-a-built-in-font.patch \
-	patches/kernel/0016-panel-flip-the-ssd2092-panel-orientation.patch; do
+	patches/kernel/0016-panel-flip-the-ssd2092-panel-orientation.patch \
+	patches/kernel/0017-touch-add-solomon-ssd20xx-for-the-ssd2092-lcm.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -69,7 +71,8 @@ for p in \
 		 drivers/gpu/drm/panel/panel-novatek-nt36672e.c \
 		 drivers/gpu/drm/mediatek/mtk_dsi.c \
 		 include/linux/font.h \
-		 lib/fonts/Kconfig lib/fonts/Makefile lib/fonts/font.h lib/fonts/fonts.c; do
+		 lib/fonts/Kconfig lib/fonts/Makefile lib/fonts/font.h lib/fonts/fonts.c \
+		 drivers/input/touchscreen/Kconfig drivers/input/touchscreen/Makefile; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

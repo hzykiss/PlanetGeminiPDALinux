@@ -1,0 +1,351 @@
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -713,6 +713,21 @@
+ 	  The driver has no firmware-update interface.  To compile it as a
+ 	  module, choose M here: the module will be called novatek-nt36xxx.
+ 
++config TOUCHSCREEN_SOLOMON_SSD20XX
++	tristate "Solomon Systech SSD20xx TDDI touchscreen"
++	depends on I2C
++	depends on DRM || DRM=n
++	help
++	  Say Y here for the Solomon Systech SSD20xx touch controller found in
++	  the SSD2092 LCM variant of the Planet Gemini PDA (I2C address 0x53,
++	  6-byte point protocol).  The controller is reset by the panel, so the
++	  driver follows the DRM panel and starts reporting once it is prepared.
++	  Both this and the Novatek driver can be built: each probes its own
++	  address and the absent one simply fails.
++
++	  To compile this driver as a module, choose M here: the module will be
++	  called solomon-ssd20xx.
++
+ config TOUCHSCREEN_NOVATEK_NT36XXX_KUNIT_TEST
+ 	bool "KUnit tests for Novatek legacy NT36xxx touchscreen support"
+ 	depends on KUNIT
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -69,6 +69,7 @@
+ obj-$(CONFIG_TOUCHSCREEN_MSG2638)	+= msg2638.o
+ obj-$(CONFIG_TOUCHSCREEN_MTOUCH)	+= mtouch.o
+ obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS)	+= novatek-nvt-ts.o
++obj-$(CONFIG_TOUCHSCREEN_SOLOMON_SSD20XX)	+= solomon-ssd20xx.o
+ obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX)	+= novatek-nt36xxx.o
+ obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX_KUNIT_TEST) += novatek-nt36xxx-test.o
+ obj-$(CONFIG_TOUCHSCREEN_HP600)		+= hp680_ts_input.o
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1987,6 +1987,22 @@
+ 		touchscreen-size-y = <2160>;
+ 		/delete-property/ novatek,identity-only;
+ 	};
++
++	/*
++	 * Second LCM batch: an SSD2092 panel pairs with a Solomon SSD20xx TDDI
++	 * touch controller at 0x53.  Only one of the two controllers is
++	 * populated; the other node's driver probe fails harmlessly.  The
++	 * controller shares the panel reset, so the driver follows the panel
++	 * and starts once it is prepared.
++	 */
++	touchscreen_solomon: touchscreen@53 {
++		compatible = "solomon,ssd20xx";
++		reg = <0x53>;
++		status = "okay";
++		panel = <&gemini_panel>;
++		touchscreen-size-x = <1080>;
++		touchscreen-size-y = <2160>;
++	};
+ };
+ 
+ &watchdog {
+--- a/drivers/input/touchscreen/solomon-ssd20xx.c
++++ b/drivers/input/touchscreen/solomon-ssd20xx.c
+@@ -0,0 +1,289 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Solomon Systech SSD20xx TDDI touchscreen (6-byte point protocol).
++ *
++ * The Gemini PDA shipped with two LCM/touch combinations: a Novatek NT36772
++ * (drivers/input/touchscreen/novatek-nt36xxx.c, I2C 0x62) and a Solomon
++ * SSD2092 display with an SSD20xx touch controller (I2C 0x53; the vendor
++ * driver lives in drivers/input/touchscreen/mediatek/SSD209XX of the Gemian
++ * 3.18 tree and the factory kernel enables both).
++ *
++ * The controller is a TDDI part: the panel's RESX pulse resets it, so it is
++ * only addressed after the panel has been prepared (DRM panel follower, the
++ * same arrangement as the Novatek driver).  Its interrupt line is shared with
++ * the other part, so this first version polls the status register while the
++ * panel is up instead of claiming the EINT; the register set and the point
++ * layout follow the vendor driver.
++ */
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++
++#include <drm/drm_panel.h>
++
++#define SSD20XX_MAX_TOUCHES	10
++#define SSD20XX_POINT_LEN	6
++
++#define SSD20XX_REG_INT_CLEAR	0x0043
++#define SSD20XX_REG_TOUCH_MODE	0x0050
++#define SSD20XX_REG_X_RES	0x0056
++#define SSD20XX_REG_Y_RES	0x0057
++#define SSD20XX_REG_POINTS	0x0059
++#define SSD20XX_REG_STATUS	0x0af0
++#define SSD20XX_REG_POINT_DATA	0x0af1
++
++#define SSD20XX_POLL_MS		20
++#define SSD20XX_MAX_COORD	0xffff
++
++struct ssd20xx_data {
++	struct i2c_client *client;
++	struct input_dev *input;
++	struct drm_panel_follower panel_follower;
++	struct mutex lock;		/* Serializes the I2C conversation. */
++	struct delayed_work poll;
++	u16 max_x;
++	u16 max_y;
++};
++
++static int ssd20xx_read(struct ssd20xx_data *ts, u16 reg, u8 *buf, size_t len)
++{
++	u8 addr[2] = { reg & 0xff, reg >> 8 };
++	struct i2c_msg msgs[2] = {
++		{ .addr = ts->client->addr, .flags = 0, .len = 2, .buf = addr },
++		{ .addr = ts->client->addr, .flags = I2C_M_RD, .len = len, .buf = buf },
++	};
++	int ret;
++
++	/* The vendor driver separates the two transfers with a small delay. */
++	ret = i2c_transfer(ts->client->adapter, &msgs[0], 1);
++	if (ret != 1)
++		return ret < 0 ? ret : -EIO;
++	udelay(100);
++	ret = i2c_transfer(ts->client->adapter, &msgs[1], 1);
++	return ret == 1 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int ssd20xx_write(struct ssd20xx_data *ts, u16 reg, u16 value)
++{
++	u8 buf[4] = { reg & 0xff, reg >> 8, value & 0xff, value >> 8 };
++	int ret;
++
++	ret = i2c_master_send(ts->client, buf, sizeof(buf));
++	return ret == sizeof(buf) ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static int ssd20xx_config_read(struct ssd20xx_data *ts)
++{
++	u8 buf[2];
++	u16 max_x, max_y, points;
++	int ret;
++
++	/* Point mode is the vendor's normal operating mode (0). */
++	ret = ssd20xx_write(ts, SSD20XX_REG_TOUCH_MODE, 0);
++	if (ret)
++		return ret;
++	ret = ssd20xx_read(ts, SSD20XX_REG_X_RES, buf, sizeof(buf));
++	if (ret)
++		return ret;
++	max_x = get_unaligned_le16(buf);
++	ret = ssd20xx_read(ts, SSD20XX_REG_Y_RES, buf, sizeof(buf));
++	if (ret)
++		return ret;
++	max_y = get_unaligned_le16(buf);
++	ret = ssd20xx_read(ts, SSD20XX_REG_POINTS, buf, sizeof(buf));
++	if (ret)
++		return ret;
++	points = get_unaligned_le16(buf);
++	if (!max_x || !max_y || max_x > SSD20XX_MAX_COORD ||
++	    max_y > SSD20XX_MAX_COORD ||
++	    !points || points > SSD20XX_MAX_TOUCHES)
++		return -ENODEV;
++	ts->max_x = max_x;
++	ts->max_y = max_y;
++	return 0;
++}
++
++static void ssd20xx_report(struct ssd20xx_data *ts, const u8 *points,
++			   unsigned int count, bool *active)
++{
++	unsigned int i;
++
++	for (i = 0; i < count; i++) {
++		const u8 *p = points + i * SSD20XX_POINT_LEN;
++		u8 id = p[0];
++		u8 x_lsb = p[1];
++		u8 y_lsb = p[2];
++		u8 x_y_msb = p[3];
++		u8 weight = p[4];
++		u16 x, y;
++
++		/* 0x00..0x0e are the finger slots (0xf5/0xf6/0xf8 are keys). */
++		if (id >= SSD20XX_MAX_TOUCHES)
++			continue;
++		x = ((x_y_msb & 0xf0) << 4) | x_lsb;
++		y = ((x_y_msb & 0x0f) << 8) | y_lsb;
++		if (!weight || x >= ts->max_x || y >= ts->max_y)
++			continue;
++		input_mt_slot(ts->input, id);
++		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
++		input_report_abs(ts->input, ABS_MT_POSITION_X, x);
++		input_report_abs(ts->input, ABS_MT_POSITION_Y, y);
++		input_report_abs(ts->input, ABS_MT_PRESSURE, weight);
++		*active = true;
++	}
++}
++
++static void ssd20xx_poll(struct work_struct *work)
++{
++	struct ssd20xx_data *ts =
++		container_of(to_delayed_work(work), struct ssd20xx_data, poll);
++	u8 status[2], points[SSD20XX_MAX_TOUCHES * SSD20XX_POINT_LEN];
++	bool active = false;
++	unsigned int count;
++	int ret;
++
++	mutex_lock(&ts->lock);
++	ret = ssd20xx_read(ts, SSD20XX_REG_STATUS, status, sizeof(status));
++	if (!ret && status[0]) {
++		count = min_t(unsigned int, status[0] / SSD20XX_POINT_LEN,
++			      SSD20XX_MAX_TOUCHES);
++		if (count && !ssd20xx_read(ts, SSD20XX_REG_POINT_DATA, points,
++					   count * SSD20XX_POINT_LEN))
++			ssd20xx_report(ts, points, count, &active);
++	}
++	/* Always clear the controller's interrupt latch. */
++	ssd20xx_write(ts, SSD20XX_REG_INT_CLEAR, 1);
++	mutex_unlock(&ts->lock);
++
++	if (active) {
++		input_mt_sync_frame(ts->input);
++		input_sync(ts->input);
++	}
++	schedule_delayed_work(&ts->poll, msecs_to_jiffies(SSD20XX_POLL_MS));
++}
++
++static int ssd20xx_panel_prepared(struct drm_panel_follower *follower)
++{
++	struct ssd20xx_data *ts =
++		container_of(follower, struct ssd20xx_data, panel_follower);
++	int ret;
++
++	mutex_lock(&ts->lock);
++	ret = ssd20xx_config_read(ts);
++	mutex_unlock(&ts->lock);
++	if (ret) {
++		dev_info(&ts->client->dev,
++			 "no SSD20xx controller at %#x (%d)\n",
++			 ts->client->addr, ret);
++		return 0;
++	}
++
++	dev_info(&ts->client->dev,
++		 "SSD20xx touchscreen detected: %ux%u, up to %u points\n",
++		 ts->max_x, ts->max_y, SSD20XX_MAX_TOUCHES);
++	/* Re-scale the input device to what the controller reported. */
++	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, ts->max_x - 1, 0, 0);
++	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->max_y - 1, 0, 0);
++	schedule_delayed_work(&ts->poll, 0);
++	return 0;
++}
++
++static int ssd20xx_panel_unpreparing(struct drm_panel_follower *follower)
++{
++	struct ssd20xx_data *ts =
++		container_of(follower, struct ssd20xx_data, panel_follower);
++
++	cancel_delayed_work_sync(&ts->poll);
++	return 0;
++}
++
++static const struct drm_panel_follower_funcs ssd20xx_panel_follower_funcs = {
++	.panel_prepared = ssd20xx_panel_prepared,
++	.panel_unpreparing = ssd20xx_panel_unpreparing,
++};
++
++static int ssd20xx_probe(struct i2c_client *client)
++{
++	struct ssd20xx_data *ts;
++	struct input_dev *input;
++	u32 max_x = 0, max_y = 0;
++	int ret;
++
++	ts = devm_kzalloc(&client->dev, sizeof(*ts), GFP_KERNEL);
++	if (!ts)
++		return -ENOMEM;
++	ts->client = client;
++	mutex_init(&ts->lock);
++	INIT_DELAYED_WORK(&ts->poll, ssd20xx_poll);
++
++	device_property_read_u32(&client->dev, "touchscreen-size-x", &max_x);
++	device_property_read_u32(&client->dev, "touchscreen-size-y", &max_y);
++	if (!max_x || !max_y)
++		return -EINVAL;
++
++	input = devm_input_allocate_device(&client->dev);
++	if (!input)
++		return -ENOMEM;
++	input->name = "Solomon SSD20xx touchscreen";
++	input->id.bustype = BUS_I2C;
++	input_set_abs_params(input, ABS_MT_POSITION_X, 0, max_x - 1, 0, 0);
++	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, max_y - 1, 0, 0);
++	input_set_abs_params(input, ABS_MT_PRESSURE, 0, 0xff, 0, 0);
++	ret = input_mt_init_slots(input, SSD20XX_MAX_TOUCHES,
++				  INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
++	if (ret)
++		return ret;
++	ts->input = input;
++	ts->max_x = max_x;
++	ts->max_y = max_y;
++
++	if (drm_is_panel_follower(&client->dev)) {
++		ts->panel_follower.funcs = &ssd20xx_panel_follower_funcs;
++		ret = devm_drm_panel_add_follower(&client->dev,
++						  &ts->panel_follower);
++		if (ret)
++			return dev_err_probe(&client->dev, ret,
++					     "failed to follow panel\n");
++	}
++
++	ret = input_register_device(input);
++	if (ret)
++		return ret;
++
++	i2c_set_clientdata(client, ts);
++	dev_info(&client->dev, "SSD20xx touch controller at %#x (polling)\n",
++		 client->addr);
++	return 0;
++}
++
++static const struct of_device_id ssd20xx_of_match[] = {
++	{ .compatible = "solomon,ssd20xx" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ssd20xx_of_match);
++
++static const struct i2c_device_id ssd20xx_i2c_id[] = {
++	{ "ssd20xx", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, ssd20xx_i2c_id);
++
++static struct i2c_driver ssd20xx_driver = {
++	.driver = {
++		.name = "solomon-ssd20xx",
++		.of_match_table = ssd20xx_of_match,
++	},
++	.probe = ssd20xx_probe,
++	.id_table = ssd20xx_i2c_id,
++};
++module_i2c_driver(ssd20xx_driver);
++
++MODULE_DESCRIPTION("Solomon Systech SSD20xx TDDI touchscreen");
++MODULE_LICENSE("GPL");

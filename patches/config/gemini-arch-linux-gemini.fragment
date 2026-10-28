@@ -14,6 +14,12 @@ CONFIG_CMDLINE_FORCE=y
 # 1080x2160 rotated to 2160x1080 gives a 180x45 grid; 16x32 was 135x33.
 CONFIG_FONT_TER12x24=y
 
+# Touch: the Gemini shipped with either a Novatek NT36772 (I2C 0x62) or a
+# Solomon SSD20xx (I2C 0x53) TDDI controller; build both drivers, each probe
+# fails harmlessly on the unit that carries the other part.
+CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX=y
+CONFIG_TOUCHSCREEN_SOLOMON_SSD20XX=y
+
 # Keep the image small; the NixOS build uses the same setting.
 CONFIG_DEBUG_INFO_NONE=y
 CONFIG_DEBUG_INFO=n
