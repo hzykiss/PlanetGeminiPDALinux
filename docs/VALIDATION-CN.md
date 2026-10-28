@@ -152,6 +152,28 @@ EINT 下降沿、复位脚 **GPIO68**（`rstoutput0/1`，`solomon_reset()` 里 1
 目前 B 的触摸芯片要么需要 vendor 的私有复位/上电序列（`P_GPIO_CTP_RST_PIN`，board 私有，
 vendor 源码里也是 `#if 0`），要么这颗 SSD2092 机型的触摸 IC 型号/地址与推断不同。
 
+### Debian（Gemian）实机对照（2026-10-28，已刷入取证后自动回刷 Arch）
+
+用户提供的 `LinuxFirmware8/debian.zip` 已按“可自愈”方案刷到 B 上取证：镜像里预置了
+root 口令 + ssh + `usb0=10.15.19.82/24` + **15 分钟自动重启定时器**，boot cmdline 加
+`panic=10 root=/dev/mmcblk0p29`；取证后用 SPFT 在设备自重启时自动刷回 Arch（全程无需人手）。
+
+vendor 系统上的触摸事实（dmesg + /sys）：
+
+| 项 | 值 |
+| --- | --- |
+| 驱动 | `mtk-tpd: MediaTek SSD20xx touch panel driver init` → `SSL SSD20xx I2C Touchscreen Driver` |
+| 总线/地址 | **`4-0053=solomon_touch`**（Novatek 是 `4-0062=cap_touch`，同一 `i2c@11011000`） |
+| 芯片自报 | `ICNAME 0x53534400 0x32303932`（"SSD2092"），ES Version 2 |
+| 时序 | INT 下降沿 / `IRQF_TRIGGER_LOW`，EINT GPIO85（irq 392）；**probe 时不做复位**，2.6 s 直接读成功 |
+| 供电 | `vtouch = vldo28`（2.8 V）；RST=GPIO68 只在 resume 用 |
+| Novatek | 同机同总线上 0x62 探测失败（-121），与我们的现象一致 |
+
+也就是说：**同一总线、同一地址、同一次启动里，vendor 驱动能读到芯片**，而我们的驱动
+（vtouch 已开、2 s 稳定期 + 300 ms 重试、400 kHz 总线、不再打复位）仍然 NAK。剩下的差异
+只能在“面板/TDDI 初始化”这一段（vendor 的显示由 LK 初始化，内核 LCM 只是 stub；我们是在
+内核里跑 patch 0013 的 DSI 序列）。
+
 ### 下一步可试（按代价排序）
 
 1. 面板 prepare 后再等更久/多发几次 `SWRESET(0x0044)` 再读（现在已按 1 s 重试）；
