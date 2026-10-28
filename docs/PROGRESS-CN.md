@@ -354,3 +354,40 @@ pad_tune0=0x002a2a00   -> DATRRDLY=10 CMDRDLY=10 RD_SEL=1 CMD_SEL=1
 
 当前状态：A 已回退到 DDR52（`timing spec: 8`），SD 保持 high speed；patch
 0023/0024 已入库，`mediatek,iocon`/`pad-tune` 支持保留但 DT 里不设值。
+
+### vendor 内核反汇编：HS200/HS400 采样配置的线索
+
+把 `debian_boot.img` 里的 3.18 `Image`（arm64、未压缩、20 MB）反汇编
+（`llvm-objcopy -I binary -O elf64-littleaarch64` + `llvm-objdump -d`，
+VA = 文件偏移 + 0xffffff8008000000），在 `drivers/mmc/host/mediatek/mt6797`
+的 DT 解析函数（约 0x8f3000–0x8f5000）附近找到了它读取的属性名表：
+
+```
+clk_src  host_function  bootable  cd_level  cd-gpios
+register_setting
+dat0rddly dat1rddly dat2rddly dat3rddly dat4rddly dat5rddly dat6rddly dat7rddly
+datwrddly cmdrrddly cmdrddly
+cmd_edge  rdata_edge  wdata_edge
+pinctl  pins_cmd pins_dat pins_clk pins_rst pins_ds
+pinctl_sdr104 pinctl_sdr50 pinctl_ddr50
+```
+
+关键结论：vendor 的采样配置是**按数据线分别设读延时**（dat0..dat7rddly）+
+**命令/数据采样边沿**（cmd_edge/rdata_edge/wdata_edge）+ **pinctrl 状态**
+（pinctl/pinctl_sdr104/sdr50/ddr50）+ 一个 `register_setting` 表索引。
+而 mainline 的 `mtk-sd` 只有一个 `DATRRDLY` 字段（`PAD_TUNE0[12:8]`），
+我们扫的正是这一个维度，所以怎么调都落在重传区——这解释了之前"不可复现"的现象。
+
+vendor 的 `msdc0` DT 里只有 `pinctl = <3>`、`register_setting = <4>`，具体数值在
+驱动的两张 const 表里（还没定位；`register_setting` 是索引，`pinctl` 选 pinctrl 状态）。
+
+**下一步（要继续做的）**：
+
+1. 把刚加的 debugfs 旋钮扩展到 `MSDC_PAD_TUNE1`、`PAD_CMD_TUNE`、`PAD_DS_TUNE` 和
+   `IOCON` 的 `RSPL/DSPL/DxSPL` 边沿位，按 vendor 的"多线 + 边沿"结构重新扫；
+2. 在二进制里定位 `register_setting` 表（索引 4 对应的寄存器初值）——需要继续逆向
+   `msdc_set_timing()`/`msdc_init_hw()` 的写寄存器序列；
+3. 备选：刷一次 Gemian（vendor 内核跑 HS400）抓它启动时打印的寄存器设置日志，
+   但这需要设备在手边，且要能接受一次断电风险。
+
+当前 A 保持 DDR52（60–76 MB/s），SD high speed（6–8 MB/s），HS200 关闭。
