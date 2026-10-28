@@ -69,7 +69,7 @@
  		pinctrl-names = "default";
  		pinctrl-0 = <&touchscreen_irq_pins>;
  		/*
-@@ -1987,6 +1999,28 @@
+@@ -1987,6 +1999,36 @@
  		touchscreen-size-y = <2160>;
  		/delete-property/ novatek,identity-only;
  	};
@@ -89,6 +89,14 @@
 +		 * solomon_reset()): released high, asserted low, pulsed 10/20/80 ms.
 +		 */
 +		reset-gpios = <&pio 68 GPIO_ACTIVE_LOW>;
++
++		/*
++		 * The SSD2092 batch is assembled with the panel turned by 180
++		 * degrees, so the touch origin is diagonally opposite the
++		 * display raster; the compositor compensates the display half.
++		 */
++		touchscreen-inverted-x;
++		touchscreen-inverted-y;
 +		vtouch-supply = <&mt6351_vldo28_reg>;
 +		status = "okay";
 +		panel = <&gemini_panel>;
@@ -100,7 +108,7 @@
  &watchdog {
 --- a/drivers/input/touchscreen/solomon-ssd20xx.c
 +++ b/drivers/input/touchscreen/solomon-ssd20xx.c
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,438 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Solomon Systech SSD20xx TDDI touchscreen (6-byte point protocol).
@@ -155,6 +163,9 @@
 +	struct gpio_desc *reset;
 +	struct regulator *vtouch;
 +	bool vtouch_on;
++	bool was_touching;
++	bool invert_x;
++	bool invert_y;
 +	struct drm_panel_follower panel_follower;
 +	struct mutex lock;		/* Serializes the I2C conversation. */
 +	struct delayed_work poll;
@@ -242,6 +253,15 @@
 +		y = ((x_y_msb & 0x0f) << 8) | y_lsb;
 +		if (!weight || x >= ts->max_x || y >= ts->max_y)
 +			continue;
++		/*
++		 * This panel batch is assembled 180 degrees rotated, so the
++		 * touch sensor's origin is opposite the display raster (which
++		 * patch 0016 compensates on the DRM side).
++		 */
++		if (ts->invert_x)
++			x = ts->max_x - 1 - x;
++		if (ts->invert_y)
++			y = ts->max_y - 1 - y;
 +		input_mt_slot(ts->input, id);
 +		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
 +		input_report_abs(ts->input, ABS_MT_POSITION_X, x);
@@ -354,6 +374,7 @@
 +{
 +	struct ssd20xx_data *ts =
 +		container_of(to_delayed_work(work), struct ssd20xx_data, poll);
++	static const u8 one[2] = { 1, 0 };
 +	u8 status[2], points[SSD20XX_MAX_TOUCHES * SSD20XX_POINT_LEN];
 +	bool active = false;
 +	unsigned int count;
@@ -377,23 +398,28 @@
 +		}
 +	}
 +	ret = ssd20xx_read(ts, SSD20XX_REG_STATUS, status, sizeof(status));
-+	if (!ret && status[0]) {
++	if (!ret && status[0] && (status[1] & 0x7f)) {
 +		count = min_t(unsigned int, status[0] / SSD20XX_POINT_LEN,
 +			      SSD20XX_MAX_TOUCHES);
 +		if (count && !ssd20xx_read(ts, SSD20XX_REG_POINT_DATA, points,
-+					   count * SSD20XX_POINT_LEN))
++					   count * SSD20XX_POINT_LEN)) {
 +			ssd20xx_report(ts, points, count, &active);
++		}
 +	}
 +	/* Always clear the controller's interrupt latch (vendor int_clear_cmd()). */
-+	{
-+		static const u8 one[2] = { 1, 0 };
-+		ssd20xx_cmd_write(ts, SSD20XX_REG_INT_CLEAR, one, 2);
-+	}
++	ssd20xx_cmd_write(ts, SSD20XX_REG_INT_CLEAR, one, 2);
 +	mutex_unlock(&ts->lock);
 +
-+	if (active) {
++	/*
++	 * Emit a frame while a finger is down *and* on the frame that lifts it:
++	 * INPUT_MT_DROP_UNUSED only drops the stale slot when the frame is
++	 * synced, so skipping the sync on release leaves the compositor with a
++	 * finger that never comes up and further taps are ignored.
++	 */
++	if (active || ts->was_touching) {
 +		input_mt_sync_frame(ts->input);
 +		input_sync(ts->input);
++		ts->was_touching = active;
 +	}
 +	/* Back off while the controller has not answered yet. */
 +	schedule_delayed_work(&ts->poll, msecs_to_jiffies(ts->detected ?
@@ -446,6 +472,10 @@
 +	if (IS_ERR(ts->reset))
 +		return dev_err_probe(&client->dev, PTR_ERR(ts->reset),
 +				     "failed to get reset GPIO\n");
++	ts->invert_x = device_property_read_bool(&client->dev,
++						 "touchscreen-inverted-x");
++	ts->invert_y = device_property_read_bool(&client->dev,
++						 "touchscreen-inverted-y");
 +	ts->vtouch = devm_regulator_get_optional(&client->dev, "vtouch");
 +	if (IS_ERR(ts->vtouch))
 +		return dev_err_probe(&client->dev, PTR_ERR(ts->vtouch),
