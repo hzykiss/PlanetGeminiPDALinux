@@ -1,0 +1,24 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: disable the ambient light sensor
+
+Brightness is set by hand, so there is no reason to keep the STK3310 probed:
+with both the accelerometer (0018) and the ALS gone, iio-sensor-proxy exposes
+no sensors at all and nothing can drive automatic brightness or rotation.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1732,6 +1732,12 @@
+ 		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&light_sensor_pins>;
++		/*
++		 * Disabled on purpose: brightness is controlled by hand (the
++		 * panel backlight is a plain PWM channel), and leaving the ALS
++		 * out keeps iio-sensor-proxy from exposing any sensor at all.
++		 */
++		status = "disabled";
+ 	};
+ 
+ 	lcd_bias: regulator@3e {
