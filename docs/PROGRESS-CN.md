@@ -186,3 +186,28 @@ WiFi 提速后（2026-10-27）设备上的模块已经是新版（md5 `3d9f55eb�
 已经验证过（三次重启 + 200 MB/100 MB 灌流）。真要重刷，用 3.2 节的 SPFT
 console mode 选 `MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt`
 只刷 p22 最安全。
+
+## 2026-10-28：SSD2092 触摸打通 + KDE 镜像实刷
+
+**触摸（B 机 SSD2092）**：根因是 SSD2092 上电后停在 boot 状态，普通寄存器读会把
+地址回显（读 0x0056 得到 `56 00`），看上去像"完全没响应"。补上 vendor
+`solomon_pre_init()` 的 DS 握手（4 字节命令帧：读 boot status → eflash 写
+0xE003=0x0007 / 0xE000=0x0048 → 命令 0x000F 读版本 → 清中断 0x0001 → unstall 0x0002）
+后同一块硬件立即正常：
+
+```
+SSD2092 boot status 0x8000, version 05 24 02 00 16 20 04 05 42 17 (ES2)
+SSD20xx touchscreen detected: 1080x2160
+```
+
+对照结论：SSD2092 的 DSI init 序列表与 vendor 的 `init_setting[]` **逐条一致**（188 条，
+脚本比对）；复位时序 / outp-outn(LP3101 bias) 供电也一致；把 DSI 初始化整段跳过则
+芯片连 ACK 都没有 —— 说明触摸块的 I2C 依赖显示 IC 初始化完成。
+
+**KDE 镜像**：`KDE=1 P29_SIZE=6G scripts/60-rootfs.sh` 产出的 6 GiB 镜像已实刷到 B
+（p29 单分区，~4 分钟）。B 现在：`startplasma-wayland` + `kwin_wayland` + `plasmashell`
+在 tty1 自启，`kscreen-doctor` 报 `DSI-1 2160x1080 Rotation 8`（SSD2092 用 right），
+触摸控制器已识别；A 机仍是 FAT 上的 KDE 在线安装版（Rotation 2/left）。
+
+镜像已复制到 `/home/hzy/kde-flash/`（scatter 只开 linux 分区）与
+`/home/hzy/arch-return/gemini-archlinux-p29-kde.img`。
