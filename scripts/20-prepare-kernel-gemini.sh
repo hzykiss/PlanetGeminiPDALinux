@@ -27,6 +27,7 @@ install_bc_if_needed
 #   0017 touch: Solomon SSD20xx driver + node (second LCM batch touch controller)
 #   0018 dts: disable the accelerometer so KWin keeps a fixed landscape transform
 #   0019 dts: disable the ambient light sensor (brightness is manual)
+#   0020 dts: eMMC DDR52/HS200 (fast app start-up)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -45,7 +46,8 @@ for p in \
 	patches/kernel/0015-console-add-terminus-12x24-as-a-built-in-font.patch \
 	patches/kernel/0017-touch-add-solomon-ssd20xx-for-the-ssd2092-lcm.patch \
 	patches/kernel/0018-dts-disable-the-accelerometer-keep-a-fixed-landscape.patch \
-	patches/kernel/0019-dts-disable-the-ambient-light-sensor.patch; do
+	patches/kernel/0019-dts-disable-the-ambient-light-sensor.patch \
+	patches/kernel/0020-dts-emmc-use-ddr52-hs200-instead-of-high-speed.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

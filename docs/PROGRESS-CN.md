@@ -211,3 +211,43 @@ SSD20xx touchscreen detected: 1080x2160
 
 镜像已复制到 `/home/hzy/kde-flash/`（scatter 只开 linux 分区）与
 `/home/hzy/arch-return/gemini-archlinux-p29-kde.img`。
+
+## 2026-10-28 夜：桌面卡顿定位（不是 GPU）
+
+用户反馈"比树莓派 4 强很多，但同样 KDE 桌面明显更卡，点开设置程序要等很久"。
+
+**先排除图形**：`GL_RENDERER = Mali-T880 MC4 (Panfrost)`，KWin 渲染在
+`/dev/dri/renderD128`，全屏 glxgears 57 fps（等于面板刷新），**取消垂直同步后
+1520 fps**，10 秒全屏合成为 KWin 只花 8 个 tick（80 ms）→ GPU 完全够用。
+顺带把最吃 Mali 的三个合成特效默认关掉（blur / contrast / dim-inactive）。
+
+**真正原因**：
+
+1. eMMC 只跑在 legacy high-speed（48 MHz 8-bit），direct I/O 实测 **35 MB/s**；
+   改用 DDR52（`mmc-ddr-1_8v`，patch 0020）后 **60 MB/s**。
+   HS200 试过：模式能协商上，但读只有 2.3 MB/s（mainline 缺 vendor 的采样/焊盘延时
+   表），已回退到 DDR52。
+2. **A72 大核簇根本没上电**：`cpu8/cpu9 online=0`，dmesg 报
+
+   ```
+   mt6797-a72-preflight a72-power: error -EBUSY: cannot configure A72 OPP ownership
+   ```
+
+   （`maxcpus=8` 启动，A72 由 mt6797-a72-preflight 后置准入；它等 BUCKB 稳压器恢复
+   后重试，但那时 `cpufreq_dt` 模块已经把 cpu8 的 OPP 表占了 → EBUSY → 簇不上电。）
+
+   量化影响（冷启动一个 Qt 程序 `kwin_wayland --version`）：
+
+   | 运行位置 | 耗时 |
+   | --- | --- |
+   | 默认调度（A53） | 1355–1443 ms |
+   | `taskset -c 8`（A72，当时在线） | **182 ms** |
+   | 锁死 A53 到最高频（1.55/2.0 GHz） | 1264 ms（只快 7%） |
+
+   即：卡顿主要是"8 个 A53 干活、2 个 A72 闲置"，单线程启动慢 ~7 倍，正好解释
+   为什么比 Pi 4（4×A72）还慢。
+
+**下一步（有风险，需用户在场或依赖看门狗）**：让 a72-preflight 先于 `cpufreq_dt`
+拿到 OPP（把 cpufreq_dt 改成延迟加载），使 cpu8/9 上电。硬件看门狗已注册并运行
+（`mtk-wdt ... running=1, timeout=31 sec, nowayout=1`），真挂死会在 31 s 后自动复位，
+配合 SPFT 可自动回刷。

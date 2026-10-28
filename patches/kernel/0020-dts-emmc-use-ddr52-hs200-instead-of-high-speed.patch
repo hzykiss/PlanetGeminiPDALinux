@@ -1,0 +1,34 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: run the eMMC at DDR52/HS200 instead of high speed
+
+The eMMC came up as "high speed MMC" at 48 MHz, 8 bit, i.e. ~35 MB/s
+measured with direct I/O on the rootfs partition.  KDE application start-up
+reads well over a hundred megabytes of Qt libraries, so every launch crawled.
+The vendor tree runs the same part at 200 MHz with HS400; allow DDR52 and
+HS200 (vqmmc is already the 1.8 V VIO18 rail) and let the MMC core negotiate,
+falling back on its own if tuning fails.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1566,8 +1566,18 @@
+ 	pinctrl-0 = <&mmc0_pins_default>;
+ 	pinctrl-1 = <&mmc0_pins_default>;
+ 	bus-width = <8>;
+-	max-frequency = <52000000>;
++	/*
++	 * The eMMC is a 64 GiB part behind an MT6797 MSDC50 controller; the
++	 * vendor runs it at 200 MHz with HS400.  High-speed SDR (48 MHz) only
++	 * gives ~35 MB/s, which is what made KDE app start-up so slow: loading
++	 * a Qt application reads well over a hundred megabytes.  Let the MMC
++	 * core negotiate the best of DDR52/HS200 and fall back if tuning
++	 * fails.
++	 */
++	max-frequency = <200000000>;
+ 	cap-mmc-highspeed;
++	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
+ 	vmmc-supply = <&mt6351_vemc_reg>;
+ 	vqmmc-supply = <&mt6351_vio18_reg>;
+ 	non-removable;
