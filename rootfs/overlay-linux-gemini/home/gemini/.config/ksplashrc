@@ -1,0 +1,7 @@
+[KSplash]
+# KWin starts this panel in its native portrait mode and only the compositor
+# can rotate it, so a splash drawn before that would appear sideways.  Skip it:
+# the console is already landscape (fbcon=rotate:3) and plasmashell comes up
+# after the rotation.
+Engine=none
+Theme=
