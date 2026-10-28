@@ -1,0 +1,36 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: give the CPU clusters their real capacity
+
+Without capacity-dmips-mhz the scheduler treats all ten CPUs as equally
+capable, so a freshly forked process stays on the little core that started it
+and the two Cortex-A72 cores idle: a cold Qt start-up measured 1.5 s by
+default versus 0.47 s pinned to cpu8 (and 1.66 s pinned to a little core).
+Describe the real capacities (A53@1.55 GHz = 400, A53@2.0 GHz = 512,
+A72@2.59 GHz = 1024) so the scheduler can place and migrate work properly.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -2828,3 +2828,21 @@
+ 	operating-points-v2 = <&cci_opp>;
+ 	status = "okay";
+ };
++
++/*
++ * Let the scheduler see the three clusters as different capacities: without
++ * capacity-dmips-mhz every CPU looks identical and new processes simply stay
++ * on whichever little core started them, so a cold Qt start-up ran at A53
++ * speed (1.5 s) even though the two Cortex-A72 cores sat idle (0.47 s when
++ * pinned there).
++ */
++&cpu0 { capacity-dmips-mhz = <400>; };
++&cpu1 { capacity-dmips-mhz = <400>; };
++&cpu2 { capacity-dmips-mhz = <400>; };
++&cpu3 { capacity-dmips-mhz = <400>; };
++&cpu4 { capacity-dmips-mhz = <512>; };
++&cpu5 { capacity-dmips-mhz = <512>; };
++&cpu6 { capacity-dmips-mhz = <512>; };
++&cpu7 { capacity-dmips-mhz = <512>; };
++&cpu8 { capacity-dmips-mhz = <1024>; };
++&cpu9 { capacity-dmips-mhz = <1024>; };

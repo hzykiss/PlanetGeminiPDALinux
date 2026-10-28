@@ -1,0 +1,11 @@
+[Unit]
+Description=Load cpufreq-dt after the A72 preflight owns the OPP table
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "for i in $(seq 1 90); do [ -e /sys/bus/platform/drivers/mt6797-a72-preflight/a72-power ] && break; sleep 1; done; exec /usr/bin/modprobe cpufreq_dt"
+
+[Install]
+WantedBy=multi-user.target

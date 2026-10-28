@@ -247,7 +247,25 @@ SSD20xx touchscreen detected: 1080x2160
    即：卡顿主要是"8 个 A53 干活、2 个 A72 闲置"，单线程启动慢 ~7 倍，正好解释
    为什么比 Pi 4（4×A72）还慢。
 
-**下一步（有风险，需用户在场或依赖看门狗）**：让 a72-preflight 先于 `cpufreq_dt`
-拿到 OPP（把 cpufreq_dt 改成延迟加载），使 cpu8/9 上电。硬件看门狗已注册并运行
-（`mtk-wdt ... running=1, timeout=31 sec, nowayout=1`），真挂死会在 31 s 后自动复位，
-配合 SPFT 可自动回刷。
+**修复（已生效）**：
+
+1. `cpufreq_dt` 改成延迟加载（`/etc/modprobe.d/blacklist-cpufreq-dt.conf` +
+   `cpufreq-dt-order.service`：等 `mt6797-a72-preflight` 绑定后再 `modprobe`）。
+   这样 preflight 先拿到 cpu8 的 OPP，`CPU8/9 PSCI CPU_ON committed` 稳定成功；
+   已有 `gemini-a72-online.service` 随后把 cpu8/9 带起来。
+   （不这样做时两者在同一批 deferred probe 里抢 OPP，谁先谁后看运气：A 机连试
+   三次全失败，B 机有时成功。）
+2. `capacity-dmips-mhz`（patch 0021，A53@1.55=400 / A53@2.0=512 / A72@2.59=1024）
+   让调度器看得见三簇差异，否则新进程永远留在启动它的小核上。
+
+实测（冷启动 Qt 程序）：
+
+| | 修复前 | 修复后 |
+| --- | --- | --- |
+| `kwin_wayland --version` | 1355–1525 ms | **485–572 ms** |
+| `systemsettings --version` | ~1400 ms | **478 ms** |
+| eMMC 直读 | 35 MB/s | 60 MB/s（DDR52） |
+
+**仍可再提的空间**：eMMC HS200/HS400（vendor 用 HS400）需要 vendor 的采样/焊盘延时表，
+mainline 默认值下模式能协商但读只有 2 MB/s；要拿这部分收益得先从 Gemian 系统里 dump
+MSDC 寄存器。
