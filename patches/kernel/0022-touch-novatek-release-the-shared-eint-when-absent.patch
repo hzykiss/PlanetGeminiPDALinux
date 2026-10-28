@@ -1,0 +1,61 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] touch: novatek gives the shared EINT back when its controller is absent
+
+Both touch controllers share EINT8 (GPIO85).  The Novatek driver is a panel
+follower, so it requests the interrupt before it can tell whether its chip is
+there; on the SSD2092 boards it then fails to identify the controller but keeps
+the line, which forced the Solomon driver to poll every 20 ms.  Release the
+interrupt when the identification finally gives up, and guard the later
+enable/disable calls.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/drivers/input/touchscreen/novatek-nt36xxx.c
++++ b/drivers/input/touchscreen/novatek-nt36xxx.c
+@@ -47,6 +47,7 @@
+ 	bool is_panel_follower;
+ 	bool panel_prepared;
+ 	unsigned int start_retries;
++	bool irq_released;	/* shared EINT handed back to the other controller */
+ 	struct delayed_work start_work;
+ 	struct drm_panel_follower panel_follower;
+ };
+@@ -402,7 +403,8 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	enable_irq(data->client->irq);
++	if (!data->irq_released)
++		enable_irq(data->client->irq);
+ 	data->running = true;
+ 
+ 	return 0;
+@@ -414,7 +416,8 @@
+ 	if (!data->running)
+ 		return;
+ 
+-	disable_irq(data->client->irq);
++	if (!data->irq_released)
++		disable_irq(data->client->irq);
+ 	data->running = false;
+ 
+ 	/* Release any contacts that were down when reporting stopped. */
+@@ -460,6 +463,18 @@
+ 	if (data->start_retries >= NVT36XXX_START_RETRIES) {
+ 		dev_err(dev, "controller restart failed: %d; giving up\n", ret);
+ 		data->start_retries = 0;
++		/*
++		 * This board carries the other LCM/touch combination: hand the
++		 * shared EINT back so the Solomon controller can use interrupts
++		 * instead of polling it.
++		 */
++		if (!data->irq_released && data->client->irq > 0) {
++			disable_irq(data->client->irq);
++			devm_free_irq(dev, data->client->irq, data);
++			data->irq_released = true;
++			dev_info(dev, "released shared IRQ %d for the other controller\n",
++				 data->client->irq);
++		}
+ 		return;
+ 	}
+ 

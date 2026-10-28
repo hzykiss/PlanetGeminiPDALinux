@@ -52,7 +52,57 @@
  	mt6351_vusb33_reg: ldo-vusb33 {
  		regulator-name = "vusb33";
  		regulator-min-microvolt = <3300000>;
-@@ -1948,6 +1959,7 @@
+@@ -1555,8 +1566,18 @@
+ 	pinctrl-0 = <&mmc0_pins_default>;
+ 	pinctrl-1 = <&mmc0_pins_default>;
+ 	bus-width = <8>;
++	/*
++	 * The eMMC is a 64 GiB part behind an MT6797 MSDC50 controller.
++	 * High-speed SDR (48 MHz) only gives ~35 MB/s, which is what made KDE
++	 * app start-up slow: loading a Qt application reads well over a
++	 * hundred megabytes.  DDR52 doubles the data rate without any tuning;
++	 * HS200 needs the board specific sampling delays that the vendor
++	 * expresses in its own tables (enabling it with the mainline defaults
++	 * negotiates the mode but reads back at 2 MB/s), so it stays off.
++	 */
+ 	max-frequency = <52000000>;
+ 	cap-mmc-highspeed;
++	mmc-ddr-1_8v;
+ 	vmmc-supply = <&mt6351_vemc_reg>;
+ 	vqmmc-supply = <&mt6351_vio18_reg>;
+ 	non-removable;
+@@ -1696,6 +1717,17 @@
+ 		mount-matrix = "0", "-1", "0",
+ 			       "-1", "0", "0",
+ 			       "0", "0", "-1";
++		/*
++		 * Disabled on purpose: iio-sensor-proxy feeds this accelerometer
++		 * to KWin, which then auto-rotates the output to whatever pose
++		 * the device happens to be in (tabletModeEngaged is true on this
++		 * hardware, and the two LCM batches report different poses at
++		 * boot).  The display is meant to stay landscape like the vendor
++		 * kernel's CONFIG_MTK_LCM_PHYSICAL_ROTATION, so keep KWin from
++		 * seeing an orientation sensor.  The ambient light sensor below
++		 * is untouched and still drives auto-brightness.
++		 */
++		status = "disabled";
+ 	};
+ 
+ 	/*
+@@ -1710,6 +1742,12 @@
+ 		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&light_sensor_pins>;
++		/*
++		 * Disabled on purpose: brightness is controlled by hand (the
++		 * panel backlight is a plain PWM channel), and leaving the ALS
++		 * out keeps iio-sensor-proxy from exposing any sensor at all.
++		 */
++		status = "disabled";
+ 	};
+ 
+ 	lcd_bias: regulator@3e {
+@@ -1948,6 +1986,7 @@
  };
  
  &i2c4 {
@@ -60,7 +110,7 @@
  	/*
  	 * The Gemini vendor DT and a filtered vendor dmesg capture establish the
  	 * NT36772 at 0x62 and GPIO85/EINT8 with a rising edge.  CAP_TOUCH_VDD maps
-@@ -1964,7 +1976,7 @@
+@@ -1964,7 +2003,7 @@
  		compatible = "novatek,nt36xxx";
  		reg = <0x62>;
  		interrupt-parent = <&pio>;
@@ -69,7 +119,7 @@
  		pinctrl-names = "default";
  		pinctrl-0 = <&touchscreen_irq_pins>;
  		/*
-@@ -1987,6 +1999,36 @@
+@@ -1987,6 +2026,43 @@
  		touchscreen-size-y = <2160>;
  		/delete-property/ novatek,identity-only;
  	};
@@ -89,6 +139,13 @@
 +		 * solomon_reset()): released high, asserted low, pulsed 10/20/80 ms.
 +		 */
 +		reset-gpios = <&pio 68 GPIO_ACTIVE_LOW>;
++		/*
++		 * Shared EINT (GPIO85, level low while the controller has a
++		 * frame ready): only one of the two touch controllers can own
++		 * it, the other driver falls back to polling.
++		 */
++		interrupt-parent = <&pio>;
++		interrupts = <8 IRQ_TYPE_EDGE_FALLING>;
 +
 +		/*
 +		 * The SSD2092 batch is assembled with the panel turned by 180
@@ -106,9 +163,31 @@
  };
  
  &watchdog {
+@@ -2752,3 +2828,21 @@
+ 	operating-points-v2 = <&cci_opp>;
+ 	status = "okay";
+ };
++
++/*
++ * Let the scheduler see the three clusters as different capacities: without
++ * capacity-dmips-mhz every CPU looks identical and new processes simply stay
++ * on whichever little core started them, so a cold Qt start-up ran at A53
++ * speed (1.5 s) even though the two Cortex-A72 cores sat idle (0.47 s when
++ * pinned there).
++ */
++&cpu0 { capacity-dmips-mhz = <400>; };
++&cpu1 { capacity-dmips-mhz = <400>; };
++&cpu2 { capacity-dmips-mhz = <400>; };
++&cpu3 { capacity-dmips-mhz = <400>; };
++&cpu4 { capacity-dmips-mhz = <512>; };
++&cpu5 { capacity-dmips-mhz = <512>; };
++&cpu6 { capacity-dmips-mhz = <512>; };
++&cpu7 { capacity-dmips-mhz = <512>; };
++&cpu8 { capacity-dmips-mhz = <1024>; };
++&cpu9 { capacity-dmips-mhz = <1024>; };
 --- a/drivers/input/touchscreen/solomon-ssd20xx.c
 +++ b/drivers/input/touchscreen/solomon-ssd20xx.c
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,514 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Solomon Systech SSD20xx TDDI touchscreen (6-byte point protocol).
@@ -121,21 +200,25 @@
 + *
 + * The controller is a TDDI part: the panel's RESX pulse resets it, so it is
 + * only addressed after the panel has been prepared (DRM panel follower, the
-+ * same arrangement as the Novatek driver).  Its interrupt line is shared with
-+ * the other part, so this first version polls the status register while the
-+ * panel is up instead of claiming the EINT; the register set and the point
++ * same arrangement as the Novatek driver).  The vendor drives the EINT
++ * (GPIO85, level low) and only falls back to polling, so do the same: the
++ * interrupt handler reads the frame straight away and a slow timer keeps an
++ * eye out for a lost interrupt (and covers boards where the other touch
++ * controller already owns the shared EINT).  The register set and the point
 + * layout follow the vendor driver.
 + */
 +#include <linux/delay.h>
 +#include <linux/errno.h>
 +#include <linux/gpio/consumer.h>
 +#include <linux/i2c.h>
++#include <linux/interrupt.h>
 +#include <linux/input.h>
 +#include <linux/input/mt.h>
 +#include <linux/mod_devicetable.h>
 +#include <linux/module.h>
 +#include <linux/regulator/consumer.h>
 +#include <linux/mutex.h>
++#include <linux/of_irq.h>
 +#include <linux/unaligned.h>
 +#include <linux/workqueue.h>
 +
@@ -152,7 +235,8 @@
 +#define SSD20XX_REG_STATUS	0x0af0
 +#define SSD20XX_REG_POINT_DATA	0x0af1
 +
-+#define SSD20XX_POLL_MS		20
++#define SSD20XX_POLL_MS		20	/* fallback polling only */
++#define SSD20XX_IDLE_POLL_MS	500	/* safety net while interrupt driven */
 +#define SSD20XX_IDENTIFY_MS	300
 +#define SSD20XX_SETTLE_MS	2000
 +#define SSD20XX_MAX_COORD	0xffff
@@ -166,6 +250,8 @@
 +	bool was_touching;
 +	bool invert_x;
 +	bool invert_y;
++	int irq;
++	unsigned int irq_retries;
 +	struct drm_panel_follower panel_follower;
 +	struct mutex lock;		/* Serializes the I2C conversation. */
 +	struct delayed_work poll;
@@ -370,10 +456,13 @@
 +	msleep(80);
 +}
 +
-+static void ssd20xx_poll(struct work_struct *work)
++/*
++ * Read one frame from the controller, report it and clear the interrupt
++ * latch.  Shared by the safety timer and the threaded interrupt handler.
++ * Returns true when a finger was reported.
++ */
++static bool ssd20xx_read_frame(struct ssd20xx_data *ts)
 +{
-+	struct ssd20xx_data *ts =
-+		container_of(to_delayed_work(work), struct ssd20xx_data, poll);
 +	static const u8 one[2] = { 1, 0 };
 +	u8 status[2], points[SSD20XX_MAX_TOUCHES * SSD20XX_POINT_LEN];
 +	bool active = false;
@@ -402,9 +491,8 @@
 +		count = min_t(unsigned int, status[0] / SSD20XX_POINT_LEN,
 +			      SSD20XX_MAX_TOUCHES);
 +		if (count && !ssd20xx_read(ts, SSD20XX_REG_POINT_DATA, points,
-+					   count * SSD20XX_POINT_LEN)) {
++					   count * SSD20XX_POINT_LEN))
 +			ssd20xx_report(ts, points, count, &active);
-+		}
 +	}
 +	/* Always clear the controller's interrupt latch (vendor int_clear_cmd()). */
 +	ssd20xx_cmd_write(ts, SSD20XX_REG_INT_CLEAR, one, 2);
@@ -421,9 +509,74 @@
 +		input_sync(ts->input);
 +		ts->was_touching = active;
 +	}
-+	/* Back off while the controller has not answered yet. */
-+	schedule_delayed_work(&ts->poll, msecs_to_jiffies(ts->detected ?
-+				 SSD20XX_POLL_MS : SSD20XX_IDENTIFY_MS));
++	return active;
++}
++
++/*
++ * Threaded handler: the controller keeps its interrupt line asserted until the
++ * frame has been read and the latch cleared, so the read has to happen here
++ * (IRQF_ONESHOT keeps the line masked while doing it).
++ */
++static irqreturn_t ssd20xx_irq(int irq, void *dev_id)
++{
++	struct ssd20xx_data *ts = dev_id;
++
++	if (ts->detected)
++		ssd20xx_read_frame(ts);
++	return IRQ_HANDLED;
++}
++
++static void ssd20xx_claim_irq(struct ssd20xx_data *ts);
++
++/*
++ * The EINT on GPIO85 is shared with the other touch controller: whichever
++ * driver finds its chip keeps it, the other one polls.  Retried from the poll
++ * loop as well, because the Novatek driver only hands the line back after it
++ * has failed to identify its controller.
++ */
++static void ssd20xx_claim_irq(struct ssd20xx_data *ts)
++{
++	int irq = ts->client->irq;
++	int ret;
++
++	if (ts->irq || irq <= 0)
++		return;
++	if (!of_irq_count(ts->client->dev.of_node))
++		return;
++	ret = devm_request_threaded_irq(&ts->client->dev, irq, NULL,
++					ssd20xx_irq,
++					IRQF_ONESHOT | IRQF_TRIGGER_LOW |
++					IRQF_NO_AUTOEN,
++					dev_name(&ts->client->dev), ts);
++	if (ret) {
++		if (ret != -EBUSY)
++			dev_info(&ts->client->dev,
++				 "cannot take IRQ %d (%d), polling\n", irq, ret);
++		return;
++	}
++	ts->irq = irq;
++	dev_info(&ts->client->dev, "using interrupt %d\n", irq);
++}
++
++static void ssd20xx_poll(struct work_struct *work)
++{
++	struct ssd20xx_data *ts =
++		container_of(to_delayed_work(work), struct ssd20xx_data, poll);
++
++	ssd20xx_read_frame(ts);
++	/* Every fourth safety poll: try to take the shared EINT over again. */
++	if (!ts->irq && ts->detected && !(ts->irq_retries++ % 4))
++		ssd20xx_claim_irq(ts);
++
++	/*
++	 * Without an interrupt line the timer has to do the polling itself;
++	 * with one it only re-checks that nothing got lost, and keeps the
++	 * identification loop running until the controller answers.
++	 */
++	schedule_delayed_work(&ts->poll, msecs_to_jiffies(!ts->detected ?
++				 SSD20XX_IDENTIFY_MS :
++				 ts->irq > 0 ? SSD20XX_IDLE_POLL_MS :
++					       SSD20XX_POLL_MS));
 +}
 +
 +static int ssd20xx_panel_prepared(struct drm_panel_follower *follower)
@@ -512,6 +665,8 @@
 +			return dev_err_probe(&client->dev, ret,
 +					     "failed to follow panel\n");
 +	}
++
++	ssd20xx_claim_irq(ts);
 +
 +	ret = input_register_device(input);
 +	if (ret)

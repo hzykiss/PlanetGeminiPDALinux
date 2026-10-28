@@ -29,6 +29,7 @@ install_bc_if_needed
 #   0019 dts: disable the ambient light sensor (brightness is manual)
 #   0020 dts: eMMC DDR52/HS200 (fast app start-up)
 #   0021 dts: CPU cluster capacities (scheduler uses the A72 cores)
+#   0022 touch: novatek releases the shared EINT when its controller is absent
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -49,7 +50,8 @@ for p in \
 	patches/kernel/0018-dts-disable-the-accelerometer-keep-a-fixed-landscape.patch \
 	patches/kernel/0019-dts-disable-the-ambient-light-sensor.patch \
 	patches/kernel/0020-dts-emmc-use-ddr52-hs200-instead-of-high-speed.patch \
-	patches/kernel/0021-dts-give-the-cpu-clusters-their-real-capacity.patch; do
+	patches/kernel/0021-dts-give-the-cpu-clusters-their-real-capacity.patch \
+	patches/kernel/0022-touch-novatek-release-the-shared-eint-when-absent.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -78,7 +80,8 @@ for p in \
 		 drivers/gpu/drm/mediatek/mtk_dsi.c \
 		 include/linux/font.h \
 		 lib/fonts/Kconfig lib/fonts/Makefile lib/fonts/font.h lib/fonts/fonts.c \
-		 drivers/input/touchscreen/Kconfig drivers/input/touchscreen/Makefile; do
+		 drivers/input/touchscreen/Kconfig drivers/input/touchscreen/Makefile \
+		 drivers/input/touchscreen/novatek-nt36xxx.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then
