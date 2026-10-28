@@ -138,7 +138,16 @@
 - `CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX=y` + `CONFIG_TOUCHSCREEN_SOLOMON_SSD20XX=y`
   一起编进内核（工厂 kernel 也是这么做的）。
 
+**从 Debian（Gemian）镜像里挖到的关键信息**（`https://support.planetcom.co.uk/download/LinuxFirmware8/debian.zip`，
+离线解包，无需刷机）：它的 DTB `i2c@11011000` 下同时有
+`cap_touch@62`（`mediatek,cap_touch`）和 **`solomon_touch@53`（`mediatek,solomon_touch`）**；
+通用触摸节点 `mediatek,mt6797-touch` 给出：`vtouch-supply = <vldo28>`（2.8 V）、
+EINT 下降沿、复位脚 **GPIO68**（`rstoutput0/1`，`solomon_reset()` 里 10/20/80 ms 三步）、
+以及 vendor 的 `SSD209XX` 驱动地址 **0x53**（6 字节点协议）。据此已补进我们的驱动：
+`vldo28` 供电、GPIO68 复位脉冲、触摸 IRQ 改为**下降沿**（原来写的上升沿）。
+
 实测：两台都注册了 “Solomon SSD20xx touchscreen”(event5)，但 **B 的控制器在 0x53 上仍然 NAK**
+（已确认 vldo28 使能 use=1、复位脉冲已发；内核里对 i2c-3 全地址扫描 0x08–0x77 也是 0 个 ACK）
 （A 上没有该芯片，NAK 属正常）。也就是说驱动链路已经就位，只要芯片有应答就会自动接管；
 目前 B 的触摸芯片要么需要 vendor 的私有复位/上电序列（`P_GPIO_CTP_RST_PIN`，board 私有，
 vendor 源码里也是 `#if 0`），要么这颗 SSD2092 机型的触摸 IC 型号/地址与推断不同。

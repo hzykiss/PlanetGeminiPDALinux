@@ -34,7 +34,34 @@
  obj-$(CONFIG_TOUCHSCREEN_HP600)		+= hp680_ts_input.o
 --- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
-@@ -1987,6 +1987,22 @@
+@@ -1254,6 +1254,17 @@
+ 		regulator-always-on;
+ 	};
+ 
++	/*
++	 * VTouch: the vendor tpd node powers the touch controller from VLDO28
++	 * (2.8 V).  The Novatek NT36772 on the first LCM batch is powered by
++	 * the panel, but the Solomon SSD20xx of the SSD2092 batch needs it.
++	 */
++	mt6351_vldo28_reg: ldo-vldo28 {
++		regulator-name = "vldo28";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++	};
++
+ 	mt6351_vusb33_reg: ldo-vusb33 {
+ 		regulator-name = "vusb33";
+ 		regulator-min-microvolt = <3300000>;
+@@ -1964,7 +1975,7 @@
+ 		compatible = "novatek,nt36xxx";
+ 		reg = <0x62>;
+ 		interrupt-parent = <&pio>;
+-		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
++		interrupts = <8 IRQ_TYPE_EDGE_FALLING>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&touchscreen_irq_pins>;
+ 		/*
+@@ -1987,6 +1998,26 @@
  		touchscreen-size-y = <2160>;
  		/delete-property/ novatek,identity-only;
  	};
@@ -49,6 +76,10 @@
 +	touchscreen_solomon: touchscreen@53 {
 +		compatible = "solomon,ssd20xx";
 +		reg = <0x53>;
++		/* The vendor tpd node resets the controller on GPIO68, low active,
++		 * with 10/20/80 ms steps around it (solomon_reset()). */
++		reset-gpios = <&pio 68 GPIO_ACTIVE_LOW>;
++		vtouch-supply = <&mt6351_vldo28_reg>;
 +		status = "okay";
 +		panel = <&gemini_panel>;
 +		touchscreen-size-x = <1080>;
@@ -59,7 +90,7 @@
  &watchdog {
 --- a/drivers/input/touchscreen/solomon-ssd20xx.c
 +++ b/drivers/input/touchscreen/solomon-ssd20xx.c
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,323 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Solomon Systech SSD20xx TDDI touchscreen (6-byte point protocol).
@@ -79,11 +110,13 @@
 + */
 +#include <linux/delay.h>
 +#include <linux/errno.h>
++#include <linux/gpio/consumer.h>
 +#include <linux/i2c.h>
 +#include <linux/input.h>
 +#include <linux/input/mt.h>
 +#include <linux/mod_devicetable.h>
 +#include <linux/module.h>
++#include <linux/regulator/consumer.h>
 +#include <linux/mutex.h>
 +#include <linux/unaligned.h>
 +#include <linux/workqueue.h>
@@ -102,16 +135,20 @@
 +#define SSD20XX_REG_POINT_DATA	0x0af1
 +
 +#define SSD20XX_POLL_MS		20
++#define SSD20XX_IDENTIFY_MS	1000
 +#define SSD20XX_MAX_COORD	0xffff
 +
 +struct ssd20xx_data {
 +	struct i2c_client *client;
 +	struct input_dev *input;
++	struct gpio_desc *reset;
++	struct regulator *vtouch;
 +	struct drm_panel_follower panel_follower;
 +	struct mutex lock;		/* Serializes the I2C conversation. */
 +	struct delayed_work poll;
 +	u16 max_x;
 +	u16 max_y;
++	bool detected;
 +};
 +
 +static int ssd20xx_read(struct ssd20xx_data *ts, u16 reg, u8 *buf, size_t len)
@@ -139,6 +176,19 @@
 +
 +	ret = i2c_master_send(ts->client, buf, sizeof(buf));
 +	return ret == sizeof(buf) ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++static void ssd20xx_reset(struct ssd20xx_data *ts)
++{
++	if (!ts->reset)
++		return;
++	/* solomon_reset(): 10 ms high, 20 ms low, 80 ms settle at high. */
++	gpiod_set_value_cansleep(ts->reset, 1);
++	msleep(10);
++	gpiod_set_value_cansleep(ts->reset, 0);
++	msleep(20);
++	gpiod_set_value_cansleep(ts->reset, 1);
++	msleep(80);
 +}
 +
 +static int ssd20xx_config_read(struct ssd20xx_data *ts)
@@ -212,6 +262,22 @@
 +	int ret;
 +
 +	mutex_lock(&ts->lock);
++	if (!ts->detected) {
++		if (ts->vtouch) {
++			ret = regulator_enable(ts->vtouch);
++			if (ret)
++				dev_warn(&ts->client->dev,
++					 "cannot enable vtouch: %d\n", ret);
++		}
++		ssd20xx_reset(ts);
++		ret = ssd20xx_config_read(ts);
++		if (!ret) {
++			ts->detected = true;
++			dev_info(&ts->client->dev,
++				 "SSD20xx touchscreen detected: %ux%u\n",
++				 ts->max_x, ts->max_y);
++		}
++	}
 +	ret = ssd20xx_read(ts, SSD20XX_REG_STATUS, status, sizeof(status));
 +	if (!ret && status[0]) {
 +		count = min_t(unsigned int, status[0] / SSD20XX_POINT_LEN,
@@ -228,31 +294,22 @@
 +		input_mt_sync_frame(ts->input);
 +		input_sync(ts->input);
 +	}
-+	schedule_delayed_work(&ts->poll, msecs_to_jiffies(SSD20XX_POLL_MS));
++	/* Back off while the controller has not answered yet. */
++	schedule_delayed_work(&ts->poll, msecs_to_jiffies(ts->detected ?
++				 SSD20XX_POLL_MS : SSD20XX_IDENTIFY_MS));
 +}
 +
 +static int ssd20xx_panel_prepared(struct drm_panel_follower *follower)
 +{
 +	struct ssd20xx_data *ts =
 +		container_of(follower, struct ssd20xx_data, panel_follower);
-+	int ret;
 +
-+	mutex_lock(&ts->lock);
-+	ret = ssd20xx_config_read(ts);
-+	mutex_unlock(&ts->lock);
-+	if (ret) {
-+		dev_info(&ts->client->dev,
-+			 "no SSD20xx controller at %#x (%d)\n",
-+			 ts->client->addr, ret);
-+		return 0;
-+	}
-+
-+	dev_info(&ts->client->dev,
-+		 "SSD20xx touchscreen detected: %ux%u, up to %u points\n",
-+		 ts->max_x, ts->max_y, SSD20XX_MAX_TOUCHES);
-+	/* Re-scale the input device to what the controller reported. */
-+	input_set_abs_params(ts->input, ABS_MT_POSITION_X, 0, ts->max_x - 1, 0, 0);
-+	input_set_abs_params(ts->input, ABS_MT_POSITION_Y, 0, ts->max_y - 1, 0, 0);
++	/*
++	 * The controller may still be booting from flash right after the
++	 * panel's RESX pulse, so the poll worker keeps retrying the
++	 * identification until it answers.
++	 */
++	ts->detected = false;
 +	schedule_delayed_work(&ts->poll, 0);
 +	return 0;
 +}
@@ -282,6 +339,14 @@
 +	if (!ts)
 +		return -ENOMEM;
 +	ts->client = client;
++	ts->reset = devm_gpiod_get_optional(&client->dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ts->reset))
++		return dev_err_probe(&client->dev, PTR_ERR(ts->reset),
++				     "failed to get reset GPIO\n");
++	ts->vtouch = devm_regulator_get_optional(&client->dev, "vtouch");
++	if (IS_ERR(ts->vtouch))
++		return dev_err_probe(&client->dev, PTR_ERR(ts->vtouch),
++				     "failed to get vtouch supply\n");
 +	mutex_init(&ts->lock);
 +	INIT_DELAYED_WORK(&ts->poll, ssd20xx_poll);
 +
