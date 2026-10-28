@@ -24,7 +24,6 @@ install_bc_if_needed
 #   0013 panel: add the Gemini SSD2092 LCM variant (second panel batch)
 #   0014 mtk-dsi: recover video output (PHY re-arm + one restart after enable)
 #   0015 console: build Terminus 12x24 into the kernel (fbcon=font:TER12x24)
-#   0016 panel: flip the SSD2092 panel orientation (second LCM batch is upside down)
 #   0017 touch: Solomon SSD20xx driver + node (second LCM batch touch controller)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
@@ -42,7 +41,6 @@ for p in \
 	patches/kernel/0013-panel-add-the-gemini-ssd2092-lcm-variant.patch \
 	patches/kernel/0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch \
 	patches/kernel/0015-console-add-terminus-12x24-as-a-built-in-font.patch \
-	patches/kernel/0016-panel-flip-the-ssd2092-panel-orientation.patch \
 	patches/kernel/0017-touch-add-solomon-ssd20xx-for-the-ssd2092-lcm.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \

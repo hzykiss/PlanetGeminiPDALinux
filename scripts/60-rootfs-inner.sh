@@ -188,12 +188,39 @@ ExecStart=-/usr/bin/agetty --noreset --noclear --autologin gemini %I $TERM
 CONF
 	cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
 
-# Start Plasma on the panel console.  The display is the mediatek DRM device
-# (card0, no Mesa driver), rendering happens on the Mali T880 via panfrost
-# (card1); KWin needs both, rendering device first.
+# Start the Plasma Wayland session on the panel console (no display manager).
+# The display is driven by the mediatek DRM device (card0, no GL), the Mali
+# T880 is panfrost (card1): render there, scan out on card0.
+#
+# The panel's native mode is portrait and KWin starts it portrait even when a
+# landscape transform is saved in kwinoutputconfig.json, so apply the rotation
+# here, as soon as KWin's Wayland socket answers: that happens before the login
+# splash is drawn and keeps the whole start-up landscape.  The autostart helper
+# (gemini-kde-rotation) stays as a fallback.
 if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
     export KWIN_DRM_DEVICES=/dev/dri/card1:/dev/dri/card0
-    startplasma-wayland
+    : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
+    export XDG_RUNTIME_DIR
+    startplasma-wayland &
+    plasma_pid=$!
+    n=0
+    while [ "$n" -lt 400 ]; do
+        for sock in "$XDG_RUNTIME_DIR"/wayland-?; do
+            [ -S "$sock" ] || continue
+            if WAYLAND_DISPLAY="${sock##*/}" kscreen-doctor \
+                    output.DSI-1.rotation.left >/dev/null 2>&1; then
+                echo "$(date +%T) rotated via ${sock##*/} after $((n / 10)).$((n % 10))s" \
+                    >> /tmp/kde-rotation.log
+                n=999
+                break
+            fi
+        done
+        [ "$n" = 999 ] && break
+        n=$((n + 1))
+        sleep 0.1
+    done
+    [ "$n" != 999 ] && echo "$(date +%T) rotation loop gave up" >> /tmp/kde-rotation.log
+    wait "$plasma_pid"
 fi
 PROF
 	chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.bash_profile' 2>/dev/null || true
