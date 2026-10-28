@@ -52,16 +52,15 @@
  	mt6351_vusb33_reg: ldo-vusb33 {
  		regulator-name = "vusb33";
  		regulator-min-microvolt = <3300000>;
-@@ -1948,6 +1959,8 @@
+@@ -1948,6 +1959,7 @@
  };
  
  &i2c4 {
-+	/* The vendor runs this bus (touch and its MP-test tool) at 400 kHz. */
-+	clock-frequency = <400000>;
++	clock-frequency = <100000>;
  	/*
  	 * The Gemini vendor DT and a filtered vendor dmesg capture establish the
  	 * NT36772 at 0x62 and GPIO85/EINT8 with a rising edge.  CAP_TOUCH_VDD maps
-@@ -1964,7 +1977,7 @@
+@@ -1964,7 +1976,7 @@
  		compatible = "novatek,nt36xxx";
  		reg = <0x62>;
  		interrupt-parent = <&pio>;
@@ -70,7 +69,7 @@
  		pinctrl-names = "default";
  		pinctrl-0 = <&touchscreen_irq_pins>;
  		/*
-@@ -1987,6 +2000,29 @@
+@@ -1987,6 +1999,28 @@
  		touchscreen-size-y = <2160>;
  		/delete-property/ novatek,identity-only;
  	};
@@ -86,11 +85,10 @@
 +		compatible = "solomon,ssd20xx";
 +		reg = <0x53>;
 +		/*
-+		 * The vendor's tpd node names GPIO68 as the reset pin, but its
-+		 * driver only pulses it on resume; at probe the controller has
-+		 * already booted after the panel's RESX, so the driver does not
-+		 * claim it (and must not pulse it while identifying).
++		 * Active-low reset on GPIO68 (vendor pinctrl "rstoutput0/1" and
++		 * solomon_reset()): released high, asserted low, pulsed 10/20/80 ms.
 +		 */
++		reset-gpios = <&pio 68 GPIO_ACTIVE_LOW>;
 +		vtouch-supply = <&mt6351_vldo28_reg>;
 +		status = "okay";
 +		panel = <&gemini_panel>;
@@ -102,7 +100,7 @@
  &watchdog {
 --- a/drivers/input/touchscreen/solomon-ssd20xx.c
 +++ b/drivers/input/touchscreen/solomon-ssd20xx.c
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,416 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Solomon Systech SSD20xx TDDI touchscreen (6-byte point protocol).
@@ -253,6 +251,105 @@
 +	}
 +}
 +
++/*
++ * The controller sits behind an active-low reset on GPIO68.  The vendor only
++ * pulses it on resume, but its kernel inherits an already-booted controller
++ * from LK; here the display RESX pulse and our own boot disturb it, so give it
++ * the vendor's solomon_reset() pulse (release 10 ms, assert 20 ms, release
++ * 80 ms) and let the poll worker wait for it to boot from flash.
++ */
++/* Vendor DS protocol: write a 4-byte (command, argument) frame, then read. */
++static int ssd20xx_cmd_read(struct ssd20xx_data *ts, u16 cmd, u16 arg,
++			    u8 *buf, size_t len)
++{
++	u8 w[4] = { cmd & 0xff, cmd >> 8, arg & 0xff, arg >> 8 };
++	int ret;
++
++	ret = i2c_transfer(ts->client->adapter, &(struct i2c_msg){
++		.addr = ts->client->addr, .flags = 0, .len = 4, .buf = w }, 1);
++	if (ret != 1)
++		return ret < 0 ? ret : -EIO;
++	udelay(200);
++	ret = i2c_transfer(ts->client->adapter, &(struct i2c_msg){
++		.addr = ts->client->addr, .flags = I2C_M_RD, .len = len,
++		.buf = buf }, 1);
++	return ret == 1 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++/* Write a command frame: [cmd_lo, cmd_hi, values...] (vendor ts_write_data). */
++static int ssd20xx_cmd_write(struct ssd20xx_data *ts, u16 cmd, const u8 *vals,
++			     size_t len)
++{
++	u8 w[8] = { cmd & 0xff, cmd >> 8 };
++	int ret;
++
++	memcpy(&w[2], vals, len);
++	ret = i2c_transfer(ts->client->adapter, &(struct i2c_msg){
++		.addr = ts->client->addr, .flags = 0, .len = len + 2,
++		.buf = w }, 1);
++	return ret == 1 ? 0 : (ret < 0 ? ret : -EIO);
++}
++
++/*
++ * Vendor solomon_pre_init(): tell the controller the host is ready (eflash
++ * handshake), read its version, clear the interrupt and unstall the touch
++ * core.  Without this the controller stays in its boot state, where register
++ * reads just echo the address instead of returning data.
++ */
++static int ssd20xx_boot(struct ssd20xx_data *ts)
++{
++	u8 v[10], z[2] = { 0, 0 };
++	u16 boot = 0;
++	int ret;
++
++	ret = ssd20xx_cmd_read(ts, 0x0000, 0x0000, (u8 *)&boot, 2);
++	if (ret)
++		return ret;
++
++	/* ds_init_code(): eflash 0xE003 = 0x0007, then 0xE000 = 0x0048. */
++	{
++		static const u8 a[4] = { 0x03, 0xe0, 0x07, 0x00 };
++		static const u8 b[4] = { 0x00, 0xe0, 0x48, 0x00 };
++		ret = ssd20xx_cmd_write(ts, 0x0005, a, 4);
++		if (ret)
++			return ret;
++		usleep_range(1000, 2000);
++		ret = ssd20xx_cmd_write(ts, 0x0005, b, 4);
++		if (ret)
++			return ret;
++	}
++
++	msleep(50);
++	ret = ssd20xx_cmd_read(ts, 0x000f, 0x0080, v, sizeof(v));
++	if (ret)
++		return ret;
++	dev_info(&ts->client->dev,
++		 "SSD2092 boot status 0x%04x, version %*ph (ES%d)\n", boot, 10, v,
++		 v[0] == 0x05 && v[1] == 0x24 ? 2 : 1);
++
++	/* ds_clear_int() and sint_unstall(). */
++	ret = ssd20xx_cmd_write(ts, 0x0001, z, 2);
++	if (ret)
++		return ret;
++	ret = ssd20xx_cmd_write(ts, 0x0002, z, 2);
++	if (ret)
++		return ret;
++	msleep(20);
++	return 0;
++}
++
++static void ssd20xx_reset(struct ssd20xx_data *ts)
++{
++	if (!ts->reset)
++		return;
++	gpiod_set_value_cansleep(ts->reset, 0);
++	msleep(10);
++	gpiod_set_value_cansleep(ts->reset, 1);
++	msleep(20);
++	gpiod_set_value_cansleep(ts->reset, 0);
++	msleep(80);
++}
++
 +static void ssd20xx_poll(struct work_struct *work)
 +{
 +	struct ssd20xx_data *ts =
@@ -287,8 +384,11 @@
 +					   count * SSD20XX_POINT_LEN))
 +			ssd20xx_report(ts, points, count, &active);
 +	}
-+	/* Always clear the controller's interrupt latch. */
-+	ssd20xx_write(ts, SSD20XX_REG_INT_CLEAR, 1);
++	/* Always clear the controller's interrupt latch (vendor int_clear_cmd()). */
++	{
++		static const u8 one[2] = { 1, 0 };
++		ssd20xx_cmd_write(ts, SSD20XX_REG_INT_CLEAR, one, 2);
++	}
 +	mutex_unlock(&ts->lock);
 +
 +	if (active) {
@@ -311,8 +411,8 @@
 +	 * identification until it answers.
 +	 */
 +	ts->detected = false;
-+	/* The controller boots from its own flash after the panel's RESX pulse;
-+	 * the vendor's probe reads it ~1.5 s after the display is initialized. */
++	ssd20xx_reset(ts);
++	ssd20xx_boot(ts);
 +	schedule_delayed_work(&ts->poll, msecs_to_jiffies(SSD20XX_SETTLE_MS));
 +	return 0;
 +}
@@ -342,7 +442,7 @@
 +	if (!ts)
 +		return -ENOMEM;
 +	ts->client = client;
-+	ts->reset = devm_gpiod_get_optional(&client->dev, "reset", GPIOD_OUT_HIGH);
++	ts->reset = devm_gpiod_get_optional(&client->dev, "reset", GPIOD_OUT_LOW);
 +	if (IS_ERR(ts->reset))
 +		return dev_err_probe(&client->dev, PTR_ERR(ts->reset),
 +				     "failed to get reset GPIO\n");

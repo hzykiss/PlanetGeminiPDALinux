@@ -174,6 +174,32 @@ vendor 系统上的触摸事实（dmesg + /sys）：
 只能在“面板/TDDI 初始化”这一段（vendor 的显示由 LK 初始化，内核 LCM 只是 stub；我们是在
 内核里跑 patch 0013 的 DSI 序列）。
 
+### 根因与修复（2026-10-28，已实机验证）
+
+对照 vendor 源码 `SSD209XX/ssd20xx.c` 后发现：**SSD2092 在上电后停在 boot 状态**，
+此时普通寄存器读（写 2 字节地址 + 读）只会把地址回显回来（我们量到 `0x56 → "56 00"`、
+`0x52 → "52 00"`，之前误判成"完全没响应"）。vendor 的 probe 里有一段我们漏掉的握手：
+
+```c
+ds_read_boot_st();              /* 4 字节命令 0x0000 读 2 字节 → 0x8000 */
+ds_init_code();                 /* eflash 写 0xE003=0x0007，再 0xE000=0x0048 */
+solomon_get_version_boot();     /* 命令 0x000F + 参数 0x0080 读 10 字节版本 */
+ds_clear_int();                 /* 命令 0x0001 写 0,0 */
+sint_unstall();                 /* 命令 0x0002 写 0,0 */
+```
+
+补上这段（驱动里的 `ssd20xx_boot()`）后，同一块硬件立刻正常：
+
+```
+solomon-ssd20xx 3-0053: SSD2092 boot status 0x8000, version 05 24 02 00 16 20 04 05 42 17 (ES2)
+solomon-ssd20xx 3-0053: SSD20xx touchscreen detected: 1080x2160
+```
+
+顺带确认的几件事：DS 命令帧是 **4 字节（cmd_lo, cmd_hi, arg_lo, arg_hi）**，之后跟读；
+普通寄存器读必须有这段握手才有意义；`vtouch`(vldo28) 与复位脉冲都不是关键（保留即可）；
+中断清除用 vendor 的 4 字节形式 `[0x43,0x00,0x01,0x00]`；触摸总线降到 100 kHz 与 400 kHz 都能工作。
+A 机（NT36772，同一 i2c-3）在 100 kHz 下不受影响。
+
 ### 下一步可试（按代价排序）
 
 1. 面板 prepare 后再等更久/多发几次 `SWRESET(0x0044)` 再读（现在已按 1 s 重试）；
