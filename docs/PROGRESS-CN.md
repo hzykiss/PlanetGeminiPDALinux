@@ -292,3 +292,35 @@ MSDC 寄存器。
 用 `/dev/mem` dump MSDC 0x11230000 的 PAD_TUNE/PAD_TUNE0/PAD_DS_TUNE/…
 寄存器（mainline 同名寄存器偏移见 `drivers/mmc/host/mtk-sd.c`），再翻译成
 `mediatek,pad-tune` / `hs200-cmd-int-delay` / `hs400-ds-delay`。
+
+## 2026-10-28 晚：触摸中断的安全实现 + B 设备事故记录
+
+**目标**：SSD2092 板（B）的触摸从 20 ms 轮询改成共享 EINT 中断驱动，降低触摸延迟。
+
+**第一版做法（有 bug，已废弃）**：Novatek 驱动在"放弃识别"时用
+`devm_free_irq()` 把共享 EINT（GPIO85）交还给 Solomon。结果 **B 在启动约 28 s
+（正是 Novatek 放弃的时刻）后整机卡死**：USB gadget 还在枚举，但无 IP、不通 ARP、
+不在 WiFi、不发 netconsole，硬件看门狗也没复位（说明不是简单死循环，而是某个
+workqueue/中断路径卡住）。A 不受影响，因为 A 上的 Novatek 芯片正常，走不到那条路径。
+恢复办法只有物理断电重启（B 当时不在家，SPFT 已 armed 等 BROM）。
+
+**现在的做法（安全）**：两个驱动都读 `/chosen/atag,videolfb` 判断本机是哪批面板：
+
+- SS D2092 板（`*ssd2092*`）：Novatek 驱动 probe 直接 `-ENODEV`，从不申请 EINT；
+  Solomon 在 probe 时就拿到 IRQ 并 `enable_irq()`（之前缺这一步，中断其实是关的）。
+- NT36672 板：Solomon 驱动 probe 直接 `-ENODEV`，不再空轮询 0x53，也不再往
+  KWin 注册幽灵触摸设备（A 上触摸设备从 2 个变回 1 个）。
+
+这样没有任何"抢占/释放共享中断"的运行时动作，两个驱动各自只在自己芯片存在的板子上
+注册。
+
+**A 设备验证（内核 #88）**：
+
+```
+serial 0x22da8f3a   kernel #88   eMMC DDR52   直读 75.9 MB/s
+cpu8=1 cpu9=1       plasma 运行中   2160x1080 Rotation 2
+irq23 -> 3-0062 (Novatek)         触摸设备只有 1 个
+systemsettings --version 473 ms
+```
+
+B 设备待物理重启后刷同一版内核（`/home/hzy/boot-only-fix/` 只写 p22 的 SPFT 包）。

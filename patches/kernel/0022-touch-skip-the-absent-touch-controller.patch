@@ -1,0 +1,54 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] touch: skip the touch controller that this board does not have
+
+Both LCM batches carry the nodes of both touch controllers and only one of them
+is populated.  The Novatek driver is a panel follower, so it used to request the
+shared EINT (GPIO85) at probe and only found out much later that its chip is not
+there - which left the Solomon controller on the SSD2092 boards polling every
+20 ms.
+
+Ask the bootloader which panel it found (/chosen/atag,videolfb, the same source
+the DRM driver uses to pick the LCM) and bail out of the controller that cannot
+be present, so the shared interrupt ends up with the driver whose chip actually
+answers.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/drivers/input/touchscreen/novatek-nt36xxx.c
++++ b/drivers/input/touchscreen/novatek-nt36xxx.c
+@@ -615,8 +615,35 @@
+ }
+ 
+ 
++/*
++ * Both LCM batches ship the two touch controllers' nodes in the same DT; only
++ * one of them is populated.  The Gemini bootloader passes the panel it found
++ * in /chosen/atag,videolfb, so use that to skip the controller that cannot be
++ * there - otherwise the absent driver keeps the shared EINT (GPIO85) and the
++ * Solomon controller has to poll.
++ */
++static bool nvt36xxx_board_is_ssd2092(void)
++{
++	struct device_node *chosen;
++	const char *lcm = NULL;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return false;
++	of_property_read_string(chosen, "atag,videolfb", &lcm);
++	of_node_put(chosen);
++
++	return lcm && strstr(lcm, "ssd2092");
++}
++
+ static int nvt36xxx_probe(struct i2c_client *client)
+ {
++	if (nvt36xxx_board_is_ssd2092()) {
++		dev_info(&client->dev,
++			 "board has the SSD2092 LCM, this controller is absent\n");
++		return -ENODEV;
++	}
++
+ 	struct device *dev = &client->dev;
+ 	struct nvt36xxx_data *data;
+ 	struct input_dev *input;

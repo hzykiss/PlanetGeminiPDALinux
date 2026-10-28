@@ -187,7 +187,7 @@
 +&cpu9 { capacity-dmips-mhz = <1024>; };
 --- a/drivers/input/touchscreen/solomon-ssd20xx.c
 +++ b/drivers/input/touchscreen/solomon-ssd20xx.c
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,543 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Solomon Systech SSD20xx TDDI touchscreen (6-byte point protocol).
@@ -555,6 +555,7 @@
 +		return;
 +	}
 +	ts->irq = irq;
++	enable_irq(irq);	/* requested with IRQF_NO_AUTOEN */
 +	dev_info(&ts->client->dev, "using interrupt %d\n", irq);
 +}
 +
@@ -610,8 +611,36 @@
 +	.panel_unpreparing = ssd20xx_panel_unpreparing,
 +};
 +
++
++/*
++ * The two LCM batches both carry the nodes of both touch controllers; only one
++ * of them is populated.  The bootloader reports the panel it found in
++ * /chosen/atag,videolfb, so skip this driver entirely on the NT36672 boards
++ * instead of polling an address that never answers.
++ */
++static bool ssd20xx_board_is_ssd2092(void)
++{
++	struct device_node *chosen;
++	const char *lcm = NULL;
++	bool ret;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return true;
++	of_property_read_string(chosen, "atag,videolfb", &lcm);
++	of_node_put(chosen);
++	ret = !lcm || strstr(lcm, "ssd2092");
++	return ret;
++}
++
 +static int ssd20xx_probe(struct i2c_client *client)
 +{
++	if (!ssd20xx_board_is_ssd2092()) {
++		dev_info(&client->dev,
++			 "board has the NT36672 LCM, this controller is absent\n");
++		return -ENODEV;
++	}
++
 +	struct ssd20xx_data *ts;
 +	struct input_dev *input;
 +	u32 max_x = 0, max_y = 0;

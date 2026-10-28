@@ -29,7 +29,7 @@ install_bc_if_needed
 #   0019 dts: disable the ambient light sensor (brightness is manual)
 #   0020 dts: eMMC DDR52/HS200 (fast app start-up)
 #   0021 dts: CPU cluster capacities (scheduler uses the A72 cores)
-#   0022 touch: novatek releases the shared EINT when its controller is absent
+#   0022 touch: skip the touch controller this board does not have
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -51,7 +51,7 @@ for p in \
 	patches/kernel/0019-dts-disable-the-ambient-light-sensor.patch \
 	patches/kernel/0020-dts-emmc-use-ddr52-hs200-instead-of-high-speed.patch \
 	patches/kernel/0021-dts-give-the-cpu-clusters-their-real-capacity.patch \
-	patches/kernel/0022-touch-novatek-release-the-shared-eint-when-absent.patch; do
+	patches/kernel/0022-touch-skip-the-absent-touch-controller.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
