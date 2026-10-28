@@ -1,0 +1,38 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: disable the BMI160 so KWin keeps a fixed landscape transform
+
+iio-sensor-proxy exposes the accelerometer to KWin, which has
+tabletModeEngaged=true on this hardware and therefore rotates the output to
+match the physical pose.  The two devices reported different poses at boot
+(A: flat, "undefined"; B: "bottom-up"), which is why B started portrait while A
+started landscape, and why the saved transform in kwinoutputconfig.json never
+survived (KWin rewrites it from the sensor decision).
+
+The vendor kernel keeps one fixed rotation for both panels
+(CONFIG_MTK_LCM_PHYSICAL_ROTATION="90"), so do the same here: disable the
+accelerometer node.  iio-sensor-proxy then reports HasAccelerometer=false, the
+ambient light sensor stays available for auto-brightness, and both devices sit
+at 2160x1080 Rotation 2 regardless of how they are held.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1707,6 +1707,17 @@
+ 		mount-matrix = "0", "-1", "0",
+ 			       "-1", "0", "0",
+ 			       "0", "0", "-1";
++		/*
++		 * Disabled on purpose: iio-sensor-proxy feeds this accelerometer
++		 * to KWin, which then auto-rotates the output to whatever pose
++		 * the device happens to be in (tabletModeEngaged is true on this
++		 * hardware, and the two LCM batches report different poses at
++		 * boot).  The display is meant to stay landscape like the vendor
++		 * kernel's CONFIG_MTK_LCM_PHYSICAL_ROTATION, so keep KWin from
++		 * seeing an orientation sensor.  The ambient light sensor below
++		 * is untouched and still drives auto-brightness.
++		 */
++		status = "disabled";
+ 	};
+ 
+ 	/*

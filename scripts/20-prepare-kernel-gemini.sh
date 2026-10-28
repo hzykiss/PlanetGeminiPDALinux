@@ -25,6 +25,7 @@ install_bc_if_needed
 #   0014 mtk-dsi: recover video output (PHY re-arm + one restart after enable)
 #   0015 console: build Terminus 12x24 into the kernel (fbcon=font:TER12x24)
 #   0017 touch: Solomon SSD20xx driver + node (second LCM batch touch controller)
+#   0018 dts: disable the accelerometer so KWin keeps a fixed landscape transform
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -41,7 +42,8 @@ for p in \
 	patches/kernel/0013-panel-add-the-gemini-ssd2092-lcm-variant.patch \
 	patches/kernel/0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch \
 	patches/kernel/0015-console-add-terminus-12x24-as-a-built-in-font.patch \
-	patches/kernel/0017-touch-add-solomon-ssd20xx-for-the-ssd2092-lcm.patch; do
+	patches/kernel/0017-touch-add-solomon-ssd20xx-for-the-ssd2092-lcm.patch \
+	patches/kernel/0018-dts-disable-the-accelerometer-keep-a-fixed-landscape.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
