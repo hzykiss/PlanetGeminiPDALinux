@@ -8,12 +8,15 @@
 # with no orientation sensor) then tends to fall back to a portrait 180 degree
 # transform, so set the landscape transform explicitly here.
 #
-# Mapping: NT36672 -> left (90 CCW), SSD2092 -> right (90 CW).
+# Mapping: both batches use left (90 CCW).  Measured on the SSD2092 device:
+# with right the whole session (display and touch alike) was turned 180
+# degrees, i.e. the top-left corner of the glass reported native (50, 2100)
+# and landed in the bottom-right of the screen.  left puts it at (50, 50).
 [ -x /usr/bin/kscreen-doctor ] || exit 0
 
 lcm=$(tr -d '\0' < /proc/device-tree/chosen/atag,videolfb 2>/dev/null)
 case "$lcm" in
-*ssd2092*) rot=right ;;
+*ssd2092*) rot=left ;;
 *)         rot=left ;;
 esac
 
