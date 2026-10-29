@@ -1,0 +1,13 @@
+[Unit]
+Description=Warm the page cache with the Qt/KDE libraries
+After=plasma-workspace.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-libs-preload
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

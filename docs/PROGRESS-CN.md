@@ -509,3 +509,49 @@ setuid 文件数：17
 
 顺带：完整 SPFT 包已按新脚本重建（`out-gemini/gemini-archlinux-x25-wifi-spflash.zip`，
 1748 MB，含 6 GiB KDE rootfs + HS400/A72/触摸/横屏调优，p29 内 setuid 17 个已核验）。
+
+## 2026-10-29：KDE 程序启动仍然慢 —— 实测定位
+
+用户反馈"设置"等程序打开还是慢。逐层测量（B 机，内核 #91，eMMC HS400）：
+
+| 被测对象 | 窗口出现 / 耗时 |
+| --- | --- |
+| `kwriteconfig6 --help`（纯 Qt C++） | 0.25 s，CPU 0.03 s |
+| 最小 QtQuick 窗口（`qml6` + Window） | 0.15 s |
+| `kcmshell6 --list` / `systemsettings --list` | 0.42 / 0.46 s |
+| `systemsettings`（设置主窗口） | **3.2–3.4 s，CPU 2.6–2.7 s** |
+| `kcmshell6 kcm_keys` / `kcm_kscreen` | **4.3–4.5 s，CPU 3.3–3.4 s** |
+| 冷页缓存（drop_caches 后）同一操作 | **6.0–6.2 s** |
+
+窗口出现时间用 KWin 脚本（`workspace.windowAdded`）实测，不是猜的。
+
+**CPU 采样剖析**（无 perf/strace，用 ptrace 每 2 ms 抓 PC+LR，5 s/660 样本）：
+
+```
+48%  libQt6Core      （KConfig/KPluginFactory/QString 之类的对象与字符串工作）
+27%  libc            （malloc/free 为主）
+18%  libfontconfig + libexpat
+ 2%  libQt6Qml       ← QML 编译/实例化其实不是瓶颈
+ 2%  ld-linux        （263 个 .so、9.3 万次重定位）
+```
+
+**逐一排除的假设**（都实测过，无改善）：
+- QML 磁盘缓存：`QML_DISK_CACHE=off` 只慢 0.2 s，缓存没有坏；
+- 字体：移走 80 MB Noto CJK、`FONTCONFIG_FILE` 换成最小配置 → 无变化；
+- 语言包：`LANG=C` 启动时间一样（`/usr/share/locale` 454 MB 只是占空间）；
+- 频率：把大核 min 钉到 1.4 GHz / 2.59 GHz 只有 ~0–12% 波动，且 CPU 本身健康
+  （`openssl speed sha256`：A72 1.21 GB/s，A53 0.61 GB/s；温度 38–49 ℃ 无降频）；
+- 渲染后端：`QT_QUICK_BACKEND=software` 只快 ~12%；
+- ksycoca：启动时没有重建（mtime 不变），全量重建也只要 0.4 s。
+
+**结论**：机器本身没问题，是 Plasma 6 的 KCM 框架在这颗 2×A72 上需要 ~3.3 s 的单核
+CPU 时间（x86 笔记本上约 0.6–1 s，按单核性能折算基本吻合）。后续打开同一个程序是
+"单实例激活"，几乎瞬时（0.4 s），所以体感差异主要来自**每次冷启动的第一次**。
+
+**已落地的优化**：登录后预读 Qt/KDE 动态库到页缓存
+（`/usr/local/bin/gemini-libs-preload` + 用户级 `gemini-libs-preload.service`，nice 19 /
+ionice idle，约 2 s 后台 I/O）。实测**冷启动从 6.1 s 降到 5.5 s**，对每个程序的首次
+启动都有效。已装到两台设备，也写进 overlay，后续镜像自带。
+
+**没采用的**（需要用户权衡）：把大核最小频率钉高（省 ~0.3 s，费电）、设置类程序强制
+软件渲染（快 12%，但界面会掉帧）、裁剪不用的 KCM 插件（省 0.3–0.4 s，功能变少）。
