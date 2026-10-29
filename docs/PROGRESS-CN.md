@@ -470,3 +470,42 @@ dmesg 没有 CRC 报错，链路是"慢慢变慢"而不是报错重传，判断�
 `vqmmc` 仍锁 3.0 V；UHS 的 pinctrl 状态留在 DT 里，等以后拿到 vendor 焊盘表再启用。
 
 A 机那张卡（product "SDU1"）本身很慢，high-speed 也只有 6.8 MB/s——是卡的限制。
+
+## 2026-10-29：锁屏输密码无法解锁（setuid 位被构建脚本清掉）
+
+**现象**：锁屏后输入正确密码无法解锁；日志里有
+`kscreenlocker_greet: Worker not ready yet, cannot authenticate.` /
+`unix_chkpwd: check pass; user unknown`，B 机则是
+`Received prompt response, but no pending prompt was found!`。
+
+**根因**：镜像里 **一个 setuid 程序都没有**（`find /usr -perm -4000` = 0）。
+`60-rootfs-inner.sh` 结尾有一句
+
+```sh
+chown -R 0:0 "$ROOT/etc" "$ROOT/usr" "$ROOT/boot" "$ROOT/var"
+```
+
+而 **chown 会清掉文件的 setuid/setgid 位**，于是 `su`、`passwd`、`pkexec`、`mount`、
+`kscreenlocker` 依赖的 `unix_chkpwd` 全变成 755。锁屏进程以普通用户身份跑，
+`pam_unix` 必须通过 setuid 的 `unix_chkpwd` 校验密码 → 失败 → 无法解锁。
+
+**修复**：
+
+1. 构建脚本：chown 前把 `(mode, path)` 记下来，chown 之后按原 mode 恢复
+   （`SETID_LIST`），新镜像不再丢这个位。
+2. 已经产出的镜像/设备：用包内自己的 mtree 数据库恢复，见
+   `scripts/87-fix-rootfs-modes.py <挂载点>`（同时修正 chown 造成的 group 丢失，
+   比如 `wall` 的 tty、`dbus-daemon-launch-helper` 的 dbus 组）。
+3. 设备上实测验证（以普通用户、锁屏用的 `kde` 服务做 PAM 认证）：
+
+```
+pam_start rc=0
+pam_authenticate service=kde user=gemini rc=0     ← 密码 gemini 通过
+setuid 文件数：17
+```
+
+**教训**：任何对已安装系统的 `chown -R` 都会顺手清掉 setuid；改归属必须同时恢复
+`-perm -4000/-2000` 的位。
+
+顺带：完整 SPFT 包已按新脚本重建（`out-gemini/gemini-archlinux-x25-wifi-spflash.zip`，
+1748 MB，含 6 GiB KDE rootfs + HS400/A72/触摸/横屏调优，p29 内 setuid 17 个已核验）。

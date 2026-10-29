@@ -239,7 +239,20 @@ umount "$ROOT" 2>/dev/null || true
 # Files copied from the host/overlay are owned by the build user; the
 # installed system must be root-owned (sudoers, modules, docs, ...).
 # Do not touch /home/gemini, which was created by useradd.
+#
+# chown clears the setuid/setgid bits of every file it touches, which silently
+# broke su, passwd, pkexec, mount and - most visibly - unix_chkpwd, so the lock
+# screen could not verify a password any more.  Remember the special bits,
+# restore ownership, then put them back.
+SETID_LIST=/tmp/gemini-setid.list
+( cd "$ROOT" && find etc usr boot var -xdev -type f \( -perm -4000 -o -perm -2000 \) -printf '%m %p\n' 2>/dev/null ) > "$SETID_LIST" || true
 chown -R 0:0 "$ROOT/etc" "$ROOT/usr" "$ROOT/boot" "$ROOT/var" 2>/dev/null || true
+if [ -s "$SETID_LIST" ]; then
+	while read -r mode path; do
+		[ -n "$mode" ] && [ -n "$path" ] && chmod "$mode" "$ROOT/$path" 2>/dev/null || true
+	done < "$SETID_LIST"
+	echo "[rootfs] restored $(wc -l < "$SETID_LIST") setuid/setgid files"
+fi
 
 echo "[rootfs] creating ext4 image and tarball"
 ROOTFS_IMG="/out/gemini-rootfs.img"
