@@ -14,7 +14,9 @@ CPU      0-9（8×A53 + 2×A72，A72 启动约 46s 后自动上线，最高 2.58
 WiFi     BM_WIFI_5G @ 5180 MHz（-45 dBm），WMM+HT40+接收聚合；RX 36.6 / TX 20.4 Mbit/s
          （2.4 GHz ch6：RX 51.3 / TX 24.0）；ping 39 ms
 蓝牙     hci0 地址 62:C1:29:17:48:D5，经典 BR/EDR + BLE 扫描可用，默认不上电
-音频     mt6797-mt6351 声卡；播放/录音已实测；路由由 asound.state 开机恢复
+音频     mt6797-mt6351；扬声器 + 内置麦克风都已用主机的麦克风/声学回环验证；
+         HPL/HPR Mux = Audio Playback（不是 LoudSPK Playback），原生 PipeWire 可见
+         "Internal speakers" / "Internal microphone"（见 2026-10-30 一节）
 电池     bq25890 + mt6351-fgadc，100% / Full / 4.30 V / 37 ℃
 失败单元 0
 ```
@@ -642,3 +644,63 @@ ionice idle，约 2 s 后台 I/O）。实测**冷启动从 6.1 s 降到 5.5 s**�
 所以 `CHARGE_FULL` 只会"涨到见过的最大值"，健康度在换电池之前会一直是 100 %，
 不要拿它当老化指标。充电随机启停的另一半（源侧限流）交给 ICO 之后也不再需要手动
 `gemini-battery --limit-input`。
+
+
+## 2026-10-30：扬声器无声的真正原因 + 麦克风（PipeWire）
+
+用户报"音频驱动之前修了但没使用，今天用发现还是没声音"。之前的两条修复
+（AFE 单组件、DPCM 互连开关）仍然必要，但**不是全部**：
+
+1. **HPL/HPR Mux = Open**。MT6351 的 DAPM 必须选中一个输入才会给
+   `HPL/HPR Power` 上电；保存的 `asound.state` 里是 `Open`，所以
+   `Speaker` 事件根本不会触发，外部功放 GPIO 也不动。
+   `LoudSPK Playback` 是陷阱：它让 DAPM/功放动作（dmesg 有 enable/readback），
+   但**没有声音**。正确的是 **`Audio Playback`**，与 NixOS 参考实现
+   `nixos-gemini/nixos/audio-routes.nix` 一致。
+2. **PipeWire 用 S32_LE 打开 capture，S32 录音是"假"的**：
+   `arecord -f S16_LE` 正常，`arecord -f S32_LE` 只有几 LSB 噪声。
+   ACP 默认协商 S32，所以桌面里麦克风看起来是死的。
+   修法：`patches/kernel/0028` 让 AFE/ADDA 的 **capture** DAI 只声明
+   S16_LE/S24_LE（playback 仍保留 S32），PipeWire 现在用 S24_LE。
+3. **UCM**：新增 `conf.d/mt6797-mt6351` + `MediaTek/Gemini/{Gemini,HiFi}.conf`，
+   把 Speaker/Headphones/Mic 暴露给 PipeWire，并在每次打开 PCM 前写好
+   AFE 互连、HPL/HPR mux、ADC/PGA mux、PGA 增益。`CapturePCM` 必须写
+   硬件名 `hw:${CardId},3`；自定义 plug PCM 会被 ACP 拒绝，整卡退回
+   `off`/`pro-audio`（踩过）。
+4. **状态**：`asound.state` 固化 `HPL/HPR = Audio Playback`、`Speaker on`、
+   `Headphone Volume = 18,18`（100 %）、`PGA Volume = 4,4`，以及麦克风
+   `ADC L/R = Left/Right Preamplifier`、`PGA L/R = AIN0`。
+   `gemini-audio` 重写为按名字 `cset`（旧版用 `amixer sset Headphone/Headphone`
+   从来没有真正切到 mux）。
+
+**声学验证**（主机笔记本麦克风录 Gemini 放的 440 Hz，Goertzel 检测）：
+
+| 测试 | 主机麦克风 RMS | 440 Hz 相对 420/460 Hz |
+| --- | --- | --- |
+| 环境底噪 | 0.119 | 无峰 |
+| B，Audio Playback，100 % | 0.45–0.52 | +42 dB / +42 dB |
+| A，Audio Playback，100 % | 0.35–0.38 | +34 dB / +41 dB |
+| B，LoudSPK Playback | 0.147 | 无峰（功放动作但不出声） |
+| B，Open | 0.136 | 无峰（功放不动） |
+
+麦克风用设备自己的扬声器做声学回环（PipeWire `parecord` + `paplay`）：
+B 在 1–2 s 窗口 RMS 0.153、440 Hz 能量 5106（邻近频点 1.2/3.8）；
+A 在 1–2 s 窗口 RMS 0.305、440 Hz 能量 2786（邻近频点 8.3/12.7）。
+
+**落点**：
+
+- `patches/kernel/0028-afe-do-not-advertise-s32-capture.patch`
+- `rootfs/overlay-linux-gemini/usr/share/alsa/ucm2/...`
+- `rootfs/overlay-linux-gemini/var/lib/alsa/asound.state`
+- `rootfs/overlay-linux-gemini/usr/local/bin/gemini-audio`
+- `scripts/20-prepare-kernel-gemini.sh`（补丁列表 + 给 `mt6797-dai-adda.c` 加可写）
+
+两台设备都已刷内核 `#98`（2026-10-30 01:36 构建）并验证：
+A `0x22da8f3a`、B `0x5b3ff93b`；音频状态都是
+`HPL Mux=Audio Playback`、`Speaker Switch=on`、`Headphone Volume=18,18`，
+PipeWire 都有 "Internal speakers" + "Internal microphone"。
+**听筒（Receiver，`RCV Mux`/`Handset Volume`）是另一条模拟路径**，本次验证的
+是外放扬声器，不是听筒。
+
+下一步（按用户安排）：两台设备的 netconsole（注意两台 gadget IP/MAC 相同，
+必须按 USB 端口分别路由）→ WiFi 吞吐。

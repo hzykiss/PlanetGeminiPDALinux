@@ -210,9 +210,9 @@ gemini-wifi-power                        # WiFi 省电状态
   `set_power_save`/`get_power_save`，所以 `gemini-wifi-power` 只做状态提示。
 - 传感器（`gemini-health` 里可见）：bmi160 加速度/陀螺、stk3310 光照/接近，读数正常。
 
-## 音频：已修好（播放 + 录音都在真机验证）
+## 音频：扬声器 + 麦克风（真机声学验证）
 
-### 两个根因
+### 四个根因（按发现顺序）
 
 1. **AFE 把组件拆成了两个**：一个没有 DAIs 的 platform 组件 + 一个只有 DAIs 的组件。
    机器驱动的声卡 probe 正好撞在两次注册之间，于是
@@ -222,46 +222,94 @@ gemini-wifi-power                        # WiFi 省电状态
 2. **DAPM 互连开关默认是关的**：DPCM 需要 `DL1 → ADDA_DL_CHx → ADDA Playback`
    的 mixer 路径是"on"才算有效后端，否则报
    `no backend DAIs enabled for Playback_1, possibly missing ALSA mixer-based routing`。
+3. **HPL/HPR Mux 默认是 `Open`**（这是 2026-10-29 用户报"还是没声音"的直接原因）。
+   MT6351 的 DAPM 路径要求 `HPL Mux`/`HPR Mux` 选中一个输入；保存的
+   `asound.state` 里是 `Open`，于是 DAPM 不会给 `HPL/HPR Power` 上电，
+   外部扬声器放大器也就不会被 `Speaker` 事件打开。
+   注意 `LoudSPK Playback` **不是**正确选项：它能让 DAPM 和功放 GPIO 动起来
+   （dmesg 能看到 amplifier enable/readback），但在这块板子上**没有声音**。
+   正确值是 **`Audio Playback`**，与 NixOS 参考实现
+   （`nixos-gemini/nixos/audio-routes.nix`）一致。
+4. **S32_LE 录音是"假"的**：ALSA `arecord -f S16_LE` 能录到麦克风，但
+   `arecord -f S32_LE` 只有几 LSB 的噪声。PipeWire/ACP 默认协商 S32_LE，
+   于是桌面里麦克风看起来完全没声音。修法（`patches/kernel/0028`）：
+   AFE 和 ADDA 的 capture DAI 不再声明 S32_LE，只保留 S16_LE/S24_LE；
+   PipeWire 现在用 S24_LE 打开 `hw:0,3`。
 
-### 生效方式（已固化）
+### 已固化的路由
 
-`/var/lib/alsa/asound.state` 由 `alsa-restore.service` 在开机时恢复，里面已保存：
+`/var/lib/alsa/asound.state`（`alsa-restore.service` 开机恢复）：
 
 ```text
-ADDA_DL_CH1 DL1_CH1   on     # 播放：DL1 -> ADDA
+DAC In Mux            Normal Path
+ADDA_DL_CH1 DL1_CH1   on            # 播放：DL1 -> ADDA
 ADDA_DL_CH2 DL1_CH2   on
-UL1_CH1 ADDA_UL_CH1   on     # 录音：ADDA -> UL1
-Speaker               on
-Headphone Volume      80%
+HPL Mux               Audio Playback
+HPR Mux               Audio Playback
+Speaker Switch        on            # 外放功放；jack 插入时机器驱动会自己关掉
+Headphone Volume      18,18         # 100 %；100 % 抓取时用这个值
+PGA Volume            4,4           # 麦克风 PGA 最大
+ADC L/R Mux           Left/Right Preamplifier
+PGA L/R Mux           AIN0          # 内置麦克风
 ```
 
-实测（重启后不执行任何 amixer 命令）：
+UCM profile 也已随镜像安装：
 
 ```text
-$ speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1
-0 - Front Left / 1 - Front Right / Time per period = 4.99s   → 播放正常
-
-$ arecord -D hw:0,3 -f S16_LE -r 48000 -c 1 -d 2 /tmp/rec.wav
-Recording WAVE ... 192044 bytes                              → 录音 DMA 通路正常
+/usr/share/alsa/ucm2/conf.d/mt6797-mt6351/mt6797-mt6351.conf
+/usr/share/alsa/ucm2/MediaTek/Gemini/{Gemini,HiFi}.conf
 ```
+
+它把 `Speaker` / `Headphones` / `Mic` 暴露给 PipeWire，并在每次打开
+PCM 前用 `cset` 写好 AFE 互连、HPL/HPR mux、ADC/PGA mux。这样
+KDE/PipeWire 里会直接出现 "Internal speakers" 和 "Internal microphone"，
+不再落到没有 capture 的 `stereo-fallback` 或 `Dummy Output`。
+`CapturePCM` 必须写硬件名 `hw:${CardId},3`；UCM 里写自定义 plug PCM
+会被 ACP 拒绝，整张卡退回 `off`/`pro-audio`。
+
+### 验证（2026-10-30，两台设备）
+
+用**主机笔记本的麦克风**录 Gemini 自己放的 440 Hz 正弦，做 Goertzel 检测：
+
+| 测试 | 主机麦克风 RMS | 440 Hz 相对 420/460 Hz |
+| --- | --- | --- |
+| 环境底噪 | 0.119 | 无峰 |
+| Gemini B，`Audio Playback`，音量 100 % | 0.45–0.52 | +42 dB / +42 dB |
+| Gemini A，`Audio Playback`，音量 100 % | 0.35–0.38 | +34 dB / +41 dB |
+| B，`LoudSPK Playback` | 0.147 | 无峰（功放有动作但不出声） |
+| B，`Open` | 0.136 | 无峰（功放不动作） |
+
+麦克风用 Gemini 自己的扬声器做声学回环（PipeWire `parecord` + `paplay`）：
+
+```text
+B: 1–2 s 窗口 RMS 0.153，440 Hz 能量 5106（420/460 Hz 只有 1.2/3.8）
+A: 1–2 s 窗口 RMS 0.305，440 Hz 能量 2786（420/460 Hz 只有 8.3/12.7）
+```
+
+两台设备都已刷内核 `#98`（含 `0028`），并用 UCM 暴露麦克风。
+**注意**：Gemini 还有一路 `Receiver`（听筒/受话器，`RCV Mux` +
+`Handset Volume`），它和走 `HPL/HPR → 外放功放` 的扬声器是两条不同的
+模拟路径；上面验证的是外放扬声器，不是听筒。
 
 ### 工具
 
 ```sh
-gemini-audio status             # 声卡 + 路由状态
-gemini-audio speaker            # 切扬声器
-gemini-audio headphone          # 切耳机
+gemini-audio status             # 声卡 + HPL/HPR mux + 音量 + jack 状态
+gemini-audio speaker            # 路由到内置扬声器（Speaker 开）
+gemini-audio headphone          # 路由到耳机口（外放功放关）
 gemini-audio test               # 播 2 秒 440Hz 测试音
 gemini-audio record /tmp/a.wav 5
 ```
 
 ### 已知限制
 
-- 只验证了 48 kHz / S16_LE / 双声道；其它采样率未逐一测试；
-- 耳机插拔由 MT6351 的 headset detector 上报（`Headphone Jack`/`Headset Mic Jack`），
-  jack 自动切换策略还没写成 udev/ALSA UCM 规则，目前用 `gemini-audio speaker|headphone` 手动切；
+- 只验证了 48 kHz / S16_LE / S24_LE；其它采样率未逐一测试；
+- 耳机插拔的 `Headphone Jack` 已接到 UCM（`JackControl`/`JackHWMute`），
+  插入时机器驱动会关掉外放功放；但**耳机麦克风**（AIN1）的 UCM 设备暂时
+  移除（ACP 会把 `Headset` 当成默认 capture，抢在 `Mic` 前面），内置麦克风
+  优先；需要时用 `gemini-audio record` 或手动 `PGA L Mux=AIN1`；
 - 通话/蓝牙音频（SCO）未涉及；
-- 录音电平需要 `ADC L/R Mux` + PGA 增益调整，默认偏小。
+- `Handset Volume`（听筒）默认 0，避免误开受话器；需要时用 amixer 调整。
 
 
 ## 5GHz：管制域已修好，但驱动只有接收侧

@@ -6,7 +6,7 @@
 本工程的目标是"能日常用的命令行 Linux 设备"，而不是研究快照：内核、rootfs、
 initramfs、刷机包、调试通道全部可复现，并且每一项适配都记录实测证据。
 
-> **一句话状态（2026-10-27）**：显示、触摸、键盘、音频（播放+录音）、电池/充电、
+> **一句话状态（2026-10-30）**：显示、触摸、键盘、扬声器+麦克风（PipeWire）、电池/充电、
 > SD 卡、8×A53 + 2×A72（自动上线）、cpufreq、热节流、**2.4 GHz + 5 GHz WiFi**、
 > 经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；**缺 cpuidle/suspend**（故已
 > 屏蔽系统睡眠）、BLE 配对连接、WiFi WMM/HT 吞吐、蜂窝基带/GPS/摄像头。
@@ -24,7 +24,7 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 | 温度 | 空闲 SOC 46–48 ℃，10 核满载 90 s → 57 ℃，无报错 |
 | 显示 | 1080×2160（DRM/DSI + PWM 背光），fbcon `rotate:3`；两种面板自动识别：NT36672 / SSD2092，见 [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) |
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
-| 音频 | `mt6797-mt6351` 声卡，播放（`speaker-test`）与录音（`arecord`）均验证 |
+| 音频 | `mt6797-mt6351`；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 有 Speaker+Mic 端点 |
 | 电池 | `bq25890` 充电器 + `mt6351-fgadc` 电量（4.30 V / 37 ℃ / capacity） |
 | WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用：5 GHz 实测 **RX 36.6 / TX 20.4 Mbit/s**，2.4 GHz 实测 **RX 51 / TX 24 Mbit/s**（见 `docs/WIFI-RATE-CN.md`） |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
@@ -145,9 +145,10 @@ ssh root@<device> 'systemctl reboot'
 | `0006-gemini-dts-register-drm-at-boot-for-the-logo` | 去掉 `mediatek,drm-on-demand`，让 DRM 在 logo 数据被释放前注册 → 企鹅 logo 可见 |
 | `0007-defer-cpu-clock-and-sram-probe-until-handoff-ready` | `clk-mt6797-cpu` / `cpu-sram-regulator` 失败改为延迟，配合用户态补探恢复 cpufreq |
 | `0008-mt6797-wifi-report-signal-from-data-frames` | 固件关联后不再上报 beacon，RSSI 改由数据帧刷新（`iw link` 才有信号） |
-| `0009-afe-register-one-component-with-dais` | AFE 拆成两个组件注册造成竞态（`CPU DAI DL1 not registered`）；改为单组件 → **音频可用** |
+| `0009-afe-register-one-component-with-dais` | AFE 拆成两个组件注册造成竞态（`CPU DAI DL1 not registered`）；改为单组件 |
 | `0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params` | 5 GHz beacon 只要带 DS Parameter Set 就被丢（多数 AP 都带）→ **5 GHz 扫描/关联可用** |
 | `0013-panel-add-the-gemini-ssd2092-lcm-variant` | Gemini 出厂有两种 LCM（NT36672 / SSD2092）；按 LK 写下的 `/chosen/atag,videolfb` 在运行时选描述符，**同一个镜像两台机器都能出图** |
+| `0028-afe-do-not-advertise-s32-capture` | AFE/ADDA capture 不再声明 S32_LE（S32 录音只有几 LSB 噪声）；PipeWire 因此用 S24_LE，**麦克风在桌面里可用** |
 | `0014-mtk-dsi-restart-the-video-stream-once-after-enable` | DSI 超时/复位后 PHY lane 不再重新武装、SSD2092 又不会锁上第一帧视频流 → 恢复动作 + 启用后 300 ms 重启一次视频流，并附 `mtk_dsi_regs` 调试节点 |
 
 补丁由 `scripts/20-prepare-kernel-gemini.sh` 自动、幂等地应用。

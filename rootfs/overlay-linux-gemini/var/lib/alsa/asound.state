@@ -392,8 +392,8 @@ state.mt6797mt6351 {
 	control.40 {
 		iface MIXER
 		name 'Headphone Volume'
-		value.0 0
-		value.1 0
+		value.0 18
+		value.1 18
 		comment {
 			access 'read write'
 			type INTEGER
@@ -401,15 +401,15 @@ state.mt6797mt6351 {
 			range '0 - 18'
 			dbmin -1000
 			dbmax 800
-			dbvalue.0 -1000
-			dbvalue.1 -1000
+			dbvalue.0 800
+			dbvalue.1 800
 		}
 	}
 	control.41 {
 		iface MIXER
 		name 'Lineout Volume'
-		value.0 0
-		value.1 0
+		value.0 8
+		value.1 8
 		comment {
 			access 'read write'
 			type INTEGER
@@ -417,14 +417,14 @@ state.mt6797mt6351 {
 			range '0 - 18'
 			dbmin -1000
 			dbmax 800
-			dbvalue.0 -1000
-			dbvalue.1 -1000
+			dbvalue.0 -200
+			dbvalue.1 -200
 		}
 	}
 	control.42 {
 		iface MIXER
 		name 'Handset Volume'
-		value 0
+		value 8
 		comment {
 			access 'read write'
 			type INTEGER
@@ -432,14 +432,14 @@ state.mt6797mt6351 {
 			range '0 - 18'
 			dbmin -1000
 			dbmax 800
-			dbvalue.0 -1000
+			dbvalue.0 -200
 		}
 	}
 	control.43 {
 		iface MIXER
 		name 'PGA Volume'
-		value.0 0
-		value.1 0
+		value.0 4
+		value.1 4
 		comment {
 			access 'read write'
 			type INTEGER
@@ -447,8 +447,8 @@ state.mt6797mt6351 {
 			range '0 - 4'
 			dbmin 0
 			dbmax 2400
-			dbvalue.0 0
-			dbvalue.1 0
+			dbvalue.0 2400
+			dbvalue.1 2400
 		}
 	}
 	control.44 {
@@ -510,7 +510,7 @@ state.mt6797mt6351 {
 	control.49 {
 		iface MIXER
 		name 'HPL Mux'
-		value Open
+		value 'Audio Playback'
 		comment {
 			access 'read write'
 			type ENUMERATED
@@ -524,7 +524,7 @@ state.mt6797mt6351 {
 	control.50 {
 		iface MIXER
 		name 'HPR Mux'
-		value Open
+		value 'Audio Playback'
 		comment {
 			access 'read write'
 			type ENUMERATED
@@ -564,7 +564,7 @@ state.mt6797mt6351 {
 	control.53 {
 		iface MIXER
 		name 'ADC L Mux'
-		value Idle
+		value 'Left Preamplifier'
 		comment {
 			access 'read write'
 			type ENUMERATED
@@ -578,7 +578,7 @@ state.mt6797mt6351 {
 	control.54 {
 		iface MIXER
 		name 'ADC R Mux'
-		value Idle
+		value 'Right Preamplifier'
 		comment {
 			access 'read write'
 			type ENUMERATED
@@ -592,7 +592,7 @@ state.mt6797mt6351 {
 	control.55 {
 		iface MIXER
 		name 'PGA L Mux'
-		value None
+		value AIN0
 		comment {
 			access 'read write'
 			type ENUMERATED
@@ -606,7 +606,7 @@ state.mt6797mt6351 {
 	control.56 {
 		iface MIXER
 		name 'PGA R Mux'
-		value None
+		value AIN0
 		comment {
 			access 'read write'
 			type ENUMERATED

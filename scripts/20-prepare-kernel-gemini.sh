@@ -35,6 +35,7 @@ install_bc_if_needed
 #   0025 dts: eMMC HS400 with the data-strobe pin muxed
 #   0026 dts: complete the microSD pad setup (clock pin, drive, pull-up)
 #   0027 power: battery health/energy properties, charger safety timer + ICO
+#   0028 AFE: advertise S32 only for playback (S32 capture is silent)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -61,7 +62,8 @@ for p in \
 	patches/kernel/0024-mmc-mtk-sd-board-sampling-setup-and-tuning-knob.patch \
 	patches/kernel/0025-dts-emmc-run-in-hs400-with-the-data-strobe-pin.patch \
 	patches/kernel/0026-dts-complete-the-microsd-pad-setup.patch \
-	patches/kernel/0027-power-battery-health-and-charger-restart.patch; do
+	patches/kernel/0027-power-battery-health-and-charger-restart.patch \
+	patches/kernel/0028-afe-do-not-advertise-s32-capture.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -85,6 +87,7 @@ for p in \
 		 drivers/clk/mediatek/clk-mt6797-cpu.c \
 		 drivers/regulator/mt6797-cpu-sram-regulator.c \
 		 sound/soc/mediatek/mt6797/mt6797-afe-pcm.c \
+		 sound/soc/mediatek/mt6797/mt6797-dai-adda.c \
 		 drivers/net/wireless/mediatek/mt6797/rx_metadata.c \
 		 drivers/gpu/drm/panel/panel-novatek-nt36672e.c \
 		 drivers/gpu/drm/mediatek/mtk_dsi.c \

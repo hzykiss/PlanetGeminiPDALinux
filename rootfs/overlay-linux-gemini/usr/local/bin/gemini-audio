@@ -1,58 +1,103 @@
 #!/bin/sh
-# Audio helpers for the Gemini: the MT6797 AFE needs its DAPM interconnection
-# switches enabled before the first stream, which the saved ALSA state
-# (/var/lib/alsa/asound.state, restored by alsa-restore.service) provides.
+# Audio helpers for the Gemini (MT6797 AFE + MT6351 codec).
+#
+# The AFE needs its DAPM interconnection switches enabled before the first
+# stream, and the MT6351 HPL/HPR mux must select "Audio Playback".  The saved
+# ALSA state (/var/lib/alsa/asound.state, restored by alsa-restore.service)
+# provides the boot-time baseline; these helpers re-apply it at runtime and
+# document the routing.
+#
+# Note: "LoudSPK Playback" is a valid DAPM route and powers the external
+# amplifier GPIOs, but on the Gemini it produces no acoustic output.  The
+# working DAC -> HPL/HPR path is "Audio Playback".
 #
 #   gemini-audio status            # cards, current routing, levels
-#   gemini-audio speaker           # route to the internal speaker
+#   gemini-audio speaker           # route to the internal speakers
 #   gemini-audio headphone         # route to the headphone jack
 #   gemini-audio test              # 2 s 440 Hz tone on the speaker
 #   gemini-audio record FILE [SEC] # capture from the built-in mic
 set -u
 
 C=0
-w() { amixer -c $C "$@" >/dev/null 2>&1; }
+w() { amixer -c "$C" "$@" >/dev/null 2>&1; }
+cset() { w cset name="$1" "$2"; }
+cget() {
+	raw=$(amixer -c "$C" cget name="$1" 2>/dev/null)
+	val=$(printf '%s\n' "$raw" | sed -n 's/^ *: values=//p' | head -n1)
+	[ -n "$val" ] || { echo "?"; return; }
+	case "$val" in
+	[0-9]*)
+		item=$(printf '%s\n' "$raw" | sed -n "s/^ *; Item #$val '\(.*\)'$/\1/p" | head -n1)
+		[ -n "$item" ] && val="$item"
+		;;
+	esac
+	echo "$val"
+}
 
-route_common() {
-	# DL1 -> ADDA playback path (frontend Playback_1 -> backend Primary Codec)
-	w sset 'ADDA_DL_CH1 DL1_CH1' on
-	w sset 'ADDA_DL_CH2 DL1_CH2' on
-	# capture: ADDA -> UL1
-	w sset 'UL1_CH1 ADDA_UL_CH1' on
-	w sset 'UL1_CH2 ADDA_UL_CH2' on
+playback_route() {
+	# DL1 -> ADDA -> MT6351 DAC -> HPL/HPR (headphone buffers, then the
+	# external speaker amplifiers when the Speaker switch is on).
+	cset 'DAC In Mux' 'Normal Path'
+	cset 'ADDA_DL_CH1 DL1_CH1' 1
+	cset 'ADDA_DL_CH2 DL1_CH2' 1
+	cset 'HPL Mux' 'Audio Playback'
+	cset 'HPR Mux' 'Audio Playback'
+}
+
+capture_route() {
+	# Internal microphone AIN0 -> PGA -> ADC -> ADDA -> UL1.
+	cset 'UL1_CH1 ADDA_UL_CH1' 1
+	cset 'UL1_CH2 ADDA_UL_CH2' 1
+	cset 'AIF Out Mux' 'Normal Path'
+	cset 'ADC L Mux' 'Left Preamplifier'
+	cset 'ADC R Mux' 'Right Preamplifier'
+	cset 'PGA L Mux' 'AIN0'
+	cset 'PGA R Mux' 'AIN0'
 }
 
 status() {
 	aplay -l 2>/dev/null | sed -n '2,6p'
-	echo "--- routing ---"
-	for c in 'ADDA_DL_CH1 DL1_CH1' 'ADDA_DL_CH2 DL1_CH2' 'UL1_CH1 ADDA_UL_CH1'; do
-		printf '%-24s %s\n' "$c" "$(amixer -c $C get "$c" 2>/dev/null | tail -1 | sed 's/^ *//')"
+	echo "--- playback route ---"
+	for n in 'DAC In Mux' 'HPL Mux' 'HPR Mux' 'Speaker Switch'; do
+		printf '%-20s %s\n' "$n" "$(cget "$n")"
 	done
-	printf '%-24s %s\n' Speaker "$(amixer -c $C get Speaker 2>/dev/null | tail -1 | sed 's/^ *//')"
-	printf '%-24s %s\n' Headphone "$(amixer -c $C get Headphone 2>/dev/null | tail -1 | sed 's/^ *//')"
+	for n in 'Headphone Volume' 'Lineout Volume' 'Handset Volume'; do
+		printf '%-20s %s\n' "$n" "$(cget "$n")"
+	done
+	echo "--- capture route ---"
+	for n in 'AIF Out Mux' 'ADC L Mux' 'ADC R Mux' 'PGA L Mux' 'PGA R Mux' 'PGA Volume'; do
+		printf '%-20s %s\n' "$n" "$(cget "$n")"
+	done
+	echo "--- jacks ---"
+	printf 'Headphone Jack       %s\n' "$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null | sed -n 's/^ *: values=//p')"
+	printf 'Headset Mic Jack     %s\n' "$(amixer -c "$C" cget iface=CARD,name='Headset Mic Jack' 2>/dev/null | sed -n 's/^ *: values=//p')"
 }
 
 case "${1:-status}" in
 status) status ;;
 speaker)
-	route_common; w sset Speaker on; w sset Headphone off
-	echo "routed to the internal speaker"
+	playback_route
+	cset 'Speaker Switch' 1
+	echo "routed to the internal speakers"
 	;;
 headphone)
-	route_common; w sset Headphone on; w sset Speaker off
-	echo "routed to the headphone jack"
+	playback_route
+	cset 'Speaker Switch' 0
+	echo "routed to the headphone jack (external amplifiers off)"
 	;;
 test)
-	route_common; w sset Speaker on
+	playback_route
+	cset 'Speaker Switch' 1
 	command -v speaker-test >/dev/null 2>&1 || { echo "alsa-utils missing" >&2; exit 1; }
 	timeout 3 speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1 >/dev/null 2>&1
 	echo "played a 2 s 440 Hz tone on the speaker"
 	;;
 record)
 	out=${2:-/tmp/gemini-rec.wav}; secs=${3:-3}
-	route_common
+	playback_route
+	capture_route
 	command -v arecord >/dev/null 2>&1 || { echo "alsa-utils missing" >&2; exit 1; }
-	timeout $((secs + 3)) arecord -D hw:0,3 -f S16_LE -r 48000 -c 1 -d "$secs" "$out" 2>/dev/null &&
+	timeout $((secs + 3)) arecord -D hw:0,3 -f S16_LE -r 48000 -c 2 -d "$secs" "$out" && \
 		echo "recorded ${secs}s to $out"
 	;;
 *) echo "usage: gemini-audio {status|speaker|headphone|test|record [FILE] [SEC]}" >&2; exit 2 ;;
