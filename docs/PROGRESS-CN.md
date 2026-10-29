@@ -21,7 +21,10 @@ WiFi     BM_WIFI_5G @ 5180 MHz（-45 dBm），WMM+HT40+接收聚合；RX 36.6 / 
 失败单元 0
 ```
 
-设备访问：USB gadget `ssh root@10.15.19.82`（密码 `gemini`，也可走 WiFi）。
+设备访问：USB gadget **A = `ssh root@10.15.19.82`（host 10.15.19.1）**，
+**B = `ssh root@10.15.20.83`（host 10.15.20.1）**（密码 `gemini`，也可走 WiFi；
+两台的 gadget MAC 相同，地址由 initramfs 按 eMMC serial 选择，见
+`docs/NETCONSOLE-DEBUG-CN.md`）。
 宿主机 sudo 口令在 `~/.pi/agent/.secrets/sudo-pass`（`sudo -S -p '' … < 该文件`）。
 
 ---
@@ -57,6 +60,10 @@ WiFi     BM_WIFI_5G @ 5180 MHz（-45 dBm），WMM+HT40+接收聚合；RX 36.6 / 
 ---
 
 ## 3. 工作流：怎么刷机 / 怎么迭代（重要）
+
+> 下面的 `10.15.19.82` 示例是 A；B 把地址换成 `10.15.20.83`，宿主机对应
+> 网卡要分别有 `10.15.19.1/24` 和 `10.15.20.1/24`
+> （`sudo tools/netconsole-host-setup.sh`）。
 
 ### 3.1 只改驱动模块 → **不用刷机**
 

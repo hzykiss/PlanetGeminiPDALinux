@@ -326,7 +326,8 @@ MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt，只勾选 boot，
   - 确认没有防火墙规则（本 rootfs 默认不安防火墙）
 
 * 没有串口，怎么拿日志
-  - 设备 left USB 口是 g_ether gadget，IP 10.15.19.82/24。
+  - 设备 left USB 口是 g_ether gadget；A=10.15.19.82/24，B=10.15.20.83/24
+    （initramfs 按 eMMC serial 选，宿主机分别配 10.15.19.1/10.15.20.1）。
   - 宿主机把对应的 USB 网卡设为 10.15.19.1/24（或 10.15.19.81/24）。
 
   方式 A：netconsole（推荐，内核日志实时 UDP）
@@ -338,7 +339,7 @@ MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt，只勾选 boot，
         python3 -c 'import socket;s=socket.socket(2,2);s.bind(("0.0.0.0",6666));\
         [print(s.recvfrom(65535)[0].decode(errors="replace"),end="",flush=True) for _ in iter(int,1)]'
     设备侧（本 p22 已配置）：
-        usb0 10.15.19.82:6666 -> 10.15.19.1:6666
+        usb0 <A:10.15.19.82 | B:10.15.20.83>:6666 -> <host .1>:6666
         loglevel=8 ignore_loglevel
     initramfs 启动后就会持续发送内核日志。
     如果没有包，先确认 USB 网卡 MAC 是 42:00:15:19:82:00；也可以在
@@ -348,7 +349,8 @@ MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt，只勾选 boot，
     完整排查手册：docs/NETCONSOLE-DEBUG-CN.md
 
   方式 B：nc raw shell
-        nc 10.15.19.82 2323
+        nc 10.15.19.82 2323      # A
+        nc 10.15.20.83 2323      # B
   - 这是 initramfs 里启动的 raw shell，switch_root 后仍然可用；
     即使 rootfs/systemd 卡住也能进。
   - 进去后运行：
@@ -358,8 +360,8 @@ MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt，只勾选 boot，
         systemctl status --no-pager
         journalctl -b --no-pager | tail -100
   - Windows：把 USB 网卡 IPv4 设为 10.15.19.1/24，用 PuTTY 的 Raw
-    连接 10.15.19.82:2323，或启用 telnet 客户端后
-        telnet 10.15.19.82 2323
+    连接 10.15.19.82:2323（A）或 10.15.20.83:2323（B），或启用 telnet 客户端后
+        telnet 10.15.19.82 2323   # A（B 用 10.15.20.83）
   - 如果 2323 没有响应，说明内核已经 hard hang；这时需要 netconsole、
     pstore 或串口。
 
@@ -457,9 +459,9 @@ Watchdog: initramfs opens /dev/watchdog and pets every 2s
           (kernel CONFIG_WATCHDOG_NOWAYOUT=y; bootloader may leave it running)
 Bluetooth: HCI MT6797 disabled via module_blacklist=hci_mt6797,btmtk
           (only WiFi is enabled; fixes boot hang after hci_mt6797 probe)
-Debug: USB gadget usb0 10.15.19.82/24; initramfs nc shell on port 2323
-       (survives switch_root; use `nc 10.15.19.82 2323`)
-Netconsole: usb0 10.15.19.82:6666 -> host 10.15.19.1:6666
+Debug: USB gadget usb0 A=10.15.19.82/24 B=10.15.20.83/24; initramfs nc shell on 2323
+       (survives switch_root; use `nc 10.15.19.82 2323` for A, `nc 10.15.20.83 2323` for B)
+Netconsole: usb0 <A:10.15.19.82 | B:10.15.20.83>:6666 -> <host 10.15.19.1 | 10.15.20.1>:6666
        loglevel=8 ignore_loglevel (all kernel messages)
 SSH: sshd.service enabled; PermitRootLogin yes; PasswordAuthentication yes
      default root password: gemini (change after first login)

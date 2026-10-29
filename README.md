@@ -93,7 +93,7 @@ ssh root@<device> 'systemctl reboot'
 ```text
 用户：root / gemini      默认密码：gemini
 控制台：tty1（面板）或 ttyS0 921600n8（串口）
-远程：USB gadget usb0 = 10.15.19.82/24，SSH 已启用
+远程：USB gadget A = 10.15.19.82/24（host 10.15.19.1），B = 10.15.20.83/24（host 10.15.20.1）；SSH 已启用
 ```
 
 首启后请先 `passwd` 改密码。
@@ -127,7 +127,7 @@ ssh root@<device> 'systemctl reboot'
 - **pstore**：普通重启后下一轮开机自动把上一轮 `console-ramoops` 发给宿主机
   （`gemini-pstore-forward`），也可在设备上直接 `cat /sys/fs/pstore/console-ramoops-0`；
 - **串口**：`ttyS0,921600n8`（左侧 USB 口切 UART，见 [docs/SERIAL.md](docs/SERIAL.md)）；
-- **initramfs shell**：`nc 10.15.19.82 2323`（switch_root 后仍可用）。
+- **initramfs shell**：`nc 10.15.19.82 2323`（A）/ `nc 10.15.20.83 2323`（B），switch_root 后仍可用。
 
 手册：[docs/NETCONSOLE-DEBUG-CN.md](docs/NETCONSOLE-DEBUG-CN.md)。
 

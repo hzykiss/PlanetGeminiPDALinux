@@ -429,7 +429,7 @@ echo 1            > /sys/kernel/config/netconsole/target1/enabled
 | 手段 | 适用场景 | 入口 |
 | --- | --- | --- |
 | 串口 `ttyS0,921600n8` | bootloader/内核早期、硬挂 | `docs/SERIAL.md` |
-| initramfs `nc` shell (TCP 2323) | initramfs 之后、能在 shell 里敲命令 | `nc 10.15.19.82 2323` |
+| initramfs `nc` shell (TCP 2323) | initramfs 之后、能在 shell 里敲命令 | `nc 10.15.19.82 2323`（A）/ `nc 10.15.20.83 2323`（B） |
 | 设备上 `dmesg` / `journalctl -b` | 系统还能起来 | SSH 或 2323 shell |
 | pstore/ramoops | 崩溃/重启后仍要上一轮日志 | 已启用：`/sys/fs/pstore/console-ramoops-0`、`/var/lib/systemd/pstore/`，见第 4 节 |
 | 重新刷包 | 镜像本身坏了 | `docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt` |
@@ -454,7 +454,8 @@ make netconsole                       # 先起监听
 # 设备上电 → 看到 usb0=ready / netconsole=enabled / initramfs / systemd
 
 # 没日志时
-nc 10.15.19.82 2323                   # 进 shell
+nc 10.15.19.82 2323                   # A 进 shell
+nc 10.15.20.83 2323                   # B 进 shell
 cat /sys/kernel/config/netconsole/target0/{enabled,dev_name,local_ip,remote_ip,remote_mac,transmit_errors}
 
 # 回放早期日志
