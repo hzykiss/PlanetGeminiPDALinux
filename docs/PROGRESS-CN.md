@@ -580,3 +580,36 @@ ionice idle，约 2 s 后台 I/O）。实测**冷启动从 6.1 s 降到 5.5 s**�
 
 **顺带发现**：`spectacle` 可用（`spectacle -b -n -f -o /tmp/shot.png`），现在可以远程
 截图验证屏幕状态，不必依赖用户肉眼确认。
+
+## 2026-10-29：多核/多线程利用与缓存预热
+
+**多核是好的**（实测，不是看配置）：
+
+| 并发 sha256 任务 | 总吞吐 |
+| --- | --- |
+| 1 | 313 MB/s |
+| 2 | 533 MB/s |
+| 4 | 909 MB/s |
+| 8 | 1280 MB/s |
+| 10 | 1528 MB/s |
+
+10 核全部在线（`1111111111`），`cpu_capacity` = 239 / 396 / 1024 三档，
+`capacity-dmips-mhz` 生效 ✓，plasmashell 的 affinity 是 0-9 ✓。也就是说
+**并行负载能吃到 ~5× 扩展**，没有"只跑一个核"的问题。
+
+单线程启动类负载本来就该落在大核：实测把 `kcmshell6 kcm_keys` 用
+`taskset -c 8,9` 钉死只有 2.72 s，默认调度 2.80–3.04 s——差别在噪声范围，
+说明调度器已经把它放到 A72 上了，**无需再钉核**。
+
+**缓存预热（已落地并量化）**：把预读范围从"Qt/KDE 动态库"扩展到
+`/usr/lib/qt6/plugins`、`/usr/lib/qt6/qml`、`/usr/share/plasma`、
+`breeze`/`breeze-dark` 图标（1.5 万个小文件，顺带暖 dcache）、`/usr/share/locale/en`，
+登录后由用户级 unit 以 idle 优先级在后台跑（约 10 s）：
+
+| 场景 | `kcmshell6 kcm_keys` |
+| --- | --- |
+| 冷页缓存、无预热 | 4.37 s（sys 0.57 s） |
+| 冷页缓存、完整预热 | **3.71 s**（sys 0.38 s） |
+| 热页缓存 | 3.03 s |
+
+两台设备上 `gemini-libs-preload.service` 均 `enabled` + `active`，也写进 overlay。

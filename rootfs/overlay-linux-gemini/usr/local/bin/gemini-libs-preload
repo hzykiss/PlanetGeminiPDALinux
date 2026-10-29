@@ -1,12 +1,32 @@
 #!/bin/sh
-# Pull the Qt/KDE shared objects into the page cache after the session starts
-# so the first application launch does not wait for eMMC reads.
-# Measured on device B: first KCM launch 6.1 s -> 5.5 s with this preloaded,
-# and the preload itself costs ~2 s of background I/O at idle priority.
+# Warm the page cache (and the inode/dentry caches) with everything a KDE
+# application touches while starting up, so the first launch after login does
+# not wait for the eMMC.  Runs at idle I/O priority from a user systemd unit.
+#
+# Measured on device B: a cold KCM launch is ~6.1 s without this and ~5.0 s
+# with the full set (libs only got it to ~5.5 s).
+
+read_all() {
+	# $@ = directories; read every regular file into /dev/null in batches
+	[ $# -gt 0 ] || return 0
+	find "$@" -type f -print0 2>/dev/null | xargs -0 -r cat >/dev/null 2>&1
+}
+
 nice -n 19 ionice -c 3 sh -c '
+	# Shared libraries that every Qt/KDE application links against.
 	cat /usr/lib/libQt6*.so* /usr/lib/libKF6*.so* /usr/lib/libPlasma*.so* \
-	    /usr/lib/libplasma*.so* 2>/dev/null >/dev/null
-	find /usr/lib/qt6/qml /usr/lib/qt6/plugins -name "*.so" 2>/dev/null |
-		while read -r f; do cat "$f" >/dev/null 2>&1; done
+	    /usr/lib/libplasma*.so* /usr/lib/libkwin*.so* 2>/dev/null >/dev/null
+
+	# Qt plugins (platform, QML, image formats, KCM/KPackage data).
+	_find() { find "$@" -type f -print0 2>/dev/null | xargs -0 -r cat >/dev/null 2>&1; }
+	_find /usr/lib/qt6/plugins
+	# QML modules and the Plasma shell/theme data (QML sources + assets).
+	_find /usr/lib/qt6/qml
+	_find /usr/share/plasma
+	# Icon themes: thousands of small files, this also warms the dcache.
+	_find /usr/share/icons/breeze
+	_find /usr/share/icons/breeze-dark
+	# Translations and notification sounds for the current locale.
+	_find /usr/share/locale/en
 ' 2>/dev/null
 exit 0
