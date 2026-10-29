@@ -33,6 +33,7 @@ install_bc_if_needed
 #   0023 dts: microSD at SD high speed (50 MHz, 3.3 V)
 #   0024 mmc: mtk-sd board sampling setup (iocon/pad-tune) + debugfs knob
 #   0025 dts: eMMC HS400 with the data-strobe pin muxed
+#   0026 dts: complete the microSD pad setup (clock pin, drive, pull-up)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -57,7 +58,8 @@ for p in \
 	patches/kernel/0022-touch-skip-the-absent-touch-controller.patch \
 	patches/kernel/0023-dts-microsd-run-at-sd-high-speed.patch \
 	patches/kernel/0024-mmc-mtk-sd-board-sampling-setup-and-tuning-knob.patch \
-	patches/kernel/0025-dts-emmc-run-in-hs400-with-the-data-strobe-pin.patch; do
+	patches/kernel/0025-dts-emmc-run-in-hs400-with-the-data-strobe-pin.patch \
+	patches/kernel/0026-dts-complete-the-microsd-pad-setup.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

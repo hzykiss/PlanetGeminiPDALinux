@@ -445,3 +445,28 @@ sd-high-speed。`hs400-ds-delay` 目前借的是 mt8183 的值，需要时可用
 
 教训：`mtk-sd` 驱动对"没有 top_base"的 SoC 也会写 `PAD_DS_TUNE`，所以缺的只是 DT，
 不用改驱动；而 HS200 在没有 DS 线时对采样延时极端敏感，不值得继续调。
+
+## 2026-10-29：SD 卡提速到 high-speed 上限（UHS 已验证不可用）
+
+B 机是三星 64G（CID mid=0x1b / oem "SM" / product "EC1S5"，真卡）。排查发现
+microSD 的 pinctrl **只列了 CMD/DAT0-3**：`MSDC1_CLK`（GPIO134）从来没被我们 mux，
+而且 drive-strength / input-enable / 内部上拉一个都没配，焊盘一直是复位状态。
+
+补齐后（patch 0026）high-speed 稳定在 **22.3–22.4 MB/s**（48 MHz × 4 bit = 24 MB/s
+理论值，效率 93%），之前是 16–20 且偶发掉到 6–8。
+
+**UHS-I 试过，不能用**：MT6351 的 VMC 电压表里确实有 1.8 V，把 VMC 放开到
+1.8–3.3 V 后 SDR50/SDR104 都能协商成功（192 MHz、4 bit、1.8 V 信号），
+但**持续负载下会衰减**：
+
+| 模式 | 第一次 | 后续 |
+| --- | --- | --- |
+| SDR104（192 MHz） | 48–69 MB/s | 11.9 → 4.1 → 2.9 MB/s |
+| SDR50（100 MHz） | 7.3 MB/s | 4.1 → 3.6 → 3.2 MB/s |
+| high-speed（48 MHz, 3.3 V） | 22.4 | 22.3 / 22.3 / 22.3 ✓ |
+
+dmesg 没有 CRC 报错，链路是"慢慢变慢"而不是报错重传，判断是 1.8 V 采样点/焊盘
+没有 vendor 的 `pinctl_sdr104/sdr50/ddr50` 表而不稳。所以 UHS 保持关闭，
+`vqmmc` 仍锁 3.0 V；UHS 的 pinctrl 状态留在 DT 里，等以后拿到 vendor 焊盘表再启用。
+
+A 机那张卡（product "SDU1"）本身很慢，high-speed 也只有 6.8 MB/s——是卡的限制。

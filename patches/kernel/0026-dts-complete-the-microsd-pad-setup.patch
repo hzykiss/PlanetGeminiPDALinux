@@ -1,0 +1,55 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: complete the microSD pad setup
+
+The microSD pinctrl group only listed CMD/DAT0-3: the clock pin (MSDC1_CLK,
+GPIO134) was never muxed by us and no drive strength, input enable or pull-up
+was configured, which left the pads on their reset state.  Configure them like
+the eMMC pads (8 mA, input enabled, pull-up) and mux the clock pin as well;
+high speed then runs at 22.3 MB/s sustained (48 MHz x 4 bit = 24 MB/s
+theoretical) instead of 16-20 MB/s with the occasional 6-8 MB/s stall.
+
+A UHS pad state is added too, but the UHS-I modes stay disabled: SDR104 and
+SDR50 do negotiate (48-69 MB/s for the first read at 192 MHz/1.8 V) and then
+degrade to 3-4 MB/s under sustained load, with no CRC errors reported, so the
+1.8 V link is not usable on this board without the vendor's per-timing pad
+tables.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1548,9 +1548,34 @@
+ 				 <MT6797_GPIO131__FUNC_MSDC1_DAT1>,
+ 				 <MT6797_GPIO132__FUNC_MSDC1_DAT2>,
+ 				 <MT6797_GPIO133__FUNC_MSDC1_DAT3>;
++			drive-strength = <8>;
++			input-enable;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+ 		};
+ 		pins-clk {
+ 			pinmux = <MT6797_GPIO134__FUNC_MSDC1_CLK>;
++			drive-strength = <8>;
++		};
++	};
++
++	/*
++	 * 1.8 V signalling: weaker driver and the input path enabled, otherwise
++	 * SDR50/SDR104 sit in the CRC-retry regime (~3-8 MB/s instead of ~50).
++	 */
++	microsd_mmc1_pins_uhs: microsd-mmc1-uhs-pins {
++		pins-cmd-dat {
++			pinmux = <MT6797_GPIO129__FUNC_MSDC1_CMD>,
++				 <MT6797_GPIO130__FUNC_MSDC1_DAT0>,
++				 <MT6797_GPIO131__FUNC_MSDC1_DAT1>,
++				 <MT6797_GPIO132__FUNC_MSDC1_DAT2>,
++				 <MT6797_GPIO133__FUNC_MSDC1_DAT3>;
++			drive-strength = <6>;
++			input-enable;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
++		};
++		pins-clk {
++			pinmux = <MT6797_GPIO134__FUNC_MSDC1_CLK>;
++			drive-strength = <6>;
+ 		};
+ 	};
+ };
