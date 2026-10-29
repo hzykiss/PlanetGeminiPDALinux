@@ -422,3 +422,26 @@ IP 会变（DHCP），用主机上的助手按 eMMC 序列号找：
 2026-10-29 实测：A=0x22da8f3a、B=0x5b3ff93b，两台都 ssh 可达，A72 在线、DDR52、
 Rotation 2、触摸各用各的中断。⚠️ 注意：两台设备用**同一个 gadget IP/MAC**，
 主机上的 `10.15.19.82/32` 路由是全局的，USB 操作时务必每次按端口重设，否则会读错设备。
+
+## 2026-10-29：eMMC HS400 打通（195 MB/s）
+
+之前 HS200 怎么扫都不可复现，根因找到了：**数据选通线（DS）根本没 mux**。
+vendor 用的是 HS400——靠 DS 线采样，不需要猜读延时；我们只把 DAT0-7 和 CMD 放进了
+`mmc0_pins_default`，漏了 `MT6797_GPIO124__FUNC_MSDC0_DSL`。
+
+补上这一条 + `mmc-hs400-1_8v` + `hs400-ds-delay = <0x12814>` 后（patch 0025）：
+
+```
+mmc0: new HS400 MMC card at address 0001
+clock 200 MHz / 8 bit / timing 10 (mmc HS400)
+256 MiB 直读：168 / 146 / 170 MB/s    64 MiB：195 MB/s
+冷读整个 Qt6 库集（324 MB）：8.8 s → 1.7 s
+```
+
+对比：legacy high speed 35 MB/s → DDR52 60-76 MB/s → **HS400 ~190 MB/s（约 3×）**。
+两台设备（A/B）都已刷入并验证：HS400 + A72 在线 + 触摸正常 + Rotation 2。SD 卡仍是
+sd-high-speed。`hs400-ds-delay` 目前借的是 mt8183 的值，需要时可用
+`/sys/kernel/debug/11230000.mmc` 现场微调 `pad_ds_tune`。
+
+教训：`mtk-sd` 驱动对"没有 top_base"的 SoC 也会写 `PAD_DS_TUNE`，所以缺的只是 DT，
+不用改驱动；而 HS200 在没有 DS 线时对采样延时极端敏感，不值得继续调。

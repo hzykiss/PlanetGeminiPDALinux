@@ -1,0 +1,52 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: run the eMMC in HS400 (mux the missing data strobe pin)
+
+The eMMC could only reach DDR52 (60-76 MB/s) because the data strobe (DS) line
+was never muxed to MSDC0_DSL (GPIO124): HS200 without it depends on guessed
+sampling delays and sat in the retransmit regime (1.8-34 MB/s, not
+reproducible), which is why the earlier sweeps went nowhere.  With the DS pin
+muxed and HS400 enabled the controller samples on the strobe instead: the card
+comes up as "new HS400 MMC card" at 200 MHz/8 bit and reads at 190-195 MB/s
+(3x DDR52), and cold reads of the 324 MB Qt6 library set drop from ~8.8 s to
+~1.7 s.
+
+hs400-ds-delay uses the mt8183 value as a starting point; PAD_DS_TUNE can be
+swept at run time through /sys/kernel/debug/11230000.mmc if needed.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1394,7 +1394,8 @@
+ 				 <MT6797_GPIO119__FUNC_MSDC0_DAT5>,
+ 				 <MT6797_GPIO120__FUNC_MSDC0_DAT6>,
+ 				 <MT6797_GPIO121__FUNC_MSDC0_DAT7>,
+-				 <MT6797_GPIO122__FUNC_MSDC0_CMD>;
++				 <MT6797_GPIO122__FUNC_MSDC0_CMD>,
++				 <MT6797_GPIO124__FUNC_MSDC0_DSL>;
+ 			drive-strength = <4>;
+ 			mediatek,tdsel = <12>;
+ 			mediatek,rdsel = <0>;
+@@ -1566,9 +1567,21 @@
+ 	pinctrl-0 = <&mmc0_pins_default>;
+ 	pinctrl-1 = <&mmc0_pins_default>;
+ 	bus-width = <8>;
+-	max-frequency = <52000000>;
++	/*
++	 * The eMMC is a 64 GiB part behind an MT6797 MSDC50 controller.
++	 * High-speed SDR (48 MHz) only gave ~35 MB/s and DDR52 60-76 MB/s.
++	 * HS200 without the data strobe depends on guessed sampling delays and
++	 * sits in the retransmit regime (1.8-34 MB/s, not reproducible), but
++	 * HS400 samples on the strobe line instead: with MSDC0_DSL muxed above
++	 * the card comes up at 200 MHz/8 bit and reads at ~195 MB/s.
++	 */
++	max-frequency = <200000000>;
+ 	cap-mmc-highspeed;
+ 	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
++	mmc-hs400-1_8v;
++	/* Data-strobe delay, in the PAD_DS_TUNE layout used by mt8183. */
++	hs400-ds-delay = <0x12814>;
+ 	vmmc-supply = <&mt6351_vemc_reg>;
+ 	vqmmc-supply = <&mt6351_vio18_reg>;
+ 	non-removable;
