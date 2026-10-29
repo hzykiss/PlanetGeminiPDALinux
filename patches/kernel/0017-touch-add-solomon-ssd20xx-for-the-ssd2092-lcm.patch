@@ -163,7 +163,24 @@
  };
  
  &watchdog {
-@@ -2752,3 +2828,21 @@
+@@ -2696,8 +2772,14 @@
+ 	/* No electrical UHS transition is permitted; retain the 3.0 V state. */
+ 	pinctrl-1 = <&microsd_mmc1_pins>;
+ 	bus-width = <4>;
+-	/* Legacy SD default speed: below the unmodelled high-speed pad contract. */
+-	max-frequency = <25000000>;
++	/*
++	 * Default speed (25 MHz) only gives 4.9 MB/s.  SD high speed is 50 MHz
++	 * at 3.3 V, i.e. no 1.8 V signalling transition, and the same pads run
++	 * the eMMC at 48 MHz DDR52 without trouble, so enable it.  UHS stays
++	 * off (no-1-8-v below).
++	 */
++	max-frequency = <50000000>;
++	cap-sd-highspeed;
+ 	broken-cd;
+ 	no-1-8-v;
+ 	vmmc-supply = <&mt6351_vmch_reg>;
+@@ -2752,3 +2834,21 @@
  	operating-points-v2 = <&cci_opp>;
  	status = "okay";
  };
@@ -187,7 +204,7 @@
 +&cpu9 { capacity-dmips-mhz = <1024>; };
 --- a/drivers/input/touchscreen/solomon-ssd20xx.c
 +++ b/drivers/input/touchscreen/solomon-ssd20xx.c
-@@ -0,0 +1,543 @@
+@@ -0,0 +1,575 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Solomon Systech SSD20xx TDDI touchscreen (6-byte point protocol).
@@ -633,11 +650,43 @@
 +	return ret;
 +}
 +
++/*
++ * The bootloader tells us which panel it found in /chosen/atag,videolfb.  The
++ * property carries a binary prefix (with embedded NULs) in front of the LCM
++ * name, so it has to be searched as raw bytes - of_property_read_string() only
++ * returns the empty string.
++ */
++static bool gemini_lcm_is(const char *needle)
++{
++	struct device_node *chosen;
++	const void *prop;
++	int len;
++	bool ret;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return false;
++	prop = of_get_property(chosen, "atag,videolfb", &len);
++	ret = false;
++	if (prop && len > 0) {
++		size_t nlen = strlen(needle);
++		int i;
++
++		for (i = 0; i + (int)nlen <= len; i++)
++			if (!memcmp((const u8 *)prop + i, needle, nlen)) {
++				ret = true;
++				break;
++			}
++	}
++	of_node_put(chosen);
++	return ret;
++}
++
 +static int ssd20xx_probe(struct i2c_client *client)
 +{
-+	if (!ssd20xx_board_is_ssd2092()) {
++	if (!gemini_lcm_is("ssd2092")) {
 +		dev_info(&client->dev,
-+			 "board has the NT36672 LCM, this controller is absent\n");
++			 "board has no SSD2092 LCM, this controller is absent\n");
 +		return -ENODEV;
 +	}
 +

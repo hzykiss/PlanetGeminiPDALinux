@@ -391,3 +391,34 @@ vendor 的 `msdc0` DT 里只有 `pinctl = <3>`、`register_setting = <4>`，具�
    但这需要设备在手边，且要能接受一次断电风险。
 
 当前 A 保持 DDR52（60–76 MB/s），SD high speed（6–8 MB/s），HS200 关闭。
+
+## 2026-10-29：触摸批次判断修正 + 双机 WiFi 自动连接
+
+**触摸 bug（已修）**：上一版用 `of_property_read_string(chosen, "atag,videolfb")`
+判断面板批次，但这个属性**前面带二进制前缀（含 NUL）**，函数只返回空串，于是
+B（SSD2092）被判成"没有 SSD2092"→ Solomon 驱动跳过、Novatek 占了共享 EINT，
+B 的触摸直接没了。改成按**原始字节搜索**（`of_get_property` + 长度 + `memcmp` 循环，
+内核里没有 `memmem`）：
+
+```
+A: solomon-ssd20xx: board has no SSD2092 LCM, this controller is absent
+   novatek-nt36xxx: NT36772 trim 00 00 03 72 66 03 detected   irq23=3-0062
+B: novatek-nt36xxx: board has the SSD2092 LCM, this controller is absent
+   solomon-ssd20xx: using interrupt 23                        irq23=3-0053
+```
+
+**双机 WiFi 自动连接**：两台设备的 rootfs 都被 KDE 镜像替换过，原来的 NM 配置丢了
+（只剩 `lo`）。现在给两台都装了三个 NetworkManager 配置（`home` = BM_WIFI_5G，
+优先级 20；`qwrt5`/`qwrt24` = 手机热点，优先级 10），写在
+`/etc/NetworkManager/system-connections/`、600 权限、`autoconnect=true`。
+重启后自动连上、由 DHCP 分配地址。**口令只存在设备里，没有进仓库。**
+
+IP 会变（DHCP），用主机上的助手按 eMMC 序列号找：
+
+```bash
+/home/hzy/bin/find-gemini        # 输出 "A <ip>" / "B <ip>"
+```
+
+2026-10-29 实测：A=0x22da8f3a、B=0x5b3ff93b，两台都 ssh 可达，A72 在线、DDR52、
+Rotation 2、触摸各用各的中断。⚠️ 注意：两台设备用**同一个 gadget IP/MAC**，
+主机上的 `10.15.19.82/32` 路由是全局的，USB 操作时务必每次按端口重设，否则会读错设备。

@@ -1,49 +1,60 @@
 From: hzy <hzy@localhost>
-Subject: [PATCH] touch: skip the touch controller that this board does not have
+Subject: [PATCH] touch: skip the touch controller this board does not have
 
 Both LCM batches carry the nodes of both touch controllers and only one of them
 is populated.  The Novatek driver is a panel follower, so it used to request the
 shared EINT (GPIO85) at probe and only found out much later that its chip is not
-there - which left the Solomon controller on the SSD2092 boards polling every
-20 ms.
+there - which left the Solomon controller polling every 20 ms, and made the
+first attempt (releasing the EINT from a workqueue) wedge the device.
 
-Ask the bootloader which panel it found (/chosen/atag,videolfb, the same source
-the DRM driver uses to pick the LCM) and bail out of the controller that cannot
-be present, so the shared interrupt ends up with the driver whose chip actually
-answers.
+Ask the bootloader which panel it found and bail out of the controller that
+cannot be present.  /chosen/atag,videolfb carries a binary prefix with embedded
+NULs in front of the LCM name, so it has to be searched as raw bytes:
+of_property_read_string() only yields the empty string.
 
 Signed-off-by: hzy <hzy@localhost>
 ---
 --- a/drivers/input/touchscreen/novatek-nt36xxx.c
 +++ b/drivers/input/touchscreen/novatek-nt36xxx.c
-@@ -615,8 +615,35 @@
+@@ -636,8 +636,46 @@
+ 	return lcm && strstr(lcm, "ssd2092");
  }
  
- 
 +/*
-+ * Both LCM batches ship the two touch controllers' nodes in the same DT; only
-+ * one of them is populated.  The Gemini bootloader passes the panel it found
-+ * in /chosen/atag,videolfb, so use that to skip the controller that cannot be
-+ * there - otherwise the absent driver keeps the shared EINT (GPIO85) and the
-+ * Solomon controller has to poll.
++ * The bootloader tells us which panel it found in /chosen/atag,videolfb.  The
++ * property carries a binary prefix (with embedded NULs) in front of the LCM
++ * name, so it has to be searched as raw bytes - of_property_read_string() only
++ * returns the empty string.
 + */
-+static bool nvt36xxx_board_is_ssd2092(void)
++static bool gemini_lcm_is(const char *needle)
 +{
 +	struct device_node *chosen;
-+	const char *lcm = NULL;
++	const void *prop;
++	int len;
++	bool ret;
 +
 +	chosen = of_find_node_by_path("/chosen");
 +	if (!chosen)
 +		return false;
-+	of_property_read_string(chosen, "atag,videolfb", &lcm);
-+	of_node_put(chosen);
++	prop = of_get_property(chosen, "atag,videolfb", &len);
++	ret = false;
++	if (prop && len > 0) {
++		size_t nlen = strlen(needle);
++		int i;
 +
-+	return lcm && strstr(lcm, "ssd2092");
++		for (i = 0; i + (int)nlen <= len; i++)
++			if (!memcmp((const u8 *)prop + i, needle, nlen)) {
++				ret = true;
++				break;
++			}
++	}
++	of_node_put(chosen);
++	return ret;
 +}
 +
  static int nvt36xxx_probe(struct i2c_client *client)
  {
-+	if (nvt36xxx_board_is_ssd2092()) {
++	if (gemini_lcm_is("ssd2092")) {
 +		dev_info(&client->dev,
 +			 "board has the SSD2092 LCM, this controller is absent\n");
 +		return -ENODEV;
