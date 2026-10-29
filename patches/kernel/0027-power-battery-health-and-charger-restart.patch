@@ -1,0 +1,279 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: report battery health and keep the charger from stopping
+
+UPower showed a battery health of 0 % and an energy of 0 Wh on both Gemini
+units because the fuel gauge published nothing UPower could build them from:
+no CHARGE_NOW/CHARGE_FULL/CHARGE_FULL_DESIGN and no HEALTH.  Publish them from
+the capacity model.  The design rating is the vendor profile closest to 25 C
+(4.268 Ah, i.e. 18.54 Wh at the current terminal voltage), CHARGE_NOW is the
+model's absolute charge and CHARGE_FULL starts at the design value and grows to
+the best charge seen at a full charge.  UPower now reports energy-full =
+energy-full-design = 18.54 Wh; the gauge has no capacity learning (the model
+anchors on OCV, so its endpoints are Qmax and 0 by construction), so health
+stays at 100 % until the pack is replaced rather than tracking wear.
+
+The charger could stop charging by itself and never restart: the charge safety
+timer is enabled with 12 h and nothing in the driver resets it, so a device
+left plugged in for days silently stops charging until VBUS is replugged.  Kick
+TMR_RST from every status update (IRQ or the poll used on this board) when the
+board opts in with "ti,reset-safety-timer".
+
+Also enable the input current optimizer on this board: the source can be
+anything from a 0.5 A SDP port to a 2 A charger, and pulling 2 A from a port
+that cannot supply it makes VBUS collapse, which looks like charging that
+starts and stops at random.  ICO lets the chip find the limit itself.
+
+Finally, drop implausible gauge samples.  A device whose pack was
+short-circuited reports current spikes of +3.3 A / -13.2 A and voltage swings of
+200 mV, which corrupted the state of charge estimate (capacity jumped between
+47 % and 100 %) and would show up as tens of watts in the UI.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/drivers/power/supply/mt6351-fgadc.c	2026-10-29 23:46:46.911412220 +0800
++++ b/drivers/power/supply/mt6351-fgadc.c	2026-10-29 23:46:46.911101447 +0800
+@@ -43,6 +43,8 @@
+ /* Vendor UNIT_FGCURRENT (158122) expressed as nanoamps per raw count. */
+ #define MT6351_FGADC_CURRENT_LSB_NA	1581220
+ /* Vendor FG_CAR [28:14] LSB, expressed as 359.86 microamp-hours. */
++/* Twice the modelled capacity per hour; anything above is not a real load. */
++#define MT6351_FGADC_MAX_PLAUSIBLE_UA	6000000
+ #define MT6351_FGADC_CAR_LSB_NAH	35986
+ 
+ struct mt6351_fgadc {
+@@ -60,6 +62,9 @@
+ 	struct delayed_work model_work;
+ 	bool model_active;
+ 	int model_error;
++	/* As-new capacity from the profiles and the best full charge seen. */
++	s64 design_uah;
++	s64 learned_uah;
+ 
+ 	u32 init_control;
+ 	u32 osr;
+@@ -334,6 +339,17 @@
+ 		counter = mt6351_fgadc_apply_counter_calibration(fg, counter);
+ 	}
+ 
++	/*
++	 * A pack of this size cannot source or sink several times its rated
++	 * current.  Values like that come from an internally shorted cell or a
++	 * broken sense connection; integrating them corrupts the state of
++	 * charge estimate and publishing them shows nonsense in the UI, so drop
++	 * the sample and let the model keep its last good estimate.
++	 */
++	if (fg_current > MT6351_FGADC_MAX_PLAUSIBLE_UA ||
++	    fg_current < -MT6351_FGADC_MAX_PLAUSIBLE_UA)
++		return -ENODATA;
++
+ 	*current_ua = fg_current;
+ 	*charge_counter_uah = counter;
+ 	return 0;
+@@ -385,6 +401,11 @@
+ 	previous_error = fg->model_error;
+ 	previous_capacity = fg->estimate.capacity;
+ 	fg->model_error = mt6351_fgadc_model_sample(fg);
++	/* A full charge is the only reliable measurement of what the pack holds. */
++	if (!fg->model_error && fg->estimate.capacity >= 100 &&
++	    fg->estimate.charge_uah > fg->learned_uah &&
++	    fg->estimate.charge_uah <= fg->design_uah * 12 / 10)
++		fg->learned_uah = fg->estimate.charge_uah;
+ 	changed = previous_error != fg->model_error ||
+ 		  previous_capacity != fg->estimate.capacity;
+ 	queue_delayed_work(system_freezable_wq, &fg->model_work, 5 * HZ);
+@@ -402,16 +423,33 @@
+ 
+ 	if (!fg->model.count)
+ 		return -EINVAL;
++	/* The design rating and a GOOD verdict do not need a fresh estimate. */
++	if (psp == POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN) {
++		val->intval = fg->design_uah;
++		return 0;
++	}
++	if (psp == POWER_SUPPLY_PROP_HEALTH) {
++		val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		return 0;
++	}
+ 	mutex_lock(&fg->model_lock);
++	if (psp == POWER_SUPPLY_PROP_CHARGE_FULL) {
++		/* Learned at the last full charge; falls back to the design value. */
++		val->intval = fg->learned_uah;
++		mutex_unlock(&fg->model_lock);
++		return 0;
++	}
+ 	now = ktime_get_boottime_seconds();
+ 	ret = fg->model_error;
+ 	if (!ret && (!fg->estimate.initialized || now < fg->estimate.seconds ||
+ 		     now - fg->estimate.seconds > MT6351_MODEL_MAX_GAP))
+ 		ret = -ENODATA;
+ 	if (!ret) {
+-		if (psp == POWER_SUPPLY_PROP_CAPACITY)
++		if (psp == POWER_SUPPLY_PROP_CAPACITY) {
+ 			val->intval = fg->estimate.capacity;
+-		else if (fg->estimate.ocv_valid)
++		} else if (psp == POWER_SUPPLY_PROP_CHARGE_NOW) {
++			val->intval = fg->estimate.charge_uah;
++		} else if (fg->estimate.ocv_valid)
+ 			val->intval = fg->estimate.ocv_uv;
+ 		else
+ 			ret = -ENODATA;
+@@ -457,6 +495,7 @@
+ 	u32 config[MT6351_MODEL_PROFILES * 2];
+ 	u32 entries[MT6351_MODEL_POINTS * 2];
+ 	char name[48];
++	u32 value;
+ 	int count, i, j, ret;
+ 
+ 	if (!of_find_property(np, "mediatek,capacity-model", NULL))
+@@ -496,6 +535,27 @@
+ 		}
+ 		p->resistance = table;
+ 	}
++
++	/*
++	 * Design capacity: the profile closest to 25 degrees Celsius is the
++	 * as-new rating the vendor characterised, which is what UPower needs
++	 * for a health percentage.  A board may override it.
++	 */
++	if (!of_property_read_u32(np, "mediatek,charge-full-design-microamp-hours",
++				  &value)) {
++		if (value < 100000 || value > 30000000)
++			return -EINVAL;
++		fg->design_uah = value;
++	} else {
++		int best = 0;
++
++		for (i = 1; i < fg->model.count; i++)
++			if (abs(fg->model.profiles[i].temp - 250) <
++			    abs(fg->model.profiles[best].temp - 250))
++				best = i;
++		fg->design_uah = fg->model.profiles[best].full_uah;
++	}
++	fg->learned_uah = fg->design_uah;
+ 	return 0;
+ }
+ 
+@@ -550,6 +610,11 @@
+ 	POWER_SUPPLY_PROP_TEMP,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
++	/* UPower derives the battery health percentage from these. */
++	POWER_SUPPLY_PROP_CHARGE_NOW,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_HEALTH,
+ };
+ 
+ static int mt6351_fgadc_get_property(struct power_supply *psy,
+@@ -563,6 +628,10 @@
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CAPACITY:
+ 	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
++	case POWER_SUPPLY_PROP_CHARGE_NOW:
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++	case POWER_SUPPLY_PROP_HEALTH:
+ 		return mt6351_fgadc_model_property(fg, psp, val);
+ 	case POWER_SUPPLY_PROP_MANUFACTURER:
+ 		val->strval = "MediaTek";
+--- a/drivers/power/supply/bq25890_charger.c	2026-10-29 23:46:46.912712789 +0800
++++ b/drivers/power/supply/bq25890_charger.c	2026-10-29 23:46:46.912242215 +0800
+@@ -88,6 +88,7 @@
+ 	u8 boosti;	/* boost current limit		*/
+ 	u8 boostf;	/* boost frequency		*/
+ 	u8 ilim_en;	/* enable ILIM pin		*/
++	u8 ico_en;	/* input current optimizer	*/
+ 	u8 treg;	/* thermal regulation threshold */
+ 	u8 rbatcomp;	/* IBAT sense resistor value    */
+ 	u8 vclamp;	/* IBAT compensation voltage limit */
+@@ -128,6 +129,8 @@
+ 	bool read_only;
+ 	bool read_only_adc;
+ 	bool status_poll_enabled;
++	/* Keep the charge safety timer from stopping an always-plugged device. */
++	bool reset_safety_timer;
+ 	bool force_hiz;
+ 	u32 pump_express_vbus_max;
+ 	u32 iinlim_percentage;
+@@ -465,6 +468,7 @@
+ }
+ 
+ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq);
++static void bq25890_kick_safety_timer(struct bq25890_device *bq);
+ 
+ static int bq25890_get_vbus_voltage(struct bq25890_device *bq)
+ {
+@@ -913,12 +917,27 @@
+ 
+ 	mutex_lock(&bq->lock);
+ 	ret = __bq25890_handle_irq(bq);
++	bq25890_kick_safety_timer(bq);
+ 	mutex_unlock(&bq->lock);
+ 
+ 	return ret;
+ }
+ 
+ /*
++ * The charge safety timer (12 h in the current configuration) suspends
++ * charging when it expires and only a VBUS replug or a TMR_RST write restarts
++ * it, which shows up as charging that "stops by itself" on a device that is
++ * plugged in for days.  Reset it whenever we look at the charger.
++ */
++static void bq25890_kick_safety_timer(struct bq25890_device *bq)
++{
++	if (bq->read_only || !bq->reset_safety_timer || bq->state.hiz)
++		return;
++	if (bq25890_field_write(bq, F_WD_RST, 1) < 0)
++		dev_dbg(bq->dev, "Resetting the safety timer failed\n");
++}
++
++/*
+  * For boards whose INT pin is not wired to an interrupt: do what the
+  * interrupt thread would. With ti,read-only this reads only the four
+  * non-destructive state fields in bq25890_get_chip_state().
+@@ -931,6 +950,7 @@
+ 
+ 	mutex_lock(&bq->lock);
+ 	__bq25890_handle_irq(bq);
++	bq25890_kick_safety_timer(bq);
+ 	mutex_unlock(&bq->lock);
+ 
+ 	if (READ_ONCE(bq->status_poll_enabled))
+@@ -980,6 +1000,7 @@
+ 		{F_BOOSTI,	 &bq->init_data.boosti},
+ 		{F_BOOSTF,	 &bq->init_data.boostf},
+ 		{F_EN_ILIM,	 &bq->init_data.ilim_en},
++		{F_ICO_EN,	 &bq->init_data.ico_en},
+ 		{F_TREG,	 &bq->init_data.treg},
+ 		{F_BATCMP,	 &bq->init_data.rbatcomp},
+ 		{F_VCLAMP,	 &bq->init_data.vclamp},
+@@ -1580,7 +1601,10 @@
+ 		return ret;
+ 
+ 	init->ilim_en = device_property_read_bool(bq->dev, "ti,use-ilim-pin");
+-
++	bq->reset_safety_timer =
++		device_property_read_bool(bq->dev, "ti,reset-safety-timer");
++	/* Let the charger find the maximum current the source can really give. */
++	init->ico_en = device_property_read_bool(bq->dev, "ti,enable-ico");
+ 	init->boostf = device_property_read_bool(bq->dev, "ti,boost-low-freq");
+ 
+ 	return 0;
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts	2026-10-29 23:46:46.913972642 +0800
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts	2026-10-29 23:46:46.913691077 +0800
+@@ -2245,6 +2245,15 @@
+ 		ti,ibatcomp-micro-ohms = <80000>;
+ 		ti,ibatcomp-clamp-microvolt = <224000>;
+ 		ti,use-ilim-pin;
++		/* Days-long charging must not be stopped by the 12 h safety timer. */
++		ti,reset-safety-timer;
++		/*
++		 * Sources differ wildly (0.5 A SDP to 2 A chargers): let the
++		 * input current optimizer find the limit instead of pulling 2 A
++		 * from a port that collapses, which looked like charging that
++		 * stops by itself.
++		 */
++		ti,enable-ico;
+ 	};
+ };
+ 

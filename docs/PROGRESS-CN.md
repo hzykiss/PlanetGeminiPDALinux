@@ -613,3 +613,32 @@ ionice idle，约 2 s 后台 I/O）。实测**冷启动从 6.1 s 降到 5.5 s**�
 | 热页缓存 | 3.03 s |
 
 两台设备上 `gemini-libs-preload.service` 均 `enabled` + `active`，也写进 overlay。
+
+## 2026-10-29：电量健康度、充电安全定时器与输入限流（patch 0027）
+
+用户报的四个现象，根因都在电源驱动里：
+
+| 现象 | 根因 |
+| --- | --- |
+| UPower 里电池健康度 0 %、energy 0 Wh | 电量计只发布了 capacity / voltage_now / voltage_ocv / current_now / temp，**没有** `CHARGE_NOW` / `CHARGE_FULL` / `CHARGE_FULL_DESIGN` / `HEALTH`，UPower 无从算 health |
+| 插着电会"自己停止充电"，拔插 VBUS 才恢复 | bq25896 的充电安全定时器配的是 12 h，驱动里没有任何地方复位它 |
+| 充电随机启停 | 输入限流走 ILIM 引脚（3250 mA），接 0.5 A 的 SDP 口还要拉 2 A → VBUS 塌陷 |
+| 容量在 47 %↔100 % 之间跳 | 被短路的电池报 +3.3 A / −13.2 A 尖峰、200 mV 抖动，积分进去就把 SOC 带歪了 |
+
+改法（`patches/kernel/0027`，三个文件）：
+
+- `mt6351-fgadc.c`：从 DT 的 `mediatek,capacity-model` 里取最接近 25 ℃ 的 profile 当
+  design（4.268 Ah，按当前端电压即 18.54 Wh，可用 `mediatek,charge-full-design-microamp-hours`
+  覆盖）；发布 `CHARGE_NOW`（模型的绝对电荷）、`CHARGE_FULL`（满电时学到的最好值，起点是
+  design 值）、`CHARGE_FULL_DESIGN` 和 `HEALTH=Good`。另外丢弃 >6 A 的样点（返回 `-ENODATA`，
+  让模型保留上一次可用估计）。
+- `bq25890_charger.c`：新增 `ti,reset-safety-timer`（每次状态更新——IRQ 或本板用的轮询——
+  写 `TMR_RST`）和 `ti,enable-ico`（打开输入电流优化器，让芯片自己找源能力上限）。
+- `mt6797-gemini-pda.dts`：给 `bq25896` 节点打开上面两个属性。
+
+实测：UPower 现在报 `energy-full = energy-full-design = 18.54 Wh`，健康度 100 %。
+
+**注意**：这个电量计没有容量学习能力（模型锚在 OCV 上，端点按构造就是 Qmax 和 0），
+所以 `CHARGE_FULL` 只会"涨到见过的最大值"，健康度在换电池之前会一直是 100 %，
+不要拿它当老化指标。充电随机启停的另一半（源侧限流）交给 ICO 之后也不再需要手动
+`gemini-battery --limit-input`。

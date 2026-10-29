@@ -34,6 +34,7 @@ install_bc_if_needed
 #   0024 mmc: mtk-sd board sampling setup (iocon/pad-tune) + debugfs knob
 #   0025 dts: eMMC HS400 with the data-strobe pin muxed
 #   0026 dts: complete the microSD pad setup (clock pin, drive, pull-up)
+#   0027 power: battery health/energy properties, charger safety timer + ICO
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -59,7 +60,8 @@ for p in \
 	patches/kernel/0023-dts-microsd-run-at-sd-high-speed.patch \
 	patches/kernel/0024-mmc-mtk-sd-board-sampling-setup-and-tuning-knob.patch \
 	patches/kernel/0025-dts-emmc-run-in-hs400-with-the-data-strobe-pin.patch \
-	patches/kernel/0026-dts-complete-the-microsd-pad-setup.patch; do
+	patches/kernel/0026-dts-complete-the-microsd-pad-setup.patch \
+	patches/kernel/0027-power-battery-health-and-charger-restart.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -90,6 +92,8 @@ for p in \
 		 lib/fonts/Kconfig lib/fonts/Makefile lib/fonts/font.h lib/fonts/fonts.c \
 		 drivers/input/touchscreen/Kconfig drivers/input/touchscreen/Makefile \
 		 drivers/input/touchscreen/novatek-nt36xxx.c \
+		 drivers/power/supply/mt6351-fgadc.c \
+		 drivers/power/supply/bq25890_charger.c \
 		 drivers/mmc/host/mtk-sd.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done

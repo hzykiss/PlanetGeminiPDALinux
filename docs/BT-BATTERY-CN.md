@@ -5,7 +5,7 @@
 | 功能 | 状态 | 证据 |
 | --- | --- | --- |
 | 充电器 | ✅ 工作 | `/sys/class/power_supply/bq25890-charger-0`（bq25890 内建驱动，i2c0 @0x6b，DT `ti,bq25896`），online=1 / Full / 4.284 V / 37 ℃ |
-| 电量计 | ✅ 工作 | `/sys/class/power_supply/mt6351-fgadc`（MT6351 FGADC + `simple-battery` OCV 表），capacity / voltage_now / voltage_ocv / current_now / temp |
+| 电量计 | ✅ 工作 | `/sys/class/power_supply/mt6351-fgadc`（MT6351 FGADC + `simple-battery` OCV 表），capacity / voltage_now / voltage_ocv / current_now / temp / charge_now / charge_full / charge_full_design / health |
 | 蓝牙 | ✅ 可用（经典 BR/EDR），默认不自动加载 | 驱动 `hci_mt6797`（CONSYS BT 端点）+ `btmtk` 都是模块，**可以从默认镜像直接加载**；`modprobe.blacklist` + `/etc/modprobe.d/gemini-bluetooth.conf` 让 udev 不在开机时自动加载（规避历史"开机卡在蓝牙初始化"） |
 
 ## 电量 / 充电
@@ -23,6 +23,13 @@ gemini-battery --limit-charge 1000   # 限制充电电流（mA，临时）
   `constant_charge_voltage` 默认 4.352 V、充电电流 2048 mA、输入限流 3250 mA（走 ILIM 引脚）；
 - 电量计是 **只读** 的 MT6351 FGADC（`CONFIG_MT6351_FG_READONLY=m`），用 DT 里
   从厂商固件导入的 OCV 表换算容量；没有库仑计校准，长期精度取决于放电曲线；
+- 电量计还发布 `charge_now` / `charge_full` / `charge_full_design` / `health`（patch 0027），
+  UPower 因此能报 health 和 energy（`energy-full = energy-full-design = 18.54 Wh`）。
+  但模型锚在 OCV、端点按构造取 Qmax 与 0，**没有容量学习**，所以健康度会一直是 100 %，
+  不能当电池老化指标；
+- 插着电长时间使用时，`ti,reset-safety-timer` 会让驱动在每次状态更新时复位充电器的
+  12 h 安全定时器（否则它会自己停充，要拔插 VBUS 才恢复）；`ti,enable-ico` 打开输入
+  电流优化器，让充电器自己去探源的供电上限，不必手动 `--limit-input`；
 - 想验证放电数据：拔掉 USB，`gemini-battery --watch 60` 记录容量/电压曲线。
 
 ## 蓝牙（实测已通）
