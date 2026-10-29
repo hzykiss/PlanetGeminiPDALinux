@@ -12,13 +12,22 @@
 
 ## 1. 拓扑与地址（已固化在镜像里）
 
+两台 Gemini 的 gadget MAC 都是 `42:00:15:19:82:01`，宿主机侧都是
+`42:00:15:19:82:00`，所以不能再让两台都用 `10.15.19.82`。initramfs 现在按
+eMMC serial 选择两个互不冲突的 /24：
+
+| 设备 | eMMC serial | 设备 `usb0` | 宿主机地址 | 默认 USB 端口 |
+| --- | --- | --- | --- | --- |
+| A | `0x22da8f3a` | `10.15.19.82/24` | `10.15.19.1/24` | 1-5（`enp0s20f0u5*`） |
+| B | `0x5b3ff93b` | `10.15.20.83/24` | `10.15.20.1/24` | 1-1（`enp0s20f0u1*`） |
+
 ```text
-Gemini (linux-gemini 7.2.9)
-  usb0        42:00:15:19:82:01   10.15.19.82/24
-     |  USB-C（左侧口，gadget 口）+ 数据线
-  host NIC    42:00:15:19:82:00   10.15.19.1/24
-       UDP 6666  <--  netconsole  <--  printk
-       TCP 2323  -->  initramfs busybox nc shell（应急）
+Gemini A/B (linux-gemini 7.2.9)
+  usb0  A: 10.15.19.82/24   B: 10.15.20.83/24
+     |  USB-C（gadget 口）+ 数据线
+  host NIC  MAC 42:00:15:19:82:00
+       UDP 6666  <--  netconsole（两个源地址都发到同一端口）
+       TCP 2323  -->  initramfs busybox nc shell（A/B 各自的地址）
 ```
 
 设备侧参数来自两处，改之前先确认它们一致：
@@ -26,7 +35,11 @@ Gemini (linux-gemini 7.2.9)
 | 位置 | 内容 |
 | --- | --- |
 | `patches/config/gemini-arch-linux-gemini.fragment` | `CONFIG_CMDLINE_FORCE=y`，cmdline 里 `g_ether.dev_addr=42:00:15:19:82:01 g_ether.host_addr=42:00:15:19:82:00`、`loglevel=8 ignore_loglevel` |
-| `initramfs/init` | `usb0=10.15.19.82/24`、`nc -lk -s 10.15.19.82 -p 2323 -e /bin/sh`、netconsole target0（`dev_name=usb0`、`local_ip=10.15.19.82`、`remote_ip=10.15.19.1`、`remote_mac=42:00:15:19:82:00`、双向端口 6666） |
+| `initramfs/init` | `detect_usb_address()` 按 serial 选 `10.15.19.82/24`（A）或 `10.15.20.83/24`（B）；`nc -lk -s $USB_ADDR -p 2323`；netconsole target0 的 `local_ip=$USB_ADDR`、`remote_ip=$HOST_ADDR`、`remote_mac=42:00:15:19:82:00`、双向端口 6666 |
+
+> 如果换线导致 A/B 接到另一个 USB 口，子网也跟着交换；`tools/netconsole-host-setup.sh`
+> 按 USB 端口 5→19.1、1→20.1 分配，监听端仍会收到两个源地址，只是 A/B 标签可能互换。
+> 以设备 `dmesg | grep 'usb address'` 打印的 serial/地址为准。
 
 内核配置（`out-gemini/kernel/.config` 里可复核）：
 
@@ -47,21 +60,22 @@ CONFIG_USB_ETH=y / CONFIG_USB_ETH_RNDIS=y
 
 ## 2. 每次调试的标准流程（5 步）
 
-### 第 1 步：连好线，先看宿主机有没有认到 USB 网卡
+### 第 1 步：连好线，先看宿主机有没有认到两个 USB 网卡
 
-左侧 USB-C 口 + 数据线接到宿主机。宿主机上：
+两台设备的 USB-C 数据口接到宿主机。宿主机上：
 
 ```bash
-lsusb | grep -i -e gadget -e ethernet     # 期望出现 RNDIS/Ethernet Gadget (0525:a4a2)
+lsusb | grep -i -e gadget -e ethernet     # 期望两个 RNDIS/Ethernet Gadget (0525:a4a2)
 dmesg | tail -20                          # 期望 cdc_ether / rndis_host 绑定成功
-ip -br link                               # 期望多出一个网卡，MAC = 42:00:15:19:82:00
+ip -br link | grep 42:00:15:19:82:00      # 期望两个网卡（u1 / u5）
 ```
 
-取网卡名（下面的命令都把它存进变量）：
+取网卡名（下面的命令都把它们存进变量；没有两个就说明线/口不对）：
 
 ```bash
-NIC=$(ip -br link | awk '$3=="42:00:15:19:82:00"{print $1}')
-echo "$NIC"          # 例如 enp0s20f0u1 / usb0
+NICA=$(ip -br link | awk '$3=="42:00:15:19:82:00"{print $1}' | grep -E 'u5' | head -n1)
+NICB=$(ip -br link | awk '$3=="42:00:15:19:82:00"{print $1}' | grep -E 'u1' | head -n1)
+echo "A=$NICA B=$NICB"    # 例如 A=enp0s20f0u5 B=enp0s20f0u1
 ```
 
 如果 MAC 不是 `42:00:15:19:82:00`（有些主机会用随机 MAC），要么临时改：
@@ -75,16 +89,20 @@ sudo ip link set "$NIC" up
 要么直接让设备侧改发广播 MAC（见 5.4）。**MAC 不对是“宿主机收不到任何包”
 最常见的原因。**
 
-### 第 2 步：给宿主机网卡配上 10.15.19.1/24
+### 第 2 步：给两个宿主机网卡配 A/B 的 /24
 
 ```bash
-sudo ip addr replace 10.15.19.1/24 dev "$NIC"
-sudo ip link set "$NIC" up
-ip -br addr show "$NIC"        # 期望 10.15.19.1/24
+sudo tools/netconsole-host-setup.sh
+# 等价于：
+#   sudo ip addr replace 10.15.19.1/24 dev "$NICA"
+#   sudo ip addr replace 10.15.20.1/24 dev "$NICB"
+#   sudo ip link set "$NICA" up
+#   sudo ip link set "$NICB" up
+ip -br addr show "$NICA" "$NICB"
 ```
 
-设备侧 `local_ip=10.15.19.82` 必须是 `usb0` 上的地址（内核会校验，
-不匹配时 netconsole 直接拒绝启用），所以宿主机用 `.1`，不要用 `.82`。
+设备侧 `local_ip` 必须是 `usb0` 上的地址（内核会校验，不匹配时 netconsole
+直接拒绝启用），所以宿主机用同一 /24 的 `.1`，不要用设备地址本身。
 
 ### 第 3 步：**先**起监听，再给设备上电
 
@@ -114,8 +132,9 @@ python3 tools/netconsole-listen.py --selftest --no-check
 
 | 期望日志 | 含义 |
 | --- | --- |
-| `usb0=ready 10.15.19.82/24` | gadget 网卡就绪（`start_usb_debug`） |
-| `netconsole=enabled usb0 10.15.19.82:6666 -> 10.15.19.1:6666` | target0 已启用，**从这里开始才有 UDP 日志** |
+| `usb address: serial=... local=10.15.x.y host=10.15.x.1` | 按 eMMC serial 选中的 A/B 地址 |
+| `usb0=ready 10.15.19.82/24`（A）或 `10.15.20.83/24`（B） | gadget 网卡就绪（`start_usb_debug`） |
+| `netconsole=enabled usb0 <A/B>:6666 -> <host>:6666` | target0 已启用，**从这里开始才有 UDP 日志** |
 | `Gemini PDA initramfs, kernel 7.2.9-gemini-...` | initramfs 主流程开始 |
 | `display=activated gate=...` | `14000000.syscon/activate_drm` 写入成功 |
 | `root=` / `switch_root` 相关 | 找到 GEMINIROOT 并切换根 |
@@ -227,7 +246,8 @@ sudo ufw allow 6666/udp                      # ufw
 ### 5.3 设备侧 target 状态（通过 nc 2323 shell）
 
 ```bash
-nc 10.15.19.82 2323            # 进 initramfs/busybox shell（switch_root 后仍可用）
+nc 10.15.19.82 2323            # A 的 initramfs/busybox shell
+nc 10.15.20.83 2323            # B 的 initramfs/busybox shell
 ```
 
 进去后：
@@ -271,7 +291,7 @@ echo 1 > $T/enabled
 T=/sys/kernel/config/netconsole/target0
 echo 0 > $T/enabled
 echo usb1 > $T/dev_name
-echo 10.15.19.82 > $T/local_ip
+echo 10.15.19.82 > $T/local_ip   # B 用 10.15.20.83
 echo 1 > $T/enabled
 ```
 
@@ -297,7 +317,9 @@ netconsole 走 `netpoll`：**中断上下文、无重传、无流控**，USB gad
 
 ## 6. 读懂日志与定位卡死点
 
-`tools/netconsole-listen.py` 的输出形如：
+`tools/netconsole-listen.py` 会按源地址给每行加 `[A/10.15.19.82]` 或
+`[B/10.15.20.83]` 标签，并按 **每个设备** 分别统计序号缺口（两台设备的
+sequence 是独立的）。输出形如：
 
 ```text
 15:11:37.257 [ 1.000000] <6> [    0.000000] Booting Linux on physical CPU 0x0
@@ -445,3 +467,21 @@ ls -lR /var/lib/systemd/pstore/             # 进系统之后
 # 归档
 ls -lt logs/netconsole-*.log | head
 ```
+
+---
+
+## 7. 运行期 netconsole 被 quiet loglevel 过滤
+
+`gemini-quiet-console` 在用户态启动后把 `kernel.printk` 的 console loglevel
+降到 1，netconsole 和 VT 一样只转发 emergency。启动阶段（initramfs 里
+`loglevel=8 ignore_loglevel`）不受影响，所以“抓启动日志”没问题；但运行期
+调试（例如 WiFi 吞吐、驱动 warn）要先在两台设备上执行：
+
+```sh
+gemini-loglevel verbose      # ignore_loglevel=Y + console loglevel 8
+# 复现/采集
+gemini-loglevel quiet        # 恢复安静控制台
+```
+
+否则 `echo "test" > /dev/kmsg` 只进 dmesg，不会出现在宿主机 UDP 里
+（2026-10-30 实测：quiet 时收不到，verbose 后 A/B 两台都立刻收到）。

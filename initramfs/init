@@ -59,7 +59,43 @@ start_watchdog
 # supplies its addresses; usb0 normally appears by the time the initramfs runs.
 # A raw nc shell on 2323 survives switch_root, so it is still usable if the
 # rootfs or a later driver probe hangs.
+#
+# Both Gemini units use the same gadget MAC and a single hard-coded IP, so
+# two devices on two USB ports would collide.  Pick a distinct /24 from the
+# eMMC serial: A (0x22da8f3a) keeps 10.15.19.82/24, B (0x5b3ff93b) uses
+# 10.15.20.83/24 with host 10.15.20.1.  The netconsole listener receives
+# both source addresses on one UDP port.
+detect_usb_address() {
+	serial=
+	i=0
+	while [ "$i" -lt 80 ]; do
+		for p in /sys/block/mmcblk0/device/serial \
+			 /sys/class/mmc_host/mmc*/mmc*:*/serial; do
+			[ -r "$p" ] || continue
+			serial=$(cat "$p" 2>/dev/null)
+			[ -n "$serial" ] && break
+		done
+		[ -n "$serial" ] && break
+		i=$((i + 1))
+		sleep 0.1
+	done
+	case "$serial" in
+	0x5b3ff93b)
+		USB_ADDR=10.15.20.83
+		USB_NET=10.15.20.83/24
+		HOST_ADDR=10.15.20.1
+		;;
+	*)
+		USB_ADDR=10.15.19.82
+		USB_NET=10.15.19.82/24
+		HOST_ADDR=10.15.19.1
+		;;
+	esac
+	msg "usb address: serial=${serial:-unknown} local=$USB_ADDR host=$HOST_ADDR"
+}
+
 start_usb_debug() {
+	detect_usb_address
 	i=0
 	while [ ! -d /sys/class/net/usb0 ] && [ "$i" -lt 40 ]; do
 		i=$((i + 1))
@@ -70,11 +106,12 @@ start_usb_debug() {
 		return 0
 	fi
 	ip link set usb0 up 2>/dev/null || true
-	ip addr replace 10.15.19.82/24 dev usb0 2>/dev/null 		|| ip addr add 10.15.19.82/24 dev usb0 2>/dev/null || true
-	msg "usb0=ready 10.15.19.82/24"
+	ip addr replace "$USB_NET" dev usb0 2>/dev/null \
+		|| ip addr add "$USB_NET" dev usb0 2>/dev/null || true
+	msg "usb0=ready $USB_NET"
 	if command -v nc >/dev/null 2>&1; then
-		nc -lk -s 10.15.19.82 -p 2323 -e /bin/sh >/dev/null 2>&1 &
-		msg "usb-debug-shell=nc 10.15.19.82:2323"
+		nc -lk -s "$USB_ADDR" -p 2323 -e /bin/sh >/dev/null 2>&1 &
+		msg "usb-debug-shell=nc $USB_ADDR:2323"
 	fi
 }
 start_usb_debug
@@ -82,7 +119,7 @@ start_usb_debug
 # Send all kernel messages over the USB gadget with netconsole.  The built-in
 # netconsole + configfs target is enabled here, after usb0 has an address, so
 # it works regardless of kernel initcall ordering.  The host listens on UDP
-# 6666 at 10.15.19.1/24.
+# 6666; its address is the .1 of the same /24 as the device.
 start_netconsole() {
 	mkdir -p /sys/kernel/config 2>/dev/null || true
 	mount -t configfs none /sys/kernel/config 2>/dev/null || true
@@ -95,13 +132,13 @@ start_netconsole() {
 	printf '%s\n' usb0 > "$t/dev_name" 2>/dev/null || true
 	printf '%s\n' 6666 > "$t/local_port" 2>/dev/null || true
 	printf '%s\n' 6666 > "$t/remote_port" 2>/dev/null || true
-	printf '%s\n' 10.15.19.82 > "$t/local_ip" 2>/dev/null || true
-	printf '%s\n' 10.15.19.1 > "$t/remote_ip" 2>/dev/null || true
+	printf '%s\n' "$USB_ADDR" > "$t/local_ip" 2>/dev/null || true
+	printf '%s\n' "$HOST_ADDR" > "$t/remote_ip" 2>/dev/null || true
 	printf '%s\n' 42:00:15:19:82:00 > "$t/remote_mac" 2>/dev/null || true
 	if printf '%s\n' 1 > "$t/enabled" 2>/dev/null; then
-		msg "netconsole=enabled usb0 10.15.19.82:6666 -> 10.15.19.1:6666"
+		msg "netconsole=enabled usb0 $USB_ADDR:6666 -> $HOST_ADDR:6666"
 	else
-		msg "netconsole=enable failed (use nc 10.15.19.82 2323)"
+		msg "netconsole=enable failed (use nc $USB_ADDR 2323)"
 	fi
 }
 start_netconsole
@@ -117,7 +154,7 @@ start_netconsole
 # to kmsg when that is impossible.
 send_to_collector() {
 	if command -v nc >/dev/null 2>&1; then
-		nc -u -w 2 10.15.19.1 6666 >/dev/null 2>&1
+		nc -u -w 2 "$HOST_ADDR" 6666 >/dev/null 2>&1
 		return $?
 	fi
 	return 1

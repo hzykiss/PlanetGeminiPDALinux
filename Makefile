@@ -13,7 +13,7 @@ SHELL := /bin/bash
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash \
-        netconsole status check test spflash clean clean-images distclean
+        netconsole netconsole-host status check test spflash clean clean-images distclean
 
 help:
 	@printf '\n%s\n\n' "plant-gemini-pda-linux - mainline Linux + Arch Linux ARM for the Gemini PDA"
@@ -36,6 +36,7 @@ help:
 	  "kernel-gemini" "build linux-gemini 7.2.9 (WiFi/DRM/USB) for Arch" \
 	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP" \
 	  "netconsole" "listen on UDP 6666 for the device netconsole (USB gadget)" \
+	  "netconsole-host" "assign the host USB-gadget /24s for devices A and B" \
 	  "clean-images" "delete built flash packages/images, keep kernel/rootfs trees" \
 	  "clean"     "remove build output (keeps sources and toolchain)" \
 	  "distclean" "remove build output, sources and toolchain"
@@ -83,6 +84,9 @@ arch-x25-spflash: rootfs-gemini
 
 netconsole:
 	@python3 tools/netconsole-listen.py
+
+netconsole-host:
+	@sudo bash tools/netconsole-host-setup.sh
 
 modules: kernel
 	@bash scripts/32-build-modules.sh

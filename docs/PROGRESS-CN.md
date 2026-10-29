@@ -704,3 +704,64 @@ PipeWire 都有 "Internal speakers" + "Internal microphone"。
 
 下一步（按用户安排）：两台设备的 netconsole（注意两台 gadget IP/MAC 相同，
 必须按 USB 端口分别路由）→ WiFi 吞吐。
+## 2026-10-30 深夜：netconsole 双机不冲突 + 2.4 GHz 吞吐
+
+### netconsole：两台设备、两套 /24
+
+两台 Gemini 的 gadget MAC 和原来的 `10.15.19.82` 完全相同，同时插 USB 时
+宿主机只能把 `.82` 路由到其中一个口，另一台就“连不上”。现在 initramfs
+按 eMMC serial 选地址：
+
+| 设备 | serial | `usb0` | 宿主机 | USB 口 |
+| --- | --- | --- | --- | --- |
+| A | `0x22da8f3a` | 10.15.19.82/24 | 10.15.19.1/24 | 1-5 |
+| B | `0x5b3ff93b` | 10.15.20.83/24 | 10.15.20.1/24 | 1-1 |
+
+- `initramfs/init`：新增 `detect_usb_address()`，等 eMMC serial（最多 8 s），
+  选 `USB_ADDR`/`HOST_ADDR`；`nc` 2323 和 netconsole target0 都用这组地址。
+- `rootfs/.../gemini-forward-early-log`、`gemini-pstore-forward`：不再写死
+  `10.15.19.1`，从 `usb0` 的 /24 推出宿主机 `.1`。
+- `tools/netconsole-host-setup.sh`：给两个 gadget 网卡分配
+  `10.15.19.1/24` / `10.15.20.1/24`（按 USB 端口 5/1；换线时子网跟着换）。
+- `tools/netconsole-listen.py`：按源地址加 `[A/10.15.19.82]` /
+  `[B/10.15.20.83]` 标签；sequence 缺口按设备分别统计（原来两台混在一个
+  `last_seq` 里会误报）。
+- 实测：两台同时在线，分别发 `NETCONSOLE TEST ...`，监听端同时收到
+  `[A/10.15.19.82]` 和 `[B/10.15.20.83]`。A 保持旧 boot 的硬编码 `.82`
+  也仍然正确；B 刷了带 serial 检测的新 boot。
+- 注意：`gemini-quiet-console` 把 console loglevel 降到 1 后，netconsole
+  只转发 warning 及更严重的消息；调试 WiFi 时先在两台上跑
+  `gemini-loglevel verbose`，否则 `echo ... > /dev/kmsg` 不会出现在 UDP 里。
+
+### WiFi：同一 AP 上 2.4 GHz 比 5 GHz 快
+
+50 MB `curl` GET/PUT，宿主机 HTTP 服务：
+
+| 设备 | 频段 | 下行 | 上行 |
+| --- | --- | ---: | ---: |
+| B | 5 GHz | 32.8 Mbit/s | 17.2 Mbit/s |
+| B | 2.4 GHz（-39 dBm） | **49.3 Mbit/s** | **26.1 Mbit/s** |
+| A | 5 GHz | 33.4 Mbit/s | 18.1 Mbit/s |
+| A | 2.4 GHz（-62 dBm） | **36.9 Mbit/s** | **21.7 Mbit/s** |
+
+两台设备都从现有 `home` 克隆出 `home24`（SSID `BM_WIFI_2.4G`，
+`autoconnect-priority=30`，比 `home` 的 20 高），有 2.4 GHz 时优先连它，
+不可用再回 5 GHz。切换/回退用 `nmcli connection up home` /
+`nmcli connection down home24`，不需要刷机。2.4 GHz 的代价是 ch6 更拥挤，
+且这个 SSID 是 mesh：B 重启后曾漫游到弱节点 `50:B3:B4:47:F2:2D`
+（-73 dBm），吞吐掉到 **7.5/10.5 Mbit/s**。把 `home24` 钉到主节点
+`50:B3:B4:47:F0:A1` 后，B 恢复到 **44.4/27.0 Mbit/s**，A 为
+**36.9/21.7 Mbit/s**（`rx_replay_drops` B 493 / A 112，仍高于 5 GHz 的个位数；
+现场干扰大时切回 5 GHz）。钉 BSSID 的命令：
+
+```sh
+nmcli connection modify home24 802-11-wireless.bssid 50:B3:B4:47:F0:A1
+nmcli connection up home24
+```
+发端仍受固件每帧处理限制（≈600 µs/帧），20–26 Mbit/s 是当前驱动上限；
+发端 A-MPDU 仍不要启用（TCP cwnd 会掉到 1）。
+
+**落点**：`initramfs/init`、`rootfs/overlay-linux-gemini/usr/local/bin/
+gemini-{forward-early-log,pstore-forward}`、`tools/netconsole-listen.py`、
+`tools/netconsole-host-setup.sh`、`Makefile`（`netconsole-host`）、
+`docs/NETCONSOLE-DEBUG-CN.md`、`docs/WIFI-RATE-CN.md`。

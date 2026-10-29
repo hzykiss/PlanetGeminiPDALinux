@@ -13,8 +13,10 @@ appends everything to a log file.
 
 Typical use on the host, before powering the device on:
 
-    sudo ip addr replace 10.15.19.1/24 dev <host-nic>
-    sudo ip link set <host-nic> up
+    sudo ip addr replace 10.15.19.1/24 dev <A-usb-nic>
+    sudo ip addr replace 10.15.20.1/24 dev <B-usb-nic>
+    sudo ip link set <A-usb-nic> up
+    sudo ip link set <B-usb-nic> up
     make netconsole                     # or: python3 tools/netconsole-listen.py
 
 Options:
@@ -37,8 +39,11 @@ import sys
 import threading
 import time
 
-HOST_IP = "10.15.19.1"
-DEV_IP = "10.15.19.82"
+HOST_IPS = ("10.15.19.1", "10.15.20.1")
+DEVICE_LABELS = {
+    "10.15.19.82": "A",
+    "10.15.20.83": "B",
+}
 
 LEVELS = "01234567"  # emergency .. debug
 
@@ -78,6 +83,12 @@ def unescape(raw: bytes) -> str:
     return out.decode("utf-8", "replace")
 
 
+def peer_label(peer) -> str:
+    ip = peer[0]
+    name = DEVICE_LABELS.get(ip)
+    return f"{name}/{ip}" if name else ip
+
+
 def host_interfaces():
     try:
         res = subprocess.run(
@@ -90,16 +101,19 @@ def host_interfaces():
 
 def check_host(port: int) -> None:
     lines = host_interfaces()
-    has_ip = any(f"{HOST_IP}/" in ln for ln in lines)
-    if has_ip:
+    have = [ip for ip in HOST_IPS if any(f"{ip}/" in ln for ln in lines)]
+    if have:
         return
     print(
-        f"[warn] no local interface has {HOST_IP}/24; the device sends to\n"
-        f"       {HOST_IP}:{port}, so nothing will arrive until you run:\n"
-        f"         sudo ip addr replace {HOST_IP}/24 dev <usb-nic>\n"
-        f"         sudo ip link set <usb-nic> up\n"
-        f"       <usb-nic> is the interface whose MAC is 42:00:15:19:82:00:\n"
-        f"         ip -br link | grep -i 42:00:15:19:82:00\n",
+        "[warn] no local interface has a Gemini host address; the devices send to\n"
+        f"       {HOST_IPS[0]}:{port} (A) and {HOST_IPS[1]}:{port} (B).  Run, for each\n"
+        "       gadget interface (MAC 42:00:15:19:82:00):\n"
+        f"         sudo ip addr replace {HOST_IPS[0]}/24 dev <A-usb-nic>\n"
+        f"         sudo ip addr replace {HOST_IPS[1]}/24 dev <B-usb-nic>\n"
+        "         sudo ip link set <A-usb-nic> up\n"
+        "         sudo ip link set <B-usb-nic> up\n"
+        "       A is the unit on USB port 1-5, B on port 1-1 with the default cabling;\n"
+        "       the listener receives both source addresses on the same UDP port.\n",
         file=sys.stderr,
     )
     if not lines:
@@ -153,36 +167,38 @@ def main() -> int:
 
     received = 0
     selftest_seen = 0
-    last_seq = None
-    drops = 0
+    last_seq = {}
+    drops = {}
     try:
         while True:
             payload, peer = sock.recvfrom(65535)
             received += 1
             now = dt.datetime.now().strftime("%H:%M:%S.%f")[:-3]
             fields, text = (None, payload) if args.raw else parse_packet(payload)
+            tag = peer_label(peer)
 
             if fields is None:
-                line = f"{now} {unescape(text).rstrip()}"
+                line = f"{now} [{tag}] {unescape(text).rstrip()}"
             else:
                 level, seq, ts_usec, extra = fields
                 mark = ""
-                if last_seq is not None and seq > last_seq + 1:
-                    gap = seq - last_seq - 1
-                    drops += gap
+                previous = last_seq.get(peer)
+                if previous is not None and seq > previous + 1:
+                    gap = seq - previous - 1
+                    drops[peer] = drops.get(peer, 0) + gap
                     mark = f" [+{gap} dropped]"
-                last_seq = max(seq, last_seq or 0)
+                last_seq[peer] = max(seq, previous or 0)
                 frag = ""
                 if any(f.startswith(b"ncfrag=") for f in extra):
                     frag = " [fragmented]"
                 kern = ts_usec / 1_000_000
                 level_ch = LEVELS[level & 7] if (level & 7) < 8 else "?"
                 body = unescape(text).rstrip()
-            first, *rest = body.split("\n")
-            line = f"{now} [{kern:9.6f}] <{level_ch}>{mark}{frag} {first}"
-            # the initramfs hands the whole boot log over as one UDP stream
-            for extra in rest:
-                line += "\n" + extra
+                first, *rest = body.split("\n")
+                line = f"{now} [{tag}] [{kern:9.6f}] <{level_ch}>{mark}{frag} {first}"
+                # the initramfs hands the whole boot log over as one UDP stream
+                for extra in rest:
+                    line += "\n" + extra
 
             print(line, flush=True)
             out.write(line + "\n")
@@ -195,7 +211,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        summary = f"# received {received} packets, seq gaps {drops}, log={out_path}"
+        gap_text = sum(drops.values())
+        summary = f"# received {received} packets, seq gaps {gap_text}, log={out_path}"
         print(summary, flush=True)
         out.write(summary + "\n")
         out.close()

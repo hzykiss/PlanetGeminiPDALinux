@@ -26,7 +26,7 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351`；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 有 Speaker+Mic 端点 |
 | 电池 | `bq25890` 充电器 + `mt6351-fgadc` 电量（4.30 V / 37 ℃ / capacity） |
-| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用：5 GHz 实测 **RX 36.6 / TX 20.4 Mbit/s**，2.4 GHz 实测 **RX 51 / TX 24 Mbit/s**（见 `docs/WIFI-RATE-CN.md`） |
+| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 复测：同一 AP 上 **2.4 GHz 更快**，B **49.3 / 26.1 Mbit/s**、A **36.9 / 21.7 Mbit/s**；5 GHz 约 33 / 18 Mbit/s。两台都新增 `home24` 连接（2.4 GHz 优先，5 GHz 回退）（见 `docs/WIFI-RATE-CN.md`） |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
 | 引导 | LK Android-v0 boot image（p22，16 MiB），initramfs 找 `LABEL=GEMINIROOT` |

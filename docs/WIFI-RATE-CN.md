@@ -102,3 +102,62 @@ rx_budget_yields/rx_pending）。这是高码率接收的前置（HT40+聚合后
   ixoo 实测深度 12/16/24 都不再涨，且**发端 A-MPDU 会让 TCP 崩**（cwnd 1），故不启用。
 - 若以后想再快：短 GI（对方实测不稳）、A-MSDU、或等固件/驱动支持发端聚合；
   接收侧已接近这颗 AP 的实用上限。
+
+## 7. 2026-10-30 现场复测：这个 AP 上 2.4 GHz 明显更快
+
+两台 Gemini 都接在同一个 AP（`BM_WIFI_5G` / `BM_WIFI_2.4G`，BSSID
+`50:b3:b4:47:f0:9f` / `50:b3:b4:47:f0:a1`）。用宿主机
+`python3` HTTP PUT/GET 服务、设备 `curl` 拉/推 50 MB 复测：
+
+| 设备 | 频段 | 信号 | 下行 | 上行 | `rx_replay_drops` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| B（离 AP 近） | 5 GHz | -45..-50 dBm | 4.10 MB/s ≈ **32.8 Mbit/s** | 2.15 MB/s ≈ **17.2 Mbit/s** | 8 |
+| B | 2.4 GHz | -39 dBm | 6.17 MB/s ≈ **49.3 Mbit/s** | 3.26 MB/s ≈ **26.1 Mbit/s** | 6 |
+| A | 5 GHz | — | 4.17 MB/s ≈ **33.4 Mbit/s** | 2.26 MB/s ≈ **18.1 Mbit/s** | 0 |
+| A | 2.4 GHz | -62 dBm | 4.61 MB/s ≈ **36.9 Mbit/s** | 2.71 MB/s ≈ **21.7 Mbit/s** | 112 |
+
+结论：这颗 GEN3 固件 + 我们的驱动在 **2.4 GHz HT40-** 下比 5 GHz
+HT40+ 更快（B 接近文档里的 51/24 上限；A 因信号弱一些，但两项都仍高于
+5 GHz）。因此两台设备上都新增了 NetworkManager 连接 `home24`
+（SSID `BM_WIFI_2.4G`，从现有 `home` 克隆，`autoconnect-priority=30`，
+比 5 GHz 的 `home` 高），有 2.4 GHz 时优先连它，掉线/不可用时再回 5 GHz。
+
+**注意 BSSID**：这个 SSID 在 mesh 里有多个节点。B 重启后曾漫游到
+`50:b3:b4:47:f2:2d`（-73 dBm），吞吐立刻掉到 **0.94 / 1.32 MB/s ≈
+7.5 / 10.5 Mbit/s**；把 `home24` 钉到主节点 `50:B3:B4:47:F0:A1`
+（-40 dBm）后恢复到 **5.55 / 3.37 MB/s ≈ 44.4 / 27.0 Mbit/s**。
+因此 `home24` 里同时设置了 BSSID（两台都钉到 `F0:A1`）：
+
+```sh
+nmcli connection modify home24 802-11-wireless.bssid 50:B3:B4:47:F0:A1
+nmcli connection up home24
+```
+
+新设备上创建 `home24`（从已连过 5 GHz 的 `home` 克隆，psk 留在设备里，
+不写进仓库）：
+
+```sh
+cd /etc/NetworkManager/system-connections
+uuid=$(cat /proc/sys/kernel/random/uuid)
+sed -e "s/^id=home$/id=home24/" -e "s/^uuid=.*/uuid=$uuid/" \
+    -e "s/^ssid=BM_WIFI_5G$/ssid=BM_WIFI_2.4G/" \
+    -e "s/^autoconnect-priority=20$/autoconnect-priority=30/" \
+    home.nmconnection > home24.nmconnection
+chmod 600 home24.nmconnection
+nmcli connection reload
+nmcli connection up home24
+nmcli connection modify home24 802-11-wireless.bssid 50:B3:B4:47:F0:A1
+```
+
+现场切回 5 GHz（不改文件）：
+
+```sh
+nmcli connection up home          # 立即回 5 GHz
+nmcli connection down home24      # 或临时禁用 2.4 GHz 连接
+```
+
+2.4 GHz 的代价是信道更拥挤（ch6 上能看到多个 AP），A 的
+`rx_replay_drops` 明显更高；如果现场干扰变大，用上面的命令切回 5 GHz
+即可，不需要重新刷机。发射侧仍然受固件每帧处理限制（约 600 µs/帧），
+20–26 Mbit/s 已是当前驱动的实际上限；发端 A-MPDU 仍不建议启用
+（会让 TCP cwnd 掉到 1）。
