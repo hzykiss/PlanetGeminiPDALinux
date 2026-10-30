@@ -46,6 +46,11 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -n                        # A 
    目标机」就能自动抓到并写入，设备随后正常启动。
 3. 脚本自动生成「只勾选目标分区」的 scatter + console 配置。
 
+**两台要一台一台刷**：先刷 A 再立刻刷 B 时，第二次的 SPFT 可能抓到 A 还没消失的
+preloader（`/dev/ttyACM0`），结果 A 被写两次、B 没变。刷完用
+`head -c <镜像大小> /dev/mmcblk0p22 | sha256sum` 和本地镜像比对，或确认
+`dmesg | grep "Linux version"` 的 `#NN` 变新。
+
 两个坑（脚本已处理，手工做时要记住）：
 
 - scatter 里的 `file_name` 必须是**相对路径**（相对散列文件所在目录）。写绝对路径
@@ -83,3 +88,15 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -n                        # A 
 
 背景与实测数据见 [PROGRESS-CN.md](PROGRESS-CN.md) 的
 「2026-10-30：扬声器爆音/杂音的真正原因（S32 播放）」。
+
+## 媒体/硬解能力
+
+```bash
+ssh root@<ip> 'bash -s' < tools/gemini-media-check.sh   # 需要 gstreamer/ffmpeg/v4l-utils
+```
+
+结论（`#100`）：只有 **JPEG** 有硬件编解码（`/dev/video0` 编码、`/dev/video1` 解码，
+`mtk-jpeg`）；H.264/HEVC/VP8/VP9/MPEG2/4 没有 V4L2 设备，只能软解——1080p H.264
+约 10 倍实时，够用。JPEG 的 M2M drain 已在 patch 0030 修好，MJPEG 视频可以
+硬解（1080p 42 fps，比 libjpeg-turbo 的 84 fps 慢，但编码快 1.6 倍）。
+`pacman` 需要 Landlock，`#100` 起已打开（否则要 `DisableSandbox*`）。

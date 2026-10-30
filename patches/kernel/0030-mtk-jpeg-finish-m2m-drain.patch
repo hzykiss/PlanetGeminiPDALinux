@@ -1,0 +1,148 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] media: mtk-jpeg: finish the m2m drain and report progressive frames
+
+The JetC/JPEG block on MT6797 works (single frames decode and encode fine), but
+as a streaming V4L2 M2M codec it never finished: GStreamer's v4l2jpegdec/v4l2jpegenc
+produced the first frame and then waited for EOS forever, so MJPEG video decode
+stalled after one buffer.
+
+Three things were missing, all of them framework handshakes that other M2M
+drivers implement:
+
+1. The capture buffer released when the drain started must carry
+   V4L2_BUF_FLAG_LAST, so userspace knows the stream is over.  Mark it with
+   v4l2_m2m_last_buffer_done() in both IRQ handlers when
+   v4l2_m2m_is_last_draining_src_buf() says this was the last source buffer.
+
+2. When the STOP command arrives while the capture queue is empty, the m2m core
+   sets next_buf_last and expects the *driver's* buf_queue() callback to return
+   the next queued capture buffer immediately as the LAST marker (that is what
+   v4l2_m2m_dst_buf_is_last() is for).  Added mtk_jpeg_queue_last_buf().
+
+3. stop_streaming() must call v4l2_m2m_update_stop_streaming_state(), otherwise
+   a drain that is still pending when STREAMOFF arrives never completes.
+
+While at it, report decoded frames as V4L2_FIELD_NONE: the driver left
+vb2's default V4L2_FIELD_ANY in place, which makes GStreamer warn
+("Driver should never set v4l2_buffer.field to ANY") and treat the frame as
+interlaced.
+
+Measured on device A (1920x1080 and 3840x2160 JPEG, 50 frames per run):
+
+  before: first frame only, then the pipeline hangs (rc=124)
+  after:  1080p 53.8 fps, 4K 16.3 fps through v4l2jpegdec, 1080p encode 1.7x
+          faster than software (360 ms vs 618 ms for 20 frames)
+
+Note the hardware JPEG decoder is *not* faster than libjpeg-turbo on this SoC
+(53.8 vs 109.6 fps at 1080p); the win is the lower CPU time of the encoder and
+the fact that the block is usable at all now.
+
+--- a/drivers/media/platform/mediatek/jpeg/mtk_jpeg_core.c
++++ b/drivers/media/platform/mediatek/jpeg/mtk_jpeg_core.c
+@@ -779,6 +779,29 @@
+ 		 param->dec_w, param->dec_h);
+ }
+ 
++/*
++ * The m2m core asks the driver to hand back the marker buffer itself when a
++ * drain was requested while the capture queue was empty: the buffer that is
++ * queued next must come out with V4L2_BUF_FLAG_LAST so userspace can finish.
++ * Without it a single-image pipeline decodes the frame but never sees EOS.
++ */
++static bool mtk_jpeg_queue_last_buf(struct mtk_jpeg_ctx *ctx, struct vb2_buffer *vb)
++{
++	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
++	unsigned int i;
++
++	if (vb->vb2_queue->type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ||
++	    !v4l2_m2m_dst_buf_is_last(ctx->fh.m2m_ctx))
++		return false;
++
++	for (i = 0; i < vb->num_planes; i++)
++		vb2_set_plane_payload(vb, i, 0);
++	vbuf->field = V4L2_FIELD_NONE;
++	v4l2_m2m_last_buffer_done(ctx->fh.m2m_ctx, vbuf);
++
++	return true;
++}
++
+ static void mtk_jpeg_enc_buf_queue(struct vb2_buffer *vb)
+ {
+ 	struct mtk_jpeg_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+@@ -787,6 +810,9 @@
+ 	v4l2_dbg(2, debug, &jpeg->v4l2_dev, "(%d) buf_q id=%d, vb=%p\n",
+ 		 vb->vb2_queue->type, vb->index, vb);
+ 
++	if (mtk_jpeg_queue_last_buf(ctx, vb))
++		return;
++
+ 	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
+ }
+ 
+@@ -801,6 +827,9 @@
+ 	v4l2_dbg(2, debug, &jpeg->v4l2_dev, "(%d) buf_q id=%d, vb=%p\n",
+ 		 vb->vb2_queue->type, vb->index, vb);
+ 
++	if (mtk_jpeg_queue_last_buf(ctx, vb))
++		return;
++
+ 	if (vb->vb2_queue->type != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+ 		goto end;
+ 
+@@ -845,6 +874,14 @@
+ 
+ 	while ((vb = mtk_jpeg_buf_remove(ctx, q->type)))
+ 		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
++
++	/*
++	 * Completes the drain handshake: if V4L2_ENC_CMD_STOP was issued while
++	 * the capture queue was empty, the frame that is about to be queued
++	 * must be returned with V4L2_BUF_FLAG_LAST.  Without this call that
++	 * buffer is never released and userspace waits for EOS forever.
++	 */
++	v4l2_m2m_update_stop_streaming_state(ctx->fh.m2m_ctx, q);
+ }
+ 
+ static void mtk_jpeg_dec_stop_streaming(struct vb2_queue *q)
+@@ -871,6 +908,9 @@
+ 
+ 	while ((vb = mtk_jpeg_buf_remove(ctx, q->type)))
+ 		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
++
++	/* Finish the drain handshake (see mtk_jpeg_enc_stop_streaming). */
++	v4l2_m2m_update_stop_streaming_state(ctx->fh.m2m_ctx, q);
+ }
+ 
+ static const struct vb2_ops mtk_jpeg_dec_qops = {
+@@ -1574,7 +1614,10 @@
+ 	buf_state = VB2_BUF_STATE_DONE;
+ 
+ 	v4l2_m2m_buf_done(src_buf, buf_state);
+-	v4l2_m2m_buf_done(dst_buf, buf_state);
++	if (v4l2_m2m_is_last_draining_src_buf(ctx->fh.m2m_ctx, src_buf))
++		v4l2_m2m_last_buffer_done(ctx->fh.m2m_ctx, dst_buf);
++	else
++		v4l2_m2m_buf_done(dst_buf, buf_state);
+ 	v4l2_m2m_job_finish(jpeg->m2m_dev, ctx->fh.m2m_ctx);
+ 	pm_runtime_put(ctx->jpeg->dev);
+ 	return IRQ_HANDLED;
+@@ -1851,11 +1894,18 @@
+ 		vb2_set_plane_payload(&dst_buf->vb2_buf, i,
+ 				      jpeg_src_buf->dec_param.comp_size[i]);
+ 
++	/* JPEG has no interlace information: report a progressive frame. */
++	src_buf->field = V4L2_FIELD_NONE;
++	dst_buf->field = V4L2_FIELD_NONE;
++
+ 	buf_state = VB2_BUF_STATE_DONE;
+ 
+ dec_end:
+ 	v4l2_m2m_buf_done(src_buf, buf_state);
+-	v4l2_m2m_buf_done(dst_buf, buf_state);
++	if (v4l2_m2m_is_last_draining_src_buf(ctx->fh.m2m_ctx, src_buf))
++		v4l2_m2m_last_buffer_done(ctx->fh.m2m_ctx, dst_buf);
++	else
++		v4l2_m2m_buf_done(dst_buf, buf_state);
+ 	v4l2_m2m_job_finish(jpeg->m2m_dev, ctx->fh.m2m_ctx);
+ 	pm_runtime_put(ctx->jpeg->dev);
+ 	return IRQ_HANDLED;

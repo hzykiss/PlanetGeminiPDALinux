@@ -38,6 +38,8 @@ install_bc_if_needed
 #   0028 AFE: advertise S32 only for playback (S32 capture is silent)
 #   0029 AFE: stop advertising S32 playback too (the AFE "8_24" memif mode
 #             turns 32-bit samples into 3/5/7/9 kHz images -- the speaker buzz)
+#   0030 mtk-jpeg: finish the V4L2 m2m drain (EOS/LAST) so MJPEG hardware
+#             decode/encode streams instead of producing one frame and hanging
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -66,7 +68,8 @@ for p in \
 	patches/kernel/0026-dts-complete-the-microsd-pad-setup.patch \
 	patches/kernel/0027-power-battery-health-and-charger-restart.patch \
 	patches/kernel/0028-afe-do-not-advertise-s32-capture.patch \
-	patches/kernel/0029-afe-do-not-advertise-s32-playback.patch; do
+	patches/kernel/0029-afe-do-not-advertise-s32-playback.patch \
+	patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -100,7 +103,8 @@ for p in \
 		 drivers/input/touchscreen/novatek-nt36xxx.c \
 		 drivers/power/supply/mt6351-fgadc.c \
 		 drivers/power/supply/bq25890_charger.c \
-		 drivers/mmc/host/mtk-sd.c; do
+		 drivers/mmc/host/mtk-sd.c \
+		 drivers/media/platform/mediatek/jpeg/mtk_jpeg_core.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

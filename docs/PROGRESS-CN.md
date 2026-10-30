@@ -883,3 +883,94 @@ sink 播完后保持 `IDLE`（`51-gemini-no-suspend.conf` 生效），不再每�
 （`scripts/20-prepare-kernel-gemini.sh` 已登记）、
 `rootfs/overlay-linux-gemini/etc/wireplumber/wireplumber.conf.d/51-gemini-no-suspend.conf`、
 `scripts/81-spft-flash.sh`。
+
+## 2026-10-30：硬件解码能力实测 + mtk-jpeg 修复 + Landlock
+
+### 现状盘点（`tools/gemini-media-check.sh`）
+
+内核里只有 **JPEG 编解码** 两个 M2M 设备：
+
+| 设备 | 驱动 | 能力 |
+| --- | --- | --- |
+| `/dev/video0` | `mtk-jpeg`（17003000.jpeg-encoder） | JPEG 编码，输入 YUYV，输出 JPEG |
+| `/dev/video1` | `mtk-jpeg`（17004000.jpeg-decoder） | JPEG 解码，输入 JPEG，输出 YM12/YM16 |
+
+**视频解码器（H.264/HEVC/VP8/VP9/MPEG2/4）没有任何硬件设备**。DTS 里
+`16020000.video-codec`（`mediatek,mt6797-vcodec-dec`）和
+`17002000.video-codec`（`mediatek,mt6797-vcodec-enc`）都在，但没有驱动 match
+（in-tree `mtk-vcodec` 只认 mt8173/8183/8186/8192/8195/8188），所以一直没 probe，
+`mtk-scpsys` 也一直报 `sync_state() pending due to 16020000.video-codec`。
+
+要补上这条路需要两样都缺的东西：
+
+1. **驱动**：MT6797 的 VDEC 寄存器组跟 MT8173 不是一套（MT6797 是
+   `misc/vld/vld-top/mc/avc-vld/avc-mv/pp` 7 个 bank，MT8173 是
+   `misc/ld/top/cm/ad/av/pp/hwd/hwq/hwb/hwg` 11 个），不能只加个 compatible；
+2. **固件**：这条 IP 由 VPU/SCP 上的 MediaTek 固件驱动，`linux-firmware` 里没有
+   MT6797 的 vcodec 固件，仓库里的 `sources/gemini-kernel-3.18` 只是残包
+   （8 MB，没有 `drivers/misc/mediatek`），拿不到 vendor 驱动。
+
+所以本机硬解只剩 JPEG —— 但软件解码其实够用（720p30 实测倍速）：
+
+| 编码 | 软件解码 | 硬件解码 |
+| --- | ---: | --- |
+| H.264 | 10.8x | 无设备 |
+| HEVC | 3.1x | 无设备 |
+| VP9 | 2.2x | 无 wrapper |
+| VP8 | 8.9x | 无设备 |
+| MPEG-2 | 19.7x | 无设备 |
+| MPEG-4 | 21.9x | 无设备 |
+| MJPEG 1080p | 83.6 fps | **42.6 fps**（已修好，见下） |
+| MJPEG 2160p | 35.3 fps | **15.5 fps** |
+
+### 修好的：mtk-jpeg 的 V4L2 M2M 只能解“一帧”
+
+修之前：单张 JPEG 能解出来，但 `gst-launch ... v4l2jpegdec` 永远不结束；
+喂多帧（MJPEG 视频）只出第一帧就卡死（实测 3 帧只写 1 帧、`rc=124`）。
+带 trace 跑出来的结论：**每一帧硬件都解完了、IRQ 也来了、payload 也对**，
+问题出在 m2m 的 drain 约定没人实现：
+
+1. drain 开始后，最后那个 capture buffer 必须带 `V4L2_BUF_FLAG_LAST`，
+   否则用户态永远等不到 EOS；
+2. STOP 命令到达时如果 capture 队列是空的，m2m core 会置 `next_buf_last`，
+   要求驱动的 `buf_queue()` 用 `v4l2_m2m_dst_buf_is_last()` 把这个 buffer
+   直接当 LAST 标记返回；
+3. `stop_streaming()` 必须调 `v4l2_m2m_update_stop_streaming_state()`。
+
+`patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch` 把这三条都补上，顺便把
+解码帧的 `field` 设成 `V4L2_FIELD_NONE`（原来留着 `ANY`，GStreamer 会告警并
+当成隔行）。修复后：
+
+| 操作 | 修前 | 修后 |
+| --- | --- | --- |
+| `v4l2jpegdec` 单帧 | 解出来但等 EOS 卡住 | 仍会等 EOS（GStreamer 单帧路径的小毛病），画面正常 |
+| `v4l2jpegdec` 多帧 / MJPEG 视频 | 第 1 帧后卡死 | **1080p 42.6 fps / 4K 15.5 fps** |
+| `v4l2jpegenc` 多帧 | 第 1 帧后卡死 | 1080p 20 帧 380 ms（软件 618 ms） |
+
+注意：**硬件 JPEG 解码并不比 libjpeg-turbo 快**（42.6 vs 83.6 fps），
+它的价值在编码（快 1.6 倍、省 CPU）和把这块硬件用起来；要省电可以按需选用。
+
+### 顺手修好的：Landlock（pacman 7）
+
+`pacman 7` 用 Landlock 给 hook/数据库访问做沙箱，之前内核没开
+`CONFIG_SECURITY_LANDLOCK`，于是所有 `pacman -S/-Sy` 都失败：
+
+```
+error: restricting filesystem access failed because Landlock is not supported by the kernel!
+```
+
+已在 `patches/config/gemini-arch-linux-gemini.fragment` 打开
+`CONFIG_SECURITY_LANDLOCK=y`（`CONFIG_LSM` 里本来就有 landlock）。两台设备刷
+`#100` 后 `cat /sys/kernel/security/lsm` → `capability,landlock`，
+`pacman -Sy` 在沙箱开启（`/etc/pacman.conf` 无 `DisableSandbox*`）下正常。
+
+### 刷机踩坑：连续刷两台时 SPFT 会抓错设备
+
+先刷 A 再立刻刷 B 时，第二次的 SPFT 可能抓到 A 的 preloader（A 的
+`/dev/ttyACM0` 还没消失），结果 **A 被写两次、B 没变**（B 刷完仍报旧 `#NN`）。
+判据：刷完对比 `head -c <image size> /dev/mmcblk0p22 | sha256sum` 与本地镜像；
+两台要一台一台刷，中间等前一台进系统。
+
+**落点**：`patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch`、
+`patches/config/gemini-arch-linux-gemini.fragment`（landlock）、
+`tools/gemini-media-check.sh`。

@@ -72,3 +72,8 @@ CONFIG_WATCHDOG_SYSFS=y
 CONFIG_FW_LOADER=y
 CONFIG_FW_LOADER_USER_HELPER=y
 CONFIG_FW_LOADER_USER_HELPER_FALLBACK=y
+
+# Landlock: pacman 7 uses it to sandbox hooks/database access; without it every
+# transaction fails with "restricting filesystem access failed because Landlock
+# is not supported by the kernel" unless DisableSandbox* is set in pacman.conf.
+CONFIG_SECURITY_LANDLOCK=y
