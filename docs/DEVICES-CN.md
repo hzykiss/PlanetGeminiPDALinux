@@ -1,0 +1,85 @@
+# 两台 Gemini 开发机（A/B）：连接、刷机、验证
+
+本文是「日常怎么操作这两台设备」的一页速查，内容与 `~/.pi/agent/AGENTS.md`
+里的记忆保持一致（那份记忆只在本机，这份随仓库走）。
+
+| | A | B |
+| --- | --- | --- |
+| eMMC serial | `0x22da8f3a` | `0x5b3ff93b` |
+| WiFi（首选） | `192.168.88.144` | `192.168.88.132` |
+| USB gadget | `10.15.19.82` | `10.15.20.83` |
+| 宿主机 gadget 侧 | `10.15.19.1/24`（USB 口 1-5） | `10.15.20.1/24`（USB 口 1-1） |
+| 登录 | `sshpass -p gemini ssh root@<ip>`（也有 `gemini` 用户） | 同左 |
+
+- WiFi 地址是 DHCP，变了就在设备上 `ip -br addr show wlan0` 看一眼。
+- **USB 可以一直插着**：它同时给设备供电/充电，插着不影响使用，也不影响刷机。
+  只有需要模拟拔插（重枚举 gadget、救砖、换线）时才临时断开。
+- 设备重启后宿主机的 USB gadget 网卡会重新枚举并丢掉静态地址（现象：`ping`
+  不通但 `lsusb` 里还有 `0525:a4a2`）。恢复一条命令：
+
+  ```bash
+  cd ~/plant-gemini-pda-linux
+  cat ~/.pi/agent/.secrets/sudo-pass | sudo -S -p '' sh tools/netconsole-host-setup.sh
+  ```
+
+  不想管 USB 网段时直接用 WiFi 的 IP 就行。
+
+## 刷内核（无需按键，无需 Windows/SPFT GUI）
+
+```bash
+cd ~/plant-gemini-pda-linux
+make kernel-gemini bootimg-gemini            # -> out-gemini/gemini-boot.img
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --reboot 192.168.88.144   # 只刷 A
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -n                        # A + B
+```
+
+原理与要点：
+
+1. **启动链分区是 preloader 写保护的**：`boot`/`lk`/`lk2`/`logo`/`tee1`/`tee2`/
+   `keystore` 从 Linux 里 `dd` 到 `/dev/mmcblk0p22` 会**返回成功但数据被丢弃**
+   （`iflag=direct` 读回永远是旧内容，dmesg 也没有任何 I/O 错误）。只有
+   preloader/DA 能写。
+   `p1`(recovery)、`p2`(para)、`p28`(cache)、`p30`/`p31`(boot2/boot3)、`p29`(rootfs)
+   是可写的。
+2. **preloader 每次开机都会以 `0e8d:2000` 枚举约 2 秒**，SP Flash Tool 的 console
+   模式会等 120 s。所以「起 SPFT（`flash_tool -i config.xml`）→ `ssh reboot`
+   目标机」就能自动抓到并写入，设备随后正常启动。
+3. 脚本自动生成「只勾选目标分区」的 scatter + console 配置。
+
+两个坑（脚本已处理，手工做时要记住）：
+
+- scatter 里的 `file_name` 必须是**相对路径**（相对散列文件所在目录）。写绝对路径
+  会被工具判成 `Enable(0)` + 空路径，日志里表现为
+  `rom list:Index(23), Enable(0),Path:`，然后工具直接退出。
+- **先等日志出现 `Search usb` 再重启**。先重启再起工具会错过约 2 s 的 preloader 窗口，
+  表现为 120 s 后 `Failed to find USB port` / `S_TIMEOUT (1042)`。
+
+刷成功的判据：`dmesg | grep -m1 "Linux version"` 里的 `#NN` 递增（当前两台都是 `#99`），
+设备自动重启进桌面，不需要再按电源键。
+
+### 不刷 boot 也能试内核（备用手段）
+
+把镜像 `dd` 到 `p1`(recovery)，再往 `p2`(para/misc) 写标准 bootloader message
+（`command[32] = "boot-recovery"`），LK 就会从 recovery 分区启动；把 p2 清零恢复
+正常启动。2026-10-30 实测有效，用来在不动 boot 分区的前提下验证内核。
+
+备份在 `/home/hzy/p22-backup/`：两台 p22 的 16 MiB 整分区镜像，以及 B 原来的 p1。
+
+## 音频验收（别用错基准）
+
+- 测扬声器/模拟通路：`aplay -D hw:0,0` 直放（S16/S24 都干净），**不要**拿默认的
+  PipeWire 链路当基准（历史上它走坏的 S32 路径，看到的是 3/5/7/9 kHz 镜像）。
+- 桌面链路应该是 `s24-32le`：
+
+  ```bash
+  su gemini -s /bin/bash -c 'XDG_RUNTIME_DIR=/run/user/1001 pw-top -b -n1' | grep sink
+  # I 44 2048 48000 ... S24_32 2 48000 alsa_output.platform-sound.HiFi__Speaker__sink
+  ```
+
+  看到 `S32LE` 说明内核没带 patch 0028/0029。
+- 空闲 8 s 后 sink 应为 `IDLE`（`51-gemini-no-suspend.conf`），不是 `SUSPENDED`；
+  挂起会吃掉每次出声的前 0.9 s 并让功放重新编程（砰一声）。
+- `HPL/HPR Mux` 必须是 `Audio Playback`（不是 `LoudSPK Playback`、更不是 `Open`）。
+
+背景与实测数据见 [PROGRESS-CN.md](PROGRESS-CN.md) 的
+「2026-10-30：扬声器爆音/杂音的真正原因（S32 播放）」。

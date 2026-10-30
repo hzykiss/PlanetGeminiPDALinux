@@ -201,6 +201,7 @@ out-gemini/                   # 构建产物（不提交）
 | [docs/HARDWARE.md](docs/HARDWARE.md) | 硬件与引导要点（分区、PMIC、键盘、面板） |
 | [docs/BOOT-TIME-CN.md](docs/BOOT-TIME-CN.md) | 46 s → 1.9 s 的完整分析、VT 日志开销、logo/console 细节 |
 | [docs/BT-BATTERY-CN.md](docs/BT-BATTERY-CN.md) | 蓝牙（含 BD 地址坑）、电池/充电/限压、音频、cpufreq、A72、5 GHz 现状 |
+| [docs/DEVICES-CN.md](docs/DEVICES-CN.md) | 两台开发机 A/B：WiFi/USB 地址、免按键刷机（preloader + SPFT console）、分区写保护、音频验收 |
 | [docs/ARCH-WIFI-CN.md](docs/ARCH-WIFI-CN.md) | WiFi 驱动约束（RSN/AKM/WMM）与两个 wpa_supplicant 补丁 |
 | [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) | **两种屏幕（NT36672 / SSD2092）的识别、时序、黑屏排查顺序** |
 | [docs/NETCONSOLE-DEBUG-CN.md](docs/NETCONSOLE-DEBUG-CN.md) | netconsole + pstore 调试手册（含真实 panic 案例） |
