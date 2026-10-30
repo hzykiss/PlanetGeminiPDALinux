@@ -16,6 +16,41 @@
 
 ---
 
+## 0. 一条命令刷 `boot`（推荐，无需按键）
+
+`boot`/`lk`/`logo`/`tee*`/`keystore` 这些启动链分区被 preloader 写保护：
+从设备里 `dd` 到 `/dev/mmcblk0p22` 会**静默丢弃**（读回永远是旧内容，dmesg
+里也没有 I/O 错误）。只有 preloader/DA 能写，所以要走 SPFT；而 preloader
+每次开机都会以 `0e8d:2000` 枚举约 2 秒，因此可以在设备已经跑 Linux 的情况下
+「起 SPFT → 重启设备」完成刷机：
+
+```bash
+# 刷 out-gemini/gemini-boot.img 到 boot，并先重启 192.168.88.144
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --reboot 192.168.88.144
+
+# 两台（A 10.15.19.82 / B 10.15.20.83，默认 DEVICES 变量）
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -n
+
+# 换分区/换镜像
+./scripts/81-spft-flash.sh -p recovery out-gemini/gemini-boot.img
+```
+
+脚本做的事：用 `patches/scatter/` 里的散列文件生成一份「只勾选目标分区」的
+副本 + SPFT console 配置（`flash_tool -i config.xml`），启动工具后等日志出现
+`Search usb` 再 `ssh reboot` 目标机，轮询到 `Download Succeeded` 为止。
+
+两个必须知道的坑：
+
+- scatter 里的 `file_name` 必须是**相对路径**（相对散列文件所在目录），写绝对
+  路径会被工具判定成 `Enable(0)`，于是"没有可下载的分区"。
+- 重启要等 `Search usb` 之后；先重启再起工具会错过 preloader 的 ~2 s 窗口。
+
+设备重启后宿主机的 USB gadget 网卡会重新枚举并丢掉静态地址，用
+`sudo tools/netconsole-host-setup.sh` 恢复（A `10.15.19.1`，B `10.15.20.1`）；
+两台设备也在 WiFi 上（`home`），刷完也可以直接用 WiFi 的 IP 连。
+
+---
+
 ## 1. 为什么用 SPFT
 
 Gemini 的 bootloader 是修改版 LK，支持两种刷写方式：

@@ -839,9 +839,47 @@ su gemini -s /bin/bash -c 'XDG_RUNTIME_DIR=/run/user/1001 pw-top -b -n1'  # sink
 pactl list sinks | grep -E 'State:|Sample Spec'  # 播完 8 s 后仍是 IDLE（不 SUSPENDED）
 ```
 
+### 刷入（新增 `scripts/81-spft-flash.sh`）
+
+`boot`/`lk`/`logo`/`tee*`/`keystore` 这些启动链分区被 preloader 做了写保护：
+从 Linux 里 `dd` 到 `/dev/mmcblk0p22` **返回成功但数据被丢弃**（用 `iflag=direct`
+读回永远是旧内容，且 dmesg 没有任何 I/O 错误）。`p1`(recovery)、`p2`(para)、
+`p28`(cache)、`p30`/`p31`(boot2/3) 是可以写的。所以只能走 preloader/DA。
+
+关键发现：**preloader 每次开机都会以 `0e8d:2000` 枚举约 2 秒**，因此
+SP Flash Tool 的 console 模式（`flash_tool -i config.xml`，会等 120 s）
+只要在它开始 `Search usb` 之后重启设备，就能自动抓到并写入，全程无需按键：
+
+```bash
+# 生成 boot-only scatter + console 配置，然后在目标机上 reboot，等 "Download Succeeded"
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --reboot 192.168.88.144
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -n      # A、B 两台依次刷
+```
+
+两个坑：`file_name` 必须是**相对路径**（绝对路径会被当成 Enable(0)），
+脚本把镜像复制到散列同目录；重启必须在日志出现 `Search usb` 之后，
+早了会错过 preloader 窗口。
+
+顺带验证过的旁路：把 `boot-recovery` 写进 `p2`(para/misc) 后 LK 会从
+`recovery` 分区启动，因此可以先 `dd` 一个镜像到 p1 来在**不碰 boot 分区**的
+前提下试内核（否则只能靠 SPFT）。清掉 misc 就恢复正常启动。
+
+### 实测结果（两台都已刷 `#99`）
+
+| | 内核 | sink 格式 | 1 kHz 谐波（经 PipeWire） | 起播延迟 |
+| --- | --- | --- | --- | --- |
+| A | `#99` | `s24-32le` | 2k -23 dB，3k -30 dB，5k -33 dB | 1.35 s（≈ `pw-play` 自身启动） |
+| B | `#99` | `s24-32le` | 2k -37 dB，3k -40 dB，5k -46 dB | — |
+
+对比刷之前的同一条链路：3 kHz **+6 dB**、5 kHz **+14 dB**（即“爆音”）。
+sink 播完后保持 `IDLE`（`51-gemini-no-suspend.conf` 生效），不再每次出声先丢 0.9 s。
+
+**残留（已知、不影响“没声音/爆音”这一条）**：每一段声音的**起音**仍有约
+20 ms、+3.5 dB 的过冲（录到的包络 9377 → 稳态 6300），用 `aplay` 直放 S16
+也一样，说明是 codec/功放上电瞬间的 DC 台阶或扬声器机械响应，不是软件音量路径。
+要压下去可以在播放端加 20–30 ms 淡入（实测能把过冲从 1.5x 降到 1.3x）。
+
 **落点**：`patches/kernel/0029-afe-do-not-advertise-s32-playback.patch`
 （`scripts/20-prepare-kernel-gemini.sh` 已登记）、
-`rootfs/overlay-linux-gemini/etc/wireplumber/wireplumber.conf.d/51-gemini-no-suspend.conf`。
-新 `gemini-boot.img`（`#99`，2026-10-30 09:25 构建）已放到
-`/home/hzy/boot-only-fix/gemini-archlinux-p22.img`（sha256 `0875a694…c234`），
-两台设备刷 p22 即可。
+`rootfs/overlay-linux-gemini/etc/wireplumber/wireplumber.conf.d/51-gemini-no-suspend.conf`、
+`scripts/81-spft-flash.sh`。
