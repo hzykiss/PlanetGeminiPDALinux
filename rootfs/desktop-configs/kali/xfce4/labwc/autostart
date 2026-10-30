@@ -1,0 +1,14 @@
+#!/bin/sh
+# labwc 会话启动时执行（startxfce4 的 wayland 模式会读这个文件）。
+#
+# 为什么要写死这一行：面板在设备树里带 orientation（rotation=<270>），
+# niri / KDE / GNOME 会读 DRM 的 panel-orientation property 自己转，但
+# labwc(0.20) 不读，所以这里手动把 DSI-1 转 90° 得到 2160x1080。
+# 触摸不用另设：wlroots 会按输出的 transform 一起映射触摸坐标，
+# 前提是内核上报的触摸坐标是面板原生竖屏系（DTS 里就是如此）。
+wlr-randr --output DSI-1 --transform 90 >/dev/null 2>&1 &
+
+# 输入法
+fcitx5 -d >/dev/null 2>&1 &
+
+exit 0

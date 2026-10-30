@@ -13,7 +13,7 @@ SHELL := /bin/bash
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash \
-        rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce \
+        rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce kali-image \
         netconsole netconsole-host status check test spflash clean clean-images distclean
 
 help:
@@ -94,6 +94,10 @@ rootfs-gemini: bootimg-gemini
 
 arch-x25-spflash: rootfs-gemini
 	@$(GEMINI_ARCH_ENV) bash scripts/79-make-arch-x25-spflash.sh
+
+# Kali NetHunter: foreign rootfs (no pacman), same kernel/boot image/modules.
+kali-image: bootimg-gemini
+	@cat ~/.pi/agent/.secrets/sudo-pass | sudo -S -p '' env $(GEMINI_ARCH_ENV) KALI_IMG_SIZE="$(KALI_IMG_SIZE)" bash scripts/64-build-kali-image.sh
 
 netconsole:
 	@python3 tools/netconsole-listen.py

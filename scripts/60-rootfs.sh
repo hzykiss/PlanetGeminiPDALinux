@@ -45,5 +45,13 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/scripts/60-rootfs-inner.sh:/inner.sh:ro" \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
 
+# Keep one image per desktop flavour: every build overwrites the generic
+# gemini-rootfs.img, and rebuilding a flavour takes ~30 min (qemu + mke2fs), so
+# switching desktops is much cheaper if the images are archived.
+if [ "${DESKTOP:-none}" != none ] && [ -f "$OUT_DIR/gemini-rootfs.img" ]; then
+	cp -f "$OUT_DIR/gemini-rootfs.img" "$OUT_DIR/gemini-rootfs-$DESKTOP.img"
+	log "archived $OUT_DIR/gemini-rootfs-$DESKTOP.img"
+fi
+
 log "rootfs built: $ROOTFS_DIR"
 du -sh "$ROOTFS_DIR" 2>/dev/null || true

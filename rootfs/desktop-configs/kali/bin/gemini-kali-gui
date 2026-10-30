@@ -1,0 +1,104 @@
+#!/bin/sh
+# Kali-on-Gemini 的图形会话管理脚本（运行在设备上，root）。
+#
+#   gemini-kali-gui install   # apt 装 labwc/wlr-randr/grim，并部署 XFCE Wayland 配置
+#   gemini-kali-gui enable    # 让 tty1 自动登录后直接进 XFCE Wayland 桌面
+#   gemini-kali-gui disable   # 只留控制台
+#   gemini-kali-gui status    # 看当前状态
+#
+# 为什么是 Wayland：这台机器的内屏只有 mediatek DRM 的 fbdev 模拟，Xorg 的
+# fbdev 驱动一接管 /dev/fb0 就会把整机锁死（实测过两次，SSH 秒断、无 oops）。
+# Kali 自带 XFCE 4.20，`startxfce4 --wayland` 用 labwc 当合成器，稳定可用。
+set -u
+
+CONF=/root/.config
+RULES=/etc/udev/rules.d/70-gemini-touch-labwc.rules
+
+need_root() { [ "$(id -u)" -eq 0 ] || { echo "请用 root 运行" >&2; exit 1; }; }
+
+deploy_config() {
+	mkdir -p "$CONF"
+	# 配置随镜像放在 /usr/share/gemini/kali-desktop/，这里复制到用户目录
+	if [ -d /usr/share/gemini/kali-desktop ]; then
+		cp -a /usr/share/gemini/kali-desktop/. "$CONF"/
+		echo "已部署 ~/.config（labwc + xfconf）"
+	fi
+	# labwc 不读 DRM panel-orientation，触摸要补一个 90° 的 libinput 矩阵
+	if [ -f /usr/share/gemini/70-gemini-touch-labwc.rules ]; then
+		install -m 644 /usr/share/gemini/70-gemini-touch-labwc.rules "$RULES"
+		udevadm control --reload-rules 2>/dev/null || true
+		udevadm trigger --action=change --subsystem-match=input 2>/dev/null || true
+		echo "已安装触摸校准规则（labwc 专用）"
+	fi
+}
+
+case "${1:-status}" in
+install)
+	need_root
+	echo "== 安装 labwc / wlr-randr / grim（需要网络，USB 已开 NAT 的话直接可用）"
+	apt-get update -qq || true
+	# lightdm 是 Kali 默认的显示管理器，它只会在 tty7 上失败（X11 在这块
+	# GPU 上会硬挂整机）并且把 tty7 置为活动 VT，导致 tty1 的 Wayland 会话
+	# 拿不到 DRM master。直接禁掉，改用 getty 自动登录。
+	systemctl disable --now lightdm >/dev/null 2>&1 || true
+	apt-get install -y --no-install-recommends labwc wlr-randr grim || {
+		echo "apt 安装失败，检查网络（ip route / ping 1.1.1.1）" >&2
+		exit 1
+	}
+	deploy_config
+	echo "下一步：gemini-kali-gui enable && systemctl restart getty@tty1"
+	;;
+enable)
+	need_root
+	[ -x /usr/bin/labwc ] || { echo "先跑 gemini-kali-gui install" >&2; exit 1; }
+	deploy_config
+	# Kali's root shell is **zsh**, so the login-shell hook has to live in
+	# ~/.zprofile; .bash_profile is kept for a bash login (or a manual `bash -l`).
+	for rc in /root/.zprofile /root/.bash_profile; do
+	cat > "$rc" <<'PROF'
+# Kali on the Gemini PDA: start the XFCE 4.20 Wayland session (labwc) on tty1.
+# environment.d/*.conf is normally read by the systemd user manager; this
+# session starts from the login shell, so export them here.
+if [ -d "$HOME/.config/environment.d" ]; then
+    set -a
+    for f in "$HOME"/.config/environment.d/*.conf; do
+        [ -r "$f" ] && . "$f"
+    done
+    set +a
+fi
+
+if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    # The tty1 session must be the *active* VT: libseat/logind refuses to hand
+    # out DRM master for an inactive session ("Timeout waiting session to
+    # become active").  Something (lightdm) leaves tty7 active, so force it.
+    chvt 1 2>/dev/null || true
+    # keep the session's stdout/stderr: it normally goes to the panel console
+    # and is invisible over ssh, which makes failures very hard to debug
+    exec startxfce4 --wayland >>/tmp/session.log 2>&1
+fi
+
+[ -f ~/.bashrc ] && . ~/.bashrc
+PROF
+		chmod 644 "$rc"
+	done
+	echo "已启用：tty1 自动登录后进 XFCE Wayland（写 ~/.zprofile 与 ~/.bash_profile）"
+	;;
+disable)
+	need_root
+	cat > /root/.bash_profile <<'PROF'
+[ -f ~/.bashrc ] && . ~/.bashrc
+PROF
+	echo "已关闭图形会话（只保留控制台）"
+	;;
+status)
+	echo "labwc:        $([ -x /usr/bin/labwc ] && echo 已安装 || echo 未安装)"
+	echo "触摸规则:     $([ -f "$RULES" ] && echo 已安装 || echo 未安装)"
+	echo "会话启动:     $(grep -qs 'startxfce4 --wayland' /root/.bash_profile && echo 已启用 || echo 未启用)"
+	echo "USB 地址:     $(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}')"
+	echo "面板方向:     $(wlr-randr 2>/dev/null | awk '/Transform:/{print $2}')"
+	echo "音频卡:       $(cat /proc/asound/cards 2>/dev/null | tr '\n' ' ')"
+	;;
+*)
+	sed -n '2,14p' "$0"
+	;;
+esac
