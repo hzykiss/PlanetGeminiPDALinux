@@ -26,7 +26,7 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351`；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 有 Speaker+Mic 端点 |
 | 电池 | `bq25890` 充电器 + `mt6351-fgadc` 电量（4.30 V / 37 ℃ / capacity） |
-| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 复测：同一 AP 上 **2.4 GHz 更快**，B **49.3 / 26.1 Mbit/s**、A **36.9 / 21.7 Mbit/s**；5 GHz 约 33 / 18 Mbit/s。两台都新增 `home24` 连接（2.4 GHz 优先，5 GHz 回退）（见 `docs/WIFI-RATE-CN.md`） |
+| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
 | 引导 | LK Android-v0 boot image（p22，16 MiB），initramfs 找 `LABEL=GEMINIROOT` |
@@ -182,7 +182,7 @@ out-gemini/                   # 构建产物（不提交）
 | **cpuidle** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有更深的省电态 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md` |
 | **suspend/resume** | 合盖不睡眠；`systemctl suspend` 会被 cleanly 拒绝 | 已将 `sleep/suspend/hibernate/hybrid-sleep.target` **mask**，避免"睡死" |
 | ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
-| ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，5 GHz RX 21.7→**36.6**、TX 14.9→**20.4** Mbit/s；2.4 GHz RX **51** / TX **24** | 发射侧受固件每帧处理限制（约 600 µs/帧），发端聚合会让 TCP 崩，未启用 |
+| ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，现测 5 GHz **46 / 29 Mbit/s**（RX/TX）、2.4 GHz **47 / 26** | 硬件原始上限 433 Mbit/s（VHT80），但驱动只到 HT40 且固件每帧一次中断（≈4000 帧/s，空口只用到 1/3）→ 现实上限 ~45–50 Mbit/s，发端 A-MPDU 会让 TCP 崩，未启用；见 `docs/WIFI-RATE-CN.md` §8 |
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |

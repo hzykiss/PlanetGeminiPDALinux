@@ -97,67 +97,134 @@ rx_budget_yields/rx_pending）。这是高码率接收的前置（HT40+聚合后
 ## 6. 结论与剩下的边界
 
 - 现在是 **WMM + HT40 + 接收聚合**（无发端聚合）。5 GHz 约为改动前的 **1.66×/1.36×**（RX/TX），
-  2.4 GHz 更快（同一颗芯片、40 MHz、干扰更小）。
+  与 2.4 GHz 基本相当（早先“2.4 GHz 更快”的说法见 §7，那是测法造成的假象）。
 - 发送侧的硬限是固件每帧处理（约 600 µs/帧，≈1700–2000 帧/s），与队列深度无关；
   ixoo 实测深度 12/16/24 都不再涨，且**发端 A-MPDU 会让 TCP 崩**（cwnd 1），故不启用。
 - 若以后想再快：短 GI（对方实测不稳）、A-MSDU、或等固件/驱动支持发端聚合；
   接收侧已接近这颗 AP 的实用上限。
 
-## 7. 2026-10-30 现场复测：这个 AP 上 2.4 GHz 明显更快
+## 7. 2026-10-30 复测（修正）：5 GHz 与 2.4 GHz 基本相等，5 GHz 略好
 
-两台 Gemini 都接在同一个 AP（`BM_WIFI_5G` / `BM_WIFI_2.4G`，BSSID
-`50:b3:b4:47:f0:9f` / `50:b3:b4:47:f0:a1`）。用宿主机
-`python3` HTTP PUT/GET 服务、设备 `curl` 拉/推 50 MB 复测：
+上一版（同一天早些时候）在本节写下“这个 AP 上 2.4 GHz 明显更快”，
+**那个结论是测法造成的假象，已作废**。原因很简单：测速用的 HTTP 服务
+跑在宿主机上，而宿主机自己连的是 `BM_WIFI_5G`（5180 MHz，与设备 5 GHz
+链路同一个射频）。于是：
 
-| 设备 | 频段 | 信号 | 下行 | 上行 | `rx_replay_drops` |
-| --- | --- | ---: | ---: | ---: | ---: |
-| B（离 AP 近） | 5 GHz | -45..-50 dBm | 4.10 MB/s ≈ **32.8 Mbit/s** | 2.15 MB/s ≈ **17.2 Mbit/s** | 8 |
-| B | 2.4 GHz | -39 dBm | 6.17 MB/s ≈ **49.3 Mbit/s** | 3.26 MB/s ≈ **26.1 Mbit/s** | 6 |
-| A | 5 GHz | — | 4.17 MB/s ≈ **33.4 Mbit/s** | 2.26 MB/s ≈ **18.1 Mbit/s** | 0 |
-| A | 2.4 GHz | -62 dBm | 4.61 MB/s ≈ **36.9 Mbit/s** | 2.71 MB/s ≈ **21.7 Mbit/s** | 112 |
+- 测设备 **2.4 GHz**：host→AP 走 5 GHz、AP→设备走 2.4 GHz，两个射频各一次；
+- 测设备 **5 GHz**：host→AP **也**在 5 GHz，同一空口被两份流量用掉 → 天生掉一半。
 
-结论：这颗 GEN3 固件 + 我们的驱动在 **2.4 GHz HT40-** 下比 5 GHz
-HT40+ 更快（B 接近文档里的 51/24 上限；A 因信号弱一些，但两项都仍高于
-5 GHz）。因此两台设备上都新增了 NetworkManager 连接 `home24`
-（SSID `BM_WIFI_2.4G`，从现有 `home` 克隆，`autoconnect-priority=30`，
-比 5 GHz 的 `home` 高），有 2.4 GHz 时优先连它，掉线/不可用时再回 5 GHz。
+把宿主机切到 `BM_WIFI_2.4G`（临时 clone 的 profile，`autoconnect no`），
+保证“host 永远在不被测量的那条频段上”重测，两台设备在 `home` / `home24`
+之间来回切换，每档 3×50 MB 下行 + 2×50 MB 上行：
 
-**注意 BSSID**：这个 SSID 在 mesh 里有多个节点。B 重启后曾漫游到
-`50:b3:b4:47:f2:2d`（-73 dBm），吞吐立刻掉到 **0.94 / 1.32 MB/s ≈
-7.5 / 10.5 Mbit/s**；把 `home24` 钉到主节点 `50:B3:B4:47:F0:A1`
-（-40 dBm）后恢复到 **5.55 / 3.37 MB/s ≈ 44.4 / 27.0 Mbit/s**。
-因此 `home24` 里同时设置了 BSSID（两台都钉到 `F0:A1`）：
+| host 所在频段 | 设备 | 链路 | 信号 | 下行 | 上行 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 5 GHz（旧测法，同空口两跳） | A | 5 GHz | -45 dBm | 4.4 MB/s ≈ 35 Mbit/s | 2.4 MB/s ≈ 19.5 Mbit/s |
+| 5 GHz（旧测法） | A | 2.4 GHz | -62 dBm | 4.2 MB/s ≈ 34 Mbit/s | 2.5 MB/s ≈ 20 Mbit/s |
+| **2.4 GHz（修正）** | **A** | **5 GHz** | -45 dBm | **5.78 MB/s ≈ 46 Mbit/s** | **3.64 MB/s ≈ 29 Mbit/s** |
+| **2.4 GHz（修正）** | **B** | **5 GHz** | -47 dBm | **5.85 MB/s ≈ 47 Mbit/s** | **3.67 MB/s ≈ 29 Mbit/s** |
+| 5 GHz（修正） | **B** | **2.4 GHz** | -39 dBm | **5.91 MB/s ≈ 47 Mbit/s** | **3.19 MB/s ≈ 26 Mbit/s** |
+| 5 GHz（修正） | **A** | **2.4 GHz** | -63 dBm | 3.0 MB/s ≈ 25 Mbit/s | 2.3 MB/s ≈ 18 Mbit/s |
 
-```sh
-nmcli connection modify home24 802-11-wireless.bssid 50:B3:B4:47:F0:A1
-nmcli connection up home24
-```
+结论：
 
-新设备上创建 `home24`（从已连过 5 GHz 的 `home` 克隆，psk 留在设备里，
-不写进仓库）：
+1. **5 GHz 不再比 2.4 GHz 慢**：B 两段完全打平（47 Mbit/s，上行 26–29），
+   A 反而是 5 GHz 明显更好（46/29 对 25/18）。
+2. 两台同时下 5 GHz 时各约 3.1 MB/s（合计 ≈ 50 Mbit/s），说明 AP 射频
+   本身没问题，只是空口分时——这也是“单设备 46 Mbit”之外的真实场景上限。
+3. **A 的 2.4 GHz 接收异常**：同位置、同 BSSID（`50:B3:B4:47:F0:A1`）、
+   同型号，B 是 **-39 dBm**，A 只有 **-63 dBm**，差 24 dB；而 A 的 5 GHz
+   是 -45 dBm。怀疑 A 的 2.4 GHz 天线/同轴线路径有问题，待查。
 
-```sh
-cd /etc/NetworkManager/system-connections
-uuid=$(cat /proc/sys/kernel/random/uuid)
-sed -e "s/^id=home$/id=home24/" -e "s/^uuid=.*/uuid=$uuid/" \
-    -e "s/^ssid=BM_WIFI_5G$/ssid=BM_WIFI_2.4G/" \
-    -e "s/^autoconnect-priority=20$/autoconnect-priority=30/" \
-    home.nmconnection > home24.nmconnection
-chmod 600 home24.nmconnection
-nmcli connection reload
-nmcli connection up home24
-nmcli connection modify home24 802-11-wireless.bssid 50:B3:B4:47:F0:A1
-```
-
-现场切回 5 GHz（不改文件）：
+因此**优先级已改回 5 GHz 优先**（两台都改了，重启后仍然生效）：
 
 ```sh
-nmcli connection up home          # 立即回 5 GHz
-nmcli connection down home24      # 或临时禁用 2.4 GHz 连接
+nmcli connection modify home    connection.autoconnect-priority 30
+nmcli connection modify home24  connection.autoconnect-priority 10
+nmcli connection up home
 ```
 
-2.4 GHz 的代价是信道更拥挤（ch6 上能看到多个 AP），A 的
-`rx_replay_drops` 明显更高；如果现场干扰变大，用上面的命令切回 5 GHz
-即可，不需要重新刷机。发射侧仍然受固件每帧处理限制（约 600 µs/帧），
-20–26 Mbit/s 已是当前驱动的实际上限；发端 A-MPDU 仍不建议启用
-（会让 TCP cwnd 掉到 1）。
+`home24`（2.4 GHz，钉 `50:B3:B4:47:F0:A1`）保留作为远距离/5 GHz 不可用时
+的回退。选 5 GHz 的理由：实测不慢、ch6 上干扰多（`虾宴` -54 dBm、midea
+ch1），且 A 在 2.4 GHz 上只有 -63 dBm。
+
+## 8. 硬件原始速率与当前驱动的真实上限
+
+SoC 内集成 **MT6631**（consys，1×1 11ac）：
+
+| 模式 | 原始 PHY 速率 |
+| --- | ---: |
+| 5 GHz VHT80 MCS9（1SS、SGI） | **433 Mbit/s** |
+| 5 GHz HT40 MCS7（1SS、SGI） | 150 Mbit/s |
+| 2.4 GHz HT40 MCS7（1SS、SGI） | 150 Mbit/s |
+
+AP 侧也确实是 11ac：`BM_WIFI_5G` 扫描结果 `VHT operation: channel width
+1 (80 MHz)`，VHT 1560（3×3）。但**我们的驱动只实现到 HT40，没有 VHT**
+（`radio.c` 注释 “without HT/VHT/EHT support”，`iw phy` 只列 legacy 速率），
+所以当前驱动的空口上限是 **150 Mbit/s**。
+
+实测只用到 46 / 29 Mbit，瓶颈不在空口。一次 5 GHz 干净下行（50 MB、
+13.5 s）的计数：
+
+```text
+rate 37.2 Mbit/s   frames 3078/s   bytes/frame 1512
+irq  3337/s        irq/frame 1.08
+rx_budget_yields 2.7/s   frames/unit 1.0
+```
+
+- **大约每收 1 帧就来 1 次中断**：`hif_pump` 的预算
+  （`MT6797_WIFI_HIF_RX_BUDGET=32`）几乎用不到，`rx_budget_yields ≈ 0`；
+- 中断是 `request_threaded_irq(..., IRQF_ONESHOT | IRQF_NO_AUTOEN)`，
+  硬中断里先 `ahb_irq_mask` 再唤醒线程 → 一次服务只搬一帧 FIFO，
+  `ack` 之后固件才给下一帧；
+- 下行时整机 CPU 只忙 **≈0.57 个核**（10 核里 sys 57%），不是 CPU 打满，
+  而是每帧约 250 µs 的“中断→线程→读长度→读 FIFO→ack”握手在串行化；
+- 40 MHz MCS7 的空口本来能跑 ≈18 MB/s（150 Mbit），现在只用 5.8 MB/s。
+
+于是两级天花板都在**帧率**上：**RX ≈ 4000 帧/s → 46 Mbit，TX ≈ 2500 帧/s
+→ 29 Mbit**，与频段无关（2.4/5 GHz 测出几乎相同的数字就是这个原因）。
+这也是 ixoo 用厂商驱动在同一硬件上只拿到 45.1 / 38.5 Mbit 的原因。
+
+**所以“跑到 433 Mbit/s”做不到，而且原因不是射频**：
+
+1. VHT80 需要在驱动里补 VHT IE、VHT MCS 表、80 MHz 中心信道命令和 VHT BA，
+   工程量很大；而且**即使 PHY 提到 433，帧率仍是 ~4000/s，吞吐不会涨**
+   （厂商驱动已经证明）；
+2. 每帧一次中断/一次 FIFO 握手是固件（`WIFI_RAM_CODE_6797`，闭源）行为，
+   中断合并策略改不了；
+3. 发端 A-MPDU（ixoo 0296）会让 TCP `cwnd` 掉到 1，不能用。
+
+现实上限就是 **~45–50 Mbit，现在已经达到**。若还要再挤 10–30%，只有两条路：
+把 RX 搬运从线程化 IRQ + `IRQF_ONESHOT` 里挪出来（少一次唤醒、少一次掩码），
+以及翻固件里是否有 RX 中断合并/阈值寄存器（GEN3 的 `WHISR` 配置与
+`u4HifIstLoopCount`）。
+
+## 9. 复测脚本（可重复）
+
+宿主机（任一端点，注意**不要和被测设备同频段**）：
+
+```sh
+mkdir -p /tmp/wifitest && cd /tmp/wifitest
+head -c 60000000 /dev/urandom > 50M.bin
+python3 - <<'EOF'
+import http.server, socketserver
+class H(http.server.SimpleHTTPRequestHandler):
+    def do_PUT(self):
+        n = int(self.headers.get('Content-Length', 0))
+        while n > 0:
+            b = self.rfile.read(min(65536, n)); n -= len(b)
+            if not b: break
+        self.send_response(200); self.end_headers()
+socketserver.ThreadingTCPServer(('0.0.0.0', 8899), H).serve_forever()
+EOF
+```
+
+设备端：
+
+```sh
+S=<宿主机IP>:8899
+curl -s -o /dev/null -w "down %{speed_download} B/s\n" http://$S/50M.bin
+curl -s -o /dev/null -w "up   %{speed_upload} B/s\n" -T /tmp/50M.bin http://$S/up.bin
+sed -n 's/^rx_ampdu=//p'    /sys/class/net/wlan0/link_diagnostics  # 累积接收 MPDU
+sed -n 's/^interrupts=//p'  /sys/class/net/wlan0/hif_diagnostics   # 累积中断
+```
