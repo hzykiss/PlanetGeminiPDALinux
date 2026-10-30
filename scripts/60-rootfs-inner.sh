@@ -257,6 +257,17 @@ CONF
 		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
 # Start niri on the panel console (no display manager).  The rotation is part
 # of ~/.config/niri/config.kdl (output DSI-1, transform 90).
+# environment.d/*.conf is normally consumed by the systemd *user manager*,
+# but this session is started straight from the login shell, so those files
+# would never reach the compositor (AQ_DRM_DEVICES, LIBGL_ALWAYS_SOFTWARE, ...).
+# Emulate what systemd does and export them here.
+if [ -d "$HOME/.config/environment.d" ]; then
+    set -a
+    for f in "$HOME"/.config/environment.d/*.conf; do
+        [ -r "$f" ] && . "$f"
+    done
+    set +a
+fi
 if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
     exec niri
 fi
@@ -266,6 +277,17 @@ PROF
 		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
 # Start Hyprland on the panel console (no display manager).  The monitor
 # transform lives in ~/.config/hypr/hyprland.conf (DSI-1, transform 1).
+# environment.d/*.conf is normally consumed by the systemd *user manager*,
+# but this session is started straight from the login shell, so those files
+# would never reach the compositor (AQ_DRM_DEVICES, LIBGL_ALWAYS_SOFTWARE, ...).
+# Emulate what systemd does and export them here.
+if [ -d "$HOME/.config/environment.d" ]; then
+    set -a
+    for f in "$HOME"/.config/environment.d/*.conf; do
+        [ -r "$f" ] && . "$f"
+    done
+    set +a
+fi
 if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
     exec Hyprland
 fi
