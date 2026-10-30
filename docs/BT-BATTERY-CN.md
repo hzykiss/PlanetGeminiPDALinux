@@ -235,6 +235,11 @@ gemini-wifi-power                        # WiFi 省电状态
    于是桌面里麦克风看起来完全没声音。修法（`patches/kernel/0028`）：
    AFE 和 ADDA 的 capture DAI 不再声明 S32_LE，只保留 S16_LE/S24_LE；
    PipeWire 现在用 S24_LE 打开 `hw:0,3`。
+5. **S32_LE 播放同样坏（2026-10-30 补）**：播放的 S32 被 AFE 的 "8_24"
+   memif 模式重新定标，1 kHz 会变成 3/5/7/9 kHz 的一片刺啦声——这就是用户
+   报的"扬声器爆音"。修法：`patches/kernel/0029` 让 FE/ADDA 的播放也不再
+   声明 S32_LE，PipeWire 协商 S24_LE。详见 `PROGRESS-CN.md` 的
+   "扬声器爆音/杂音的真正原因"。
 
 ### 已固化的路由
 

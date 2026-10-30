@@ -1,0 +1,99 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] ASoC: mt6797: do not advertise S32_LE playback either
+
+The previous ADDA patch kept S32_LE for playback on the assumption that only
+capture was broken.  That assumption was wrong, and it is the reason the
+speaker "crackles": PipeWire/ACP always picks the widest format the DAI
+advertises, so the desktop has been playing S32_LE all along.
+
+Measured on the device (1 kHz, -12 dBFS, speaker, internal microphone at
+PGA 0 dB, aplay straight to hw:0,0):
+
+    S16_LE   f0 5676   3k -29 dB   5k -32 dB   peak 10470
+    S24_LE   f0 5652   3k -29 dB   5k -33 dB   peak  9336
+    S32_LE   f0  987   3k  +6 dB   5k +14 dB   peak 32630 (clipped)
+
+The S32_LE output is garbage at roughly twice the level: the AFE memifs are
+programmed with AFE_MEMIF_HDALIGN = 0 ("8_24" fractional words, set in
+mt6797_afe_runtime_resume) and AFE_CONN_24BIT forces every output port to 24
+bits, so a 32-bit word is re-scaled as a fixed-point fraction and truncated.
+A -34 dBFS tone is then louder than a -12 dBFS one, and the 1 kHz tone shows
+up as 3/5/7/9 kHz images -- exactly the buzz users report.
+
+Do not advertise S32_LE for playback (FE DAIs, ADDA playback DAI and the
+platform hw constraints); ALSA/PipeWire then negotiate S24_LE, which measures
+identical to S16_LE.
+
+--- a/sound/soc/mediatek/mt6797/mt6797-dai-adda.c
++++ b/sound/soc/mediatek/mt6797/mt6797-dai-adda.c
+@@ -276,17 +276,21 @@
+ 				SNDRV_PCM_RATE_96000 |\
+ 				SNDRV_PCM_RATE_192000)
+ 
+-#define MTK_ADDA_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
+-			  SNDRV_PCM_FMTBIT_S24_LE |\
+-			  SNDRV_PCM_FMTBIT_S32_LE)
+-
+ /*
+- * The ADDA capture path returns near-silence when the AFE memif is opened
+- * with 32-bit samples (the ADC data does not land in the slot the 32-bit
+- * reader expects).  Keep S32_LE for playback, where it works, but do not
+- * advertise it for capture: ALSA/PipeWire will then negotiate S24_LE or
+- * S16_LE and the microphone works.
++ * Neither direction of this DAI can be driven with 32-bit samples.
++ *
++ * Capture returns near-silence (the ADC data does not land in the slot the
++ * 32-bit reader expects).  Playback is worse: the AFE memifs run with
++ * AFE_MEMIF_HDALIGN = 0 ("8_24" fractional words) and every output port is
++ * forced to 24 bits, so 32-bit samples are re-scaled and truncated -- a plain
++ * 1 kHz tone comes back out dominated by 3/5/7/9 kHz images at +6 dB.
++ *
++ * Advertise S16_LE/S24_LE only; ALSA/PipeWire then negotiate S24_LE, which is
++ * bit-identical to S16_LE in level and distortion.
+  */
++#define MTK_ADDA_PLAYBACK_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
++				   SNDRV_PCM_FMTBIT_S24_LE)
++
+ #define MTK_ADDA_CAPTURE_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
+ 				  SNDRV_PCM_FMTBIT_S24_LE)
+ 
+@@ -299,7 +303,7 @@
+ 			.channels_min = 1,
+ 			.channels_max = 2,
+ 			.rates = MTK_ADDA_PLAYBACK_RATES,
+-			.formats = MTK_ADDA_FORMATS,
++			.formats = MTK_ADDA_PLAYBACK_FORMATS,
+ 		},
+ 		.capture = {
+ 			.stream_name = "ADDA Capture",
+--- a/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
++++ b/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
+@@ -126,8 +126,7 @@
+ 		SNDRV_PCM_INFO_INTERLEAVED |
+ 		SNDRV_PCM_INFO_MMAP_VALID,
+ 	.formats = SNDRV_PCM_FMTBIT_S16_LE |
+-		   SNDRV_PCM_FMTBIT_S24_LE |
+-		   SNDRV_PCM_FMTBIT_S32_LE,
++		   SNDRV_PCM_FMTBIT_S24_LE,
+ 	.period_bytes_min = 256,
+ 	.period_bytes_max = 4 * 48 * 1024,
+ 	.periods_min = 2,
+@@ -168,11 +167,15 @@
+ 			   SNDRV_PCM_RATE_16000 |\
+ 			   SNDRV_PCM_RATE_32000)
+ 
++/*
++ * 32-bit samples are broken in both directions on MT6797: capture returns
++ * near-silence and playback is re-scaled by the "8_24" memif mode, which
++ * turns a clean tone into 3/5/7/9 kHz images.  Do not advertise S32_LE, so
++ * ALSA/PipeWire negotiate S24_LE (or S16_LE) instead.
++ */
+ #define MTK_PCM_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
+-			 SNDRV_PCM_FMTBIT_S24_LE |\
+-			 SNDRV_PCM_FMTBIT_S32_LE)
++			 SNDRV_PCM_FMTBIT_S24_LE)
+ 
+-/* Capture S32_LE returns near-silence on MT6797; keep it playback-only. */
+ #define MTK_PCM_CAPTURE_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
+ 				 SNDRV_PCM_FMTBIT_S24_LE)
+ 

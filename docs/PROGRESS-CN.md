@@ -772,3 +772,76 @@ nmcli connection up home24
 gemini-{forward-early-log,pstore-forward}`、`tools/netconsole-listen.py`、
 `tools/netconsole-host-setup.sh`、`Makefile`（`netconsole-host`）、
 `docs/NETCONSOLE-DEBUG-CN.md`、`docs/WIFI-RATE-CN.md`。
+
+## 2026-10-30：扬声器爆音/杂音的真正原因（S32 播放）＋ 空闲挂起丢音
+
+用户报“设备声音有爆音杂音”。上一节把模拟通路（HPL/HPR Mux、功放 GPIO、UCM）
+都修正之后扬声器确实出声了，但音质是坏的：桌面里任何声音都是一片刺啦声，
+而 `aplay` 直放同一个文件却正常。真凶是 **PipeWire 用 S32_LE 打开了播放 PCM**。
+
+### 根因
+
+`MT6797` 的 AFE（`mt6797-afe-pcm.c`）给 FE DAI 和 ADDA 播放 DAI 都声明了
+`S32_LE`，而 `mt6797_afe_runtime_resume()` 里把 memif 固定成
+`AFE_MEMIF_HDALIGN = 0`（注释原文 *force cpu use 8_24 format when writing
+32bit data*），并且 `AFE_CONN_24BIT` 把所有输出端口强制成 24 bit。
+于是 32 bit 样本被按“8_24 定点小数”重新定标再截断 —— 输出成了噪声，
+而且电平大约翻倍。ALSA/PipeWire 永远挑 DAI 声明的最宽格式，所以桌面
+**一直在听这个坏掉的路径**；而 patch 0028 当年只按“S32 采集是静音”就
+断言“播放的 S32 是好的”，那句话是错的。
+
+### 测量（设备 A，1 kHz／-12 dBFS，内置扬声器，内置麦克风 PGA 0 dB）
+
+`aplay -D hw:0,0` 直接给三种格式，`arecord -D hw:0,3 -f S16_LE` 录声学输出：
+
+| 播放格式 | 1 kHz 基波 | 2 kHz | 3 kHz | 5 kHz | 峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S16_LE | 5676 | -22 dB | -29 dB | -32 dB | 10470 |
+| S24_LE | 5652 | -22 dB | -29 dB | -33 dB | 9336 |
+| S32_LE | 987 | -36 dB | **+6 dB** | **+14 dB** | 32630（削顶） |
+
+S32 的频谱是 3/5/7/9 kHz 镜像（= 8_24 定标 + 24 bit 截断的结果）：
+-34 dBFS 的 1 kHz 出来比 -12 dBFS 的还响。用 PipeWire 播放同一文件
+（`pw-play`，`pw-top` 显示 `S32LE 2 48000`）复现出完全一样的 3/5/7/9 kHz，
+所以听感上的“爆音”就是这个。
+
+> 踩坑提醒：上一轮排查时先怀疑功放自激（“5 kHz 啸叫”）和音量控制，
+> 都是因为**测量链条本身经过了 PipeWire 的 S32 播放**，看到的谐波其实是
+> 这个 bug。以后测模拟通路要么 `aplay` 直放、要么先确认 sink 的格式。
+
+### 修法
+
+`patches/kernel/0029-afe-do-not-advertise-s32-playback.patch`：
+FE DAIs（`MTK_PCM_FORMATS`）、ADDA 播放 DAI（新的 `MTK_ADDA_PLAYBACK_FORMATS`）
+和平台 `snd_pcm_hardware.formats` 都不再声明 `S32_LE`，只留 S16/S24。
+ALSA/PipeWire 于是协商 **S24_LE**（实测与 S16 的电平、失真完全一致），
+24 bit 的余量也给软件音量用。
+
+`0028` 的注释同时改写，说明两个方向都不能用 32 bit。
+
+### 附带：空闲挂起会吃掉开头 1 秒，并让功放重新编程（砰一声）
+
+WirePlumber 默认 5 s 后挂起空闲节点。挂起再唤醒要重开 PCM + AFE + codec，
+实测 `pw-play` 的第一个音头在 **1.95 s** 才出来（`pw-play` 自己只占 0.3 s），
+而且 DAPM 重新上电会再跑一遍 `gemini_speaker_power()`（三脉冲 mode 3 编程），
+又是一次爆音来源。新增
+`rootfs/overlay-linux-gemini/etc/wireplumber/wireplumber.conf.d/51-gemini-no-suspend.conf`，
+给 Speaker sink 设 `session.suspend-timeout-seconds = 0`；实测第一个音头
+变成 **1.29 s**（纯 `pw-play` 启动时间）。代价是功放常开（静态电流），
+不想要就删掉这个文件，延迟会回来但音频本身没问题。
+
+### 验证
+
+```sh
+# 刷完新内核后：DAI 不再声明 S32
+aplay -D hw:0,0 --dump-hw-params /dev/zero   # FORMAT 只有 S16_LE S24_LE
+su gemini -s /bin/bash -c 'XDG_RUNTIME_DIR=/run/user/1001 pw-top -b -n1'  # sink 应为 S24LE
+pactl list sinks | grep -E 'State:|Sample Spec'  # 播完 8 s 后仍是 IDLE（不 SUSPENDED）
+```
+
+**落点**：`patches/kernel/0029-afe-do-not-advertise-s32-playback.patch`
+（`scripts/20-prepare-kernel-gemini.sh` 已登记）、
+`rootfs/overlay-linux-gemini/etc/wireplumber/wireplumber.conf.d/51-gemini-no-suspend.conf`。
+新 `gemini-boot.img`（`#99`，2026-10-30 09:25 构建）已放到
+`/home/hzy/boot-only-fix/gemini-archlinux-p22.img`（sha256 `0875a694…c234`），
+两台设备刷 p22 即可。

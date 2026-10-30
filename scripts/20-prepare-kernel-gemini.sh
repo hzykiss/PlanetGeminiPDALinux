@@ -36,6 +36,8 @@ install_bc_if_needed
 #   0026 dts: complete the microSD pad setup (clock pin, drive, pull-up)
 #   0027 power: battery health/energy properties, charger safety timer + ICO
 #   0028 AFE: advertise S32 only for playback (S32 capture is silent)
+#   0029 AFE: stop advertising S32 playback too (the AFE "8_24" memif mode
+#             turns 32-bit samples into 3/5/7/9 kHz images -- the speaker buzz)
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -63,7 +65,8 @@ for p in \
 	patches/kernel/0025-dts-emmc-run-in-hs400-with-the-data-strobe-pin.patch \
 	patches/kernel/0026-dts-complete-the-microsd-pad-setup.patch \
 	patches/kernel/0027-power-battery-health-and-charger-restart.patch \
-	patches/kernel/0028-afe-do-not-advertise-s32-capture.patch; do
+	patches/kernel/0028-afe-do-not-advertise-s32-capture.patch \
+	patches/kernel/0029-afe-do-not-advertise-s32-playback.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
