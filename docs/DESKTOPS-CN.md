@@ -43,6 +43,46 @@ DESKTOP=none make rootfs-gemini   # 纯控制台（默认）
 因为 niri 会自己做补偿，`niri msg output DSI-1 transform <值>` 这种临时改法
 和配置文件的效果一致，可以拿来试值；试完记得把配置文件一起改掉。
 
+### 触摸方向：实测结论（2026-10-30）
+
+用 `tools/touch-viz.py`（全屏 3×3 网格 + 同时记录内核原始坐标与合成器映射后的
+坐标）在 B 机上点了 4 个角落，得到：
+
+| 点的位置 | 内核原始坐标 | labwc 给的坐标 | 落点 |
+| --- | --- | --- | --- |
+| 左上 TL | (206, 1740) | (420, 206) | TL ✅（加矩阵后） |
+| 右上 TR | (194, 271)  | (1888, 194) | TR ✅ |
+| 右下 BR | (951, 223)  | (1936, 951) | BR ✅ |
+| 左下 BL | (909, 1815) | (344, 909) | BL ✅ |
+
+加矩阵前 labwc 给出的坐标是 `x = 2*raw_x`、`y = raw_y/2`——也就是把 1080×2160 的
+触摸范围**直接线性缩放**到 2160×1080 的输出盒子里，整体差一个 90° 旋转。
+正确关系是：
+
+```
+显示_x = 2160 - 触摸_y        显示_y = 触摸_x
+```
+
+- **内核侧没问题**：DTS 上报的就是面板原生竖屏坐标，这是标准做法；KWin / niri /
+  mutter 这类读 DRM panel-orientation 的合成器会把显示和触摸一起转。
+- **labwc/wlroots 的问题**：`wlr_cursor_absolute_to_layout_coords()` 对绝对设备
+  不看 `output->transform`（labwc 的 `<touch>` 配置也只有 deviceName/mapToOutput/
+  forceMouseEmulation，没有旋转项）。
+- 因此 XFCE 镜像里加了一条 udev 规则补上这一步：
+  `rootfs/desktop-configs/xfce/udev/70-gemini-touch-labwc.rules`
+
+  ```
+  ACTION=="add|change", KERNEL=="event[0-9]*", \
+    ATTRS{name}=="Solomon SSD20xx touchscreen", \
+    ENV{LIBINPUT_CALIBRATION_MATRIX}="0 -1 1 1 0 0"
+  ```
+
+  即标准化坐标下的 `x' = 1 - y, y' = x`。**这条规则只能进 XFCE(labwc) 镜像**，
+  KDE/niri 镜像装了会双重旋转。
+- 调试工具留在 `tools/touch-viz.py`：起一个全屏网格窗口，把每次触摸的内核原始
+  坐标（另一个 root 进程读 `/dev/input/eventN`）和合成器坐标都写进日志，按时间
+  对齐就能算出差多少度。
+
 ### 能不能只在内核里解决（用户提过这个需求）
 
 内核侧已经硬编码的部分（DTS，`out-gemini/gemini-decompiled.dts`）：

@@ -337,6 +337,7 @@ PROF
 		cp -a "/desktop-configs/$DESKTOP/." "$ROOT/home/gemini/.config/"
 		# paths that do not belong under ~/.config
 		rm -rf "$ROOT/home/gemini/.config/bin" \
+		       "$ROOT/home/gemini/.config/udev" \
 		       "$ROOT/home/gemini/.config/autostart.tmp" 2>/dev/null || true
 	fi
 	if [ "${DESKTOP}" = xfce ]; then
@@ -345,6 +346,16 @@ PROF
 		install -m 755 /desktop-configs/xfce/bin/gemini-xfce-mac \
 			"$ROOT/usr/local/bin/gemini-xfce-mac"
 		install -m 755 /desktop-configs/xfce/xinitrc "$ROOT/home/gemini/.xinitrc"
+		# labwc/wlroots ignore output->transform for absolute (touch) devices:
+		# it scales the native 1080x2160 touch range straight onto the rotated
+		# 2160x1080 output, i.e. touch ends up 90 degrees off.  The libinput
+		# calibration matrix adds exactly the missing rotation
+		# (display = 2160 - raw_y, raw_x).  Compositors that honour the DRM
+		# panel-orientation property already do this themselves, so the rule
+		# must only go into the labwc (XFCE) image - KDE/niri would rotate twice.
+		install -d "$ROOT/etc/udev/rules.d"
+		install -m 644 /desktop-configs/xfce/udev/70-gemini-touch-labwc.rules \
+			"$ROOT/etc/udev/rules.d/"
 		# WhiteSur (macOS look): pinned upstream tag, compiled with sassc.
 		#
 		# The upstream installer is written for an interactive login shell:
