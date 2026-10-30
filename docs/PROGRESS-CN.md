@@ -950,6 +950,24 @@ sink 播完后保持 `IDLE`（`51-gemini-no-suspend.conf` 生效），不再每�
 注意：**硬件 JPEG 解码并不比 libjpeg-turbo 快**（42.6 vs 83.6 fps），
 它的价值在编码（快 1.6 倍、省 CPU）和把这块硬件用起来；要省电可以按需选用。
 
+### 默认选路：软的更快就用软的，硬的更快就用硬的
+
+实测（1080p，见上表）JPEG **解码**软件更快（83 vs 43 fps）、**编码**硬件更快
+（380 ms vs 618 ms / 20 帧）。GStreamer 的 video4linux2 插件把
+`v4l2jpegdec`/`v4l2jpegenc` 都排在 `primary + 1`（257），比软件的 `jpegdec`/
+`jpegenc`（256）高一级，于是自动选路（decodebin/playbin/encodebin）会挑到更慢的
+硬解。新增 `rootfs/overlay-linux-gemini/etc/environment.d/50-gemini-codecs.conf`：
+
+```ini
+GST_PLUGIN_FEATURE_RANK=jpegdec:MAX,v4l2jpegdec:0,jpegenc:0,v4l2jpegenc:MAX
+```
+
+效果（实测 `gst-inspect` 与 `decodebin` 自动选路）：解码用 `jpegdec`、
+编码用 `v4l2jpegenc`；显式写 `v4l2jpegdec` 依旧可用（rank 不影响点名）。
+两台设备的用户 systemd 会话已 `set-environment` 立即生效，镜像里随
+`/etc/environment.d` 开机生效。KDE 播放器走 Qt6/ffmpeg，ffmpeg 默认软解，
+无需配置。
+
 ### 顺手修好的：Landlock（pacman 7）
 
 `pacman 7` 用 Landlock 给 hook/数据库访问做沙箱，之前内核没开

@@ -13,6 +13,10 @@
 # the listener still receives both and labels them by source IP.
 #
 # Run as root:  sudo tools/netconsole-host-setup.sh
+#               sudo tools/netconsole-host-setup.sh --wait   (used by udev)
+#
+# --wait keeps polling for up to 30 s: udev fires on the "add" event, when the
+# gadget interface is still DOWN, so gemini-gadget-net.service needs the delay.
 set -eu
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -20,7 +24,17 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
-set -- $(ip -br link | awk '$2=="UP" && $3=="42:00:15:19:82:00" {print $1}')
+wait_secs=0
+[ "${1:-}" = "--wait" ] && wait_secs=30
+i=0
+while :; do
+	set -- $(ip -br link | awk '$2=="UP" && $3=="42:00:15:19:82:00" {print $1}')
+	[ "$#" -gt 0 ] && break
+	[ "$wait_secs" -eq 0 ] && break
+	[ "$i" -ge "$wait_secs" ] && break
+	i=$((i + 1))
+	sleep 1
+done
 if [ "$#" -eq 0 ]; then
 	echo "no USB gadget interface with MAC 42:00:15:19:82:00" >&2
 	echo "is the device connected and usb0 up?" >&2

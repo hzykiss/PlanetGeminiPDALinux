@@ -14,14 +14,16 @@
 - WiFi 地址是 DHCP，变了就在设备上 `ip -br addr show wlan0` 看一眼。
 - **USB 可以一直插着**：它同时给设备供电/充电，插着不影响使用，也不影响刷机。
   只有需要模拟拔插（重枚举 gadget、救砖、换线）时才临时断开。
-- 设备重启后宿主机的 USB gadget 网卡会重新枚举并丢掉静态地址（现象：`ping`
-  不通但 `lsusb` 里还有 `0525:a4a2`）。恢复一条命令：
+- 宿主机的 gadget 地址由 **NetworkManager 静态配置**持有（A `10.15.19.1/24`、
+  B `10.15.20.1/24`，`never-default=yes`），设备重启/重新插拔后自动恢复，
+  不用再手工跑脚本。第一次配置（或换了 USB 口）时：
 
   ```bash
-  cd ~/plant-gemini-pda-linux
-  cat ~/.pi/agent/.secrets/sudo-pass | sudo -S -p '' sh tools/netconsole-host-setup.sh
+  sudo tools/nm-gadget-addresses.sh    # 按 USB 口 5→A、1→B 写进 NM 档案
   ```
 
+  旧的 `tools/netconsole-host-setup.sh` 仍可用（`--wait` 供 udev 场景），
+  但它手工 `ip addr add` 的地址会被 NM 覆盖，现在只作为没有 NM 时的兜底。
   不想管 USB 网段时直接用 WiFi 的 IP 就行。
 
 ## 刷内核（无需按键，无需 Windows/SPFT GUI）
@@ -100,3 +102,10 @@ ssh root@<ip> 'bash -s' < tools/gemini-media-check.sh   # 需要 gstreamer/ffmpe
 约 10 倍实时，够用。JPEG 的 M2M drain 已在 patch 0030 修好，MJPEG 视频可以
 硬解（1080p 42 fps，比 libjpeg-turbo 的 84 fps 慢，但编码快 1.6 倍）。
 `pacman` 需要 Landlock，`#100` 起已打开（否则要 `DisableSandbox*`）。
+
+**默认走哪条路**：实测软解 JPEG 更快、硬编 JPEG 更快，所以
+`/etc/environment.d/50-gemini-codecs.conf` 里改掉了 GStreamer 的 rank
+（`jpegdec:MAX,v4l2jpegdec:0,jpegenc:0,v4l2jpegenc:MAX`）——自动选路
+（decodebin/playbin/encodebin）解 JPEG 用软件、编 JPEG 用硬件；显式点名
+`v4l2jpegdec`/`jpegdec` 时 rank 无效，想省 CPU 仍可强制硬解。KDE 的播放器
+走 Qt6/ffmpeg，ffmpeg 默认就是软解，不需要额外配置。
