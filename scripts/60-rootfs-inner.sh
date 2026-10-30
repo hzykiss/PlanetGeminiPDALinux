@@ -77,13 +77,56 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		networkmanager dhcpcd zram-generator bash-completion \
 		wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
 		bluez bluez-utils alsa-utils
-	if [ "${KDE:-0}" = 1 ]; then
+	# Shared graphical stack for every desktop.
+	if [ "${DESKTOP:-none}" != none ]; then
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
-			plasma-meta konsole dolphin mesa \
+			mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk \
+			noto-fonts-emoji ttf-dejavu \
 			pipewire pipewire-pulse wireplumber \
-			xdg-desktop-portal xdg-desktop-portal-kde \
-			noto-fonts noto-fonts-cjk ttf-dejavu
+			xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
+			git sassc
 	fi
+	case "${DESKTOP:-none}" in
+	kde)
+		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+			plasma-meta konsole dolphin \
+			xdg-desktop-portal-kde polkit-kde-agent
+		;;
+	niri)
+		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+			niri xwayland-satellite \
+			foot kitty fuzzel waybar mako swaybg swaylock swayidle \
+			wl-clipboard cliphist brightnessctl playerctl pavucontrol \
+			polkit-gnome gnome-keyring xdg-desktop-portal-gtk \
+			adw-gtk-theme papirus-icon-theme ttf-nerd-fonts-symbols \
+			gsettings-desktop-schemas dconf yazi \
+			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
+		;;
+	hyprland)
+		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+			hyprland hyprlock hypridle hyprpaper grim slurp \
+			xwayland-satellite \
+			foot kitty fuzzel waybar mako swaybg swaylock swayidle \
+			wl-clipboard cliphist brightnessctl playerctl pavucontrol \
+			polkit-gnome gnome-keyring xdg-desktop-portal-gtk \
+			adw-gtk-theme papirus-icon-theme ttf-nerd-fonts-symbols \
+			gsettings-desktop-schemas dconf yazi \
+			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
+		;;
+	xfce)
+		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+			xfce4-session xfwm4 xfce4-panel xfce4-settings xfce4-terminal \
+			thunar thunar-volman tumbler xfce4-appfinder xfce4-whiskermenu-plugin \
+			xfdesktop xfce4-notifyd xfce4-power-manager xfconf \
+			xfce4-pulseaudio-plugin xfce4-clipman-plugin \
+			plank \
+			xorg-server xorg-xinit xorg-xrandr xorg-xset \
+			xf86-input-libinput xf86-video-fbdev \
+			adw-gtk-theme papirus-icon-theme ttf-nerd-fonts-symbols \
+			gsettings-desktop-schemas dconf \
+			fcitx5 fcitx5-gtk fcitx5-chinese-addons
+		;;
+	esac
 
 	# The stock kernel is not used: the Gemini kernel is built by this
 	# project and installed below.
@@ -176,17 +219,48 @@ SSHEOF
 	systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 '
 
-# Optional KDE desktop: no display manager on this GPU (the Wayland greeter
-# fails), so autologin on tty1 and start Plasma from the login shell.
-if [ "${KDE:-0}" = 1 ]; then
-	echo "[rootfs] configuring KDE autologin"
+# Graphical sessions: there is no usable display manager on this GPU, so every
+# desktop logs in on tty1 and starts itself from the login shell.
+if [ "${DESKTOP:-none}" != none ]; then
+	echo "[rootfs] configuring $DESKTOP autologin on tty1"
 	install -d "$ROOT/etc/systemd/system/getty@tty1.service.d"
 	cat > "$ROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<'CONF'
 [Service]
 ExecStart=
 ExecStart=-/usr/bin/agetty --noreset --noclear --autologin gemini %I $TERM
 CONF
-	cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
+	: > "$ROOT/home/gemini/.bash_profile"
+
+	case "${DESKTOP}" in
+	niri)
+		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
+# Start niri on the panel console (no display manager).  The rotation is part
+# of ~/.config/niri/config.kdl (output DSI-1, transform 90).
+if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    exec niri
+fi
+PROF
+		;;
+	hyprland)
+		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
+# Start Hyprland on the panel console (no display manager).  The monitor
+# transform lives in ~/.config/hypr/hyprland.conf (DSI-1, transform 1).
+if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    exec Hyprland
+fi
+PROF
+		;;
+	xfce)
+		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
+# Start XFCE through startx on the panel console (fbdev + the panel's native
+# portrait mode rotated in ~/.xinitrc).
+if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    exec startx
+fi
+PROF
+		;;
+	kde)
+		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
 
 # Start the Plasma Wayland session on the panel console (no display manager).
 # The display is driven by the mediatek DRM device (card0, no GL), the Mali
@@ -223,7 +297,49 @@ if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1
     wait "$plasma_pid"
 fi
 PROF
+		;;
+	esac
 	chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.bash_profile' 2>/dev/null || true
+
+	# --- desktop configuration (from rootfs/desktop-configs/<desktop>) ---
+	echo "[rootfs] installing $DESKTOP configuration"
+	install -d "$ROOT/home/gemini/.config" "$ROOT/home/gemini/Pictures/wallpapers"
+	if [ -d /desktop-configs/wallpapers ]; then
+		cp -a /desktop-configs/wallpapers/. "$ROOT/home/gemini/Pictures/wallpapers/"
+	fi
+	if [ -d "/desktop-configs/$DESKTOP" ]; then
+		cp -a "/desktop-configs/$DESKTOP/." "$ROOT/home/gemini/.config/"
+		# paths that do not belong under ~/.config
+		rm -rf "$ROOT/home/gemini/.config/bin" \
+		       "$ROOT/home/gemini/.config/autostart.tmp" 2>/dev/null || true
+	fi
+	if [ "${DESKTOP}" = xfce ]; then
+		install -d "$ROOT/home/gemini/.config/autostart"
+		cp -a /desktop-configs/xfce/autostart/. "$ROOT/home/gemini/.config/autostart/"
+		install -m 755 /desktop-configs/xfce/bin/gemini-xfce-mac \
+			"$ROOT/usr/local/bin/gemini-xfce-mac"
+		install -m 755 /desktop-configs/xfce/xinitrc "$ROOT/home/gemini/.xinitrc"
+		# WhiteSur (macOS look): pinned upstream tag, built here with sassc.
+		if [ "${WS_THEME:-1}" = 1 ] && command -v sassc >/dev/null 2>&1; then
+			echo "[rootfs] building WhiteSur GTK/icon themes (macOS look)"
+			WS_TAG=2026-09-10
+			rm -rf /tmp/ws-gtk /tmp/ws-icon
+			if git clone --depth 1 --branch "$WS_TAG" \
+				https://github.com/vinceliuice/WhiteSur-gtk-theme /tmp/ws-gtk 2>/dev/null; then
+				( cd /tmp/ws-gtk && ./install.sh -d /usr/share/themes -c dark -c light \
+					-t default -o solid --shell -i arch ) || true
+			fi
+			if git clone --depth 1 --branch "$WS_TAG" \
+				https://github.com/vinceliuice/WhiteSur-icon-theme /tmp/ws-icon 2>/dev/null; then
+				( cd /tmp/ws-icon && ./install.sh -d /usr/share/icons -a ) || true
+			fi
+			rm -rf /tmp/ws-gtk /tmp/ws-icon
+			chroot "$ROOT" gtk-update-icon-cache -q /usr/share/icons/WhiteSur-dark 2>/dev/null || true
+		else
+			echo "[rootfs] WS_THEME=0: XFCE falls back to adw-gtk-theme + Papirus"
+		fi
+	fi
+	chroot "$ROOT" /bin/sh -c 'chown -R gemini:gemini /home/gemini/.config /home/gemini/Pictures 2>/dev/null || true'
 fi
 
 # gpg-agent sockets are runtime artefacts; do not put them in the image.

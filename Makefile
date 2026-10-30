@@ -13,6 +13,7 @@ SHELL := /bin/bash
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash \
+        rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce \
         netconsole netconsole-host status check test spflash clean clean-images distclean
 
 help:
@@ -27,6 +28,7 @@ help:
 	  "initramfs" "build the busybox initramfs (rootfs discovery + rescue shell)" \
 	  "bootimg"   "package Image.gz + padded DTB + initramfs into gemini-boot.img" \
 	  "rootfs"    "build the Arch Linux ARM rootfs and gemini-rootfs.img" \
+	  "rootfs-kde|rootfs-niri|rootfs-hyprland|rootfs-xfce" "rootfs with that desktop (DESKTOP=...)" \
 	  "image"     "assemble boot.img, rootfs image, SD card image and checksums" \
 	  "all"       "everything above" \
 	  "status"    "show versions, source revisions and built artifacts" \
@@ -75,6 +77,17 @@ initramfs-gemini: kernel-gemini
 
 bootimg-gemini: initramfs-gemini
 	@$(GEMINI_ARCH_ENV) bash scripts/50-bootimg.sh
+
+# Desktop flavours: DESKTOP=<kde|niri|hyprland|xfce> is what 60-rootfs-inner.sh
+# switches on; the image size grows to 6 GiB automatically for a GUI desktop.
+rootfs-kde:
+	@DESKTOP=kde $(MAKE) --no-print-directory rootfs-gemini
+rootfs-niri:
+	@DESKTOP=niri $(MAKE) --no-print-directory rootfs-gemini
+rootfs-hyprland:
+	@DESKTOP=hyprland $(MAKE) --no-print-directory rootfs-gemini
+rootfs-xfce:
+	@DESKTOP=xfce $(MAKE) --no-print-directory rootfs-gemini
 
 rootfs-gemini: bootimg-gemini
 	@$(GEMINI_ARCH_ENV) bash scripts/60-rootfs.sh

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini macOS look (first run)
+Comment=Apply the WhiteSur theme, top menu bar and Plank dock
+Exec=sh -c '[ -e "$HOME/.config/gemini-xfce-mac.done" ] || { gemini-xfce-mac && touch "$HOME/.config/gemini-xfce-mac.done"; }'
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true

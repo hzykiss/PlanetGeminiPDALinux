@@ -1,0 +1,111 @@
+/* Catppuccin Mocha — waybar
+   配色：base 1e1e2e / mantle 181825 / surface0 313244 / lavender b4befe
+   为省 CPU：只保留纯色与圆角，无渐变、无阴影、无动画 */
+
+* {
+  font-family: "JetBrainsMono Nerd Font", "Symbols Nerd Font", "Noto Sans CJK SC", sans-serif;
+  font-size: 13px;
+  min-height: 0;
+}
+
+window#waybar {
+  background: alpha(#1e1e2e, 0.94);
+  color: #cdd6f4;
+  border-radius: 10px;
+  border: 1px solid #313244;
+}
+
+tooltip {
+  background: #1e1e2e;
+  border: 1px solid #45475a;
+  border-radius: 8px;
+}
+tooltip label {
+  color: #cdd6f4;
+}
+
+/* 工作区 */
+#workspaces {
+  margin: 4px 6px;
+  padding: 0 4px;
+  background: #181825;
+  border-radius: 8px;
+}
+#workspaces button {
+  padding: 0 8px;
+  margin: 3px 2px;
+  color: #6c7086;
+  background: transparent;
+  border-radius: 6px;
+  border: none;
+  min-width: 14px;
+}
+#workspaces button.focused,
+#workspaces button.active {
+  color: #1e1e2e;
+  background: #b4befe;
+  font-weight: bold;
+}
+#workspaces button.urgent {
+  color: #1e1e2e;
+  background: #f38ba8;
+}
+
+/* 标题 */
+#window {
+  padding: 0 10px;
+  color: #bac2de;
+  font-style: italic;
+}
+
+/* 居中时钟 */
+#clock {
+  padding: 0 14px;
+  color: #b4befe;
+  font-weight: bold;
+  letter-spacing: 1px;
+}
+
+/* 右侧模块 */
+#tray,
+#network,
+#pulseaudio,
+#cpu,
+#memory,
+#battery,
+#custom-power {
+  padding: 0 10px;
+  margin: 4px 0;
+  background: #181825;
+  border-radius: 8px;
+  color: #cdd6f4;
+}
+
+#network          { color: #89b4fa; }
+#pulseaudio       { color: #cba6f7; }
+#pulseaudio.muted { color: #6c7086; }
+#cpu              { color: #a6e3a1; }
+#memory           { color: #f9e2af; }
+#battery          { color: #94e2d5; }
+#battery.charging { color: #a6e3a1; }
+#battery.warning  { color: #fab387; }
+#battery.critical {
+  color: #f38ba8;
+  animation: none;
+}
+
+/* 右上角电源按钮 */
+#custom-power {
+  color: #f38ba8;
+  font-size: 16px;
+  padding: 0 12px;
+}
+#custom-power:hover {
+  background: #f38ba8;
+  color: #1e1e2e;
+}
+
+#tray > .passive { -gtk-icon-effect: dim; }
+#tray > .needs-attention { -gtk-icon-effect: highlight; }
+
+#network.disconnected { color: #f38ba8; }

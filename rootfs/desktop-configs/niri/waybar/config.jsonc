@@ -1,0 +1,86 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 34,
+  "margin-top": 6,
+  "margin-left": 8,
+  "margin-right": 8,
+  "spacing": 8,
+
+  "modules-left": ["niri/workspaces", "niri/window"],
+  "modules-center": ["clock"],
+  "modules-right": ["tray", "network", "pulseaudio", "cpu", "memory", "battery", "custom/power"],
+
+  "niri/workspaces": {
+    "disable-scroll": true,
+    "all-outputs": true,
+    "format": "{index}"
+  },
+
+  "niri/window": {
+    "format": "{title}",
+    "max-length": 60,
+    "separate-outputs": true
+  },
+
+  "clock": {
+    "format": "{:%H:%M}",
+    "tooltip-format": "<tt>{calendar}</tt>",
+    "interval": 30,
+    "calendar": {
+      "mode": "month",
+      "format": { "today": "<b><span color='#b4befe'>{}</span></b>" }
+    }
+  },
+
+  "network": {
+    "format-wifi": " {essid}",
+    "format-ethernet": " {ifname}",
+    "format-disconnected": " 离线",
+    "tooltip-format": "{ipaddr}/{cidr}",
+    "interval": 5,
+    "on-click": "nm-connection-editor"
+  },
+
+  "pulseaudio": {
+    "format": "{icon} {volume}%",
+    "format-muted": " {volume}%",
+    "format-icons": { "default": [""] },
+    "tooltip-format": "{desc}",
+    "on-click": "pavucontrol",
+    "scroll-step": 5
+  },
+
+  "cpu": {
+    "format": "CPU {usage}%",
+    "interval": 3,
+    "on-click": "foot -e top"
+  },
+
+  "memory": {
+    "format": "RAM {used:.1f}G",
+    "interval": 5,
+    "tooltip-format": "已用 {used:.1f}G / 共 {total:.1f}G"
+  },
+
+  "battery": {
+    "bat": "bq257xx-fgu",
+    "interval": 30,
+    "format": "{icon} {capacity}%",
+    "format-charging": " {capacity}%",
+    "format-icons": ["", "", "", "", ""],
+    "tooltip-format": "{timeTo}",
+    "states": { "warning": 20, "critical": 10 }
+  },
+
+  "custom/power": {
+    "format": "⏻",
+    "tooltip": "电源菜单",
+    "on-click": "/home/hzy/.config/waybar/power-menu.sh"
+  },
+
+  "tray": {
+    "icon-size": 16,
+    "spacing": 8
+  }
+}

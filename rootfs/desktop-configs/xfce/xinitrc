@@ -1,0 +1,15 @@
+#!/bin/sh
+# XFCE 会话启动脚本（startx 用）。面板是竖屏 DSI-1，先转 90° 再启动会话。
+# fbdev 驱动没有 RandR 扩展时 xrandr 会失败，忽略即可（fbset 已经按横屏旋转）。
+
+# X 资源：光标尺寸、1 倍缩放
+export GDK_SCALE=1
+export XCURSOR_SIZE=24
+
+# 面板旋转（fbdev 下通常不支持，失败不致命）
+xrandr --output DSI-1 --rotate left 2>/dev/null || true
+
+# 输入法
+export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx
+
+exec dbus-run-session -- xfce4-session

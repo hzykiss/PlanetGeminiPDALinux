@@ -1,0 +1,19 @@
+# Catppuccin Mocha
+font=JetBrainsMono Nerd Font 10
+background-color=#1e1e2e
+text-color=#cdd6f4
+border-color=#b4befe
+border-size=2
+border-radius=8
+padding=10
+margin=8
+width=320
+height=120
+max-visible=3
+anchor=top-right
+default-timeout=5000
+ignore-timeout=0
+icons=1
+icon-size=24
+markup=1
+format=<b>%s</b>\n%b
