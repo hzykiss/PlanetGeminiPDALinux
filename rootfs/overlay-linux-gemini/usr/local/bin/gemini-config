@@ -1,0 +1,394 @@
+#!/bin/sh
+# gemini-config -- configuration tool for the Gemini PDA, modelled on
+# raspi-config: a whiptail TUI, one do_<feature>/get_<feature> pair per switch,
+# a summary in the menu title, a nonint interface for scripts, and a final
+# "<完成>" step that offers to reboot when a change needs a restart.
+#
+#   sudo gemini-config                     interactive TUI
+#   sudo gemini-config nonint do_ssh 0     non-interactive (0 = on, 1 = off)
+#        gemini-config nonint get_ssh      exit 0 = on, 1 = off
+#   sudo gemini-config set ssh on|off      alias: nonint do_ssh 0|1
+#        gemini-config list | status | info
+#   sudo gemini-config apply               re-apply stored state (boot service)
+#
+# State lives in /etc/gemini-config/state.conf and is applied at boot by
+# gemini-config-apply.service.
+set -u
+
+CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
+FEATURES="ssh bt wifi wifips als accel a72 audioawake"
+WP_CONF=/etc/wireplumber/wireplumber.conf.d/51-gemini-no-suspend.conf
+WP_TEMPLATE=/usr/share/gemini-config/51-gemini-no-suspend.conf
+
+INTERACTIVE=True
+ASK_TO_REBOOT=0
+GROUP_IDS=""
+
+# --- generic ---------------------------------------------------------------
+die() { echo "gemini-config: $*" >&2; exit 1; }
+is_root() { [ "$(id -u)" -eq 0 ]; }
+known_feature() {
+	case " $FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+default_state() { # 0 = on, 1 = off (raspi-config convention)
+	case "$1" in
+	ssh|bt|wifi|a72|audioawake) echo 0 ;;
+	*)                          echo 1 ;;
+	esac
+}
+
+need_conf() {
+	[ -f "$CONF" ] && return 0
+	mkdir -p "$(dirname "$CONF")" 2>/dev/null
+	{
+		echo "# gemini-config state -- <feature>=0|1 (0 = on, 1 = off)."
+		echo "# Applied at boot by gemini-config-apply.service."
+		echo "# Change it with: sudo gemini-config nonint do_<feature> 0|1"
+		for f in $FEATURES; do echo "$f=$(default_state "$f")"; done
+	} > "$CONF"
+}
+
+get_config_var() {
+	need_conf
+	v=$(sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1)
+	[ -n "${v:-}" ] || v=$(default_state "$1")
+	case "$v" in
+	0|1) echo "$v" ;;
+	on)  echo 0 ;;
+	off) echo 1 ;;
+	*)   echo 1 ;;
+	esac
+}
+
+set_config_var() {
+	need_conf
+	if grep -q "^$1=" "$CONF" 2>/dev/null; then
+		sed -i "s/^$1=.*/$1=$2/" "$CONF"
+	else
+		echo "$1=$2" >> "$CONF"
+	fi
+}
+
+feat_name() {
+	case "$1" in
+	ssh)        echo "SSH 服务器" ;;
+	bt)         echo "蓝牙控制器" ;;
+	wifi)       echo "WiFi 无线电" ;;
+	wifips)     echo "WiFi 省电" ;;
+	als)        echo "环境光传感器 (STK3310)" ;;
+	accel)      echo "加速度计/陀螺仪 (BMI160)" ;;
+	a72)        echo "Cortex-A72 大核 (cpu8/9)" ;;
+	audioawake) echo "音频保持唤醒（不挂起 sink）" ;;
+	*)          echo "$1" ;;
+	esac
+}
+
+feat_desc() {
+	case "$1" in
+	ssh)        echo "开启 sshd 允许远程登录（关闭会断开当前 SSH 会话）" ;;
+	bt)         echo "加载/卸载 CONSYS 蓝牙模块，hci0 地址由 wlan0 MAC 派生" ;;
+	wifi)       echo "WiFi 无线电总开关，不影响 USB gadget / 有线" ;;
+	wifips)     echo "mac80211 动态省电：省电但延迟略高" ;;
+	als)        echo "环境光传感器，默认关闭（亮度手动）" ;;
+	accel)      echo "BMI160 姿态传感器，开启后 KWin 会跟随姿态转屏" ;;
+	a72)        echo "两个大核，关闭可省电降温但性能下降" ;;
+	audioawake) echo "PipeWire 不挂起空闲 sink：起播快、少一次爆音，功放常开" ;;
+	*)          echo "" ;;
+	esac
+}
+
+# Why a switch needs a restart, or empty when it takes effect immediately.
+feat_restart_text() {
+	case "$1" in
+	als)        echo "重启后生效：iio-sensor-proxy / KWin 需要重新枚举传感器" ;;
+	accel)      echo "重启后生效：iio-sensor-proxy / KWin 需要重新枚举传感器" ;;
+	audioawake) echo "重新登录桌面（或重启）后生效：WirePlumber 只在启动时读配置" ;;
+	*)          echo "" ;;
+	esac
+}
+
+needs_restart() { [ -n "$(feat_restart_text "$1")" ]; }
+
+# --- hardware helpers ------------------------------------------------------
+# Find the i2c client of a sensor by its device-tree compatible string
+# ("bosch,bmi160" / "sensortek,stk3310").  The client name is the driver name,
+# not the DT node name, so matching on compatible is the reliable way.
+i2c_dev() { # <compatible>
+	for c in /sys/bus/i2c/devices/*/of_node/compatible; do
+		[ -e "$c" ] || continue
+		case " $(tr '\0' ' ' < "$c" 2>/dev/null) " in
+		*" $1 "*) basename "$(dirname "$(dirname "$c")")"; return 0 ;;
+		esac
+	done
+	return 1
+}
+
+sensor_driver() {
+	case "$1" in
+	bosch,bmi160)     echo bmi160_i2c ;;
+	sensortek,stk3310) echo stk3310 ;;
+	esac
+}
+
+sensor_online() {
+	dev=$(i2c_dev "$1") || return 1
+	[ -e "/sys/bus/i2c/devices/$dev/driver" ]
+}
+
+sensor_set() { # <compatible> 0|1
+	dev=$(i2c_dev "$1") || return 1
+	drv=$(sensor_driver "$1")
+	if [ "$2" = 0 ]; then
+		[ -e "/sys/bus/i2c/drivers/$drv/bind" ] || return 1
+		echo "$dev" > "/sys/bus/i2c/drivers/$drv/bind" 2>/dev/null
+		[ -e "/sys/bus/i2c/devices/$dev/driver" ]
+	else
+		[ -e "/sys/bus/i2c/devices/$dev/driver" ] || return 0
+		echo "$dev" > "/sys/bus/i2c/drivers/$drv/unbind" 2>/dev/null
+		[ ! -e "/sys/bus/i2c/devices/$dev/driver" ]
+	fi
+}
+
+# --- get_<feature>: exit 0 = on -------------------------------------------
+get_ssh()        { systemctl is-enabled --quiet sshd 2>/dev/null; }
+get_bt()         { lsmod 2>/dev/null | grep -q '^hci_mt6797'; }
+get_wifi()       { [ "$(nmcli -t -f WIFI radio 2>/dev/null | cut -d: -f2)" = enabled ]; }
+get_wifips()     { [ "$(iw dev wlan0 get power_save 2>/dev/null | sed -n 's/.*: //p')" = on ]; }
+get_als()        { sensor_online sensortek,stk3310; }
+get_accel()      { sensor_online bosch,bmi160; }
+get_a72()        { [ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null)" = 1 ]; }
+get_audioawake() { [ -e "$WP_CONF" ]; }
+
+# --- do_<feature>: 0 = enable, 1 = disable --------------------------------
+do_ssh() {
+	if [ "$1" = 0 ]; then systemctl enable --now sshd >/dev/null 2>&1
+	else systemctl disable --now sshd >/dev/null 2>&1; fi
+}
+do_bt() {
+	if [ "$1" = 0 ]; then gemini-bt load >/dev/null 2>&1
+	else gemini-bt unload >/dev/null 2>&1; fi
+}
+do_wifi()    { if [ "$1" = 0 ]; then nmcli radio wifi on >/dev/null 2>&1; else nmcli radio wifi off >/dev/null 2>&1; fi; }
+do_wifips()  { if [ "$1" = 0 ]; then gemini-wifi-power on >/dev/null 2>&1; else gemini-wifi-power off >/dev/null 2>&1; fi; }
+do_als()     { sensor_set sensortek,stk3310 "$1"; }
+do_accel()   { sensor_set bosch,bmi160 "$1"; }
+do_a72() {
+	if [ "$1" = 0 ]; then
+		gemini-a72-online >/dev/null 2>&1
+	else
+		echo 0 > /sys/devices/system/cpu/cpu9/online 2>/dev/null
+		echo 0 > /sys/devices/system/cpu/cpu8/online 2>/dev/null
+	fi
+}
+do_audioawake() {
+	if [ "$1" = 0 ]; then
+		mkdir -p "$(dirname "$WP_CONF")" && cp -f "$WP_TEMPLATE" "$WP_CONF"
+	else
+		rm -f "$WP_CONF"
+	fi
+}
+
+apply_all() {
+	need_conf
+	for f in $FEATURES; do
+		want=$(get_config_var "$f")
+		if "get_$f"; then cur=0; else cur=1; fi
+		[ "$cur" = "$want" ] && continue
+		"do_$f" "$want" || echo "gemini-config: $f=$want 应用失败" >&2
+	done
+}
+
+# --- whiptail UI ----------------------------------------------------------
+TUI=""
+for c in whiptail dialog; do command -v "$c" >/dev/null 2>&1 && { TUI=$c; break; }; done
+[ -n "$TUI" ] || TUI=whiptail
+
+CalcSize() {
+	COLS=$(tput cols 2>/dev/null || echo 80)
+	ROWS=$(tput lines 2>/dev/null || echo 24)
+	WIDTH=$(( COLS > 78 ? 78 : COLS - 4 ))
+	HEIGHT=$(( ROWS > 20 ? 20 : ROWS - 4 ))
+	[ "$WIDTH" -lt 44 ] && WIDTH=44
+	[ "$HEIGHT" -lt 12 ] && HEIGHT=12
+	LISTHEIGHT=$(( HEIGHT - 7 ))
+	[ "$LISTHEIGHT" -lt 5 ] && LISTHEIGHT=5
+}
+
+OkBox()   { $TUI --title "$1" --msgbox "$2" "$HEIGHT" "$WIDTH" 3>&1 1>&2 2>&3; }
+YesNo()   { $TUI --title "$1" --yesno  "$2" "$HEIGHT" "$WIDTH" 3>&1 1>&2 2>&3; }
+MARK()    { if "get_$1"; then echo "[*]"; else echo "[ ]"; fi; }
+STATECN() { if "get_$1"; then echo 开启; else echo 关闭; fi; }
+
+do_toggle() { # <feature>
+	f=$1
+	known_feature "$f" || return 1
+	new=0
+	"get_$f" && new=1
+	if [ "$f" = ssh ] && [ "$new" = 1 ]; then
+		YesNo "SSH" "关闭 SSH 会立刻断开当前远程连接，确定继续？" || return 0
+	fi
+	if ! YesNo "$(feat_name "$f")" "$(feat_desc "$f")
+
+当前：$(STATECN "$f")   ->   切换为：$( [ "$new" = 0 ] && echo 开启 || echo 关闭 )"; then
+		return 0
+	fi
+	if ! "do_$f" "$new"; then
+		OkBox "失败" "$(feat_name "$f") 切换失败：内核/驱动不支持（旧内核？）"
+		return 1
+	fi
+	set_config_var "$f" "$new"
+	if needs_restart "$f"; then
+		ASK_TO_REBOOT=1
+		OkBox "需要重启" "$(feat_name "$f") 已$( [ "$new" = 0 ] && echo 开启 || echo 关闭 )。
+
+$(feat_restart_text "$f")。
+最后选择「完成」时可以立即重启。"
+	else
+		OkBox "已生效" "$(feat_name "$f") 已$( [ "$new" = 0 ] && echo 开启 || echo 关闭 )。"
+	fi
+}
+
+do_group() { # <title>
+	while :; do
+		set --
+		for f in $GROUP_IDS; do
+			set -- "$@" "$f" "$(MARK "$f") $(feat_name "$f")"
+		done
+		choice=$($TUI --title "$1" --menu "选择要切换的开关（Esc 返回）" \
+			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" "$@" 3>&1 1>&2 2>&3) || return 0
+		[ -n "${choice:-}" ] || return 0
+		do_toggle "$choice"
+	done
+}
+
+do_status() {
+	out=""
+	for f in $FEATURES; do
+		out="$out$(printf '%-9s %-4s %s\n' "$f" "$(if get_$f; then echo 开; else echo 关; fi)" "$(feat_restart_text "$f")")"
+	done
+	OkBox "当前状态" "$out"
+}
+
+do_info() {
+	OkBox "系统信息" "型号      : $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)
+内核      : $(uname -r) $(dmesg 2>/dev/null | grep -m1 -o '#[0-9]* SMP')
+传感器    : als=$(get_als 2>/dev/null && echo on || echo off) accel=$(get_accel 2>/dev/null && echo on || echo off)
+在线 CPU  : $(cat /sys/devices/system/cpu/online 2>/dev/null)
+电池      : $(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -1)%
+WiFi      : $(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p') $(ip -4 -br addr show wlan0 2>/dev/null | awk '{print $3}')
+USB gadget: $(ip -4 -br addr show usb0 2>/dev/null | awk '{print $3}')"
+}
+
+do_reset() {
+	YesNo "恢复默认" "把所有开关恢复成默认值？
+SSH/蓝牙/WiFi/大核/音频唤醒 = 开；传感器/省电 = 关" || return 0
+	for f in $FEATURES; do
+		d=$(default_state "$f")
+		"do_$f" "$d" || true
+		set_config_var "$f" "$d"
+	done
+	ASK_TO_REBOOT=1
+	OkBox "恢复默认" "已恢复默认设置。
+传感器和音频唤醒需要重启/重新登录后生效。"
+}
+
+do_finish() {
+	if [ "$ASK_TO_REBOOT" = 1 ]; then
+		YesNo "重启" "有开关需要重启才能生效，现在重启吗？" && reboot
+	fi
+	exit 0
+}
+
+do_menu() {
+	while :; do
+		title="Gemini PDA 设置  SSH$(MARK ssh) BT$(MARK bt) ALS$(MARK als) ACC$(MARK accel)"
+		choice=$($TUI --title "$title" --menu \
+			"选择项目（标题栏显示当前开关状态，[ ] 关 / [*] 开）" \
+			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" \
+			"1" "系统服务   SSH / 蓝牙 / WiFi / 音频唤醒" \
+			"2" "硬件开关   环境光 / 加速度计 / 大核" \
+			"3" "当前状态   列出全部开关与重启提示" \
+			"4" "系统信息   内核 / 电池 / 网络" \
+			"5" "恢复默认" \
+			"0" "<完成>" 3>&1 1>&2 2>&3) || do_finish
+		case "${choice:-}" in
+		1) GROUP_IDS="ssh bt wifi wifips audioawake"; do_group "系统服务" ;;
+		2) GROUP_IDS="als accel a72"; do_group "硬件开关" ;;
+		3) do_status ;;
+		4) do_info ;;
+		5) do_reset ;;
+		0|"") do_finish ;;
+		esac
+	done
+}
+
+# --- nonint interface -----------------------------------------------------
+nonint() {
+	cmd=${1:-}
+	[ -n "$cmd" ] || die "用法: gemini-config nonint <do_xxx 0|1 | get_xxx>"
+	case "$cmd" in
+	get_*)
+		f=${cmd#get_}
+		known_feature "$f" || die "未知开关: $f"
+		if "get_$f"; then echo on; exit 0; else echo off; exit 1; fi ;;
+	do_*)
+		f=${cmd#do_}
+		known_feature "$f" || die "未知开关: $f"
+		val=${2:-}
+		case "$val" in 0|1) ;; *) die "用法: gemini-config nonint $cmd 0|1（0=开, 1=关）" ;; esac
+		is_root || die "需要 root"
+		"do_$f" "$val" || die "$cmd $val 应用失败（内核/驱动不支持？）"
+		set_config_var "$f" "$val"
+		note=$(feat_restart_text "$f")
+		[ -n "$note" ] && echo "注意：$note" >&2
+		exit 0 ;;
+	*) die "未知命令: $cmd" ;;
+	esac
+}
+
+# --- main -----------------------------------------------------------------
+case "${1:-ui}" in
+ui)
+	is_root || die "TUI 需要 root：sudo gemini-config"
+	[ -t 0 ] && [ -t 1 ] || die "需要终端；脚本请用 nonint / get / set / status"
+	# newt/whiptail needs a UTF-8 locale for the Chinese labels; ssh sessions
+	# often have LANG unset (POSIX) and then only the ASCII parts are drawn.
+	case "$(locale charmap 2>/dev/null)" in
+	UTF-8) ;;
+	*) export LANG=${LANG:-C.UTF-8}; export LC_ALL=C.UTF-8 ;;
+	esac
+	CalcSize
+	do_menu ;;
+nonint|non)  nonint "${2:-}" "${3:-}" ;;
+list)
+	for f in $FEATURES; do
+		if "get_$f"; then s=on; else s=off; fi
+		printf '%s\t%s\t%s\n' "$f" "$(feat_name "$f")" "$s"
+	done ;;
+status)
+	printf '%-10s %-30s %s\n' id 开关 说明
+	for f in $FEATURES; do
+		if "get_$f"; then s=开; else s=关; fi
+		printf '%-10s %-30s %s %s\n' "$f" "$(feat_name "$f")" "$s" "$(feat_restart_text "$f")"
+	done ;;
+info)
+	echo "型号      : $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+	echo "内核      : $(uname -r) $(dmesg 2>/dev/null | grep -m1 -o '#[0-9]* SMP')"
+	echo "传感器    : als=$(get_als 2>/dev/null && echo on || echo off) accel=$(get_accel 2>/dev/null && echo on || echo off)"
+	echo "在线 CPU  : $(cat /sys/devices/system/cpu/online 2>/dev/null)"
+	echo "电池      : $(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -1)%"
+	echo "WiFi      : $(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p') $(ip -4 -br addr show wlan0 2>/dev/null | awk '{print $3}')"
+	echo "USB gadget: $(ip -4 -br addr show usb0 2>/dev/null | awk '{print $3}')" ;;
+apply)   is_root || die "apply 需要 root"; apply_all ;;
+set)
+	f=${2:-}
+	case "${3:-}" in
+	on)  nonint "do_$f" 0 ;;
+	off) nonint "do_$f" 1 ;;
+	*)   die "用法: gemini-config set <id> on|off" ;;
+	esac ;;
+get) nonint "get_${2:-}" ;;
+-h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+*) die "未知命令 '$1'（gemini-config --help）" ;;
+esac

@@ -75,7 +75,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		sudo openssh vim nano htop less kbd terminus-font \
 		i2c-tools usbutils pciutils evtest \
 		networkmanager dhcpcd zram-generator bash-completion \
-		wpa_supplicant iw iproute2 wireless-regdb dialog \
+		wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
 		bluez bluez-utils alsa-utils
 	if [ "${KDE:-0}" = 1 ]; then
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \

@@ -1,0 +1,56 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] dts: keep the BMI160 and STK3310 enabled so userspace can gate them
+
+0018/0019 disabled the accelerometer and the ambient light sensor in the device
+tree because both are a nuisance when nothing asks for them: iio-sensor-proxy
+hands the accelerometer to KWin, which then rotates the panel away from the
+fixed landscape transform, and the ALS has no consumer at all (brightness is
+manual).
+
+That also means the hardware cannot be switched on later: a disabled DT node
+creates no i2c client, so the built-in bmi160/stk3310 drivers have nothing to
+bind to.  Keep both nodes enabled instead and let "gemini-config" unbind them
+at boot (default: off, i.e. the same behaviour as before) and let the user
+rebind them on demand.
+
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -1746,16 +1746,13 @@
+ 			       "-1", "0", "0",
+ 			       "0", "0", "-1";
+ 		/*
+-		 * Disabled on purpose: iio-sensor-proxy feeds this accelerometer
+-		 * to KWin, which then auto-rotates the output to whatever pose
+-		 * the device happens to be in (tabletModeEngaged is true on this
+-		 * hardware, and the two LCM batches report different poses at
+-		 * boot).  The display is meant to stay landscape like the vendor
+-		 * kernel's CONFIG_MTK_LCM_PHYSICAL_ROTATION, so keep KWin from
+-		 * seeing an orientation sensor.  The ambient light sensor below
+-		 * is untouched and still drives auto-brightness.
++		 * Enabled so userspace can decide: the sensor is unbound at
++		 * boot unless "gemini-config set accel on" asks for it, because
++		 * iio-sensor-proxy would otherwise feed KWin (tabletModeEngaged
++		 * is true on this hardware) and rotate the panel away from the
++		 * fixed landscape transform the vendor kernel uses.
+ 		 */
+-		status = "disabled";
++		status = "okay";
+ 	};
+ 
+ 	/*
+@@ -1771,11 +1768,11 @@
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&light_sensor_pins>;
+ 		/*
+-		 * Disabled on purpose: brightness is controlled by hand (the
+-		 * panel backlight is a plain PWM channel), and leaving the ALS
+-		 * out keeps iio-sensor-proxy from exposing any sensor at all.
++		 * Enabled so userspace can decide: bound only when
++		 * "gemini-config set als on" asks for it (brightness is manual
++		 * by default and nothing should drive it automatically).
+ 		 */
+-		status = "disabled";
++		status = "okay";
+ 	};
+ 
+ 	lcd_bias: regulator@3e {

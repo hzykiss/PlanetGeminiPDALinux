@@ -1,0 +1,90 @@
+# gemini-config：Gemini PDA 的 raspi-config 式设置工具
+
+`gemini-config` 是仿 `raspi-config` 写的开关管理工具：**whiptail 全屏 TUI**，
+一个开关对应一对 `do_<feature>` / `get_<feature>` 函数，主菜单标题栏实时显示
+当前状态，最后一步「完成」在需要重启时会询问是否重启。每个镜像都自带
+（rootfs overlay + 内核 patch），不依赖网络。
+
+```text
+sudo gemini-config
+```
+
+```text
+┌──────────────┤ Gemini PDA 设置  SSH[*] BT[*] ALS[ ] ACC[ ] ├──────────────┐
+│                 1 系统服务   SSH / 蓝牙 / WiFi / 音频唤醒                │
+│                 2 硬件开关   环境光 / 加速度计 / 大核                    │
+│                 3 当前状态   列出全部开关与重启提示                      │
+│                 4 系统信息   内核 / 电池 / 网络                          │
+│                 5 恢复默认                                               │
+│                 0 <完成>                                                 │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+## 开关一览
+
+| id | 项目 | 默认 | 实现 | 生效时机 |
+| --- | --- | --- | --- | --- |
+| `ssh` | SSH 服务器（sshd） | 开 | `systemctl enable/disable --now sshd` | 立即（关闭会断开当前 SSH） |
+| `bt` | 蓝牙控制器 | 开 | `gemini-bt load` / `gemini-bt unload` | 立即 |
+| `wifi` | WiFi 无线电 | 开 | `nmcli radio wifi on/off` | 立即 |
+| `wifips` | WiFi 省电 | 关 | `gemini-wifi-power on/off` | 立即 |
+| `als` | 环境光传感器 STK3310 | 关 | i2c 驱动 `bind`/`unbind`（`stk3310`） | **重启后生效** |
+| `accel` | 加速度计/陀螺仪 BMI160 | 关 | i2c 驱动 `bind`/`unbind`（`bmi160_i2c`） | **重启后生效** |
+| `a72` | Cortex-A72 大核（cpu8/9） | 开 | `gemini-a72-online` / 写 `cpu*/online` | 立即 |
+| `audioawake` | 音频保持唤醒 | 开 | 装/删 WirePlumber `51-gemini-no-suspend.conf` | **重新登录桌面（或重启）** |
+
+**需要重启的开关**：切换后弹窗会写「需要重启」，并在选择「完成」时询问
+是否立刻重启（和 raspi-config 一样）。命令行方式会在 stderr 打印同样的提示。
+
+为什么两个传感器默认关闭：`iio-sensor-proxy` 会把加速度计交给 KWin，而这块
+硬件的 `tabletModeEngaged` 恒为真，KWin 就会跟着设备姿态转屏（两台设备的
+LCM 批次还各不相同）；环境光则没有消费者（亮度是手动 PWM）。以前这两个节点
+在设备树里被直接 `status = "disabled"`（patch 0018/0019），那样**无法在运行时
+再打开**，所以 patch 0031 把它们留在设备树里，改由 gemini-config 在开机时
+按需 unbind。
+
+## 状态持久化
+
+- 状态文件：`/etc/gemini-config/state.conf`（`<id>=0|1`，0=开、1=关，兼容 `on/off`）。
+- 开机由 `gemini-config-apply.service`（oneshot，`Before=graphical.target`）
+  调用 `gemini-config apply` 重新应用——所以传感器开关在桌面启动前就生效，
+  KWin 不会先看到加速度计再被改掉。
+
+## 非交互接口（脚本友好，等同 raspi-config nonint）
+
+```bash
+sudo gemini-config nonint do_ssh 0      # 0 = 开, 1 = 关
+     gemini-config nonint get_ssh       # 退出码 0 = 开, 1 = 关
+sudo gemini-config nonint do_accel 0
+
+gemini-config list                      # id / 名称 / 当前状态
+gemini-config status                    # 含「重启后生效」说明
+gemini-config info                      # 型号/内核/传感器/CPU/电池/网络
+sudo gemini-config set ssh off          # 等价于 nonint do_ssh 1
+sudo gemini-config apply                # 重新应用已保存的状态
+```
+
+## 实现要点
+
+- 纯 POSIX `sh` + `whiptail`（`libnewt`，已加入基础包列表），无 Python 依赖。
+- 屏幕尺寸用 `tput` 自适应；ssh 会话里 `LANG` 往往是空的，脚本会自动切到
+  `C.UTF-8`，否则 whiptail 画不出中文（只剩 ASCII）。
+- 传感器用 i2c client 的 `of_node/compatible` 匹配（`bosch,bmi160`、
+  `sensortek,stk3310`），不依赖 DT 节点名；`bind`/`unbind` 后检查 `/sys` 里
+  `driver` 链接确认成功。
+- 关闭 SSH 前会二次确认（会断开当前连接）。
+
+## 落点
+
+```
+rootfs/overlay-linux-gemini/usr/local/bin/gemini-config
+rootfs/overlay-linux-gemini/usr/share/gemini-config/51-gemini-no-suspend.conf
+rootfs/overlay-linux-gemini/etc/gemini-config/state.conf
+rootfs/overlay-linux-gemini/etc/systemd/system/gemini-config-apply.service
+rootfs/overlay-linux-gemini/etc/systemd/system/multi-user.target.wants/gemini-config-apply.service
+patches/kernel/0031-dts-keep-sensors-enabled-for-userspace.patch
+scripts/60-rootfs-inner.sh            # +libnewt（whiptail）
+```
+
+整套东西在 rootfs overlay 里，所以**任何用本工程编出来的镜像都自带**
+（`make rootfs-gemini` / SP Flash 包 / SD 卡镜像都一样）。

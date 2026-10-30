@@ -40,6 +40,7 @@ install_bc_if_needed
 #             turns 32-bit samples into 3/5/7/9 kHz images -- the speaker buzz)
 #   0030 mtk-jpeg: finish the V4L2 m2m drain (EOS/LAST) so MJPEG hardware
 #             decode/encode streams instead of producing one frame and hanging
+#   0031 dts: keep the BMI160/STK3310 enabled so gemini-config can bind them
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -69,7 +70,8 @@ for p in \
 	patches/kernel/0027-power-battery-health-and-charger-restart.patch \
 	patches/kernel/0028-afe-do-not-advertise-s32-capture.patch \
 	patches/kernel/0029-afe-do-not-advertise-s32-playback.patch \
-	patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch; do
+	patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch \
+	patches/kernel/0031-dts-keep-sensors-enabled-for-userspace.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

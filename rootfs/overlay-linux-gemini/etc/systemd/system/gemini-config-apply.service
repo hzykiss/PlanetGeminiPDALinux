@@ -1,0 +1,17 @@
+[Unit]
+Description=Apply the switches saved by gemini-config
+Documentation=file:/usr/share/doc/gemini/GEMINI-CONFIG-CN.md
+# Must run before the desktop starts: the sensor switches decide whether
+# iio-sensor-proxy/KWin see an accelerometer at all.
+After=local-fs.target systemd-modules-load.service
+Before=graphical.target
+ConditionPathExists=/etc/gemini-config/state.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-config apply
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
