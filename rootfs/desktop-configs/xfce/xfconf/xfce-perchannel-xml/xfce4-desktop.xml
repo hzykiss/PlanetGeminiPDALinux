@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  桌面：macOS 风格的 Big Sur 渐变壁纸，桌面上不放图标（干净）。
+  监视器名在 Wayland 会话里就是 DSI-1（和 DRM 连接器同名）；
+  如果换了屏幕名，xfdesktop 会自己在 xfconf 里新建 monitorXXX 分支。
+-->
+<channel name="xfce4-desktop" version="1.0">
+
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorDSI-1" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="last-image" type="string" value="/home/gemini/Pictures/wallpapers/bigsur.png"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="color-style" type="int" value="0"/>
+        </property>
+      </property>
+    </property>
+  </property>
+
+  <property name="desktop-icons" type="empty">
+    <property name="style" type="int" value="0"/>
+    <property name="icon-size" type="uint" value="48"/>
+    <property name="font-size" type="double" value="10"/>
+  </property>
+
+  <property name="last-settings-migration-version" type="int" value="1"/>
+</channel>

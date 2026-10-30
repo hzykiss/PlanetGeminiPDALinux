@@ -36,6 +36,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-e DESKTOP="${DESKTOP:-none}" \
 	-e KDE="${KDE:-0}" \
 	-e ROOTFS_LABEL="$ROOTFS_LABEL" \
+	-e ALARM_MIRROR="${ALARM_MIRROR:-}" \
 	-e TARBALL_NAME="$(basename "$TARBALL")" \
 	-v "$PWD/$OUT_DIR:/out" \
 	-v "$PWD/$OVERLAY_DIR:/overlay:ro" \

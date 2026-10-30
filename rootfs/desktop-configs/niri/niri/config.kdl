@@ -36,10 +36,15 @@ input {
     }
 }
 
-// 内屏：DSI-1 原生竖屏 1080x2160，转 90° 得到横屏 2160x1080
+// 内屏：DSI-1 原生竖屏 1080x2160。
+//
+// 注意：面板在设备树里带 "rotation 90"（panel orientation），niri 会先按这个
+// 把它摆正，所以这里的 transform 是**相对**的：transform "normal" 出来就是
+// 2160x1080 横屏（实测 Transform: 90° counter-clockwise）。
+// 写 "90" 会得到 180°（倒立的竖屏），别被名字骗了。
 output "DSI-1" {
     mode "1080x2160"
-    transform "90"
+    transform "normal"
     scale 1.0
 }
 

@@ -35,6 +35,19 @@ if ! cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null; then
 fi
 cp "$ROOT/etc/resolv.conf" "$ROOT/etc/resolv.conf.gemini"
 
+# The ALARM redirector (mirror.archlinuxarm.org) is load-balanced and some of
+# its backends answer with an empty reply, which aborts the whole build with
+# "failed retrieving file 'extra.db' ... Empty reply from server".  Pin one
+# working mirror first, keep the redirector as a fallback.  Override with
+# ALARM_MIRROR=http://<mirror> on the make command line.
+ALARM_MIRROR="${ALARM_MIRROR:-http://ca.us.mirror.archlinuxarm.org}"
+echo "[rootfs] pacman mirror: $ALARM_MIRROR"
+cat > "$ROOT/etc/pacman.d/mirrorlist" <<EOF
+# written by scripts/60-rootfs-inner.sh (override with ALARM_MIRROR=...)
+Server = ${ALARM_MIRROR}/\$arch/\$repo
+Server = http://mirror.archlinuxarm.org/\$arch/\$repo
+EOF
+
 if [ ! -f "$ROOT/etc/pacman.d/gnupg/pubring.gpg" ]; then
 	if [ -d /out/cache/gnupg ]; then
 		echo "[rootfs] restoring cached pacman keyring"
@@ -72,7 +85,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	# systemd-resolved symlink; restore it before downloading more.
 	cp /etc/resolv.conf.gemini /etc/resolv.conf 2>/dev/null || true
 	retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
-		sudo openssh vim nano htop less kbd terminus-font \
+		sudo openssh vim nano htop less kbd terminus-font which \
 		i2c-tools usbutils pciutils evtest \
 		networkmanager dhcpcd zram-generator bash-completion \
 		wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
@@ -119,9 +132,9 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 			thunar thunar-volman tumbler xfce4-appfinder xfce4-whiskermenu-plugin \
 			xfdesktop xfce4-notifyd xfce4-power-manager xfconf \
 			xfce4-pulseaudio-plugin xfce4-clipman-plugin \
-			plank \
-			xorg-server xorg-xinit xorg-xrandr xorg-xset \
-			xf86-input-libinput xf86-video-fbdev \
+			xfce4-screenshooter gtk-update-icon-cache \
+			labwc wlr-randr grim \
+			xorg-xwayland xorg-xrandr xorg-xset \
 			adw-gtk-theme papirus-icon-theme ttf-nerd-fonts-symbols \
 			gsettings-desktop-schemas dconf \
 			fcitx5 fcitx5-gtk fcitx5-chinese-addons
@@ -224,7 +237,15 @@ SSHEOF
 if [ "${DESKTOP:-none}" != none ]; then
 	echo "[rootfs] configuring $DESKTOP autologin on tty1"
 	install -d "$ROOT/etc/systemd/system/getty@tty1.service.d"
+	# StartLimitIntervalSec=0: the autologin shell exec's the desktop session and
+	# exits as soon as it dies; without this a session that crashes on start
+	# (e.g. a broken compositor config) makes getty hit its 5-restart limit and
+	# tty1 is left dead with no login prompt until someone runs
+	# "systemctl reset-failed getty@tty1".
 	cat > "$ROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<'CONF'
+[Unit]
+StartLimitIntervalSec=0
+
 [Service]
 ExecStart=
 ExecStart=-/usr/bin/agetty --noreset --noclear --autologin gemini %I $TERM
@@ -252,10 +273,15 @@ PROF
 		;;
 	xfce)
 		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
-# Start XFCE through startx on the panel console (fbdev + the panel's native
-# portrait mode rotated in ~/.xinitrc).
+# Start the XFCE 4.20 Wayland session on the panel console: labwc is the
+# compositor, xfce4-session the session manager (see ~/.config/xfce4/labwc/).
+#
+# X11 is *not* an option on this board: Xorg's fbdev driver hangs the whole
+# SoC as soon as it takes over /dev/fb0 (no crash log, SSH dies instantly).
+# labwc does not read the DRM panel-orientation property either, so the 90
+# degree rotation is applied by wlr-randr from ~/.config/xfce4/labwc/autostart.
 if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
-    exec startx
+    exec startxfce4 --wayland
 fi
 PROF
 		;;
@@ -319,22 +345,48 @@ PROF
 		install -m 755 /desktop-configs/xfce/bin/gemini-xfce-mac \
 			"$ROOT/usr/local/bin/gemini-xfce-mac"
 		install -m 755 /desktop-configs/xfce/xinitrc "$ROOT/home/gemini/.xinitrc"
-		# WhiteSur (macOS look): pinned upstream tag, built here with sassc.
-		if [ "${WS_THEME:-1}" = 1 ] && command -v sassc >/dev/null 2>&1; then
+		# WhiteSur (macOS look): pinned upstream tag, compiled with sassc.
+		#
+		# The upstream installer is written for an interactive login shell:
+		#  - it calls setterm/clear, so without TERM `set -e` aborts it half way
+		#    (the error ends up in /tmp/WhiteSur.lock/error_log.txt:
+		#    "setterm: $TERM is not defined"), leaving no themes at all;
+		#  - it resolves the theme/app dirs via USER and HOME (logname has no
+		#    login entry inside the build container, so both would be empty);
+		#  - it uses `which`.
+		# It must also run *inside* the chroot, otherwise the compiled themes
+		# land in the build container's /usr/share/themes instead of the image.
+		# `git` is not installed in the build container either, so the clone
+		# happens in the chroot as well (the rootfs has git + which + sassc).
+		if [ "${WS_THEME:-1}" = 1 ] && chroot "$ROOT" sh -c 'command -v sassc' >/dev/null 2>&1; then
 			echo "[rootfs] building WhiteSur GTK/icon themes (macOS look)"
 			WS_TAG=2026-09-10
-			rm -rf /tmp/ws-gtk /tmp/ws-icon
-			if git clone --depth 1 --branch "$WS_TAG" \
-				https://github.com/vinceliuice/WhiteSur-gtk-theme /tmp/ws-gtk 2>/dev/null; then
-				( cd /tmp/ws-gtk && ./install.sh -d /usr/share/themes -c dark -c light \
-					-t default -o solid --shell -i arch ) || true
+			rm -rf "$ROOT/tmp/ws-gtk" "$ROOT/tmp/ws-icon"
+			mkdir -p "$ROOT/tmp"
+			chroot "$ROOT" /bin/bash -c "rm -rf /tmp/ws-gtk && \
+				git clone --depth 1 --branch $WS_TAG \
+					https://github.com/vinceliuice/WhiteSur-gtk-theme /tmp/ws-gtk && \
+				cd /tmp/ws-gtk && USER=root HOME=/root TERM=xterm-256color ./install.sh \
+					-d /usr/share/themes -c dark -c light -t default -o solid" || true
+			chroot "$ROOT" /bin/bash -c "rm -rf /tmp/ws-icon && \
+				git clone --depth 1 --branch $WS_TAG \
+					https://github.com/vinceliuice/WhiteSur-icon-theme /tmp/ws-icon && \
+				cd /tmp/ws-icon && USER=root HOME=/root TERM=xterm-256color ./install.sh \
+					-d /usr/share/icons -a" || true
+			rm -rf "$ROOT/tmp/ws-gtk" "$ROOT/tmp/ws-icon"
+			# The GTK installer also drops a GNOME-only theme switcher.
+			rm -f "$ROOT/usr/bin/gnome-theme-switcher" \
+				"$ROOT/usr/share/applications/org.gnome.GTK4ThemeSwitcher.desktop"
+			for theme_dir in "$ROOT"/usr/share/icons/WhiteSur*; do
+				[ -f "$theme_dir/index.theme" ] || continue
+				chroot "$ROOT" gtk-update-icon-cache -q \
+					"/usr/share/icons/${theme_dir##*/}" 2>/dev/null || true
+			done
+			if [ -d "$ROOT/usr/share/themes/WhiteSur-Dark-solid" ]; then
+				echo "[rootfs] WhiteSur themes installed: $(ls "$ROOT/usr/share/themes" | tr '\n' ' ')"
+			else
+				echo "[rootfs] WARNING: WhiteSur build produced no themes; XFCE falls back to adw-gtk-theme + Papirus"
 			fi
-			if git clone --depth 1 --branch "$WS_TAG" \
-				https://github.com/vinceliuice/WhiteSur-icon-theme /tmp/ws-icon 2>/dev/null; then
-				( cd /tmp/ws-icon && ./install.sh -d /usr/share/icons -a ) || true
-			fi
-			rm -rf /tmp/ws-gtk /tmp/ws-icon
-			chroot "$ROOT" gtk-update-icon-cache -q /usr/share/icons/WhiteSur-dark 2>/dev/null || true
 		else
 			echo "[rootfs] WS_THEME=0: XFCE falls back to adw-gtk-theme + Papirus"
 		fi

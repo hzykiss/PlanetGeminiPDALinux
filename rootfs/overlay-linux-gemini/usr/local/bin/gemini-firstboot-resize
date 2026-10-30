@@ -1,0 +1,76 @@
+#!/bin/sh
+# 首次开机把根文件系统扩展到整个分区（必要时连分区一起长大）。
+#
+# 刷机时写的镜像只有几 GiB，而 eMMC 上的 linux 分区（p29）通常有几十 GiB，
+# SD 卡也可能比镜像大，所以第一次启动时自动：
+#   1. 如果根分区后面还有空闲扇区（分区是最后一个或有空间），用 sfdisk 扩展分区，
+#      partx -u 让内核立刻看到新大小；
+#   2. resize2fs 在线扩展 ext4（根是 rw 挂载的，ext4 支持在线扩容）。
+# 成功后在 /var/lib/gemini/firstboot-resize.done 留标记，之后不再运行；
+# 重新刷机（新的文件系统）会自动再跑一次。
+set -u
+
+FLAG=/var/lib/gemini/firstboot-resize.done
+log() { echo "gemini-firstboot-resize: $*" | systemd-cat -t gemini-resize 2>/dev/null || echo "gemini-firstboot-resize: $*"; }
+
+[ -e "$FLAG" ] && exit 0
+
+src=$(findmnt -no SOURCE / 2>/dev/null)
+fstype=$(findmnt -no FSTYPE / 2>/dev/null)
+
+case "$src" in
+/dev/mmcblk*p[0-9]*) disk=${src%p*}; part=${src##*p} ;;
+/dev/nvme*p[0-9]*)   disk=${src%p*}; part=${src##*p} ;;
+/dev/sd*[0-9])       disk=$(printf '%s' "$src" | sed 's/[0-9]*$//'); part=${src##*[!0-9]} ;;
+*) log "根设备 $src 不是分区，跳过"; mkdir -p /var/lib/gemini; touch "$FLAG"; exit 0 ;;
+esac
+
+case "$fstype" in
+ext2|ext3|ext4) ;;
+*) log "根文件系统是 $fstype，本脚本只处理 ext2/3/4"; mkdir -p /var/lib/gemini; touch "$FLAG"; exit 0 ;;
+esac
+
+log "根设备 $src（$fstype，分区 $part，磁盘 $disk）"
+
+# --- 1) 分区能否长大 -------------------------------------------------------
+info=$(sfdisk -d "$disk" 2>/dev/null | awk -v d="$src" '$1 == d {print $0}')
+if [ -z "$info" ]; then
+	log "在 $disk 上找不到分区表条目 $src，只做文件系统扩容"
+else
+	start=$(printf '%s\n' "$info" | sed -n 's/.*start= *\([0-9]*\).*/\1/p')
+	size=$(printf '%s\n' "$info" | sed -n 's/.*size= *\([0-9]*\).*/\1/p')
+	total=$(cat "/sys/block/$(basename "$disk")/size" 2>/dev/null || echo 0)
+	# 该分区之后的下一个分区从哪里开始（没有就是磁盘末尾，留 34 个扇区给 GPT 备份）
+	next=$(sfdisk -d "$disk" 2>/dev/null | sed -n 's/.*start= *\([0-9]*\).*/\1/p' | \
+		awk -v s="$start" '($1 > s) && (!n || $1 < n) {n = $1} END {print n + 0}')
+	limit=$total
+	[ "$next" -gt 0 ] && [ "$next" -lt "$total" ] && limit=$next
+	want=$(( limit - start - 34 ))
+	[ "$limit" -eq "$total" ] && want=$(( total - start - 34 ))
+
+	if [ -n "$start" ] && [ -n "$size" ] && [ "$want" -gt "$size" ]; then
+		log "扩展分区：$size -> $want 扇区（start=$start）"
+		if printf 'start=%s, size=%s\n' "$start" "$want" | \
+			sfdisk --force --no-reread --no-tell-kernel -N "$part" "$disk" >/dev/null 2>&1; then
+			partx -u "$disk" 2>/dev/null || true
+			udevadm settle --timeout=5 2>/dev/null || true
+		else
+			log "sfdisk 扩展失败，只尝试文件系统扩容"
+		fi
+	else
+		log "分区已经是最大（$size/$[(limit - start)] 扇区），只扩文件系统"
+	fi
+fi
+
+# --- 2) 文件系统扩容（ext4 支持在线）--------------------------------------
+before=$(df -h / | awk 'NR==2 {print $2}')
+if resize2fs "$src" >/dev/null 2>&1; then
+	after=$(df -h / | awk 'NR==2 {print $2}')
+	log "文件系统扩容完成：$before -> $after"
+else
+	log "resize2fs 失败（可能已经是最大），保留标记以免每次启动重试"
+fi
+
+mkdir -p /var/lib/gemini
+touch "$FLAG"
+exit 0

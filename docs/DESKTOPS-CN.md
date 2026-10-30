@@ -19,17 +19,55 @@ DESKTOP=none make rootfs-gemini   # 纯控制台（默认）
 | `kde` | Plasma 6 Wayland | `startplasma-wayland`（+ 旋转补丁脚本） | plasma-meta、konsole、dolphin |
 | `niri` | niri（可滚动平铺） | `niri` | waybar、mako、fuzzel、swaybg、swaylock、swayidle、foot/kitty、yazi、fcitx5 |
 | `hyprland` | Hyprland | `Hyprland` | waybar、mako、fuzzel、hyprlock/hypridle、grim/slurp、foot/kitty、fcitx5 |
-| `xfce` | XFCE 4（X11/fbdev） | `startx`（`~/.xinitrc`） | xfce4-session/xfwm4/panel、Plank Dock、WhiteSur 主题（macOS） |
+| `xfce` | XFCE 4.20 **Wayland**（labwc） | `startxfce4 --wayland` | xfce4-session/panel、底部 Dock 面板、WhiteSur 主题（macOS） |
 
 ## 旋转（重要）
 
-内屏是 **DSI-1 原生竖屏 1080×2160**，三种桌面各自在自己配置里转 90°：
+内屏是 **DSI-1 原生竖屏 1080×2160**，但面板在设备树里**自带 `rotation 90`**
+（DRM 的 panel orientation 属性），所以各桌面看到的已经是“被摆正过”的坐标系，
+配置里再写的 transform 是**相对这份补偿**的，别照抄别的机器：
 
-- niri：`~/.config/niri/config.kdl` 里 `output "DSI-1" { mode "1080x2160"; transform "90" }`
-- Hyprland：`monitor = DSI-1,1080x2160,0x0,1,transform,1`
-- XFCE：`~/.xinitrc` 里 `xrandr --output DSI-1 --rotate left`（fbdev 下通常不支持，
-  `fbset`/fbcon 的 `rotate:3` 已经是横屏）
+- niri（**已在设备上实测**）：`transform "normal"` → `niri msg outputs` 显示
+  `Logical size: 2160x1080`、`Transform: 90° counter-clockwise`，即横屏。
+  写 `transform "90"` 会得到 180°（倒立的竖屏 1080×2160），这是最容易踩的坑。
+- Hyprland：`monitor = DSI-1,1080x2160,0x0,1,transform,1`；aquamarine 是否补偿
+  panel orientation 没验证过，进会话先 `hyprctl monitors` 看 logical 尺寸，
+  已经是 2160×1080 就把 `transform,1` 改成 `transform,0`。
+- XFCE（Wayland/labwc）：`~/.config/xfce4/labwc/autostart` 里
+  `wlr-randr --output DSI-1 --transform 90`。labwc 不读 panel-orientation
+  property，不转就是竖屏 1080×2160。
+- X11（已放弃，见下文）：`~/.xinitrc` 里的 `xrandr --rotate left` 没机会跑，
+  Xorg 的 fbdev 驱动一接管 `/dev/fb0` 就把整台机器锁死。
 - KDE：登录脚本里等 KWin 的 socket 出现后 `kscreen-doctor ...rotation.left`
+
+因为 niri 会自己做补偿，`niri msg output DSI-1 transform <值>` 这种临时改法
+和配置文件的效果一致，可以拿来试值；试完记得把配置文件一起改掉。
+
+### 能不能只在内核里解决（用户提过这个需求）
+
+内核侧已经硬编码的部分（DTS，`out-gemini/gemini-decompiled.dts`）：
+
+```
+panel: ... { rotation = <0x10e>; }        /* 270° → DRM PANEL_ORIENTATION_RIGHT_UP */
+touchscreen_solomon: touchscreen@53 {
+    touchscreen-inverted-x;  touchscreen-inverted-y;
+    touchscreen-size-x = <0x438>;   /* 1080 */
+    touchscreen-size-y = <0x870>;   /* 2160 */
+    panel = <0x43>;
+}
+```
+
+即：**“屏幕该转多少”和“触摸的原始坐标系”都由内核告诉用户态**。但这能生效的
+前提是合成器愿意读：niri / KDE / GNOME 读，labwc 不读。而**旋转本身无法放进
+内核**：DSI 面板物理上就是竖屏 1080×2160，in-tree 的 `mtk-drm` 没有旋转级
+（MT6797 DISP 没接 rotator），内核只能声明“需要转 90°”，真正转像素的是合成器的
+KMS 属性。所以只要换一个合成器，就得在那边写一行（见上表）。
+
+触摸的正确性同理：触摸上报的是面板原生竖屏坐标，合成器在旋转显示时会按同一个
+`output.transform` 把触摸也映射一遍（wlroots/smithay 都这么做），所以**两者只要
+一致就自动正确**。如果实测某个方向不对，那就是 DTS 里的
+`touchscreen-inverted-x/y` 和 panel `rotation` 的组合不自洽，改 DTS 即可——
+改完是全局生效，不需要任何桌面配置。
 
 ## niri（移植自 192.168.88.141 的 niri 迁移成果）
 
@@ -37,7 +75,7 @@ DESKTOP=none make rootfs-gemini   # 纯控制台（默认）
 
 | 项目 | 参考机 | Gemini |
 | --- | --- | --- |
-| 输出 | `eDP-1` 1920×1080 | `DSI-1` 1080×2160 + `transform 90` |
+| 输出 | `eDP-1` 1920×1080 | `DSI-1` 1080×2160 + `transform "normal"`（面板自带 rotation 90） |
 | VA-API | `LIBVA_DRIVER_NAME=v4l2_request`（VPU） | 删除，视频走 ffmpeg 软解（实测更快） |
 | 顶栏 | DMS / DankMaterialShell（AUR，无 ARM 包） | waybar |
 | 锁屏/通知/壁纸 | DMS 内置 | swaylock / mako / swaybg |
@@ -60,16 +98,98 @@ niri 的空闲策略）、waybar（`hyprland/workspaces` 模块）、fuzzel、ma
 
 ## XFCE（macOS 风格）
 
-- 主题：**WhiteSur**（GTK + 图标），构建时用 `sassc` 从固定 tag 编译
-  （`vinceliuice/WhiteSur-gtk-theme`、`WhiteSur-icon-theme`，tag `2026-09-10`），
+- 会话：**XFCE 4.20 的 Wayland 会话** = `startxfce4 --wayland`，合成器是
+  **labwc**，会话管理器是 xfce4-session。
+- 主题：**WhiteSur**（GTK + 图标 + labwc 窗口装饰），构建时用 `sassc` 从固定 tag
+  编译（`vinceliuice/WhiteSur-gtk-theme`、`WhiteSur-icon-theme`，tag `2026-09-10`），
   装到 `/usr/share/themes`、`/usr/share/icons`；`WS_THEME=0` 可跳过（退回
-  adw-gtk-theme + Papirus）。
-- Dock：**Plank** 底部居中、透明背景、放大效果，预置 thunar/终端/浏览器。
-- 顶部：xfce4-panel 一条菜单栏（whisker 菜单 + 任务列表 + 状态区），
-  窗口按钮在左（`CHM|`），标题居中，与 macOS 一致。
-- 壁纸：`bigsur.png`（2160×1080 渐变，构建时生成）。
-- 首次登录由 `~/.config/autostart/xfce4-macos.desktop` 调用
-  `/usr/local/bin/gemini-xfce-mac` 应用全部设置（之后可再手动跑一次覆盖改动）。
+  adw-gtk-theme + Papirus）。产出：`WhiteSur-{Dark,Light}-solid{,-hdpi,-xhdpi}`
+  （约 11 MB）和图标 `WhiteSur`/`WhiteSur-dark`/`WhiteSur-light`（约 120 MB）。
+- 顶部：xfce4-panel 一条菜单栏（whisker 菜单在左 + 状态区/时钟在右），
+  强白按钮用 WhiteSur 的 GTK CSD（红黄绿在左、标题居中 ✓ 实测）。
+- Dock：**底部第二条 xfce4-panel**（居中、半透明、自动隐藏、预置启动器）。
+  没用 Plank：Plank 只有 X11 实现，在 Wayland 下是 Xwayland 里一张飘着的普通窗口，
+  labwc 不认 `_NET_WM_WINDOW_TYPE_DOCK`。
+- 壁纸：`bigsur.png`（2160×1080 深蓝渐变）。
+- 配置全部是**静态文件**，会话启动时被读取，没有运行时脚本改配置：
+
+```
+rootfs/desktop-configs/xfce/xfce4/labwc/rc.xml          labwc 配置（WhiteSur 主题、圆角 8、快捷键）
+rootfs/desktop-configs/xfce/xfce4/labwc/environment     WLR_DRM_DEVICES/LIBGL 软光栅/XKB/输入法
+rootfs/desktop-configs/xfce/xfce4/labwc/autostart       wlr-randr 转 90° + fcitx5
+rootfs/desktop-configs/xfce/xfce4/labwc/lock            阻止 startxfce4 改写 environment
+rootfs/desktop-configs/xfce/xfconf/xfce-perchannel-xml/ xsettings / xfce4-panel / xfce4-desktop
+```
+
+  `/usr/local/bin/gemini-xfce-mac`（首次登录由 autostart 跑一次）只做回退检查：
+  主题不存在就退回 `adw-gtk3-dark`/`Papirus-Dark`，并把主题/图标/壁纸再写一遍。
+
+### 为什么不是 X11（重要）
+
+`DESKTOP=xfce` 最初是 `startx` + `xf86-video-fbdev`。实测**一启动 Xorg 就硬挂整机**：
+SSH 立刻断，内核一行 oops 都没有；只给 Device 段时先报
+`Cannot run in framebuffer mode. Please specify busIDs`，一旦配上显式 fbdev Device
+就死。所以 X11 在本板上不可用，XFCE 只能走 Wayland。
+
+### XFCE Wayland 踩过的坑
+
+1. **Xorg 挂机**：见上，改成 labwc。
+2. **labnag 报 "Config errors detected"**：两个原因，都已修：`<snapping><range>10</range>`
+   在 labwc 0.20 已废弃（要写 `<range inner="" outer=""/>`）；以及 xkb 布局
+   被推成 `gemini(gb)`——`startxfce4` 会把 `/etc/vconsole.conf` 的
+   `KEYMAP=gemini-gb` 翻译成 `XKB_DEFAULT_LAYOUT=gemini(gb)`，而
+   xkeyboard-config 里没有 gemini 这套 symbols。修法：environment 里显式写
+   `XKB_DEFAULT_LAYOUT=us` **并放一个 `lock` 文件**（没有 lock 时 startxfce4
+   会用 sed 把 environment 改回去），console 键盘映射仍由 `/etc/vconsole.conf` 管。
+3. **tasklist / showdesktop 插件不能用**：它们要窗口列表协议
+   （wlr-foreign-toplevel 之类），labwc 不提供，面板会弹 config error。所以菜单栏
+   只放 whisker + 状态区 + 时钟，`Alt-Tab` 切换窗口。
+4. **忘了装 `xorg-xwayland`** → labwc 报 `Cannot find Xwayland binary`，X11 应用
+   全部起不来；已加进包列表。
+5. **getty 启动次数耗尽**：自动登录的 shell `exec` 的会话一崩就退出，重复
+   5 次后 systemd 报 `start-limit-hit`，tty1 直接变成没有登录提示的死屏，
+   只能 `systemctl reset-failed getty@tty1` 救。现在 autologin drop-in 里写了
+   `StartLimitIntervalSec=0`。
+6. **`GTK_IM_MODULE=fcitx` 在 Wayland 下会弹 "Wayland Diagnose" 提示**：GTK3
+   走 text-input 协议，environment 里只留 `QT_IM_MODULE`/`XMODIFIERS`。
+
+### WhiteSur 安装脚本的三个坑（构建时已处理）
+
+上游 `install.sh` 是给**交互登录 shell** 写的，直接塞进容器里跑会静默失败：
+
+1. 它调用 `setterm`/`clear`，没有 `TERM` 时 `set -e` 会中途退出，错误只落在
+   `/tmp/WhiteSur.lock/error_log.txt`（`setterm: $TERM is not defined`），
+   表现是“跑完了但一个主题都没生成”；→ 传 `TERM=xterm-256color`。
+2. 它用 `logname` + `getent passwd` 推 `MY_HOME`，容器里没有登录记录 →
+   `USER`/`MY_HOME` 为空；→ 传 `USER=root HOME=/root`。
+3. 它调用 `which`；容器/最小 rootfs 里没有就 `rc=127`。→ 基础包列表里加了 `which`。
+
+另外两点：`--shell -i arch` 会顺带装 `gnome-theme-switcher`（XFCE 用不上，
+构建后删掉），**并且必须在 chroot 里跑**，否则编译出来的主题会装进构建容器自己的
+`/usr/share/themes`，镜像里啥也没有（上一版就是这么丢的）。图标主题还需要
+`gtk-update-icon-cache` 才能生成缓存，已显式加进 xfce 包列表。
+
+## 首次开机扩展根分区（所有桌面/纯控制台都带）
+
+刷进去的 `gemini-rootfs.img` 只有 3–6 GiB，而 eMMC 上 p29 有几十 GiB、SD 卡也
+通常更大，所以镜像里放了 `gemini-firstboot-resize`：
+
+```
+rootfs/overlay-linux-gemini/usr/local/bin/gemini-firstboot-resize
+rootfs/overlay-linux-gemini/etc/systemd/system/gemini-firstboot-resize.service
+rootfs/overlay-linux-gemini/etc/systemd/system/multi-user.target.wants/…
+```
+
+- 触发条件：`/var/lib/gemini/firstboot-resize.done` 不存在。
+- 步骤：① `sfdisk -N` 把根分区扩到下个分区起点（没有下一个就到磁盘末尾，
+  预留 34 个扇区给 GPT 备份表）② `partx -u` 让内核立刻认新尺寸 ③ `resize2fs`
+  在线扩 ext4。根是 rw 挂载，ext4 支持在线扩容，不需要重启。
+- 只处理 ext2/3/4 和 mmc/nvme/sd 分区；其他情况写标记后直接退出（不会每次开机重试）。
+- 重新刷一个新的 rootfs 镜像会自动再跑一次（新文件系统没有这个标记）。
+
+实测（A 机，niri 镜像）：刷完 `df -h /` 是 6.0G，首次启动后变成
+`/dev/mmcblk0p29 57G 3.6G 51G 7% /`，`journalctl -u gemini-firstboot-resize`
+里能看到 `根设备 /dev/mmcblk0p29（ext4，分区 29，磁盘 /dev/mmcblk0）`。
 
 ## 落点
 
@@ -78,15 +198,32 @@ config.env                                   DESKTOP + P29_SIZE 默认值
 scripts/60-rootfs.sh                         -e DESKTOP、挂载 rootfs/desktop-configs
 scripts/60-rootfs-inner.sh                   每个桌面的包列表、会话启动、配置安装
 rootfs/desktop-configs/{niri,hyprland,xfce}/ 各桌面的 ~/.config 模板
+rootfs/desktop-configs/xfce/xfce4/labwc/     XFCE 的 Wayland 会话：rc.xml/environment/autostart
+rootfs/desktop-configs/xfce/xfconf/          xsettings / xfce4-panel / xfce4-desktop 静态配置
+rootfs/desktop-configs/xfce/bin/             gemini-xfce-mac（首次登录的主题回退检查）
 rootfs/desktop-configs/wallpapers/           catppuccin-mocha.png / bigsur.png
+rootfs/overlay-linux-gemini/usr/local/bin/gemini-firstboot-resize   首次开机扩分区
 Makefile                                     rootfs-{kde,niri,hyprland,xfce} 目标
 ```
 
 ## 验证建议
 
-1. `DESKTOP=niri make rootfs-niri` 后，把 `out-gemini/gemini-rootfs.img` 刷到 p29；
-2. 开机进 tty1 自动登录，日志看 `~/.local/share/xorg` 或 `journalctl -b`：
-   - niri：`niri validate` 可离线校验配置；起不来时先看 `LIBGL_ALWAYS_SOFTWARE`；
-   - Hyprland：`AGQ` 多 GPU 变量不对会黑屏，检查 `AQ_DRM_DEVICES`；
-   - XFCE：`/var/log/Xorg.0.log`，fbdev 起不来就换 `xf86-video-modesetting`（需要
-     glamor/GL）。
+1. `make rootfs-niri`（或 `rootfs-xfce`）后，把 `out-gemini/gemini-rootfs.img` 刷到 p29
+   （见 `docs/DEVICES-CN.md`；6 GiB 走 preloader 大约 3 分钟）；
+2. 开机进 tty1 自动登录，`df -h /` 应已经是整块盘；
+3. niri 已经实测通过（截图确认 waybar / 壁纸 / 窗口渲染正常）：
+   `niri msg outputs` 看 `Logical size: 2160x1080`；起不来时先看 `LIBGL_ALWAYS_SOFTWARE`；
+   `niri msg action screenshot-screen` 会自动存到 `~/Pictures/Screenshots/`，
+   `scp` 回来就能当验收凭据；
+4. Hyprland：`AQ_DRM_DEVICES` 多 GPU 变量不对会黑屏；`hyprctl monitors` 核对方向；
+5. XFCE（**已实测通过**，截图确认：横屏 2160×1080、Apple 菜单图标、底部 Dock、
+   WhiteSur 窗口红黄绿按钮在左）：
+   - 起不来先看 `journalctl -b` 里 getty 是否 `start-limit-hit`（→ `systemctl
+     reset-failed getty@tty1`）；
+   - 配置报错会有 labnag 窗口：“Config errors detected”；也可以用
+     `WLR_BACKENDS=headless timeout 6 labwc -C ~/.config/xfce4/labwc -d` 离线看
+     labwc 的报错；
+   - 方向：`wlr-randr` 看 `Transform: 90`；截图：`grim /tmp/x.png`（在会话里
+     带上 `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`/`WAYLAND_DISPLAY`）；
+   - 主题是否生成看 `ls /usr/share/themes` 里有没有 `WhiteSur-Dark-solid`，
+     构建日志里有 `[rootfs] WhiteSur themes installed: …`。

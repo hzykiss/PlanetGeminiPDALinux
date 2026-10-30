@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  XFCE 面板：仿 macOS 的两条。
+
+  panel-1 顶部菜单栏：whisker 菜单 + 分隔 + 任务列表（窗口按钮，靠左）+ 状态区 + 时钟
+  panel-2 底部 Dock：几个启动器，居中、半透明、自动隐藏
+
+  为什么不用 Plank 当 Dock：Plank 只有 X11 实现，在 Wayland 下是 Xwayland 里的
+  普通窗口——labwc 不认 _NET_WM_WINDOW_TYPE_DOCK，它会变成一张飘着的窗口。
+  xfce4-panel 4.20 原生支持 layer-shell，所以 Dock 也用面板做。
+
+  这个文件是静态的 xfconf 通道文件，会话启动时由 xfconf 读取，
+  比用脚本调 xfconf-query 靠谱（之前的脚本把面板通道搞坏了，登录时报
+  "Failed to add a plugin to the panel"）。
+-->
+<channel name="xfce4-panel" version="1.0">
+
+  <property name="configver" type="int" value="2"/>
+
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+    <value type="int" value="2"/>
+
+    <!-- ================= 顶部菜单栏 ================= -->
+    <property name="panel-1" type="empty">
+      <property name="position" type="string" value="p=6;x=0;y=0"/>
+      <property name="length" type="double" value="100"/>
+      <property name="size" type="uint" value="26"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="autohide-behavior" type="uint" value="0"/>
+      <property name="enter-opacity" type="uint" value="100"/>
+      <property name="leave-opacity" type="uint" value="100"/>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="1"/>
+        <value type="int" value="2"/>
+        <value type="int" value="6"/>
+        <value type="int" value="4"/>
+        <value type="int" value="5"/>
+      </property>
+    </property>
+
+    <!-- ================= 底部 Dock ================= -->
+    <property name="panel-2" type="empty">
+      <property name="position" type="string" value="p=10;x=0;y=0"/>
+      <property name="length" type="double" value="34"/>
+      <property name="size" type="uint" value="44"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="autohide-behavior" type="uint" value="1"/>
+      <property name="background-style" type="uint" value="0"/>
+      <property name="background-rgba" type="array">
+        <value type="double" value="0.05"/>
+        <value type="double" value="0.05"/>
+        <value type="double" value="0.08"/>
+        <value type="double" value="0.75"/>
+      </property>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="10"/>
+        <value type="int" value="11"/>
+        <value type="int" value="12"/>
+        <value type="int" value="13"/>
+      </property>
+    </property>
+  </property>
+
+  <property name="plugins" type="empty">
+
+    <!-- ===== 面板 1 ===== -->
+    <property name="plugin-1" type="string" value="whiskermenu">
+      <property name="button-icon" type="string" value="start-here"/>
+      <property name="button-title" type="string" value=""/>
+      <property name="show-button-title" type="bool" value="false"/>
+      <property name="show-button-icon" type="bool" value="true"/>
+    </property>
+
+    <property name="plugin-2" type="string" value="separator">
+      <property name="expand" type="bool" value="false"/>
+      <property name="style" type="uint" value="0"/>
+    </property>
+
+    <!-- tasklist / showdesktop 故意不用：它们需要窗口列表协议（wlr-foreign-toplevel /
+         ext-foreign-toplevel-list），labwc 不提供，面板会弹 "Config errors detected"。
+         macOS 菜单栏本来也没有窗口按钮，Alt-Tab 切换即可。 -->
+    <property name="plugin-6" type="string" value="separator">
+      <property name="expand" type="bool" value="true"/>
+      <property name="style" type="uint" value="0"/>
+    </property>
+
+    <property name="plugin-4" type="string" value="systray">
+      <property name="size-max" type="uint" value="22"/>
+      <property name="square-icons" type="bool" value="true"/>
+    </property>
+
+    <property name="plugin-5" type="string" value="clock">
+      <property name="digital-format" type="string" value="%m-%d %H:%M"/>
+      <property name="mode" type="uint" value="2"/>
+      <property name="show-seconds" type="bool" value="false"/>
+    </property>
+
+    <!-- ===== 面板 2（Dock）===== -->
+    <property name="plugin-10" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="thunar.desktop"/>
+      </property>
+    </property>
+
+    <property name="plugin-11" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="xfce4-terminal.desktop"/>
+      </property>
+    </property>
+
+    <property name="plugin-12" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="xfce4-settings-manager.desktop"/>
+      </property>
+    </property>
+
+    <property name="plugin-13" type="string" value="separator">
+      <property name="expand" type="bool" value="false"/>
+      <property name="style" type="uint" value="0"/>
+    </property>
+  </property>
+</channel>

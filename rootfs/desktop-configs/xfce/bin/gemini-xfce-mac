@@ -1,12 +1,26 @@
 #!/bin/sh
-# 把 XFCE 调成 macOS 风格（WhiteSur 主题 + Plank 底部 Dock + 顶部菜单栏）。
-# 由 ~/.config/autostart/xfce4-macos.desktop 在首次登录时运行一次，
-# 之后也可以手动再跑一次覆盖自己的改动：gemini-xfce-mac
+# 把 XFCE 调成 macOS 风格（WhiteSur 主题 + 顶部菜单栏 + 底部 Dock）。
+#
+# 大部分设置是**静态**的，直接来自镜像里的 xfconf 文件（会话启动时读取）：
+#   ~/.config/xfce4/xfconf/xfce-perchannel-xml/{xsettings,xfce4-panel,xfce4-desktop}.xml
+#   ~/.config/xfce4/labwc/{rc.xml,environment,autostart}
+#
+# 这个脚本只做两件事：
+#   1. 确认主题存在（WhiteSur 编译失败时退回 adw-gtk3-dark + Papirus-Dark）；
+#   2. 把主题/图标/壁纸再写一遍，覆盖用户自己改过的值。
+# 由 ~/.config/autostart/xfce4-macos.desktop 在首次登录时跑一次，
+# 之后也可以手动执行：gemini-xfce-mac
 set -u
 
-icon="${1:-WhiteSur-dark}"
-theme="${2:-WhiteSur-Dark-solid}"
+theme=WhiteSur-Dark-solid
+icon=WhiteSur-dark
 wallpaper=/home/gemini/Pictures/wallpapers/bigsur.png
+
+# 构建时 WS_THEME=0 或有东西编译失败时，不要指向不存在的主题
+[ -d "/usr/share/themes/$theme" ] || theme=adw-gtk3-dark
+[ -d "/usr/share/themes/$theme" ] || theme=Adwaita
+[ -d "/usr/share/icons/$icon" ] || icon=Papirus-Dark
+[ -d "/usr/share/icons/$icon" ] || icon=Adwaita
 
 x() { xfconf-query "$@" >/dev/null 2>&1 || true; }
 
@@ -14,87 +28,20 @@ x() { xfconf-query "$@" >/dev/null 2>&1 || true; }
 x -c xsettings -p /Net/ThemeName -n -t string -s "$theme"
 x -c xsettings -p /Net/IconThemeName -n -t string -s "$icon"
 x -c xsettings -p /Gtk/CursorThemeName -n -t string -s Adwaita
+x -c xsettings -p /Gtk/CursorThemeSize -n -t int -s 24
 x -c xsettings -p /Gtk/FontName -n -t string -s "Noto Sans CJK SC 10"
 x -c xsettings -p /Gtk/MonospaceFontName -n -t string -s "JetBrainsMono Nerd Font 10"
-x -c xsettings -p /Xft/Antialias -n -t int -s 1
-x -c xsettings -p /Xft/Hinting -n -t int -s 1
-x -c xfwm4 -p /general/theme -n -t string -s "$theme"
-x -c xfwm4 -p /general/title_font -n -t string -s "Noto Sans CJK SC Bold 10"
-x -c xfwm4 -p /general/button_layout -n -t string -s "CHM|"
-x -c xfwm4 -p /general/use_compositing -n -t bool -s true
-# macOS 风格：窗口按钮在左，圆角由 WhiteSur 提供
-x -c xfwm4 -p /general/title_alignment -n -t string -s center
+# 窗口按钮在左（macOS）——GTK3 客户端自绘标题栏时用
+x -c xsettings -p /Gtk/DecorationLayout -n -t string -s "close,minimize,maximize:"
 
-# --- 桌面壁纸 ---
-x -c xfce4-desktop -p /backdrop/screen0/monitorDSI-1/workspace0/last-image \
-	-n -t string -s "$wallpaper" 2>/dev/null || true
-xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E 'last-image$' | while read -r p; do
-	xfconf-query -c xfce4-desktop -p "$p" -s "$wallpaper" >/dev/null 2>&1 || true
-done
+# --- 桌面壁纸（监视器名在 Wayland 下就是 DSI-1）---
+if [ -f "$wallpaper" ]; then
+	for p in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E 'workspace0/last-image$'); do
+		xfconf-query -c xfce4-desktop -p "$p" -s "$wallpaper" >/dev/null 2>&1 || true
+	done
+	xfconf-query -c xfce4-desktop \
+		-p /backdrop/screen0/monitorDSI-1/workspace0/last-image \
+		-n -t string -s "$wallpaper" >/dev/null 2>&1 || true
+fi
 
-# --- 顶部面板：像 macOS 菜单栏（左：Apple 菜单/应用菜单，右：状态区）---
-xfce4-panel --quit >/dev/null 2>&1 || true
-xfconf-query -c xfce4-panel -p /panels -r -R >/dev/null 2>&1 || true
-xfconf-query -c xfce4-panel -p /panels/panel-1/position \
-	-n -t string -s "p=6;x=0;y=0" >/dev/null 2>&1 || true
-cat > /tmp/panel1.xml <<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<channel name="xfce4-panel" version="1.0">
-  <property name="config0" type="empty">
-    <property name="panels" type="array">
-      <value type="int" value="1"/>
-      <property name="panel-1" type="empty">
-        <property name="position" type="string" value="p=6;x=0;y=0"/>
-        <property name="length" type="uint" value="100"/>
-        <property name="position-locked" type="bool" value="true"/>
-        <property name="size" type="uint" value="28"/>
-        <property name="plugin-ids" type="array">
-          <value type="int" value="1"/>
-          <value type="int" value="2"/>
-          <value type="int" value="3"/>
-          <value type="int" value="4"/>
-        </property>
-        <property name="background-style" type="uint" value="0"/>
-        <property name="background-alpha" type="uint" value="80"/>
-      </property>
-      <property name="plugin-1" type="string" value="whiskermenu"/>
-      <property name="plugin-2" type="string" value="separator"/>
-      <property name="plugin-3" type="string" value="tasklist"/>
-      <property name="plugin-4" type="string" value="systray"/>
-    </property>
-  </property>
-</channel>
-XML
-xfconf-query -c xfce4-panel -p /panels -n -t int -s 1 >/dev/null 2>&1 || true
-# 用 xfce4-panel 自己的配置通道写入插件列表
-for p in $(xfconf-query -c xfce4-panel -l 2>/dev/null | sort -r); do
-	xfconf-query -c xfce4-panel -p "$p" -r -R >/dev/null 2>&1 || true
-done
-xfce4-panel --add=whiskermenu >/dev/null 2>&1 || true
-xfce4-panel >/dev/null 2>&1 &
-
-# --- Plank：底部 macOS 风格 Dock ---
-mkdir -p "$HOME/.config/plank/dock1/launchers"
-cat > "$HOME/.config/plank/dock1/settings" <<'CFG'
-[Dock1]
-theme=Transparent
-icon-size=44
-items-alignment=center
-lock-items=false
-position=bottom
-offset=0
-hide-mode=0
-show-dock-item=false
-zoom-enabled=true
-zoom-percent=120
-CFG
-for app in xfce4-terminal thunar firefox; do
-	file=$(command -v "$app" >/dev/null 2>&1 && echo "/usr/share/applications/$app.desktop")
-	[ -n "${file:-}" ] && [ -f "$file" ] || continue
-	printf '[PlankDockItemPreferences]\nLauncher=file://%s\n' "$file" \
-		> "$HOME/.config/plank/dock1/launchers/$app.dockitem"
-done
-pkill -x plank 2>/dev/null || true
-plank >/dev/null 2>&1 &
-
-echo "gemini-xfce-mac: 已应用 WhiteSur 主题 / Plank Dock / 顶部菜单栏"
+echo "gemini-xfce-mac: 主题=$theme 图标=$icon 壁纸=$wallpaper"

@@ -1,0 +1,76 @@
+<?xml version="1.0"?>
+<!--
+  labwc 的配置：XFCE 4.20 的 Wayland 会话 (= startxfce4 的 wayland 模式) 就是
+  「labwc 当合成器 + xfce4-session 当会话管理器」。
+
+  为什么不用 X11：内屏只有 fbdev（mediatek DRM 的 FB 模拟），Xorg 的 fbdev
+  驱动一接管 /dev/fb0 就会把整台机器锁死（实测：从机 SSH 立刻断线、内核连
+  一行 oops 都来不及打）。所以 XFCE 这里走 Wayland。
+
+  这个文件放在 ~/.config/xfce4/labwc/rc.xml，startxfce4 的 wayland 模式只在文件
+  不存在时才从 /usr/share/xfce4/labwc/ 复制，所以镜像里的这份会生效。
+-->
+<labwc_config>
+
+  <placement>
+    <policy>automatic</policy>
+  </placement>
+
+  <theme>
+    <!-- 构建时用 WhiteSur-gtk-theme 编译，里面带 labwc 主题（macOS 圆角和红绿灯） -->
+    <name>WhiteSur-Dark-solid</name>
+    <cornerRadius>8</cornerRadius>
+    <font name="Noto Sans CJK SC" size="10"/>
+  </theme>
+
+  <desktops number="4" />
+
+  <keyboard>
+    <default/>
+    <!-- 终端：Super+Return -->
+    <keybind key="W-Return">
+      <action name="Execute" command="xfce4-terminal"/>
+    </keybind>
+    <!-- 应用菜单：Super+space（whisker 菜单由面板提供，这里用 xfce4-popup-whiskermenu） -->
+    <keybind key="W-space">
+      <action name="Execute" command="xfce4-popup-whiskermenu"/>
+    </keybind>
+    <keybind key="XF86_AudioLowerVolume">
+      <action name="Execute" command="amixer sset Master 5%-" />
+    </keybind>
+    <keybind key="XF86_AudioRaiseVolume">
+      <action name="Execute" command="amixer sset Master 5%+" />
+    </keybind>
+    <keybind key="XF86_AudioMute">
+      <action name="Execute" command="amixer sset Master toggle" />
+    </keybind>
+    <keybind key="W-q">
+      <action name="Close" />
+    </keybind>
+    <keybind key="A-Tab">
+      <action name="NextWindow" />
+    </keybind>
+    <keybind key="W-Tab">
+      <action name="ToggleMaximize" />
+    </keybind>
+    <keybind key="W-1">
+      <action name="GoToDesktop" to="1" />
+    </keybind>
+    <keybind key="W-2">
+      <action name="GoToDesktop" to="2" />
+    </keybind>
+    <keybind key="W-3">
+      <action name="GoToDesktop" to="3" />
+    </keybind>
+    <keybind key="W-4">
+      <action name="GoToDesktop" to="4" />
+    </keybind>
+  </keyboard>
+
+  <!-- labwc 0.20 起 <range> 已废弃，必须写成 inner/outer，否则 labnag 会弹
+       "Config errors detected" -->
+  <snapping>
+    <range inner="12" outer="6"/>
+  </snapping>
+
+</labwc_config>

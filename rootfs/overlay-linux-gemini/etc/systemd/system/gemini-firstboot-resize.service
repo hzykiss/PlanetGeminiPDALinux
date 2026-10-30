@@ -1,0 +1,17 @@
+[Unit]
+Description=Expand the root filesystem to fill its partition (first boot only)
+Documentation=file:/usr/share/doc/gemini/DESKTOPS-CN.md
+ConditionPathExists=!/var/lib/gemini/firstboot-resize.done
+# The root is already mounted read-write here, so ext4 can grow online.
+After=local-fs.target systemd-udev-settle.service
+Before=gemini-config-apply.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-firstboot-resize
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
