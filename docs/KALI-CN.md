@@ -204,7 +204,7 @@ Kali 默认启用 lightdm（X11）。它在这块 GPU 上起不来，但会把 *
 | 启动 + systemd + SSH（root/toor） | ✅ |
 | 首次开机扩容 12G → 57G | ✅ |
 | 显示：2160×1080 横屏（labwc `wlr-randr` transform 90） | ✅ 截图确认 |
-| XFCE Wayland：面板 + 底部 Dock + Kali 壁纸 + 无桌面图标 | ✅ 截图确认 |
+| XFCE Wayland：面板 + 底部 Dock + Kali 壁纸 + 无桌面图标 | ✅ 截图确认（`docs/kali-xfce-wayland.png`） |
 | 触摸：labwc 校准矩阵已装（`LIBINPUT_CALIBRATION_MATRIX` 在 udev 里可见） | ⏳ 需用手指实测（与 Arch XFCE 镜像同一套参数，那边已 4 角验证） |
 | 音频：ALSA 直放 + PipeWire sink（S24_LE 48k） | ✅ |
 | 麦克风 | ⏳ HiFi profile 的 capture 探针仍失败 |
