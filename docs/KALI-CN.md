@@ -101,7 +101,19 @@ sudo iptables -w 5 -A FORWARD -d 10.15.20.0/24 -i wlp2s0 -j ACCEPT
   登录 shell 是 **zsh**）；
 - `getty@tty1` 的 autologin 改成 `kali`。
 
-### 为什么首启还要联网装东西
+### 桌面包在构建时就装进去（2026-10-31 晚）
+
+构建主机是 x86，但 docker + qemu-user binfmt 能跑 arm64 容器，所以现在
+`scripts/65-kali-packages.sh` 会在构建阶段用一个 `kalilinux/kali-rolling`
+容器 chroot 进 rootfs，让 **rootfs 自己的 apt** 装好
+`labwc wlr-randr grim alsa-utils xwayland`（约 10 分钟，qemu 模拟）。
+镜像因此是**完整可离线启动**的（约 9 GiB），首启不需要网络。
+
+`gemini-kali-desktop-setup` 保留为兜底：`KALI_BAKE_PKGS=0` 构建、或安装失败时，
+首启的 `gemini-kali-desktop.timer` 会再装一次；装过的话镜像里已经有
+`/var/lib/gemini/kali-desktop.done`，服务直接跳过。
+
+### （旧）为什么首启还要联网装东西
 
 Kali 的 NetHunter rootfs 是「给 Android chroot 用」的，**没有 labwc、wlr-randr、
 grim、xorg-xwayland、alsa-utils**（`aplay`/`amixer`/`alsactl` 全没有）。镜像构建跑在

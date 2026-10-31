@@ -348,6 +348,22 @@ PROF
 	fi
 fi
 
+# ------------------------------------------------------- desktop packages ---
+# The NetHunter rootfs has no compositor (labwc), no Wayland tools and no
+# alsa-utils, and the build host is x86.  An arm64 Kali container (docker +
+# qemu-user binfmt) can run the rootfs' own apt, so the image is complete out of
+# the box.  KALI_BAKE_PKGS=0 skips this and lets gemini-kali-desktop-setup do it
+# on first boot instead (needs network there).
+if [ -f "$KALI_ROOT/var/lib/gemini/kali-desktop.done" ] && [ "${KALI_BAKE_FORCE:-0}" != 1 ]; then
+	log "desktop packages already installed in this rootfs; skipping (KALI_BAKE_FORCE=1 to redo)"
+elif [ "${KALI_BAKE_PKGS:-1}" = 1 ] && command -v docker >/dev/null 2>&1; then
+	if ! KALI_ROOT="$KALI_ROOT" "$PROJECT_ROOT/scripts/65-kali-packages.sh"; then
+		warn "build-time package install failed - the image will install them on first boot"
+	fi
+else
+	log "skipping the build-time package install (no docker or KALI_BAKE_PKGS=$KALI_BAKE_PKGS)"
+fi
+
 # --------------------------------------------------------------- e2fs image ---
 used_kb=$($SUDO du -sk "$KALI_ROOT" | awk '{print $1}')
 if [ -z "$KALI_IMG_SIZE" ]; then
