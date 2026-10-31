@@ -25,7 +25,13 @@ SPFT_HOME="${SPFT_HOME:-$HOME/Applications/spflash-planet-2018}"
 SCATTER="${SCATTER:-$PROJECT_ROOT/patches/scatter/MT6797_Android_scatter_x25_x27_LinuxOnly.txt}"
 DA="${DA:-$PROJECT_ROOT/MTK_AllInOne_DA.bin}"
 CHIP="${CHIP:-MT6797}"
-ATTEMPTS="${ATTEMPTS:-3}"
+# Do NOT retry by default.  A failed download leaves the device with its
+# download agent loaded (USB 0e8d:2001 = DA_HIGHSPEED_VCOM) and SPFT can only
+# start a new session from BROM/preloader (0e8d:0003 / 0e8d:2000), so a retry
+# without a power cycle always times out - and each killed session makes the
+# state harder to recover from.  Retry explicitly with --attempts N, after the
+# device has been power-cycled.
+ATTEMPTS="${ATTEMPTS:-1}"
 WAIT_SECONDS="${WAIT_SECONDS:-130}"
 DEVICES="${DEVICES:-10.15.19.82:10.15.20.83}"
 
@@ -43,6 +49,7 @@ while [ $# -gt 0 ]; do
 	-p|--partition) part="$2"; shift 2 ;;
 	-s|--scatter)   SCATTER="$2"; shift 2 ;;
 	-a|--da)        DA="$2"; shift 2 ;;
+	--attempts)     ATTEMPTS="${2:-1}"; shift 2 ;;
 	--reboot)       do_reboot=1; shift; [ -n "${1:-}" ] && [ "${1#-}" = "$1" ] && { reboot_hosts+=("$1"); shift; } ;;
 	-n|--all)       do_reboot=1; IFS=: read -r -a reboot_hosts <<< "$DEVICES" ;;
 	-h|--help)      usage ;;
@@ -164,6 +171,9 @@ PY
 	if [ "$rc" -ne 0 ]; then
 		warn "flash failed; log: $logf"
 		tail -20 "$logf" >&2 || true
+		warn "设备此时停在下载代理(DA)模式（USB 0e8d:2001），SPFT/ mtkclient 都无法"
+		warn "重新握手。必须冷启动（长按电源 10 秒再开机）后重新刷，重跑本脚本即可。"
+		warn "不要再启动第二个 SPFT，也不要 pkill 正在跑的 flash_tool。"
 		return 1
 	fi
 	return 0

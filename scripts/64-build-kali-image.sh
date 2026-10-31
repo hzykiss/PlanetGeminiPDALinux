@@ -351,8 +351,10 @@ fi
 # --------------------------------------------------------------- e2fs image ---
 used_kb=$($SUDO du -sk "$KALI_ROOT" | awk '{print $1}')
 if [ -z "$KALI_IMG_SIZE" ]; then
-	# rootfs + 1.5 GiB slack, rounded up to GiB, at least 8 GiB
-	need_mb=$(( used_kb / 1024 + 1536 ))
+	# rootfs + 384 MiB slack, rounded up to GiB, at least 8 GiB.  The partition
+	# is grown on first boot anyway, and every extra GiB is another ~30 s of
+	# USB transfer during a flash.
+	need_mb=$(( used_kb / 1024 + 384 ))
 	need_gb=$(( (need_mb + 1023) / 1024 ))
 	[ "$need_gb" -lt 8 ] && need_gb=8
 	KALI_IMG_SIZE="${need_gb}G"
