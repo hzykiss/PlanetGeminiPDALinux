@@ -1,15 +1,16 @@
 [Unit]
 Description=Load the MT6797 Bluetooth endpoint (adapter stays powered off)
 Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
-After=bluetooth.service
-Wants=bluetooth.service
+# Started by gemini-bt-load.timer, not by multi-user.target: the mgmt
+# handshake for a controller that still has no public address can block for a
+# while right after boot, and that must not hold up the boot transaction.
+# bluetoothd has ConditionPathIsDirectory=/sys/class/bluetooth, so it is
+# skipped at boot while the modules are blacklisted - start it here instead.
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+# Type=simple: the mgmt handshake can block for a minute on a fresh boot, and a
+# oneshot unit in the boot transaction would hold up "bootup is finished".
 # modules only; BlueZ has AutoEnable=false so nothing powers the controller
+Type=simple
 ExecStart=/usr/local/bin/gemini-bt load
-TimeoutStartSec=60
-
-[Install]
-WantedBy=multi-user.target
+TimeoutStartSec=300

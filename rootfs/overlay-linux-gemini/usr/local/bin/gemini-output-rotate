@@ -1,0 +1,35 @@
+#!/bin/sh
+# Put the Gemini panel into landscape by rotating the Wayland output 90°.
+#
+# The DTS declares the panel as portrait with rotation=<270>: compositors that
+# read the DRM panel-orientation property (KWin, niri, mutter) rotate by
+# themselves, but labwc/wlroots does NOT, so on the XFCE Wayland session the
+# desktop comes up in 1080x2160 portrait.  The touchscreen follows the output
+# transform automatically, so this one call fixes both.
+#
+#   gemini-output-rotate            # wait for the compositor, then rotate
+#   gemini-output-rotate 270        # other direction
+set -u
+TRANSFORM=${1:-90}
+
+# the compositor may still be coming up when an XDG autostart entry runs
+i=0
+while [ "$i" -lt 40 ]; do
+	i=$((i + 1))
+	if command -v wlr-randr >/dev/null 2>&1 && wlr-randr >/dev/null 2>&1; then
+		break
+	fi
+	sleep 0.5
+done
+
+outs=$(wlr-randr 2>/dev/null | sed -n 's/^\([A-Za-z0-9._-]*\) .*/\1/p')
+[ -n "${outs:-}" ] || { echo "gemini-output-rotate: no output (wayland not reachable?)" >&2; exit 1; }
+
+for o in $outs; do
+	if wlr-randr --output "$o" --transform "$TRANSFORM" >/dev/null 2>&1; then
+		echo "rotated $o by $TRANSFORM°"
+		exit 0
+	fi
+done
+echo "gemini-output-rotate: wlr-randr failed for: $outs" >&2
+exit 1

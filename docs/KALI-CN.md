@@ -34,9 +34,32 @@ Kali 的 rootfs 是给「Android 里 chroot」设计的，独立启动缺这些�
 | 音频 | ALSA UCM `MediaTek/Gemini/{Gemini,HiFi}.conf` + `conf.d/mt6797-mt6351.conf` → `/usr/share/alsa/ucm2`；wireplumber 的「喇叭不复位/不静音」调参 → `/etc/wireplumber/wireplumber.conf.d` |
 | 控制台 | `/etc/vconsole.conf`（`KEYMAP=gemini-gb`）+ PDA 键盘 keymap |
 | 网络 | NetworkManager 的两个 conf.d（usb0 交给 initramfs、不接管）、ssh 允许 root 密码登录 |
-| 登录 | getty@tty1 自动登录 root + `StartLimitIntervalSec=0`（会话崩了不会把 tty 卡死） |
+| 登录 | getty@tty1 **自动登录 `kali`**（不是 root）+ `StartLimitIntervalSec=0`（会话崩了不会把 tty 卡死） |
 | 首次开机 | `gemini-firstboot-resize`（p29 + ext4 自动扩容），以及 systemd wants 链接 |
 | 桌面模板 | XFCE 4.20 Wayland 会话的配置模板放在 `/usr/share/gemini/kali-desktop/`，另有 `gemini-kali-gui` 负责安装/启用 |
+| 设置工具 | `gemini-config`（raspi-config 风格 whiptail TUI，`/etc/gemini-config/state.conf` + `gemini-config-apply.service` 开机应用） |
+| ALSA 基线 | `/var/lib/alsa/asound.state` 随镜像走 + `gemini-audio-route.service` 在任何会话之前套一遍 DAPM 路由 |
+
+### 跟 Arch 镜像对齐的 systemd 单元
+
+Kali 的 rootfs 里没有这些单元，`scripts/64-build-kali-image.sh` 会把 Arch overlay 里同名文件
+（它们只操作 sysfs / modprobe，不依赖发行版）装进去并启用：
+
+| 单元 | 什么时候跑 | 作用 |
+| --- | --- | --- |
+| `gemini-wifi.service` | 开机 | 载入 MT6797 WiFi 固件 → `wlan0`（模块在 udev 里被黑名单，顺序可控） |
+| `gemini-dvfsp-late-probe.timer` | boot+25 s | 等 DVFSP handoff 变 `ready` 后重探 i2c6 / CPU clk / CPU SRAM |
+| `cpufreq-dt-order.timer` | boot+50 s | 等 A72 preflight 绑上后 `modprobe cpufreq_dt`，并把 governor 切成 `schedutil` |
+| `gemini-a72-online.service` | 开机（轮询） | cpu8/9 上线（`maxcpus=8` 启动） |
+| `gemini-bt-load.timer` | boot+180 s | 载入 CONSYS 蓝牙模块并写 BD 地址（见下文为什么要等 3 分钟） |
+| `gemini-time-sync.timer` | boot+90 s，失败每 2 min 重试 | RTC 没有电池备份，用 HTTP `Date:` 头对时，成功后写 `/run/gemini-time-synced` 停止重试 |
+| `gemini-audio-route.service` | 登录之前 | 套 DAPM 路由（否则 PipeWire 只剩 Dummy Output） |
+| `gemini-quiet-console` / `gemini-verbose-on-shutdown` | 开机 / 关机 | 控制台日志噪音 |
+| `gemini-config-apply.service` | 开机 | 应用 `gemini-config` 存的开关状态 |
+
+反过来的：Debian 自带但在这块板子上无意义、只会显示 failed 的单元被 **mask** 掉——
+`lightdm`（抢 tty7 → Wayland 会话拿不到 DRM master）、`plymouth-quit`、
+`plymouth-quit-wait`（没有 plymouthd，见踩坑 5）、`pcscd.socket`、`run-rpc_pipefs.mount`。
 
 ## 桌面：为什么又是 Wayland + labwc
 
@@ -63,6 +86,75 @@ sudo iptables -w 5 -t nat -A POSTROUTING -s 10.15.20.0/24 -o wlp2s0 -j MASQUERAD
 sudo iptables -w 5 -A FORWARD -s 10.15.20.0/24 -o wlp2s0 -j ACCEPT
 sudo iptables -w 5 -A FORWARD -d 10.15.20.0/24 -i wlp2s0 -j ACCEPT
 ```
+
+## 桌面用户与首启安装（2026-10-31 晚）
+
+**不要用 root 跑桌面。** Kali 的 NetHunter rootfs 自带 `kali` 用户（uid 100000，
+在 `sudo` 组里），镜像现在：
+
+- `chown -R kali:kali /home/kali`（压缩包里 home 的属主是 1000，跟 uid 100000 对不上，
+  不修的话用户写不了 `~/.config`，xfconf / panel 全部失败）；
+- 把 `kali` 加进 `audio video input netdev plugdev sudo`；
+- 密码设成 `kali`（`openssl passwd -6` 写 `/etc/shadow`）；
+- 桌面模板（`rootfs/desktop-configs/kali/xfce4/`）直接放到 `/home/kali/.config`；
+- `/home/kali/.zprofile` 里写会话钩子（不是 root 的，也不吃 `.bash_profile`——Kali 的
+  登录 shell 是 **zsh**）；
+- `getty@tty1` 的 autologin 改成 `kali`。
+
+### 为什么首启还要联网装东西
+
+Kali 的 NetHunter rootfs 是「给 Android chroot 用」的，**没有 labwc、wlr-randr、
+grim、xorg-xwayland、alsa-utils**（`aplay`/`amixer`/`alsactl` 全没有）。镜像构建跑在
+x86 主机上、没有 arm64 chroot，装不了这些包。所以：
+
+- `gemini-kali-desktop.service` + `.timer`（boot+30 s，`ConditionPathExists=!`
+  标记文件 `/var/lib/gemini/kali-desktop.done`）跑一次
+  `/usr/local/bin/gemini-kali-desktop-setup`：
+  等默认路由 → 用 HTTP 头对时（RTC 没电池，时间不对 apt 会拒签名）→
+  `apt-get install labwc wlr-randr grim xorg-xwayland alsa-utils` →
+  `gemini-kali-gui install && enable` → `alsa-restore` + `gemini-audio speaker` +
+  `alsactl store` → `systemctl restart getty@tty1`。
+- 之后 tty1 自动登录 `kali` → `startxfce4 --wayland` 直接进桌面。
+- 没网时控制台会打印提示；联网后手动 `gemini-kali-desktop-setup` 即可（幂等，日志
+  `/var/log/gemini-kali-desktop.log`）。
+- `alsa-utils` 是音频的关键：没有 `amixer` 时 `gemini-audio speaker` 会
+  **静默成功**（它把所有 `amixer` 错误都丢掉），DAPM 路由其实没配上，PipeWire 就只剩
+  **Dummy Output**；没有 `alsactl` 时 `alsa-restore.service` 根本不存在。
+
+### 转屏（labwc 不读 panel-orientation）
+
+`gemini-output-rotate`（`/usr/local/bin`，内部是带重试的
+`wlr-randr --output DSI-1 --transform 90`）由 `~/.config/xfce4/labwc/autostart`
+调用。**不要**把这条放到 `~/.config/autostart/*.desktop`：实测 xfce4-session 没执行
+那个条目（面板/桌面都起来了，屏幕还是 1080×2160 竖屏）。修好后 `grim` 出来的图应该
+是 **2160×1080**。
+
+## 桌面外观：为什么之前"跟官方 Kali 完全不一样"（已修）
+
+rootfs 没问题（`kali-desktop-xfce`、`kali-themes`、`xfce4-goodies`、`nm-applet`、
+`blueman`、`upower`、`xfce4-power-manager` 都在，`xsettings` 用的也是
+`Kali-Purple-Dark`）。不一样的是**面板布局**：
+
+- 早期模板直接套用了 Arch XFCE 镜像那套「仿 macOS 的两条面板」（顶栏
+  菜单+任务列表+托盘+时钟，底部 Dock）。放在 Kali 上自然跟官方面板两回事。
+- 现在改成 **kali-themes 自带的 `/etc/xdg/xfce4/panel/default.xml`**：
+  左侧 Kali 菜单 + 常用程序 + 4 个工作区 + 任务栏，右侧网络 / 音量 / 通知 /
+  电池 / 时钟 / 会话菜单。模板文件在
+  `rootfs/desktop-configs/kali/xfce4/panel-default.xml`
+  （构建时装到 `/etc/xdg/xfce4/panel/default.xml`）。
+- **官方 default.xml 本身有 bug**：`plugin-ids` 里列了 `16` 和 `18`，但文件里
+  没有这两个插件的定义 → 首次登录必弹
+  `Plugin "(null)" could not be loaded`，而且正好缺的是**音量**和**电池**两个
+  状态图标。模板里补上 `plugin-16 = pulseaudio`、`plugin-18 =
+  power-manager-plugin` 就齐了。
+- 状态图标在 Wayland 下的边界：`systray` 插件能显示 **StatusNotifier**
+  项（实测 `nm-applet`、`blueman` 都在），纯 XEmbed 的托盘客户端
+  （部分老 applet）不会出现；音量/电池用面板插件（不走托盘）最稳。
+
+切换布局时注意：`xfconfd` 会缓存面板通道，**删了
+`~/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml` 之后必须
+`pkill xfconfd`（或重新登录）**再起面板，否则还是旧布局。
+`gemini-kali-gui install` 现在会自动删掉旧模板留下的那份仿 macOS 配置。
 
 ## 触摸
 
@@ -161,6 +253,44 @@ Kali 默认启用 lightdm（X11）。它在这块 GPU 上起不来，但会把 *
 - Kali 的 xfdesktop 把监视器记为 `monitor0`（Arch 那边是 `monitorDSI-1`），
   所以 `xfce4-desktop.xml` 两个分支都写了。
 
+### 踩坑 5：`plymouth-quit-wait` 把 getty 拖死 → 桌面根本起不来
+
+把 `plymouth-quit.service` mask 掉之后，Debian 的 `getty@tty1.service` 仍然
+`After=plymouth-quit-wait.service`，而后者会一直 `activating`（等一个永远不会退出的
+plymouthd），于是 **agetty 永远排不到**：`systemctl list-jobs` 里能看到
+`plymouth-quit-wait.service start running` + `getty@tty1.service start waiting`，
+表现就是「SSH 能进、屏幕停在开机日志、没有桌面、`labwc` 进程数为 0」。
+两个 plymouth 单元都要 mask，`getty@tty1` 立刻就能起来。
+
+### 踩坑 6：`After=multi-user.target` + `WantedBy=multi-user.target` 是死循环
+
+Arch 镜像里 `gemini-dvfsp-late-probe.service` / `cpufreq-dt-order.service` 用
+`After=multi-user.target` 把 45 s 的等待挪出启动关键路径，但同时又
+`WantedBy=multi-user.target`——这是一个 ordering cycle，Kali 的 systemd 会
+**直接把 job 丢掉**（`ConditionResult=no`、完全没有日志）。结果就是
+`cpufreq` 目录不存在、cpu8/9 不上线。
+改成 **timer**（`OnBootSec=25s` / `50s`，`WantedBy=timers.target`）即可，两边镜像
+都这么做了。
+
+### 踩坑 7：`gemini-bt load` 在开机后前 3 分钟必然失败
+
+`btmgmt --index 0 public-addr` 在开机后 40 s / 100 s / 160 s 都失败
+（`Invalid Index`），同一台机器 182 s 时同一条命令 2.8 s 就成功——CONSYS/WMT 的
+初始化还没让 mgmt 接受 `SET_PUBLIC_ADDRESS`。另外**两个 `gemini-bt load` 并发**
+也会互相打架（`gemini-config-apply` 和 timer 各起一个），所以：
+`gemini-bt` 里加了 `flock`，`gemini-config apply` 在 `bt=on` 时直接交给 timer 处理，
+timer 放在 boot+180 s。`bluetoothd` 有 `ConditionPathIsDirectory=/sys/class/bluetooth`，
+模块被黑名单时开机必然被跳过，所以由 `gemini-bt load` 结尾 `systemctl start bluetooth`。
+
+### 踩坑 8：/var/lib/alsa/asound.state 不在镜像里 → 只有 Dummy Output
+
+`alsa-restore.service` 在开机时找不到 `/var/lib/alsa/asound.state`（构建时没装），
+卡片的 Speaker 开关保持关闭，PipeWire 的 ACP 探测认为没有可用 profile，
+只剩 Dummy Output。现在镜像里带了 asound.state，另外
+`gemini-audio-route.service` 在会话之前再套一遍 DAPM 路由。
+（判断依据：`wpctl status` 里设备有 `Built-in Audio` 但没有 sink，
+`journalctl -u alsa-restore` 里是 `Cannot open /var/lib/alsa/asound.state`。）
+
 ### 音频：ALSA 直放 + PipeWire 都要过两道关
 
 1. **DAPM 路由必须先配**：机器驱动的 ASoC 后端在没配路由时打不开 PCM，
@@ -197,7 +327,7 @@ Kali 默认启用 lightdm（X11）。它在这块 GPU 上起不来，但会把 *
    麦克风仍可用 `wpctl set-profile`/`pactl set-card-profile` 切回 `HiFi`（那条 profile
    的 capture 探针问题还没解决，属于待办）。
 
-### 已验证 / 待验证
+### 已验证 / 待验证（2026-10-31 二次修复后）
 
 | 项目 | 状态 |
 | --- | --- |
@@ -208,4 +338,8 @@ Kali 默认启用 lightdm（X11）。它在这块 GPU 上起不来，但会把 *
 | 触摸：labwc 校准矩阵已装（`LIBINPUT_CALIBRATION_MATRIX` 在 udev 里可见） | ⏳ 需用手指实测（与 Arch XFCE 镜像同一套参数，那边已 4 角验证） |
 | 音频：ALSA 直放 + PipeWire sink（S24_LE 48k） | ✅ |
 | 麦克风 | ⏳ HiFi profile 的 capture 探针仍失败 |
-| Wi-Fi | ⏳ 内核驱动/固件都在，但 `modprobe.d` 里有 Arch 那套 wifi 黑名单（要 firmware_class.path 由 gemini-wifi.service 设置），Kali 没装那个服务 |
+| Wi-Fi | ✅ `gemini-wifi.service` 载入固件后 `nmcli dev wifi list` 能看到 AP（"关联"要自己填密码） |
+| Bluetooth | ✅ 手动 `gemini-bt load` + `power on` + `scan` 都通过（BD 地址由 machine-id 派生）；开机由 timer 在 boot+180 s 自动做 |
+| cpufreq / A72 | ✅ 三个 policy 都是 `schedutil`，cpu0–9 全在线 |
+| `gemini-config` | ✅ TUI（whiptail）与 `nonint/list/status/info/apply` 都可用 |
+| X11 应用 | ⏳ `xorg-xwayland` 不在 Kali rootfs 里，`gemini-kali-gui install` 已把它加进 apt 列表 |

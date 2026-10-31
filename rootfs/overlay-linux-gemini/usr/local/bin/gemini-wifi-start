@@ -4,7 +4,13 @@
 # after firmware_class.path points at the firmware directory.
 set -eu
 
-FW=/usr/lib/firmware
+# Arch keeps firmware in /usr/lib/firmware, Debian/Kali in /lib/firmware
+# (merged-usr makes them the same directory, but check both to be safe).
+FW=
+for d in /usr/lib/firmware /lib/firmware; do
+	[ -r "$d/WIFI_RAM_CODE_6797" ] && { FW=$d; break; }
+done
+[ -n "$FW" ] || { echo "gemini-wifi: WIFI_RAM_CODE_6797 not found in /usr/lib/firmware or /lib/firmware" >&2; exit 1; }
 for f in WMT_SOC.cfg WIFI_RAM_CODE_6797 ROMv3_patch_1_0_hdr.bin ROMv3_patch_1_1_hdr.bin; do
 	if [ ! -r "$FW/$f" ]; then
 		echo "gemini-wifi: missing firmware $FW/$f" >&2

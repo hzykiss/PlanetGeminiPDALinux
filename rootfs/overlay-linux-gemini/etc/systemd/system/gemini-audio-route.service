@@ -1,0 +1,17 @@
+[Unit]
+Description=Apply the Gemini speaker routing before a session starts
+Documentation=file:/usr/share/doc/gemini/KALI-CN.md
+# alsa-restore.service puts the mixer values back, but the ASoC backend also
+# needs the DAPM route (DAC In Mux / HPL-HPR Mux / Speaker Switch); without it
+# PipeWire's ACP probe finds no usable profile and only offers Dummy Output.
+After=alsa-restore.service sound.target
+Before=getty@tty1.service systemd-user-sessions.service
+ConditionPathExists=/proc/asound/card0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-audio speaker
+
+[Install]
+WantedBy=multi-user.target

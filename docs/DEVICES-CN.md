@@ -48,6 +48,31 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -n                        # A 
    目标机」就能自动抓到并写入，设备随后正常启动。
 3. 脚本自动生成「只勾选目标分区」的 scatter + console 配置。
 
+### 不用手工拔插：用 USB 的 `authorized` 开关代替
+
+宿主机不需要人蹲在设备旁边，`/sys/bus/usb/devices/<总线>-<口>/authorized` 就等价于
+拔线/插线（设备仍由电池/其它供电，只是从主机"拔掉"再"插回"）：
+
+```bash
+# 找到设备的 USB 路径（刷机模式是 0e8d:2000，正常模式是 2e04:c068 之类）
+for d in /sys/bus/usb/devices/*; do [ -f "$d/idVendor" ] || continue
+  printf '%s %s:%s
+' "$d" "$(cat $d/idVendor)" "$(cat $d/idProduct)"; done
+
+sudo -S -p '' sh -c 'echo 0 > /sys/bus/usb/devices/1-1/authorized'   # 等价于拔线
+sleep 2
+sudo -S -p '' sh -c 'echo 1 > /sys/bus/usb/devices/1-1/authorized'   # 等价于插回
+```
+
+两个场合都用得上：
+
+1. **刷写结束后**，设备停在刷机模式不会自己启动，`authorized 0 → 1` 一次它就
+   退出刷机模式正常开机（`Download Succeeded` 之后做）。
+2. 抓 preloader 时如果错过了 2 秒窗口，也可以先 `authorized 0`，起 SPFT，再
+   `authorized 1`，设备重新枚举的那一瞬间正好落在扫描窗口里。
+
+注意 `1-1` 要按上面的循环现场确认（换 USB 口会变成 `1-2`、`2-1` 等）。
+
 **两台要一台一台刷**：先刷 A 再立刻刷 B 时，第二次的 SPFT 可能抓到 A 还没消失的
 preloader（`/dev/ttyACM0`），结果 A 被写两次、B 没变。刷完用
 `head -c <镜像大小> /dev/mmcblk0p22 | sha256sum` 和本地镜像比对，或确认

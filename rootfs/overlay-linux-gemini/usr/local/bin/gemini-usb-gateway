@@ -1,0 +1,36 @@
+#!/bin/sh
+# Give the USB gadget link a default route via the host (which NATs for us).
+#
+# The initramfs assigns usb0 (10.15.19.82 / 10.15.20.83, picked by serial) but
+# deliberately does not add a default route, and NetworkManager is told to leave
+# usb0 alone.  Without this a freshly flashed image has no network at all, so
+# the first-boot desktop install (`gemini-kali-desktop-setup`) and the RTC fix
+# (`gemini-time-sync`) cannot reach the network even though the cable is plugged
+# in.  Metric 1000 keeps Wi-Fi (600) preferred once it connects.
+#
+#   gemini-usb-gateway          # add the route if usb0 is up and the host answers
+set -u
+IF=${USB_IF:-usb0}
+
+i=0
+while [ "$i" -lt 20 ]; do
+	i=$((i + 1))
+	ip -4 -o addr show "$IF" 2>/dev/null | grep -q 'inet ' && break
+	sleep 1
+done
+ip -4 -o addr show "$IF" 2>/dev/null | grep -q 'inet ' || exit 0
+
+addr=$(ip -4 -o addr show "$IF" | awk '{print $4}' | cut -d/ -f1 | head -1)
+[ -n "$addr" ] || exit 0
+# host side of the point-to-point /24 is always .1 in our NM profiles
+gw=$(printf '%s' "$addr" | sed 's/\.[0-9]*$/\.1/')
+[ "$gw" != "$addr" ] || exit 0
+
+# only take over when the host is actually the other end and we have no route
+ping -c1 -W1 "$gw" >/dev/null 2>&1 || exit 0
+if ip route show default 2>/dev/null | grep -q .; then
+	echo "usb-gateway: a default route already exists"
+	exit 0
+fi
+ip route replace default via "$gw" dev "$IF" metric 1000 &&
+	echo "usb-gateway: default via $gw dev $IF"

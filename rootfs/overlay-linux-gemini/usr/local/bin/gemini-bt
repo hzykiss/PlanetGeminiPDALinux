@@ -12,7 +12,7 @@
 #   gemini-bt unload          unload the driver
 #
 # The controller reports an unprogrammed public address after every reload, so
-# "load" derives one from the wlan0 MAC (locally administered bit set) unless
+# "load" derives one from /etc/machine-id (locally administered bit set) unless
 # BT_ADDR is exported.  LE is not usable: the firmware rejects LE event masks
 # beyond bit 4 and the driver sets HCI_QUIRK_BROKEN_LE_FEATURES.
 set -u
@@ -32,37 +32,53 @@ derive_addr() {
 	id=$(cat /etc/machine-id 2>/dev/null)
 	[ -n "$id" ] || return 1
 	command -v md5sum >/dev/null 2>&1 || return 1
-	printf '%s' "$id" | md5sum | cut -c1-12 | awk '{
-		# locally administered unicast address
-		printf "%02x:%s:%s:%s:%s:%s\n",
-			or(strtonum("0x" substr($0,1,2)), 2),
-			substr($0,3,2), substr($0,5,2),
-			substr($0,7,2), substr($0,9,2), substr($0,11,2)
-	}'
+	hex=$(printf '%s' "$id" | md5sum | cut -c1-12)
+	[ "${#hex}" -eq 12 ] || return 1
+	# plain shell (dash/mawk/gawk alike): first octet gets the locally
+	# administered bit, the remaining five are copied verbatim
+	b1=$(printf '%s' "$hex" | cut -c1-2)
+	b2=$(printf '%s' "$hex" | cut -c3-4)
+	b3=$(printf '%s' "$hex" | cut -c5-6)
+	b4=$(printf '%s' "$hex" | cut -c7-8)
+	b5=$(printf '%s' "$hex" | cut -c9-10)
+	b6=$(printf '%s' "$hex" | cut -c11-12)
+	printf '%02x:%s:%s:%s:%s:%s\n' "$((0x$b1 | 2))" "$b2" "$b3" "$b4" "$b5" "$b6"
 }
 
-bt() { btmgmt --index "$IDX" "$@" 2>&1; }
+# btmgmt has no timeout of its own and can sit on the mgmt socket while the
+# controller is still unconfigured (that made gemini-bt-load.service hit its
+# start timeout during boot); 8 s is plenty for every command used here.
+bt() { timeout 8 btmgmt --index "$IDX" "$@" 2>&1; }
 
 ensure_addr() {
 	have btmgmt || return 0
-	sys=/sys/class/bluetooth/hci$IDX/address
 	[ -d "/sys/class/bluetooth/hci$IDX" ] || return 0
-	# An unconfigured controller has no address attribute at all and mgmt
-	# answers "Invalid Index" to Read Info, so look at sysfs instead:
-	# MGMT_OP_SET_PUBLIC_ADDRESS is the command that configures it.
-	cur=$(cat "$sys" 2>/dev/null)
+	# An unconfigured controller answers "Invalid Index" to Read Info and has
+	# no address attribute in sysfs at all, so mgmt itself is the only reliable
+	# probe (it is also what bluetoothd will look at).
+	info=$(bt info 2>/dev/null)
+	cur=$(printf '%s\n' "$info" | sed -n 's/.*addr \([0-9A-Fa-f:]*\).*/\1/p' | head -1)
 	if [ -n "$cur" ] && [ "$cur" != "$DEFAULT_ADDR" ] && [ "$cur" != "00:00:00:00:00:00" ]; then
 		echo "bt: controller address already $cur"
 		return 0
 	fi
 	new=$(derive_addr) || return 0
-	if bt public-addr "$new" >/dev/null 2>&1; then
-		echo "bt: address set to $new"
-		sleep 0.5
-		[ -n "$(cat "$sys" 2>/dev/null)" ] && echo "bt: controller now configured ($(cat "$sys"))"
-	else
-		echo "bt: setting the address failed (mgmt: $(bt public-addr "$new" 2>&1 | head -1))"
-	fi
+	# Retry: right after the probe the mgmt index may not answer yet, and
+	# btmgmt itself blocks (hence the timeout in bt()).
+	i=0
+	while [ "$i" -lt 5 ]; do
+		i=$((i + 1))
+		bt public-addr "$new" >/dev/null 2>&1 || true
+		if bt info 2>/dev/null | grep -q "^hci$IDX:"; then
+			echo "bt: address set to $new"
+			return 0
+		fi
+		sleep 2
+	done
+	echo "bt: setting the address failed (mgmt: $(bt public-addr "$new" 2>&1 | head -1))"
+	# not fatal: the caller can retry once the controller has settled
+	echo "bt: run 'gemini-bt load' again in a minute if you need the adapter"
+	return 0
 }
 
 status() {
@@ -79,6 +95,14 @@ status() {
 }
 
 load() {
+	# Only one instance may program the controller: two concurrent btmgmt
+	# clients make the public-address command fail (observed when
+	# gemini-config-apply and gemini-bt-load.timer both started a load).
+	mkdir -p /run 2>/dev/null || true
+	exec 9>/run/gemini-bt.lock 2>/dev/null || true
+	if command -v flock >/dev/null 2>&1; then
+		flock -n 9 || { echo "bt: another 'gemini-bt load' is already running"; return 0; }
+	fi
 	modprobe bluetooth 2>&1 | tail -1
 	modprobe hci_uart 2>&1 | tail -1
 	modprobe btmtk 2>&1 | tail -1
@@ -93,6 +117,11 @@ load() {
 	sleep 0.5
 	ensure_addr
 	status
+	# bluetoothd has ConditionPathIsDirectory=/sys/class/bluetooth, so with the
+	# modules on the udev blacklist it is skipped at boot; start it here.
+	if have systemctl && ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
+		systemctl --no-block start bluetooth.service >/dev/null 2>&1 || true
+	fi
 }
 
 case "${1:-status}" in

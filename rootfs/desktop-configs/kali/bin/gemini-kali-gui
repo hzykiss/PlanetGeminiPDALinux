@@ -1,7 +1,7 @@
 #!/bin/sh
 # Kali-on-Gemini 的图形会话管理脚本（运行在设备上，root）。
 #
-#   gemini-kali-gui install   # apt 装 labwc/wlr-randr/grim，并部署 XFCE Wayland 配置
+#   gemini-kali-gui install   # apt 装 labwc/wlr-randr/grim/xorg-xwayland 并部署配置
 #   gemini-kali-gui enable    # 让 tty1 自动登录后直接进 XFCE Wayland 桌面
 #   gemini-kali-gui disable   # 只留控制台
 #   gemini-kali-gui status    # 看当前状态
@@ -11,17 +11,49 @@
 # Kali 自带 XFCE 4.20，`startxfce4 --wayland` 用 labwc 当合成器，稳定可用。
 set -u
 
-CONF=/root/.config
 RULES=/etc/udev/rules.d/70-gemini-touch-labwc.rules
+
+# 桌面会话跑在普通用户下（Kali 的 NetHunter rootfs 自带 `kali`，uid 100000），
+# 不要用 root 跑整个桌面：Panel/applet/PipeWire 都以该用户身份运行。
+target_user() {
+	if [ -n "${GEMINI_USER:-}" ]; then echo "$GEMINI_USER"
+	elif getent passwd kali >/dev/null 2>&1; then echo kali
+	else echo root; fi
+}
+USER_NAME=$(target_user)
+USER_HOME=$(getent passwd "$USER_NAME" | cut -d: -f6)
+CONF=${USER_HOME:-/root}/.config
 
 need_root() { [ "$(id -u)" -eq 0 ] || { echo "请用 root 运行" >&2; exit 1; }; }
 
 deploy_config() {
 	mkdir -p "$CONF"
+	# Kali 官方面板布局：default.xml 是 kali-themes 的原版 + 补全 plugin-16/18
+	if [ -f /usr/share/gemini/kali-desktop/panel-default.xml ]; then
+		install -d /etc/xdg/xfce4/panel
+		install -m 644 /usr/share/gemini/kali-desktop/panel-default.xml \
+			/etc/xdg/xfce4/panel/default.xml
+	fi
+	# 旧模板还覆盖过 xsettings / xfce4-desktop：那会把主题改成 Kali-Purple-Dark、
+	# 把壁纸指向不存在的 monitorDSI-1 并关掉桌面图标（桌面一片空白）。
+	# 删掉它们，让 /etc/xdg/xfce4/xfconf 里的 Kali 官方默认值生效。
+	for f in xsettings.xml xfce4-desktop.xml; do
+		old=$CONF/.config/xfce4/xfconf/xfce-perchannel-xml/$f
+		[ -f "$old" ] && grep -q "Kali-Purple-Dark\|monitorDSI-1" "$old" && rm -f "$old" && \
+			echo "已删除旧的 $f 覆盖（改用 Kali 官方主题/壁纸/桌面图标）"
+	done
+	# 旧镜像部署过一套仿 macOS 的双面板；留着它会让用户看不到 Kali 官方布局
+	old=$CONF/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+	[ -f "$old" ] && grep -q "仿 macOS" "$old" && rm -f "$old" && \
+		echo "已删除旧的仿 macOS 面板配置（重启面板后使用 Kali 官方布局）"
 	# 配置随镜像放在 /usr/share/gemini/kali-desktop/，这里复制到用户目录
-	if [ -d /usr/share/gemini/kali-desktop ]; then
-		cp -a /usr/share/gemini/kali-desktop/. "$CONF"/
-		echo "已部署 ~/.config（labwc + xfconf）"
+	if [ -d /usr/share/gemini/kali-desktop/xfce4 ]; then
+		# 复制 xfce4 目录本身：~/config/xfce4/{labwc,xfconf}。
+		# 写成 "xfce4/." 会把 labwc 放进 ~/.config，而 startxfce4 用的是
+		# --config-dir ~/.config/xfce4/labwc，配置就完全不生效了。
+		rm -rf "$CONF/labwc" "$CONF/xfconf"
+		cp -a /usr/share/gemini/kali-desktop/xfce4 "$CONF"/
+		echo "已部署 $CONF/xfce4（labwc + xfconf）"
 	fi
 	# labwc 不读 DRM panel-orientation，触摸要补一个 90° 的 libinput 矩阵
 	if [ -f /usr/share/gemini/70-gemini-touch-labwc.rules ]; then
@@ -30,6 +62,7 @@ deploy_config() {
 		udevadm trigger --action=change --subsystem-match=input 2>/dev/null || true
 		echo "已安装触摸校准规则（labwc 专用）"
 	fi
+	chown -R "$USER_NAME": "$USER_HOME" 2>/dev/null || true
 }
 
 case "${1:-status}" in
@@ -41,7 +74,8 @@ install)
 	# GPU 上会硬挂整机）并且把 tty7 置为活动 VT，导致 tty1 的 Wayland 会话
 	# 拿不到 DRM master。直接禁掉，改用 getty 自动登录。
 	systemctl disable --now lightdm >/dev/null 2>&1 || true
-	apt-get install -y --no-install-recommends labwc wlr-randr grim || {
+	apt-get install -y --no-install-recommends labwc wlr-randr grim \
+		alsa-utils xwayland || {
 		echo "apt 安装失败，检查网络（ip route / ping 1.1.1.1）" >&2
 		exit 1
 	}
@@ -54,7 +88,7 @@ enable)
 	deploy_config
 	# Kali's root shell is **zsh**, so the login-shell hook has to live in
 	# ~/.zprofile; .bash_profile is kept for a bash login (or a manual `bash -l`).
-	for rc in /root/.zprofile /root/.bash_profile; do
+	for rc in "$USER_HOME/.zprofile" "$USER_HOME/.bash_profile"; do
 	cat > "$rc" <<'PROF'
 # Kali on the Gemini PDA: start the XFCE 4.20 Wayland session (labwc) on tty1.
 # environment.d/*.conf is normally read by the systemd user manager; this
@@ -80,20 +114,31 @@ fi
 [ -f ~/.bashrc ] && . ~/.bashrc
 PROF
 		chmod 644 "$rc"
+		chown "$USER_NAME": "$rc" 2>/dev/null || true
 	done
-	echo "已启用：tty1 自动登录后进 XFCE Wayland（写 ~/.zprofile 与 ~/.bash_profile）"
+	# tty1 自动登录到该用户
+	install -d /etc/systemd/system/getty@tty1.service.d
+	cat > /etc/systemd/system/getty@tty1.service.d/autologin.conf <<AUTO
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --noreset --noclear --autologin $USER_NAME %I \$TERM
+AUTO
+	systemctl daemon-reload
+	echo "已启用：tty1 自动登录 $USER_NAME 后进 XFCE Wayland（~/.zprofile）"
 	;;
 disable)
 	need_root
-	cat > /root/.bash_profile <<'PROF'
-[ -f ~/.bashrc ] && . ~/.bashrc
-PROF
+	rm -f "$USER_HOME/.zprofile"
 	echo "已关闭图形会话（只保留控制台）"
 	;;
 status)
+	echo "桌面用户:     $USER_NAME ($USER_HOME)"
 	echo "labwc:        $([ -x /usr/bin/labwc ] && echo 已安装 || echo 未安装)"
 	echo "触摸规则:     $([ -f "$RULES" ] && echo 已安装 || echo 未安装)"
-	echo "会话启动:     $(grep -qs 'startxfce4 --wayland' /root/.bash_profile && echo 已启用 || echo 未启用)"
+	echo "会话启动:     $(grep -qs 'startxfce4 --wayland' "$USER_HOME/.zprofile" && echo 已启用 || echo 未启用)"
 	echo "USB 地址:     $(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}')"
 	echo "面板方向:     $(wlr-randr 2>/dev/null | awk '/Transform:/{print $2}')"
 	echo "音频卡:       $(cat /proc/asound/cards 2>/dev/null | tr '\n' ' ')"

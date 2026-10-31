@@ -24,6 +24,12 @@ INTERACTIVE=True
 ASK_TO_REBOOT=0
 GROUP_IDS=""
 
+# Arch ships sshd.service, Debian/Kali ssh.service; the switches must follow the
+# unit this distro actually has.
+SSH_UNIT=sshd
+systemctl list-unit-files --type=service --no-legend 2>/dev/null |
+	grep -q '^ssh\.service' && SSH_UNIT=ssh
+
 # --- generic ---------------------------------------------------------------
 die() { echo "gemini-config: $*" >&2; exit 1; }
 is_root() { [ "$(id -u)" -eq 0 ]; }
@@ -86,8 +92,8 @@ feat_name() {
 
 feat_desc() {
 	case "$1" in
-	ssh)        echo "开启 sshd 允许远程登录（关闭会断开当前 SSH 会话）" ;;
-	bt)         echo "加载/卸载 CONSYS 蓝牙模块，hci0 地址由 wlan0 MAC 派生" ;;
+	ssh)        echo "开启 ssh 服务允许远程登录（关闭会断开当前 SSH 会话）" ;;
+	bt)         echo "加载/卸载 CONSYS 蓝牙模块，hci0 地址由 machine-id 派生" ;;
 	wifi)       echo "WiFi 无线电总开关，不影响 USB gadget / 有线" ;;
 	wifips)     echo "mac80211 动态省电：省电但延迟略高" ;;
 	als)        echo "环境光传感器，默认关闭（亮度手动）" ;;
@@ -151,7 +157,7 @@ sensor_set() { # <compatible> 0|1
 }
 
 # --- get_<feature>: exit 0 = on -------------------------------------------
-get_ssh()        { systemctl is-enabled --quiet sshd 2>/dev/null; }
+get_ssh()        { systemctl is-enabled --quiet "$SSH_UNIT" 2>/dev/null; }
 get_bt()         { lsmod 2>/dev/null | grep -q '^hci_mt6797'; }
 get_wifi()       { [ "$(nmcli -t -f WIFI radio 2>/dev/null | cut -d: -f2)" = enabled ]; }
 get_wifips()     { [ "$(iw dev wlan0 get power_save 2>/dev/null | sed -n 's/.*: //p')" = on ]; }
@@ -162,12 +168,17 @@ get_audioawake() { [ -e "$WP_CONF" ]; }
 
 # --- do_<feature>: 0 = enable, 1 = disable --------------------------------
 do_ssh() {
-	if [ "$1" = 0 ]; then systemctl enable --now sshd >/dev/null 2>&1
-	else systemctl disable --now sshd >/dev/null 2>&1; fi
+	if [ "$1" = 0 ]; then systemctl enable --now "$SSH_UNIT" >/dev/null 2>&1
+	else systemctl disable --now "$SSH_UNIT" >/dev/null 2>&1; fi
 }
 do_bt() {
-	if [ "$1" = 0 ]; then gemini-bt load >/dev/null 2>&1
-	else gemini-bt unload >/dev/null 2>&1; fi
+	if [ "$1" = 0 ]; then
+		# the mgmt handshake can take a while right after boot; never block
+		# gemini-config-apply (its TimeoutStartSec is 60 s) on it
+		( gemini-bt load >/dev/null 2>&1 & )
+	else
+		gemini-bt unload >/dev/null 2>&1
+	fi
 }
 do_wifi()    { if [ "$1" = 0 ]; then nmcli radio wifi on >/dev/null 2>&1; else nmcli radio wifi off >/dev/null 2>&1; fi; }
 do_wifips()  { if [ "$1" = 0 ]; then gemini-wifi-power on >/dev/null 2>&1; else gemini-wifi-power off >/dev/null 2>&1; fi; }
@@ -175,7 +186,9 @@ do_als()     { sensor_set sensortek,stk3310 "$1"; }
 do_accel()   { sensor_set bosch,bmi160 "$1"; }
 do_a72() {
 	if [ "$1" = 0 ]; then
-		gemini-a72-online >/dev/null 2>&1
+		# the helper polls for the DVFSP handoff (~45 s); never block apply/
+		# boot on it, the cores come online on their own once the rails are up
+		( gemini-a72-online >/dev/null 2>&1 & )
 	else
 		echo 0 > /sys/devices/system/cpu/cpu9/online 2>/dev/null
 		echo 0 > /sys/devices/system/cpu/cpu8/online 2>/dev/null
@@ -192,6 +205,10 @@ do_audioawake() {
 apply_all() {
 	need_conf
 	for f in $FEATURES; do
+		# "bt on" is done by gemini-bt-load.timer (a load started this early
+		# races the timer's and both fail to program the address); only the
+		# "off" direction has to be handled here.
+		[ "$f" = bt ] && [ "$(get_config_var bt)" = 0 ] && continue
 		want=$(get_config_var "$f")
 		if "get_$f"; then cur=0; else cur=1; fi
 		[ "$cur" = "$want" ] && continue

@@ -16,6 +16,10 @@ fetch_date() {
 		head -8 <&3" 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r'
 }
 
+# The USB gadget is the fallback network (NetworkManager leaves usb0 alone), so
+# give it a route before waiting for one.
+command -v gemini-usb-gateway >/dev/null 2>&1 && gemini-usb-gateway >/dev/null 2>&1 || true
+
 # NetworkManager may still be associating when this runs: wait for a default
 # route before giving up (up to ~60 s).
 i=0
@@ -33,10 +37,15 @@ for h in $hosts; do
 	now=$(date -u '+%s')
 	new=$(date -u -d "$want" '+%s')
 	drift=$((new - now))
-	[ "${drift#-}" -lt 2 ] && { echo "clock already correct (drift ${drift}s, $h)"; exit 0; }
+	[ "${drift#-}" -lt 2 ] && {
+		echo "clock already correct (drift ${drift}s, $h)"
+		touch /run/gemini-time-synced 2>/dev/null || true
+		exit 0
+	}
 	date -u -s "$want" >/dev/null 2>&1 && {
 		echo "clock set from $h: $want UTC (drift ${drift}s)"
 		command -v hwclock >/dev/null 2>&1 && hwclock --systohc >/dev/null 2>&1 || true
+		touch /run/gemini-time-synced 2>/dev/null || true
 		exit 0
 	}
 done

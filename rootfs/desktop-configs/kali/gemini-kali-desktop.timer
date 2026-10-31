@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the one-time Kali desktop provisioning after boot
+
+[Timer]
+OnBootSec=30s
+AccuracySec=5s
+Unit=gemini-kali-desktop.service
+
+[Install]
+WantedBy=timers.target

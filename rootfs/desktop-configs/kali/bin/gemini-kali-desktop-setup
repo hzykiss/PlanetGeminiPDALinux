@@ -1,0 +1,85 @@
+#!/bin/sh
+# One-time provisioning of the Kali desktop on the Gemini PDA.
+#
+# The Kali NetHunter rootfs is a *chroot* rootfs: it has XFCE and PipeWire but
+# not the compositor (labwc), the Wayland tools (wlr-randr, grim, Xwayland) or
+# alsa-utils - so a freshly flashed image boots to a console, has no desktop and
+# PipeWire only offers "Dummy Output" (no amixer -> no DAPM routing, no
+# alsactl -> no mixer state).  Those packages cannot be installed while building
+# the image (the build host is x86 and there is no arm64 chroot), so they are
+# installed on the device on first boot, once, with the USB gadget NAT or Wi-Fi
+# providing the network.
+#
+#   gemini-kali-desktop-setup          # run it by hand (idempotent)
+#   systemctl start gemini-kali-desktop
+#
+# Progress: journalctl -u gemini-kali-desktop  and  /var/log/gemini-kali-desktop.log
+set -u
+
+LOG=/var/log/gemini-kali-desktop.log
+DONE=/var/lib/gemini/kali-desktop.done
+PKGS="labwc wlr-randr grim alsa-utils xwayland"
+
+say() { echo "== $*" | tee -a "$LOG"; }
+
+[ "$(id -u)" -eq 0 ] || { echo "请用 root 运行" >&2; exit 1; }
+mkdir -p /var/lib/gemini "$(dirname "$LOG")"
+: >>"$LOG"
+
+say "Kali 桌面首启安装开始（$(date -u '+%F %T') UTC）"
+
+# 1. default route: the USB gadget link (host NAT) or Wi-Fi
+command -v gemini-usb-gateway >/dev/null 2>&1 && gemini-usb-gateway >>"$LOG" 2>&1 || true
+i=0
+while [ "$i" -lt 60 ]; do
+	ip route show default 2>/dev/null | grep -q . && break
+	i=$((i + 1))
+	sleep 2
+done
+if ! ip route show default 2>/dev/null | grep -q .; then
+	say "没有默认路由：先接上 USB（宿主做 NAT）或连 Wi-Fi，再执行 gemini-kali-desktop-setup"
+	exit 1
+fi
+say "网络就绪：$(ip route show default | head -1)"
+
+# 2. clock: apt refuses repositories whose signatures are "not live yet" when
+#    the dead RTC leaves the system months behind
+if [ ! -e /run/gemini-time-synced ] && [ -x /usr/local/bin/gemini-time-sync ]; then
+	/usr/local/bin/gemini-time-sync >>"$LOG" 2>&1 || true
+fi
+say "系统时间：$(date -u '+%F %T') UTC"
+
+# 3. packages (idempotent)
+say "apt-get update"
+apt-get update >>"$LOG" 2>&1 || say "apt-get update 失败（继续尝试安装）"
+say "apt-get install $PKGS"
+if ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PKGS >>"$LOG" 2>&1; then
+	# "xwayland" is the Debian/Kali name (the Arch one is xorg-xwayland); if the
+	# repository renames it again, keep the desktop packages at least
+	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+		labwc wlr-randr grim alsa-utils >>"$LOG" 2>&1 || true
+	if [ ! -x /usr/bin/labwc ]; then
+		say "安装失败，详见 $LOG；网络恢复后重跑 gemini-kali-desktop-setup"
+		exit 1
+	fi
+	say "部分可选包未安装（不影响桌面/音频）"
+fi
+
+# 4. deploy the session config for the desktop user and turn autologin on
+if [ -x /usr/local/bin/gemini-kali-gui ]; then
+	/usr/local/bin/gemini-kali-gui install >>"$LOG" 2>&1 || true
+	/usr/local/bin/gemini-kali-gui enable >>"$LOG" 2>&1 || true
+fi
+
+# 5. ALSA: alsa-utils just appeared, so restore the mixer state and re-apply the
+#    DAPM routing, then restart the console so the (user) session picks it up
+systemctl enable --now alsa-restore.service >>"$LOG" 2>&1 || true
+/usr/local/bin/gemini-audio speaker >>"$LOG" 2>&1 || true
+alsactl store >>"$LOG" 2>&1 || true
+systemctl restart gemini-audio-route.service >>"$LOG" 2>&1 || true
+
+touch "$DONE"
+say "完成；重启 tty1 会话"
+systemctl restart getty@tty1.service >>"$LOG" 2>&1 || true
+say "桌面会在几秒内出现在 tty1（日志 $LOG）"
+exit 0

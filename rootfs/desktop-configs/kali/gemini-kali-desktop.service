@@ -1,0 +1,21 @@
+[Unit]
+Description=Install the Kali desktop packages on first boot (labwc, alsa-utils, ...)
+Documentation=file:/usr/share/doc/gemini/KALI-CN.md
+# The NetHunter rootfs has no compositor and no alsa-utils, so a freshly flashed
+# image boots to a console with no desktop and no audio.  These packages cannot
+# be installed at image build time (x86 host, no arm64 chroot), so they are
+# fetched once here - the USB gadget with host NAT is enough.
+Wants=network-online.target
+After=network-online.target gemini-wifi.service gemini-time-sync.service
+ConditionPathExists=!/var/lib/gemini/kali-desktop.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-kali-desktop-setup
+TimeoutStartSec=1800
+# keep going even if apt is slow; the marker file decides whether it runs again
+SuccessExitStatus=0 1
+
+[Install]
+WantedBy=multi-user.target

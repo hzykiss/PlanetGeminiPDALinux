@@ -23,6 +23,7 @@ KALI_ROOT="$KALI_DIR/rootfs"
 KALI_IMG="$KALI_DIR/gemini-kali.img"
 KALI_IMG_SIZE="${KALI_IMG_SIZE:-}"          # empty = compute from the rootfs
 KALI_LABEL="${KALI_LABEL:-GEMINIROOT}"      # the kernel cmdline mounts LABEL=GEMINIROOT
+KUSER="${KALI_SESSION_USER:-kali}"         # desktop user (exists in the NetHunter rootfs)
 OVERLAY="${OVERLAY_DIR:-$PROJECT_ROOT/rootfs/overlay-linux-gemini}"
 KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || kernel_version)"
 
@@ -114,14 +115,76 @@ for f in etc/vconsole.conf etc/locale.conf etc/modprobe.d/gemini-wifi-blacklist.
 done
 
 # helpers that are plain shell and useful on any distro
-for b in gemini-firstboot-resize gemini-audio gemini-brightness gemini-info gemini-health; do
+for b in gemini-firstboot-resize gemini-audio gemini-brightness gemini-info gemini-health \
+	gemini-wifi-start gemini-bt gemini-keymap gemini-cpufreq gemini-battery \
+	gemini-time-sync gemini-dvfsp-late-probe gemini-a72-online gemini-loglevel \
+	gemini-wifi-power gemini-config gemini-output-rotate gemini-usb-gateway; do
 	[ -f "$OVERLAY/usr/local/bin/$b" ] || continue
 	$SUDO install -Dm755 "$OVERLAY/usr/local/bin/$b" "$KALI_ROOT/usr/local/bin/$b"
 done
-$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/gemini-firstboot-resize.service" \
-	"$KALI_ROOT/etc/systemd/system/gemini-firstboot-resize.service"
-$SUDO ln -sf ../gemini-firstboot-resize.service \
-	"$KALI_ROOT/etc/systemd/system/multi-user.target.wants/gemini-firstboot-resize.service"
+
+# The Gemini units are distro neutral (they poke sysfs/modprobe only), so take
+# over the same set the Arch image enables.  Kali ships no equivalent of the
+# 45 s DVFSP late probe, the A72 onlining or the HTTP clock fallback; without
+# them cpufreq never appears, cpu8/9 stay offline and a dead RTC makes apt
+# reject every repository signature.  gemini-wifi/boot-resize were already here.
+for u in gemini-firstboot-resize gemini-wifi gemini-dvfsp-late-probe \
+	cpufreq-dt-order gemini-a72-online \
+	gemini-quiet-console gemini-verbose-on-shutdown gemini-config-apply \
+	gemini-audio-route; do
+	[ -f "$OVERLAY/etc/systemd/system/$u.service" ] || continue
+	$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/$u.service" \
+		"$KALI_ROOT/etc/systemd/system/$u.service"
+	$SUDO ln -sf "../$u.service" \
+		"$KALI_ROOT/etc/systemd/system/multi-user.target.wants/$u.service"
+done
+
+# The two units that must only run once the boot has settled are started by
+# timers: "After=multi-user.target" plus "WantedBy=multi-user.target" is an
+# ordering cycle that systemd resolves by dropping the job.
+$SUDO install -d "$KALI_ROOT/etc/systemd/system/timers.target.wants"
+for t in gemini-dvfsp-late-probe cpufreq-dt-order gemini-time-sync gemini-bt-load; do
+	# earlier images enabled the .service directly; that is an ordering cycle
+	$SUDO rm -f "$KALI_ROOT/etc/systemd/system/multi-user.target.wants/$t.service"
+	$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/$t.timer" \
+		"$KALI_ROOT/etc/systemd/system/$t.timer"
+	$SUDO ln -sf "../$t.timer" \
+		"$KALI_ROOT/etc/systemd/system/timers.target.wants/$t.timer"
+done
+
+# ALSA baseline: without /var/lib/alsa/asound.state alsa-restore has nothing to
+# restore (the card comes up with the Speaker switch off and the sink probes
+# fail), and apt-less rebuilds cannot recreate it on the device.
+if [ -f "$OVERLAY/var/lib/alsa/asound.state" ]; then
+	$SUDO install -Dm644 "$OVERLAY/var/lib/alsa/asound.state" \
+		"$KALI_ROOT/var/lib/alsa/asound.state"
+fi
+
+# gemini-config: the raspi-config style switch tool (state applied at boot).
+$SUDO install -d "$KALI_ROOT/etc/gemini-config" \
+	"$KALI_ROOT/usr/share/gemini-config"
+$SUDO install -Dm644 "$OVERLAY/etc/gemini-config/state.conf" \
+	"$KALI_ROOT/etc/gemini-config/state.conf"
+$SUDO cp -a "$OVERLAY/usr/share/gemini-config/." \
+	"$KALI_ROOT/usr/share/gemini-config/"
+
+# BlueZ: Debian's main.conf leaves AutoEnable commented out (=true), which would
+# run the vendor BT init during boot - the sequence that used to wedge the unit.
+# Set it explicitly (5.85 here does not read main.conf.d/, so edit the file).
+if [ -f "$KALI_ROOT/etc/bluetooth/main.conf" ]; then
+	$SUDO sed -i 's/^#\{0,1\}AutoEnable=.*/AutoEnable=false/' \
+		"$KALI_ROOT/etc/bluetooth/main.conf"
+fi
+$SUDO ln -sf /lib/systemd/system/bluetooth.service \
+	"$KALI_ROOT/etc/systemd/system/multi-user.target.wants/bluetooth.service" 2>/dev/null || true
+
+# Drop the Debian-only units that cannot work on this board and otherwise just
+# show up as failed: lightdm takes tty7 (the Wayland session then gets no DRM
+# master), plymouth is not running, and there is no smartcard reader or NFS.
+for u in lightdm.service plymouth-quit.service plymouth-quit-wait.service \
+	pcscd.socket run-rpc_pipefs.mount; do
+	$SUDO ln -sf /dev/null "$KALI_ROOT/etc/systemd/system/$u"
+done
 
 # --- standalone boot configuration (Kali's rootfs expects Android around it) --
 $SUDO tee "$KALI_ROOT/etc/fstab" >/dev/null <<EOF
@@ -143,15 +206,16 @@ nameserver 1.1.1.1
 EOF
 $SUDO chmod 644 "$KALI_ROOT/etc/resolv.conf"
 
-# console autologin on tty1, like the Arch images: same drop-in, plus
-# StartLimitIntervalSec=0 so a crashing session cannot leave a dead tty.
-$SUDO tee "$KALI_ROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" >/dev/null <<'EOF'
+# console autologin on tty1 as the desktop user (kali), like the Arch images:
+# same drop-in, plus StartLimitIntervalSec=0 so a crashing session cannot leave
+# a dead tty.
+$SUDO tee "$KALI_ROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" >/dev/null <<EOF
 [Unit]
 StartLimitIntervalSec=0
 
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty --noreset --noclear --autologin root %I $TERM
+ExecStart=-/sbin/agetty --noreset --noclear --autologin $KUSER %I \$TERM
 EOF
 
 # root password "toor" (Kali's default) + password ssh login
@@ -193,11 +257,95 @@ if [ -d "$KDESK" ]; then
 	# xfconf channel files must live under ~/.config/xfce4/xfconf/, so the
 	# template keeps them inside xfce4/ already (kali/xfce4/xfconf/...)
 	$SUDO cp -a "$KDESK/xfce4" "$KALI_ROOT/usr/share/gemini/kali-desktop/"
+	[ -f "$KDESK/panel-default.xml" ] && $SUDO install -m644 "$KDESK/panel-default.xml" \
+		"$KALI_ROOT/usr/share/gemini/kali-desktop/panel-default.xml"
 	# 模板目录 xfce4/ 直接对应 ~/.config/xfce4（xfconf 也在里面）
 	$SUDO cp -a "$PROJECT_ROOT/rootfs/desktop-configs/xfce/udev/70-gemini-touch-labwc.rules" \
 		"$KALI_ROOT/usr/share/gemini/" 2>/dev/null || true
 	$SUDO install -Dm755 "$KDESK/bin/gemini-kali-gui" "$KALI_ROOT/usr/local/bin/gemini-kali-gui"
+	# Kali's stock panel default lists plugin ids 16/18 without definitions
+	# ("Plugin (null) could not be loaded"); ship the fixed layout system-wide
+	if [ -f "$KDESK/panel-default.xml" ]; then
+		$SUDO install -Dm644 "$KDESK/panel-default.xml" \
+			"$KALI_ROOT/etc/xdg/xfce4/panel/default.xml"
+	fi
 	log "Kali desktop template + gemini-kali-gui installed"
+
+	# First-boot provisioning: the NetHunter rootfs has no compositor and no
+	# alsa-utils, and those packages cannot be installed from the x86 build
+	# host.  A timer runs gemini-kali-desktop-setup once the system is online.
+	$SUDO install -Dm755 "$KDESK/bin/gemini-kali-desktop-setup" \
+		"$KALI_ROOT/usr/local/bin/gemini-kali-desktop-setup"
+	$SUDO install -Dm644 "$KDESK/gemini-kali-desktop.service" \
+		"$KALI_ROOT/etc/systemd/system/gemini-kali-desktop.service"
+	$SUDO install -Dm644 "$KDESK/gemini-kali-desktop.timer" \
+		"$KALI_ROOT/etc/systemd/system/gemini-kali-desktop.timer"
+	$SUDO ln -sf ../gemini-kali-desktop.timer \
+		"$KALI_ROOT/etc/systemd/system/timers.target.wants/gemini-kali-desktop.timer"
+
+	# --- 桌面会话用户：kali -------------------------------------------------
+	# 不要用 root 跑桌面：Kali 的 NetHunter rootfs 自带 uid 100000 的 kali 用户
+	# （在 sudo 组里），panel/applet/PipeWire 都以它运行，tty1 自动登录也是它。
+	KLINE=$(awk -F: -v u="$KUSER" '$1==u{print}' "$KALI_ROOT/etc/passwd")
+	if [ -n "$KLINE" ]; then
+		KHOME=$(printf '%s' "$KLINE" | cut -d: -f6)
+		# 宿主机上没有 kali 用户，chown 只能用数字 id（rootfs 里的 passwd 才是准的）
+		KUID=$(printf '%s' "$KLINE" | cut -d: -f3)
+		KGID=$(printf '%s' "$KLINE" | cut -d: -f4)
+		# 压缩包里 /home/kali 属主是 1000，而用户是 100000 —— 不修的话
+		# 用户写不了 ~/.config，xfconf/panel 全部失败
+		$SUDO chown -R "$KUID:$KGID" "$KALI_ROOT$KHOME"
+		for g in audio video input netdev plugdev sudo; do
+			$SUDO gpasswd --root "$KALI_ROOT" -a "$KUSER" "$g" >/dev/null 2>&1 || true
+		done
+		if [ -x /usr/bin/openssl ] && [ -f "$KALI_ROOT/etc/shadow" ]; then
+			hash=$(openssl passwd -6 kali)
+			$SUDO sed -i "s|^$KUSER:[^:]*:|$KUSER:$hash:|" "$KALI_ROOT/etc/shadow"
+		fi
+		# 配置模板（labwc + xfconf）直接放到会话用户的 ~/.config
+		if [ -d "$KDESK/xfce4" ]; then
+			$SUDO install -d -o "$KUID" -g "$KGID" "$KALI_ROOT$KHOME/.config"
+			# 注意复制的是 xfce4 目录本身：~/.config/xfce4/{labwc,xfconf}
+			# （早先写成 "xfce4/." 把 labwc 直接放进了 ~/.config，labwc 用
+			#  --config-dir ~/.config/xfce4/labwc，于是我们的配置根本不生效）
+			$SUDO rm -rf "$KALI_ROOT$KHOME/.config/labwc" \
+				"$KALI_ROOT$KHOME/.config/xfconf"
+			$SUDO cp -a "$KDESK/xfce4" "$KALI_ROOT$KHOME/.config/"
+			$SUDO chown -R "$KUID:$KGID" "$KALI_ROOT$KHOME/.config"
+		fi
+		# 登录 shell 是 zsh：会话钩子必须写在 ~/.zprofile
+		$SUDO tee "$KALI_ROOT$KHOME/.zprofile" >/dev/null <<'PROF'
+# Kali on the Gemini PDA: start the XFCE 4.20 Wayland session (labwc) on tty1.
+# environment.d/*.conf is normally read by the systemd user manager; this
+# session starts from the login shell, so export them here.
+if [ -d "$HOME/.config/environment.d" ]; then
+    set -a
+    for f in "$HOME"/.config/environment.d/*.conf; do
+        [ -r "$f" ] && . "$f"
+    done
+    set +a
+fi
+
+if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    # tty1 必须是活动 VT，否则 logind/libseat 不给 DRM master
+    chvt 1 2>/dev/null || true
+    if [ -x /usr/bin/labwc ]; then
+        # 保留会话输出，SSH 上排查用
+        exec startxfce4 --wayland >>/tmp/session.log 2>&1
+    else
+        echo
+        echo "桌面组件还没安装（labwc 不存在）。接上 USB 或 Wi-Fi 后运行："
+        echo "    gemini-kali-desktop-setup      # 或 sudo gemini-kali-gui install"
+        echo
+    fi
+fi
+
+[ -f ~/.bashrc ] && . ~/.bashrc
+PROF
+		$SUDO chown "$KUID:$KGID" "$KALI_ROOT$KHOME/.zprofile"
+		$SUDO chmod 644 "$KALI_ROOT$KHOME/.zprofile"
+		log "desktop session user: $KUSER ($KHOME), tty1 autologin"
+	fi
 fi
 
 # --------------------------------------------------------------- e2fs image ---
@@ -212,7 +360,8 @@ fi
 IMG_MB=$(( $(echo "$KALI_IMG_SIZE" | sed 's/[Gg]$//') * 1024 ))
 log "rootfs uses $(( used_kb / 1024 )) MiB; image $KALI_IMG_SIZE"
 
-if [ "$force" = 1 ] || [ ! -f "$KALI_IMG" ]; then
+if [ "$force" = 1 ] || [ ! -f "$KALI_IMG" ] ||
+	[ -n "$($SUDO find "$KALI_ROOT" -newer "$KALI_IMG" -print -quit 2>/dev/null)" ]; then
 	log "creating $KALI_IMG"
 	$SUDO rm -f "$KALI_IMG"
 	$SUDO mke2fs -q -t ext4 -F -L "$KALI_LABEL" \

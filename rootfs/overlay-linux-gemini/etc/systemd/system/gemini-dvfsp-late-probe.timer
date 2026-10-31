@@ -1,0 +1,14 @@
+[Unit]
+Description=Run the DVFSP late probe after the boot has settled
+
+[Timer]
+# The handoff turns "ready" ~45 s after boot, so there is no point in running
+# earlier; a timer keeps the 45 s wait out of the boot critical path without
+# the ordering cycle that "After=multi-user.target" + "WantedBy=multi-user.target"
+# creates (systemd drops such a job and the probe never runs at all).
+OnBootSec=25s
+AccuracySec=1s
+Unit=gemini-dvfsp-late-probe.service
+
+[Install]
+WantedBy=timers.target

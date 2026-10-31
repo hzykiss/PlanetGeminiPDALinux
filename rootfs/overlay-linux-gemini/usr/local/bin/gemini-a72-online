@@ -43,3 +43,5 @@ for c in 8 9; do
 			"$(cat "$BASE/cpu$c/cpufreq/scaling_cur_freq")" \
 			"$(cat "$BASE/cpu$c/cpufreq/scaling_max_freq")"
 done
+# the last [ -r ] test can be false (no cpufreq yet) - that is not an error
+exit 0

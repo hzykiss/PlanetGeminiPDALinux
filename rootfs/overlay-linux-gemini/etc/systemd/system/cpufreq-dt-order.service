@@ -1,11 +1,14 @@
 [Unit]
 Description=Load cpufreq-dt after the A72 preflight owns the OPP table
-After=multi-user.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c "for i in $(seq 1 90); do [ -e /sys/bus/platform/drivers/mt6797-a72-preflight/a72-power ] && break; sleep 1; done; exec /usr/bin/modprobe cpufreq_dt"
-
-[Install]
-WantedBy=multi-user.target
+# modprobe is /usr/bin/modprobe on Arch but /sbin/modprobe on Debian, so rely on
+# systemd's PATH instead of an absolute path.
+#
+# The default governor is performance (= all cores at max frequency, hot and
+# thirsty).  Switch to schedutil right here: gemini-dvfsp-late-probe runs
+# earlier and cannot set it, because the policies do not exist until
+# cpufreq_dt is loaded.
+ExecStart=/bin/sh -c "for i in $(seq 1 90); do [ -e /sys/bus/platform/drivers/mt6797-a72-preflight/a72-power ] && break; sleep 1; done; modprobe cpufreq_dt; command -v gemini-cpufreq >/dev/null && gemini-cpufreq set schedutil >/dev/null 2>&1; true"
