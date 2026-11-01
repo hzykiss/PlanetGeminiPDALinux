@@ -70,6 +70,17 @@ systemctl status gemini-touchpad     # 看是否在跑
 
 要改旋转/自定义参数：`systemctl edit gemini-touchpad` 覆盖 `ExecStart=`。
 
+## 界面细节（2026-11-01 调整）
+
+- **开关标识右对齐**：分组菜单里 `[ ]` / `[*]` 现在贴在列表右边缘。newt 给 tag 列
+  `max(tag)+2` 个字符单元，剩下的才是 item 文本宽度，所以 `do_group` 先把名称按
+  **显示宽度**（CJK 记 2 列：`chars + (bytes-chars)/2`）补齐到 `itemw-4`，再把标识放上去。
+- **状态框分行**：`status_rows()` 生成固定三列（id 12 / 简称 24 / 状态右对齐），
+  每个开关一行；需要重启的提示统一挪到表尾，不再把每行撑到自动换行。
+  TUI 的「当前状态」和命令行 `gemini-config status` 用的是同一份表格。
+- 修掉一个旧 bug：分组菜单标题显示成第一个 tag（比如 "ssh"）而不是组名（"系统服务"），
+  原因是 `set --` 覆盖了位置参数；现在先把标题存进 `gt_title`。
+
 ## 哪些开关会出现（按硬件/镜像自动裁剪）
 
 `gemini-config` 启动时会探测，**不会显示做不到的开关**：

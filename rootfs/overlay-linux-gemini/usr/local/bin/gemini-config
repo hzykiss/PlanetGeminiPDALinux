@@ -101,6 +101,22 @@ feat_name() {
 	esac
 }
 
+# compact label for the status table (the full names are too wide for columns)
+feat_short() {
+	case "$1" in
+	ssh)        echo "SSH 服务器" ;;
+	bt)         echo "蓝牙控制器" ;;
+	wifi)       echo "WiFi 无线电" ;;
+	wifips)     echo "WiFi 省电" ;;
+	als)        echo "环境光传感器" ;;
+	accel)      echo "加速度计/陀螺仪" ;;
+	a72)        echo "Cortex-A72 大核" ;;
+	audioawake) echo "音频保持唤醒" ;;
+	touchpad)   echo "触摸板模式" ;;
+	*)          echo "$1" ;;
+	esac
+}
+
 feat_desc() {
 	case "$1" in
 	ssh)        echo "开启 ssh 服务允许远程登录（关闭会断开当前 SSH 会话）" ;;
@@ -256,6 +272,25 @@ CalcSize() {
 
 OkBox()   { $TUI --title "$1" --msgbox "$2" "$HEIGHT" "$WIDTH" 3>&1 1>&2 2>&3; }
 YesNo()   { $TUI --title "$1" --yesno  "$2" "$HEIGHT" "$WIDTH" 3>&1 1>&2 2>&3; }
+# whiptail/newt lays text out in monospace cells, so padding needs the *display*
+# width, not the byte count: every CJK glyph is 3 bytes in UTF-8 but 2 columns.
+# chars + (bytes - chars)/2 is exactly that for UTF-8 text.
+dw() {
+	_b=$(printf '%s' "$1" | wc -c)
+	_c=$(printf '%s' "$1" | LC_ALL=C.UTF-8 wc -m)
+	echo $(( _c + (_b - _c) / 2 ))
+}
+
+# rpad STRING COLUMNS -> left-aligned, padded with spaces to COLUMNS cells
+rpad() {
+	_w=$(dw "$1")
+	if [ "$_w" -lt "$2" ]; then
+		printf '%s%*s' "$1" $(( $2 - _w )) ''
+	else
+		printf '%s' "$1"
+	fi
+}
+
 MARK()    { if "get_$1"; then echo "[*]"; else echo "[ ]"; fi; }
 STATECN() { if "get_$1"; then echo 开启; else echo 关闭; fi; }
 
@@ -289,24 +324,50 @@ $(feat_restart_text "$f")。
 }
 
 do_group() { # <title>
+	gt_title=$1
+	# newt gives the tag column max(tag)+2 cells and uses the rest for the item
+	# text, so pad the name to that remaining width and the mark lands flush
+	# against the right edge of the list box.
+	tagw=0
+	for f in $GROUP_IDS; do
+		[ "${#f}" -gt "$tagw" ] && tagw=${#f}
+	done
+	itemw=$(( WIDTH - 6 - (tagw + 2) ))
+	[ "$itemw" -lt 20 ] && itemw=20
 	while :; do
 		set --
 		for f in $GROUP_IDS; do
-			set -- "$@" "$f" "$(MARK "$f") $(feat_name "$f")"
+			set -- "$@" "$f" "$(rpad "$(feat_name "$f")" $(( itemw - 4 )))  $(MARK "$f")"
 		done
-		choice=$($TUI --title "$1" --menu "选择要切换的开关（Esc 返回）" \
+		choice=$($TUI --title "$gt_title" --menu "选择要切换的开关（Esc 返回）" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" "$@" 3>&1 1>&2 2>&3) || return 0
 		[ -n "${choice:-}" ] || return 0
 		do_toggle "$choice"
 	done
 }
 
-do_status() {
-	out=""
+# status_rows: the fixed-width table used by both the TUI box and `status`
+status_rows() {
+	# fixed columns: id (12) / short name (24) / state (right aligned)
+	printf '%s%s%s\n' "$(rpad "开关" 12)" "$(rpad "名称" 24)" "状态"
+	printf '%s%s%s\n' "$(rpad "------------" 12)" "$(rpad "------------------------" 24)" "------"
+	notes=""
 	for f in $FEATURES; do
-		out="$out$(printf '%-9s %-4s %s\n' "$f" "$(if get_$f; then echo 开; else echo 关; fi)" "$(feat_restart_text "$f")")"
+		if get_$f >/dev/null 2>&1; then st=开; else st=关; fi
+		printf '%s%s%s\n' "$(rpad "$f" 12)" "$(rpad "$(feat_short "$f")" 24)" "$(rpad "$st" 4)"
+		n=$(feat_restart_text "$f")
+		[ -n "$n" ] && notes="$notes - $(feat_short "$f")：$n"
+		[ -n "$n" ] && notes="$notes
+"
 	done
-	OkBox "当前状态" "$out"
+	[ -n "$notes" ] && {
+		printf '\n%s\n' "需要重启或重新登录才生效："
+		printf '%s' "$notes"
+	}
+}
+
+do_status() {
+	OkBox "当前状态" "$(status_rows)"
 }
 
 do_info() {
@@ -405,12 +466,8 @@ list)
 		if "get_$f"; then s=on; else s=off; fi
 		printf '%s\t%s\t%s\n' "$f" "$(feat_name "$f")" "$s"
 	done ;;
-status)
-	printf '%-10s %-30s %s\n' id 开关 说明
-	for f in $FEATURES; do
-		if "get_$f"; then s=开; else s=关; fi
-		printf '%-10s %-30s %s %s\n' "$f" "$(feat_name "$f")" "$s" "$(feat_restart_text "$f")"
-	done ;;
+status)  status_rows ;;
+status-raw) status_rows ;;
 info)
 	echo "型号      : $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
 	echo "内核      : $(uname -r) $(dmesg 2>/dev/null | grep -m1 -o '#[0-9]* SMP')"
