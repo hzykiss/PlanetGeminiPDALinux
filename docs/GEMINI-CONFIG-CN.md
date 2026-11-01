@@ -70,6 +70,17 @@ systemctl status gemini-touchpad     # 看是否在跑
 
 要改旋转/自定义参数：`systemctl edit gemini-touchpad` 覆盖 `ExecStart=`。
 
+## 哪些开关会出现（按硬件/镜像自动裁剪）
+
+`gemini-config` 启动时会探测，**不会显示做不到的开关**：
+
+| 开关 | 条件 | 说明 |
+| --- | --- | --- |
+| `wifips` | `iw dev wlan0 get power_save` 有输出 | mt6797-wifi 驱动返回 `Operation not supported (-95)` 时自动隐藏 |
+| `touchpad` | `/usr/bin/TouchpadEmulator` 存在 | 只有 Kali 镜像装了它（Arch/KDE 镜像不显示） |
+
+其余 7 个（ssh / bt / wifi / als / accel / a72 / audioawake）在所有镜像里都有。
+
 ## 开关一览
 
 | id | 项目 | 默认 | 实现 | 生效时机 |

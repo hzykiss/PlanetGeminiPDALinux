@@ -10,34 +10,39 @@ KALI_IMG_SIZE=12G make kali-image   # 显式指定镜像大小（默认按 rootf
 
 脚本：`scripts/64-build-kali-image.sh`（必须 root 运行，`make` 目标已经处理）。
 
-## 后续构建基座（2026-11-01 决定：改用方案 B）
+## 后续构建基座（2026-11-01 决定：改用方案 A）
 
 现在用的 **NetHunter full rootfs（方案 C）** 是给 Android chroot 的，属主 uid 1000、
-setuid 被剥、文件被裁，需要 `scripts/68-fix-kali-rootfs.sh` 兜底。**后续构建改成方案 B**：
+setuid 被剥、文件被裁，需要 `scripts/68-fix-kali-rootfs.sh` 兜底。
+**后续构建默认改成方案 A：官方 Kali rolling 的容器 rootfs。**
 
 | 方案 | 来源 | 说明 |
 | --- | --- | --- |
-| A | `docker export kalilinux/kali-rolling`（arm64，79 包 / 147 MB） | 最干净、永远最新，但要 apt 装 703 个桌面包（约 1.2–1.5 GB） |
-| **B（选定）** | **kali.org/get-kali → Kali ARM 的板级镜像**（`kali-linux-<ver>-<board>-arm64.img.xz`） | **开箱就是完整 Kali 桌面**，属主/setuid/包数据库都是官方状态 |
-| C（当前） | NetHunter full rootfs | 桌面预装但需 68 修复 |
+| **A（默认，选定）** | `docker export kalilinux/kali-rolling`（arm64，79 包 / 147 MB） | 官方 rolling，属主/setuid/包数据库天然正确，永远最新；桌面自己 apt 装（~703 个包 / 1.2–1.5 GB） |
+| B | kali.org 的 Kali ARM **板级**镜像（`kali-linux-<ver>-<board>-arm64.img.xz`） | 开箱完整桌面，但 Kali 没有通用 arm64 镜像，只能挑近似板子并丢掉其 boot/board 配置 |
+| C（历史） | NetHunter full rootfs | 桌面预装，但需 `68` 修复 |
 
-方案 B 的做法：
+方案 A 的做法：
 
-1. 从 <https://www.kali.org/get-kali/#kali-arm> 选最接近的 arm64 板级镜像
-   （Kali **不发布**通用 arm64 镜像，只有按板子的：Pinebook Pro / Raspberry Pi 5 / …），
-   下载 `kali-linux-<ver>-<board>-arm64.img.xz` 并解压；
-2. `mount -o loop,ro <img> /mnt`，把 ext4 根分区（通常是 p2）
-   `rsync -aHAX --numeric-owner /mnt/ out-kali/rootfs/`；
-3. **丢掉板级专属的东西**：`/boot/*`、`/etc/fstab`、uboot/extlinux 配置、板子的
-   NetworkManager 连接、`/etc/hostname`；保留 `/usr /etc /var /home` 与
-   `kali-desktop-xfce` 那一套；
-4. 之后流程不变：graft 内核/模块/固件/UCM/gemini 助手 →
-   `68-fix-kali-rootfs.sh`（兜底，正常应该什么都不用修）→ `65` 补装
-   `labwc wlr-randr grim alsa-utils xwayland xinput libdbus-glib-1-2`
-   （板级镜像一般已带 `kali-desktop-xfce`，可以精简）→ `66` TouchpadEmulator →
-   建 `kali` 用户/autologin → 生成镜像。
+```bash
+# 1. 取官方 rootfs（arm64）
+docker pull --platform linux/arm64 kalilinux/kali-rolling
+cid=$(docker create --platform linux/arm64 kalilinux/kali-rolling /bin/true)
+sudo docker export "$cid" | sudo tar -xpf - -C out-kali/rootfs --numeric-owner
+docker rm "$cid"
 
-> 如果哪天想要"通用、干净、永远最新"而不介意构建时多装 700 个包，用方案 A。
+# 2. 装桌面与运行时（在同一个 arm64 容器里 chroot 装，即 scripts/65 的机制）
+#    kali-desktop-xfce network-manager sudo openssh-server dbus polkitd #    labwc wlr-randr grim xwayland xinput alsa-utils network-manager-applet #    xfce4-power-manager xfce4-pulseaudio-plugin blueman upower libdbus-glib-1-2
+
+# 3. 建桌面用户（容器 rootfs 里没有 kali）
+useradd -m -s /usr/bin/zsh kali   # 密码 kali，加入 sudo/audio/video/input/netdev
+```
+
+之后流程不变：graft 内核/模块/固件/UCM/gemini 助手 → `68`（正常应该什么都不用修，
+留作兜底）→ `65` → `66` TouchpadEmulator → 桌面模板/autologin → 出镜像。
+
+代价：构建时多下载 ~1.2–1.5 GB（宿主机网络，很快），qemu 下装 703 个包约 10–15 分钟。
+好处：彻底不需要 rootfs 修补，镜像就是"官方 Kali rolling + 我们的内核/工具"。
 
 ## 用什么 rootfs
 

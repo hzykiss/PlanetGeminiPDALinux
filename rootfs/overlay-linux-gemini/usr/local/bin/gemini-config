@@ -16,7 +16,17 @@
 set -u
 
 CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
-FEATURES="ssh bt wifi wifips als accel a72 audioawake touchpad"
+FEATURES="ssh bt wifi wifips als accel a72 audioawake"
+# the touchpad (relative mouse) mode needs TouchpadEmulator + its unit; that pair
+# is only installed in the Kali image, so do not offer a switch that cannot work
+[ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
+
+# Wi-Fi power save is driver dependent: mt6797-wifi rejects it with
+# "Operation not supported", so do not offer a switch that can never work.
+if command -v iw >/dev/null 2>&1 && [ -d /sys/class/net/wlan0 ]; then
+	[ -z "$(iw dev wlan0 get power_save 2>/dev/null)" ] &&
+		FEATURES=$(printf '%s' "$FEATURES" | sed 's/ *\bwifips\b//')
+fi
 WP_CONF=/etc/wireplumber/wireplumber.conf.d/51-gemini-no-suspend.conf
 WP_TEMPLATE=/usr/share/gemini-config/51-gemini-no-suspend.conf
 
