@@ -1,0 +1,108 @@
+// Gemini PDA keyboard, US variant, with the Fn layer.
+//
+// On this keyboard the Fn key reports KEY_LEFTMETA (= <LWIN>), so the console
+// keymap (/usr/share/kbd/keymaps/gemini/gemini-us.map) gets the Fn symbols from
+// its Meta_* columns.  Wayland/X11 applications use XKB instead, and the stock
+// "us" layout has no Mod4 layer, which made the whole Fn layer ( - _ = + ~ [ ]
+// { } arrows, F1..F10, media keys ) unreachable there.
+//
+// This layout keeps "us" and adds the Fn layer as levels 3/4 with the standard
+// FOUR_LEVEL type, and maps <LWIN> to Mod5 (LevelThree) in addition to Mod4, so
+// Fn+<key> produces the same symbols as the console map.
+default partial alphanumeric_keys modifier_keys
+xkb_symbols "us" {
+    include "us(basic)"
+
+    modifier_map Mod5 { <LWIN> };
+
+    key <ESC> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Escape, Escape, Escape, Escape ] };
+    key <AE01> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0031, U0021, U007E, F1 ] };
+    key <AE02> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0032, U0040, U0060, F2 ] };
+    key <AE03> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0033, U0023, U00A3, F3 ] };
+    key <AE04> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0034, U0024, U20AC, F4 ] };
+    key <AE05> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0035, U0025, U003C, F5 ] };
+    key <AE06> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0036, U005E, U003E, F6 ] };
+    key <AE07> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0037, U0026, U005B, F7 ] };
+    key <AE08> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0038, U002A, U005D, F8 ] };
+    key <AE09> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0039, U0028, U007B, F9 ] };
+    key <AE10> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0030, U0029, U007D, F10 ] };
+    key <BKSP> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Delete, Delete, Delete, Delete ] };
+    key <TAB> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Tab, Meta_Tab, CtrlL_Lock, CtrlL_Lock ] };
+    key <AD01> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0071, U0051, U03A9, U03A9 ] };
+    key <AD02> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0077, U0057, U0141, U0141 ] };
+    key <AD03> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0065, U0045, U2122, U2122 ] };
+    key <AD04> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0072, U0052, Control_backslash, U00AE ] };
+    key <AD05> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0074, U0054, U00A5, U00A5 ] };
+    key <AD06> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0079, U0059, U2190, U2192 ] };
+    key <AD07> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0075, U0055, U2193, U2191 ] };
+    key <AD08> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0069, U0049, U002B, U00B1 ] };
+    key <AD09> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U006F, U004F, U002D, U00D8 ] };
+    key <AD10> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0070, U0050, U003D, U00DE ] };
+    key <RTRN> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Return, Return, Return, Return ] };
+    key <AC01> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0061, U0041, U00C6, U00C6 ] };
+    key <AC02> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0073, U0053, U00DF, U00A7 ] };
+    key <AC03> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0064, U0044, U00D0, U00D0 ] };
+    key <AC04> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0066, U0046, U00AA, U00AA ] };
+    key <AC05> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0067, U0047, U014B, U014A ] };
+    key <AC06> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0068, U0048, U00F7, dead_diaeresis ] };
+    key <AC07> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U006A, U004A, U005F, dead_circumflex ] };
+    key <AC08> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U006B, U004B, U003B, U00B0 ] };
+    key <AC09> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U006C, U004C, U0022, dead_kcaron ] };
+    key <AC11> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U005C, U007C, U003A, dead_acute ] };
+    key <BKSL> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U005C, U007C, U005C, U007C ] };
+    key <AB01> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U007A, U005A, U00AB, dead_belowdot ] };
+    key <AB02> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0078, U0058, U00BB, dead_abovedot ] };
+    key <AB03> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0063, U0043, U00A9, U00A9 ] };
+    key <AB04> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0076, U0056, U2018, U2018 ] };
+    key <AB05> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0062, U0042, U2019, U2019 ] };
+    key <AB06> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U006E, U004E, U00A1, U00A1 ] };
+    key <AB07> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U006D, U004D, U0027, dead_grave ] };
+    key <AB08> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U002C, U002F, U00D7, U00D7 ] };
+    key <AB09> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U002E, U003F, U263A, dead_tilde ] };
+    key <KPMU> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_Multiply, KP_Multiply, NoSymbol, KP_Multiply ] };
+    key <SPCE> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U0020, U0020, U00A0, U00A0 ] };
+    key <CAPS> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ CtrlL_Lock, CtrlL_Lock, CtrlL_Lock, CtrlL_Lock ] };
+    key <FK01> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F1, F13, Console_13, Console_25 ] };
+    key <FK02> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F2, F14, Console_14, Console_26 ] };
+    key <FK03> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F3, F15, Console_15, Console_27 ] };
+    key <FK04> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F4, F16, Console_16, Console_28 ] };
+    key <FK05> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F5, F17, Console_17, Console_29 ] };
+    key <FK06> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F6, F18, Console_18, Console_30 ] };
+    key <FK07> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F7, F19, Console_19, Console_31 ] };
+    key <FK08> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F8, F20, Console_20, Console_32 ] };
+    key <FK09> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F9, F21, Console_21, Console_33 ] };
+    key <FK10> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F10, F22, Console_22, Console_34 ] };
+    key <SCLK> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Scroll_Lock, Show_Memory, Show_Registers, Scroll_Lock ] };
+    key <KP7> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_7, KP_7, Hex_7, KP_7 ] };
+    key <KP8> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_8, KP_8, Hex_8, KP_8 ] };
+    key <KP9> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_9, KP_9, Hex_9, KP_9 ] };
+    key <KPSU> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_Subtract, KP_Subtract, NoSymbol, KP_Subtract ] };
+    key <KP4> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_4, KP_4, Hex_4, KP_4 ] };
+    key <KP5> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_5, KP_5, Hex_5, KP_5 ] };
+    key <KP6> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_6, KP_6, Hex_6, KP_6 ] };
+    key <KPAD> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_Add, KP_Add, NoSymbol, KP_Add ] };
+    key <KP1> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_1, KP_1, Hex_1, KP_1 ] };
+    key <KP2> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_2, KP_2, Hex_2, KP_2 ] };
+    key <KP3> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_3, KP_3, Hex_3, KP_3 ] };
+    key <KP0> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_0, KP_0, Hex_0, KP_0 ] };
+    key <KPDL> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_Decimal, KP_Decimal, KP_Decimal, KP_Decimal ] };
+    key <LVL3> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Last_Console, Last_Console, Last_Console, Last_Console ] };
+    key <LSGT> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ U003C, U003E, U007C, U00A6 ] };
+    key <FK11> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F11, F23, Console_23, Console_35 ] };
+    key <FK12> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ F12, F24, Console_24, Console_36 ] };
+    key <KPEN> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_Enter, KP_Enter, NoSymbol, KP_Enter ] };
+    key <KPDV> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_Divide, KP_Divide, NoSymbol, KP_Divide ] };
+    key <LNFD> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Break, Break, Break, Break ] };
+    key <HOME> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Home, Home, Home, Home ] };
+    key <UP> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Up, Up, Prior, Prior ] };
+    key <PGUP> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Prior, NoSymbol, Prior, Prior ] };
+    key <LEFT> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Left, Left, Home, Home ] };
+    key <RGHT> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Right, Right, End, End ] };
+    key <END> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ End, End, End, End ] };
+    key <DOWN> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Down, Down, Next, Next ] };
+    key <PGDN> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Next, NoSymbol, Next, Next ] };
+    key <INS> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Insert, Insert, Insert, Insert ] };
+    key <DELE> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Delete, Delete, Delete, Delete ] };
+    key <PAUS> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ Pause, Pause, Pause, Pause ] };
+    key <I129> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ KP_Decimal, KP_Decimal, KP_Decimal, KP_Decimal ] };
+};

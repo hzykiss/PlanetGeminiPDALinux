@@ -349,6 +349,27 @@ PROF
 	esac
 	chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.bash_profile' 2>/dev/null || true
 
+	# --- Gemini keyboard: XKB layout with the Fn layer ------------------------
+	# The Fn key reports KEY_LEFTMETA, so the console keymap gets the Fn symbols
+	# from its Meta_* columns, but Wayland/X11 applications use XKB and the stock
+	# "us" layout has no Mod4 layer: - _ = + ~ [ ] { } arrows, F1..F10 and the
+	# media keys were unreachable.  Installed for every desktop (harmless for the
+	# wlroots ones, they can select "gemini" too).
+	if [ -f /desktop-configs/gemini-xkb-symbols ]; then
+		install -Dm644 /desktop-configs/gemini-xkb-symbols \
+			"$ROOT/usr/share/X11/xkb/symbols/gemini"
+		mkdir -p "$ROOT/home/gemini/.config"
+		cat > "$ROOT/home/gemini/.config/kxkbrc" <<'KX'
+[Layout]
+LayoutList=gemini
+Model=pc105
+Options=
+ResetOldOptions=true
+Use=true
+KX
+		chown gemini:gemini "$ROOT/home/gemini/.config/kxkbrc" 2>/dev/null || true
+	fi
+
 	# --- desktop configuration (from rootfs/desktop-configs/<desktop>) ---
 	echo "[rootfs] installing $DESKTOP configuration"
 	install -d "$ROOT/home/gemini/.config" "$ROOT/home/gemini/Pictures/wallpapers"

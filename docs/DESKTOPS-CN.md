@@ -449,3 +449,42 @@ localectl set-x11-keymap us pc105      # 写 /etc/X11/xorg.conf.d/00-keyboard.co
 
 改完控制台 keymap 后当前 VT 立即生效；GUI 的布局改动需要**重新登录**（或 System Settings →
 Keyboard 里手动选 `us`）。
+
+### Fn 层在 GUI 里打不出来（`-` `_` `=` `/` `~` …）—— 已修
+
+现象：控制台能打 `-`/`_`/`/`，但 Konsole 等 GUI 应用里这些符号完全出不来。
+
+原因：这台键盘的 **Fn 物理键上报的是 `KEY_LEFTMETA`（Super/Mod4）**（`evtest` 实测：
+按 Fn 出 `code 125 (KEY_LEFTMETA)`）。控制台的 kbd keymap 有 `Meta_*` 列，所以 VT 正常；
+而 Wayland/X11 用的 XKB `us` 布局**根本没有 Mod4 层**，于是整个 Fn 层
+（`- _ = + ~ @ # [ ] { }`、方向键、F1–F10、媒体键）在 GUI 里全部丢失。
+
+修法：生成一个 Gemini 专用 XKB 布局（`rootfs/desktop-configs/gemini-xkb-symbols`，
+装到 `/usr/share/X11/xkb/symbols/gemini`，以 console keymap 的第 3/4 列为 Fn/Fn+Shift 层）：
+
+```xkb
+default partial alphanumeric_keys modifier_keys
+xkb_symbols "us" {
+    include "us(basic)"
+    modifier_map Mod5 { <LWIN> };        // Fn 同时是 LevelThree
+    key <AD09> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ o, O, minus, Oslash ] };
+    key <AD10> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ p, P, equal, THORN ] };
+    key <AB08> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ comma, slash, multiply, multiply ] };
+    …
+};
+```
+
+然后让 KDE 用它：`~/.config/kxkbrc` → `LayoutList=gemini`（构建时已写入）。
+验证：`xkbcli compile-keymap --layout gemini`（不能有 ERROR / unrecognized keysym），
+`journalctl -b _COMM=kwin_wayland | grep XKB` 应为空。改完需重新登录。
+
+### ⚠️ 不要在 KDE 里用分数缩放（1.25/1.5）——会把 panfrost 打死
+
+实测：把显示缩放设成 **1.25** 后，`panfrost` 开始刷
+`js fault, js=0, status=INSTR_INVALID_ENC` + `Gave up allocating registers`，
+KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷启动），
+而且已经被写坏的 `~/.config/kscreen/*` 会让它每次开机复发
+（这次是挪走整个 `~/.config` 才恢复）。
+
+结论：这台机器的 KDE 桌面**只用 scale=1（2160×1080）**；需要更大 UI 就调字体 DPI
+（`系统设置 → 字体`），不要碰分数缩放。`kwinrc` 里的模糊/半透明特效也建议关掉。
