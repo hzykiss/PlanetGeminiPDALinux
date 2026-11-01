@@ -14,6 +14,23 @@ Gemini 的触摸屏可以工作在两种模式下，用 `gemini-config` 的 **to
 
 ---
 
+## 0. 每个镜像都装（2026-11-01 定）
+
+TouchpadEmulator **不是 Kali 专属**：所有构建出来的系统（Kali、Arch KDE/niri/XFCE…）
+都默认带它，`gemini-config` 的 touchpad 开关在所有镜像里都能用。
+
+| 镜像 | 在哪构建 | 说明 |
+| --- | --- | --- |
+| Kali | `scripts/66-touchpad-emulator.sh`（arm64 Kali 容器，`64` 调用） | 装 `/usr/bin/TouchpadEmulator` + `libdbus-glib-1-2` |
+| Arch（KDE/niri/Hyprland/XFCE） | `scripts/60-rootfs-inner.sh` 末尾（arm64 Arch 容器里 `pacman -S dbus-glib gcc make pkgconf` → `make`） | 装完把 gcc/make/pkgconf 再 `pacman -Rns` 掉，镜像不会变大 |
+| 共同部分 | overlay：`etc/modules-load.d/uinput.conf`、`etc/udev/rules.d/10-uinput.rules`、`multi-user.target.wants/gemini-touchpad.service`、`/usr/local/bin/gemini-touchpad-check` | 两边都从 overlay 拿到，单元默认 enabled（绝对模式下 `ExecCondition` 会跳过） |
+
+内核侧两边都用同一个 `CONFIG_INPUT_UINPUT=m`（`patches/config/gemini-arch-linux-gemini.fragment`），
+所以 `uinput.ko` 随镜像走。**给已经在跑的老镜像补装**：
+`scp out-gemini/modules/.../uinput.ko` + `depmod -a` + `modprobe uinput` +
+`pacman -S dbus-glib`（Arch）或 `apt-get install libdbus-glib-1-2`（Kali）+
+拷 `/usr/bin/TouchpadEmulator`（可以从 `out-kali/rootfs/usr/bin/` 拿，glibc 二进制两边通用）。
+
 ## 1. 组件一览
 
 | 组件 | 路径（镜像内） | 作用 |

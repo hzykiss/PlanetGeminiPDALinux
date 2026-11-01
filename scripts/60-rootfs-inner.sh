@@ -430,6 +430,32 @@ fi
 # gpg-agent sockets are runtime artefacts; do not put them in the image.
 rm -f "$ROOT"/etc/pacman.d/gnupg/S.* 2>/dev/null || true
 
+
+# --- TouchpadEmulator: every image ships the relative-touchpad mode ---------
+# gemini-config's "touchpad" switch needs /usr/bin/TouchpadEmulator; it is a
+# small C program from https://github.com/CalcProgrammer1/TouchpadEmulator
+# (pinned commit) that grabs the touchscreen and feeds a virtual mouse through
+# /dev/uinput (kernel CONFIG_INPUT_UINPUT=m).  Build it here, in the arm64
+# container, so the binary matches the rootfs.
+echo "[rootfs] building TouchpadEmulator"
+retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+	gcc make pkgconf git dbus-glib >/dev/null
+TPE_SRC=/tmp/TouchpadEmulator
+rm -rf "$TPE_SRC"
+if git clone -q https://github.com/CalcProgrammer1/TouchpadEmulator "$TPE_SRC" &&
+	git -C "$TPE_SRC" checkout -q "${TOUCHPAD_EMULATOR_COMMIT:-aa6a4871658177880dcb7f140d15563546c1a2d6}" &&
+	make -C "$TPE_SRC" >/dev/null; then
+	install -Dm755 "$TPE_SRC/TouchpadEmulator" /usr/bin/TouchpadEmulator
+	echo "[rootfs] TouchpadEmulator installed"
+else
+	echo "[rootfs] WARNING: TouchpadEmulator build failed (touchpad switch will be hidden)"
+fi
+rm -rf "$TPE_SRC"
+# keep the image lean: the compiler is only needed for the build above
+if [ "${DESKTOP:-none}" != none ]; then
+	pacman -Rns --noconfirm gcc make pkgconf 2>/dev/null || true
+fi
+
 echo "[rootfs] unmounting pseudo filesystems"
 umount "$ROOT/proc" 2>/dev/null || true
 umount "$ROOT/sys" 2>/dev/null || true
