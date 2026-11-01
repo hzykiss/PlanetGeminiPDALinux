@@ -35,6 +35,20 @@ ATTEMPTS="${ATTEMPTS:-1}"
 WAIT_SECONDS="${WAIT_SECONDS:-130}"
 DEVICES="${DEVICES:-10.15.19.82:10.15.20.83}"
 
+# libusb is only allowed to buffer 16 MiB of usbfs memory by default, and SPFT's
+# DA protocol blows through that on a long download: the transfer then dies at a
+# random offset with STATUS_DOWNLOAD_EXCEPTION (-1073414141).  Check it early.
+USBUFS_MIN="${USBUFS_MIN:-32}"
+check_usbfs() {
+	local f=/sys/module/usbcore/parameters/usbfs_memory_mb cur
+	[ -r "$f" ] || return 0
+	cur=$(cat "$f" 2>/dev/null || echo 0)
+	if [ "${cur:-0}" -lt "$USBUFS_MIN" ]; then
+		warn "usbfs_memory_mb=$cur is too small for a long download; run:"
+		warn "  echo 1000 | sudo tee $f     (docs/FLASHING-CN.md \u00a71)"
+	fi
+}
+
 usage() {
 	sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 	exit 1
@@ -178,6 +192,8 @@ PY
 	fi
 	return 0
 }
+
+check_usbfs
 
 rc=0
 if [ "${#reboot_hosts[@]}" -eq 0 ]; then

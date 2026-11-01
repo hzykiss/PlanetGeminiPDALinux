@@ -168,6 +168,15 @@ $SUDO install -Dm644 "$OVERLAY/etc/gemini-config/state.conf" \
 $SUDO cp -a "$OVERLAY/usr/share/gemini-config/." \
 	"$KALI_ROOT/usr/share/gemini-config/"
 
+# rtkit-daemon: the NetHunter tarball ships the unit but not the account, so it
+# exits with "Failed to find user 'rtkit'" (leaves the system "degraded").
+if [ -f "$KALI_ROOT/etc/passwd" ] && ! grep -q '^rtkit:' "$KALI_ROOT/etc/passwd"; then
+	$SUDO sh -c "printf 'rtkit:x:131:131:RealtimeKit:/proc:/usr/sbin/nologin\n' >> '$KALI_ROOT/etc/passwd'"
+	$SUDO sh -c "printf 'rtkit:x:131:\n' >> '$KALI_ROOT/etc/group'"
+	$SUDO sh -c "printf 'rtkit:!:20000:0:99999:7:::\n' >> '$KALI_ROOT/etc/shadow'"
+	$SUDO sh -c "printf 'rtkit:!::\n' >> '$KALI_ROOT/etc/gshadow'"
+fi
+
 # BlueZ: Debian's main.conf leaves AutoEnable commented out (=true), which would
 # run the vendor BT init during boot - the sequence that used to wedge the unit.
 # Set it explicitly (5.85 here does not read main.conf.d/, so edit the file).
