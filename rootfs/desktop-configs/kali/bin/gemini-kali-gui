@@ -108,6 +108,9 @@ if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1
     chvt 1 2>/dev/null || true
     # keep the session's stdout/stderr: it normally goes to the panel console
     # and is invisible over ssh, which makes failures very hard to debug
+    if [ "$(cat /etc/gemini/session-type 2>/dev/null)" = x11 ]; then
+        exec startxfce4 >>/tmp/session.log 2>&1
+    fi
     exec startxfce4 --wayland >>/tmp/session.log 2>&1
 fi
 

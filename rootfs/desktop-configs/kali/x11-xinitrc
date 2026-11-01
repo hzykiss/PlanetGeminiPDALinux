@@ -1,0 +1,17 @@
+#!/bin/sh
+# X11 XFCE session on the Gemini PDA (selected with `gemini-session-type x11`).
+#
+# The panel is a portrait panel and X11 does not know about the DRM
+# panel-orientation property, so the output has to be rotated here, and the
+# touchscreen needs the matching coordinate transformation matrix (same values
+# as the libinput rule used in the Wayland session: x' = 1-y, y' = x).
+for o in $(xrandr 2>/dev/null | awk '/ connected/{print $1}'); do
+	xrandr --output "$o" --rotate left 2>/dev/null || true
+done
+if command -v xinput >/dev/null 2>&1; then
+	touch_dev=$(xinput list --name-only 2>/dev/null | grep -im1 touch)
+	[ -n "$touch_dev" ] && xinput set-prop "$touch_dev" \
+		"Coordinate Transformation Matrix" 0 -1 1 1 0 0 2>/dev/null
+fi
+# keep the session output where it can be read over ssh
+exec startxfce4

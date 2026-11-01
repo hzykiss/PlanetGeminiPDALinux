@@ -1,0 +1,10 @@
+[Unit]
+Description=Check once after boot that the chosen session type came up
+
+[Timer]
+OnBootSec=60s
+AccuracySec=5s
+Unit=gemini-session-guard.service
+
+[Install]
+WantedBy=timers.target

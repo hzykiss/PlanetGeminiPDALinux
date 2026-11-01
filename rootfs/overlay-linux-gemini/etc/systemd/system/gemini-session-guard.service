@@ -1,0 +1,7 @@
+[Unit]
+Description=Fall back to the Wayland session when X11 did not start
+After=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-session-guard

@@ -120,7 +120,8 @@ for b in gemini-firstboot-resize gemini-audio gemini-brightness gemini-info gemi
 	gemini-wifi-start gemini-bt gemini-keymap gemini-cpufreq gemini-battery \
 	gemini-time-sync gemini-dvfsp-late-probe gemini-a72-online gemini-loglevel \
 	gemini-wifi-power gemini-config gemini-output-rotate gemini-display-scale \
-	gemini-usb-gateway; do
+	gemini-usb-gateway gemini-touchpad-check gemini-session-type \
+	gemini-session-guard; do
 	[ -f "$OVERLAY/usr/local/bin/$b" ] || continue
 	$SUDO install -Dm755 "$OVERLAY/usr/local/bin/$b" "$KALI_ROOT/usr/local/bin/$b"
 done
@@ -133,7 +134,7 @@ done
 for u in gemini-firstboot-resize gemini-wifi gemini-dvfsp-late-probe \
 	cpufreq-dt-order gemini-a72-online \
 	gemini-quiet-console gemini-verbose-on-shutdown gemini-config-apply \
-	gemini-audio-route; do
+	gemini-audio-route gemini-touchpad; do
 	[ -f "$OVERLAY/etc/systemd/system/$u.service" ] || continue
 	$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/$u.service" \
 		"$KALI_ROOT/etc/systemd/system/$u.service"
@@ -145,7 +146,8 @@ done
 # timers: "After=multi-user.target" plus "WantedBy=multi-user.target" is an
 # ordering cycle that systemd resolves by dropping the job.
 $SUDO install -d "$KALI_ROOT/etc/systemd/system/timers.target.wants"
-for t in gemini-dvfsp-late-probe cpufreq-dt-order gemini-time-sync gemini-bt-load; do
+for t in gemini-dvfsp-late-probe cpufreq-dt-order gemini-time-sync gemini-bt-load \
+	gemini-session-guard; do
 	# earlier images enabled the .service directly; that is an ordering cycle
 	$SUDO rm -f "$KALI_ROOT/etc/systemd/system/multi-user.target.wants/$t.service"
 	$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/$t.timer" \
@@ -348,7 +350,10 @@ fi
 if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
     # tty1 必须是活动 VT，否则 logind/libseat 不给 DRM master
     chvt 1 2>/dev/null || true
-    if [ -x /usr/bin/labwc ]; then
+    if [ "$(cat /etc/gemini/session-type 2>/dev/null)" = x11 ]; then
+        # X11 session (Xorg + xfwm4); needs xserver-xorg-* and xinit
+        exec startxfce4 >>/tmp/session.log 2>&1
+    elif [ -x /usr/bin/labwc ]; then
         # 保留会话输出，SSH 上排查用
         exec startxfce4 --wayland >>/tmp/session.log 2>&1
     else
@@ -363,6 +368,11 @@ fi
 PROF
 		$SUDO chown "$KUID:$KGID" "$KALI_ROOT$KHOME/.zprofile"
 		$SUDO chmod 644 "$KALI_ROOT$KHOME/.zprofile"
+		# X11 session (gemini-session-type x11) starts through ~/.xinitrc
+		if [ -f "$KDESK/x11-xinitrc" ]; then
+			$SUDO install -o "$KUID" -g "$KGID" -m 755 "$KDESK/x11-xinitrc" \
+				"$KALI_ROOT$KHOME/.xinitrc"
+		fi
 		log "desktop session user: $KUSER ($KHOME), tty1 autologin"
 	fi
 fi
@@ -373,14 +383,24 @@ fi
 # qemu-user binfmt) can run the rootfs' own apt, so the image is complete out of
 # the box.  KALI_BAKE_PKGS=0 skips this and lets gemini-kali-desktop-setup do it
 # on first boot instead (needs network there).
-if [ -f "$KALI_ROOT/var/lib/gemini/kali-desktop.done" ] && [ "${KALI_BAKE_FORCE:-0}" != 1 ]; then
-	log "desktop packages already installed in this rootfs; skipping (KALI_BAKE_FORCE=1 to redo)"
-elif [ "${KALI_BAKE_PKGS:-1}" = 1 ] && command -v docker >/dev/null 2>&1; then
+if [ "${KALI_BAKE_PKGS:-1}" = 1 ] && command -v docker >/dev/null 2>&1; then
 	if ! KALI_ROOT="$KALI_ROOT" "$PROJECT_ROOT/scripts/65-kali-packages.sh"; then
 		warn "build-time package install failed - the image will install them on first boot"
 	fi
 else
 	log "skipping the build-time package install (no docker or KALI_BAKE_PKGS=$KALI_BAKE_PKGS)"
+fi
+
+# ------------------------------------------------- touchpad emulator (C) -----
+# Relative ("laptop touchpad") mode uses upstream's TouchpadEmulator; it is a C
+# program, so it has to be built for arm64 (same container trick as the packages).
+if [ "${KALI_BUILD_TOUCHPAD:-1}" = 1 ] && command -v docker >/dev/null 2>&1; then
+	if ! KALI_ROOT="$KALI_ROOT" CACHE_DIR="$CACHE_DIR" \
+		"$PROJECT_ROOT/scripts/66-touchpad-emulator.sh"; then
+		warn "TouchpadEmulator build failed - the touchpad switch will not work"
+	fi
+else
+	log "skipping the TouchpadEmulator build (no docker or KALI_BUILD_TOUCHPAD=$KALI_BUILD_TOUCHPAD)"
 fi
 
 # --------------------------------------------------------------- e2fs image ---

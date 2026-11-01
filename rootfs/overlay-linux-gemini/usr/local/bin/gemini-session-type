@@ -1,0 +1,27 @@
+#!/bin/sh
+# Choose between the Wayland (labwc) and the X11 (Xorg + xfwm4) XFCE session.
+#
+#   gemini-session-type              # show
+#   gemini-session-type x11          # switch to X11
+#   gemini-session-type wayland      # switch back (default)
+#
+# The setting is read by /home/kali/.zprofile on tty1: Wayland runs
+# `startxfce4 --wayland`, X11 runs `startxfce4` (which uses startx/Xorg).
+# A logout/login (systemctl restart getty@tty1) applies it.
+#
+# Historical note: the *fbdev* Xorg driver hung this SoC hard, but Xorg with the
+# modesetting driver does start here (it needs a real seat session, not an SSH
+# one, to be allowed to take /dev/dri/card0).
+set -u
+CONF=/etc/gemini/session-type
+cur() { cat "$CONF" 2>/dev/null || echo wayland; }
+
+case "${1:-}" in
+'')	printf 'session = %s (config: %s)\n' "$(cur)" "$CONF" ;;
+wayland|x11)
+	mkdir -p /etc/gemini
+	echo "$1" >"$CONF"
+	echo "session = $1 (生效: systemctl restart getty@tty1 或重新登录)"
+	[ "$1" = x11 ] && echo "提示: X11 首次测试建议在旁边，硬件看门狗 31 s 内会自救" ;;
+*)	echo "usage: gemini-session-type [wayland|x11]" >&2; exit 2 ;;
+esac

@@ -141,6 +141,43 @@ x86 主机上、没有 arm64 chroot，装不了这些包。所以：
 那个条目（面板/桌面都起来了，屏幕还是 1080×2160 竖屏）。修好后 `grim` 出来的图应该
 是 **2160×1080**。
 
+### 触摸的两种模式
+
+`gemini-config` 新增 `touchpad` 开关（默认**关** = 绝对模式，点哪指哪）：
+
+- **开**：上游项目
+  [TouchpadEmulator](https://github.com/CalcProgrammer1/TouchpadEmulator)
+  抓住触摸屏（EVIOCGRAB）并用 `/dev/uinput` 发虚拟鼠标：单指拖动移光标、
+  轻点=左键、按住 1 s=拖拽、按住一指再点第二指=右键、双指滑动=滚轮
+  （`scripts/66-touchpad-emulator.sh` 在 arm64 容器里编译，钉在提交 `aa6a487`）；
+- **关**：进程直接退出，设备原样交给合成器。
+
+依赖内核 `CONFIG_INPUT_UINPUT=m`（fragment 已加，构建时生成 `uinput.ko`）和
+`libdbus-glib-1-2`（构建时 apt 装进镜像）。
+
+### X11 会话（可选，默认 Wayland）
+
+```bash
+gemini-session-type            # 看当前
+gemini-session-type x11        # 切到 X11（Xorg + xfwm4）
+gemini-session-type wayland    # 切回（默认）
+systemctl restart getty@tty1   # 重新登录使设置生效
+```
+
+X11 下转屏和触摸由 `~/.xinitrc` 负责（`xrandr --rotate left` +
+`xinput set-prop ... "Coordinate Transformation Matrix" 0 -1 1 1 0 0`），然后
+`exec startxfce4`。
+
+两个注意点：
+
+1. **历史上 Xorg 的 fbdev 驱动会把整机锁死**（SSH 秒断、无 oops）。现在用的是
+   `modesetting` 驱动（KMS），Xorg 能起来；但从 SSH 里起不行——logind 会拒绝把
+   `/dev/dri/card0` 交给非 seat 会话（`failed to take device /dev/dri/card0:
+   Operation not permitted`），必须从 tty1 的登录会话里启动。
+2. 万一 X11 起不来（或把机器挂死），硬件看门狗 31 s 会重启，然后
+   `gemini-session-guard.timer`（boot+60 s）发现没有 Xorg 就把
+   `/etc/gemini/session-type` 改回 `wayland` 并重启 getty —— 不会死循环。
+
 ### 缩放（为什么 XFCE 里设 1.5 倍没反应）
 
 XFCE 的「显示」对话框在 **Wayland 会话里改不了缩放**：它只会去调 X11 的 xrandr

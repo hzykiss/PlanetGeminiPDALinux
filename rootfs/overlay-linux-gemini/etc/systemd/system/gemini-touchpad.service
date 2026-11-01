@@ -1,0 +1,22 @@
+[Unit]
+Description=Touchpad emulation for the Gemini touchscreen (TouchpadEmulator)
+Documentation=file:/usr/share/doc/gemini/GEMINI-CONFIG-CN.md
+# Only runs when gemini-config's "touchpad" switch is on; in absolute mode the
+# compositor keeps seeing a normal touchscreen and this unit is skipped.
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+# skip the unit entirely in absolute mode (ExecCondition must live in [Service])
+ExecCondition=/usr/local/bin/gemini-touchpad-check
+# --no-buttons: never grab the Gemini's volume keys (they are amixer's job)
+# --no-slider:  there is no alert slider here
+# --no-keyboard: no on-screen keyboard / Phosh integration
+# --rotation-override 270: the panel is mounted portrait and the compositor
+#                rotates the output, so touch deltas have to be rotated too
+ExecStart=/usr/bin/TouchpadEmulator --no-buttons --no-slider --no-keyboard --rotation-override 270
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

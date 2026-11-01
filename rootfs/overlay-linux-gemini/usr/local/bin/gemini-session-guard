@@ -1,0 +1,13 @@
+#!/bin/sh
+# Safety net for the opt-in X11 session (gemini-session-type x11).
+#
+# If /etc/gemini/session-type says x11 but no X server is running a minute after
+# boot, the X11 session failed (or hung the SoC and the hardware watchdog
+# rebooted us) - fall back to the Wayland session so the device always comes up
+# with a desktop instead of boot-looping into a broken session.
+set -u
+[ "$(cat /etc/gemini/session-type 2>/dev/null)" = x11 ] || exit 0
+pgrep -x Xorg >/dev/null 2>&1 || pgrep -x X >/dev/null 2>&1 && exit 0
+echo wayland > /etc/gemini/session-type
+logger -t gemini-session "X11 session did not come up; reverted to Wayland"
+systemctl restart getty@tty1 2>/dev/null || true

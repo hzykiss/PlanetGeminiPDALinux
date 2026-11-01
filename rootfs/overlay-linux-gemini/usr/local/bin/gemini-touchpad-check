@@ -1,0 +1,7 @@
+#!/bin/sh
+# ExecCondition for gemini-touchpad.service: only run TouchpadEmulator when the
+# user chose the relative ("touchpad") mode in gemini-config.
+#
+#   echo rel > /etc/gemini/touch-mode   -> touchpad emulation
+#   echo abs > /etc/gemini/touch-mode   -> absolute touchscreen (default)
+[ "$(cat /etc/gemini/touch-mode 2>/dev/null)" = rel ]

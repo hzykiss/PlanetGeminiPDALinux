@@ -21,9 +21,18 @@ source "$(dirname "$0")/lib.sh"
 KALI_DIR="${KALI_DIR:-$PROJECT_ROOT/out-kali}"
 KALI_ROOT="${KALI_ROOT:-$KALI_DIR/rootfs}"
 IMAGE="${KALI_BAKE_IMAGE:-kalilinux/kali-rolling}"
-PKGS="${KALI_PKGS:-labwc wlr-randr grim alsa-utils xwayland}"
+PKGS="${KALI_PKGS:-labwc wlr-randr grim alsa-utils xwayland libdbus-glib-1-2 xinput}"
+MARKER="$KALI_ROOT/var/lib/gemini/kali-desktop.done"
 
 [ -x "$KALI_ROOT/usr/bin/apt-get" ] || die "no Kali rootfs at $KALI_ROOT"
+
+# The marker records *which* packages were baked, so adding one to the list
+# above re-runs the install automatically (KALI_BAKE_FORCE=1 forces it anyway).
+if [ -f "$MARKER" ] && [ "$(cat "$MARKER" 2>/dev/null)" = "$PKGS" ] &&
+	[ "${KALI_BAKE_FORCE:-0}" != 1 ]; then
+	log "desktop packages already baked in ($PKGS); nothing to do"
+	exit 0
+fi
 command -v docker >/dev/null 2>&1 || die "docker is required to install packages at build time"
 
 log "installing into $KALI_ROOT: $PKGS (arm64 container, this takes a while)"
@@ -49,13 +58,13 @@ chroot /kali /bin/bash -c "
 "
 '
 
-# the desktop packages are in, so the first-boot installer has nothing to do
+# the packages are in, so the first-boot installer has nothing to do; the file
+# also records the package list so a changed list re-runs this script
 if [ "$(id -u)" -eq 0 ]; then
-	install -d "$KALI_ROOT/var/lib/gemini"
-	touch "$KALI_ROOT/var/lib/gemini/kali-desktop.done"
+	mkdir -p "$(dirname "$MARKER")"
+	printf '%s\n' "$PKGS" >"$MARKER"
 else
-	sudo sh -c "install -d '$KALI_ROOT/var/lib/gemini' &&
-		touch '$KALI_ROOT/var/lib/gemini/kali-desktop.done'"
+	sudo sh -c "mkdir -p '$(dirname "$MARKER")' && printf '%s\n' '$PKGS' >'$MARKER'"
 fi
 
 log "done: $(du -sh "$KALI_ROOT" 2>/dev/null | cut -f1) rootfs"

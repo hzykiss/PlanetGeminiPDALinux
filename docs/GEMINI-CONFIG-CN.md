@@ -20,6 +20,56 @@ sudo gemini-config
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
+
+### touchpad：触摸屏当相对指针（触摸板模式）
+
+```
+关（默认）= 绝对模式：点哪指哪
+开        = 相对模式：用上游 TouchpadEmulator
+            单指拖动        = 移动光标
+            单指轻点        = 左键单击
+            单指按住 1 s    = 开始拖拽（左键保持按下）
+            按住一指再点第二指 = 右键单击
+            双指滑动        = 滚轮
+```
+
+实现用的是开源项目 [CalcProgrammer1/TouchpadEmulator](https://github.com/CalcProgrammer1/TouchpadEmulator)
+（GPL-2.0-or-later，单个 C 文件）：它用 `EVIOCGRAB` 抓住触摸屏，通过 `/dev/uinput`
+建一个虚拟鼠标。构建脚本 `scripts/66-touchpad-emulator.sh` 在 arm64 Kali 容器里
+编译（提交钉在 `aa6a487`），装到镜像的 `/usr/bin/TouchpadEmulator`；
+`gemini-touchpad.service` 用 `ExecCondition` 读 `/etc/gemini/touch-mode`，
+只有选「相对模式」时才启动，绝对模式下服务根本不跑、设备原样交给合成器。
+
+开关：
+
+```bash
+gemini-config nonint do_touchpad 0   # 开（相对模式）
+gemini-config nonint do_touchpad 1   # 关（回到绝对）
+gemini-config nonint get_touchpad    # 查询
+cat /etc/gemini/touch-mode           # rel | abs
+systemctl status gemini-touchpad     # 看是否在跑
+```
+
+依赖：
+
+| 依赖 | 说明 |
+| --- | --- |
+| 内核 `CONFIG_INPUT_UINPUT=m` | 虚拟鼠标需要 `/dev/uinput`（fragment 已开，`uinput.ko` 随镜像走） |
+| `/etc/modules-load.d/uinput.conf` | 开机加载 uinput（项目自带，构建时装） |
+| `libdbus-glib-1-2` | 程序链接了 dbus-glib（构建时 apt 装进 rootfs） |
+
+启动参数（在 `gemini-touchpad.service` 里，可按需改）：
+
+```
+--no-buttons      不抢音量键（本机音量由 amixer 处理）
+--no-slider       本机没有 alert slider
+--no-keyboard     不接 Phosh 的屏幕键盘
+--rotation-override 270  面板物理竖屏、合成器转了 90°；实测 90 会让上下左右都反，
+                         用 270 才对
+```
+
+要改旋转/自定义参数：`systemctl edit gemini-touchpad` 覆盖 `ExecStart=`。
+
 ## 开关一览
 
 | id | 项目 | 默认 | 实现 | 生效时机 |
