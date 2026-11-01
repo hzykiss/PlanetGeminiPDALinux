@@ -403,3 +403,49 @@ KDE 会话是由**登录 shell** 在 tty1 上启动的（Arch 镜像写在 `~/.b
 把 `gemini` 的 shell 改成 zsh 之后 `.bash_profile` 不再执行，**开机只剩 tty、没有桌面**。
 修法：把同样的内容放到 `~/.zprofile`（本次就是 `cp .bash_profile .zprofile`）。
 以后构建如果默认用 zsh，模板里这两个文件都要写。
+
+## 键盘布局：US 还是 UK（`gemini-us` / `gemini-gb`）
+
+Gemini/Astro 的物理键盘有 US 和 UK 两种版本，差别就在数字行和几个符号：
+
+| 键 | US（`gemini-us`） | UK（`gemini-gb`） |
+| --- | --- | --- |
+| Shift+2 | `@` | `"` |
+| Shift+3 | `#` | `£` |
+| Shift+4 | `$`（AltGr: €） | `$`（AltGr: €） |
+| Shift+6/7/8 | `^ & *` | `^ & *` |
+| Shift+9/0 | `( )` | `( )` |
+| 反斜杠 | Enter 左侧独立键 | `#` 兼作 |
+
+参考图（US 版，Astro Slide 同款布局）：`docs/keyboard-us.jpg`。
+
+### 切换
+
+```bash
+# 控制台：直接改 /etc/vconsole.conf，然后重启 vconsole 服务
+sed -i 's/^KEYMAP=.*/KEYMAP=gemini-us/' /etc/vconsole.conf
+systemctl restart systemd-vconsole-setup
+localectl status                      # VC Keymap: gemini-us
+
+# 临时（不清屏、立即生效）
+gemini-keymap us        # 或 gemini-keymap gb
+```
+
+GUI（KDE/Wayland）用的是 XKB 布局，跟控制台 keymap 是两套：
+
+```bash
+localectl set-x11-keymap us pc105      # 写 /etc/X11/xorg.conf.d/00-keyboard.conf + kxkbrc 默认
+# 或直接给用户写 ~/.config/kxkbrc：
+#   [Layout]
+#   LayoutList=us
+#   Model=pc105
+#   ResetOldOptions=true
+#   Use=true
+```
+
+⚠️ **坑**：`localectl set-keymap gemini-us` 会被模糊匹配成发行版自带的 **`us-acentos`**
+（因为 kbd 的 keymap 名在 `/usr/share/kbd/keymaps/gemini/` 子目录里，localectl 的搜索会命中别的 `us*`）。
+所以控制台 keymap 要**直接写 `/etc/vconsole.conf`**，不要用 `localectl set-keymap`。
+
+改完控制台 keymap 后当前 VT 立即生效；GUI 的布局改动需要**重新登录**（或 System Settings →
+Keyboard 里手动选 `us`）。
