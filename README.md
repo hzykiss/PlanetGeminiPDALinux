@@ -203,7 +203,9 @@ out-gemini/                   # 构建产物（不提交）
 | [docs/BOOT-TIME-CN.md](docs/BOOT-TIME-CN.md) | 46 s → 1.9 s 的完整分析、VT 日志开销、logo/console 细节 |
 | [docs/BT-BATTERY-CN.md](docs/BT-BATTERY-CN.md) | 蓝牙（含 BD 地址坑）、电池/充电/限压、音频、cpufreq、A72、5 GHz 现状 |
 | [docs/DESKTOPS-CN.md](docs/DESKTOPS-CN.md) | 桌面环境构建：KDE / niri / Hyprland / XFCE（macOS 风格），`make rootfs-<桌面>` |
-| [docs/GEMINI-CONFIG-CN.md](docs/GEMINI-CONFIG-CN.md) | `gemini-config`：raspi-config 风格的 whiptail TUI，开关 SSH/蓝牙/WiFi/传感器/大核/音频唤醒，需要重启的开关会提示 |
+| [docs/GEMINI-CONFIG-CN.md](docs/GEMINI-CONFIG-CN.md) | `gemini-config`：raspi-config 风格的 whiptail TUI，开关 SSH/蓝牙/WiFi/传感器/大核/音频唤醒/触摸板模式，需要重启的开关会提示 |
+| [docs/TOUCHPAD-CN.md](docs/TOUCHPAD-CN.md) | **触摸屏当触摸板**（`TouchpadEmulator`）：开关、手势、systemd 单元、arm64 构建、uinput 内核选项、排错 |
+| [docs/FLASHING-CN.md](docs/FLASHING-CN.md) | **刷机总纲**：usbfs 限额（长传输掉线的真因）、SPFT 时序、刷后 `authorized 0→1` 启动、失败后的冷启动 |
 | [docs/DEVICES-CN.md](docs/DEVICES-CN.md) | 两台开发机 A/B：WiFi/USB 地址、免按键刷机（preloader + SPFT console）、分区写保护、音频验收 |
 | [docs/ARCH-WIFI-CN.md](docs/ARCH-WIFI-CN.md) | WiFi 驱动约束（RSN/AKM/WMM）与两个 wpa_supplicant 补丁 |
 | [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) | **两种屏幕（NT36672 / SSD2092）的识别、时序、黑屏排查顺序** |

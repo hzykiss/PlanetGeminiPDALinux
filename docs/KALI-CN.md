@@ -143,7 +143,8 @@ x86 主机上、没有 arm64 chroot，装不了这些包。所以：
 
 ### 触摸的两种模式
 
-`gemini-config` 新增 `touchpad` 开关（默认**关** = 绝对模式，点哪指哪）：
+`gemini-config` 新增 `touchpad` 开关（默认**关** = 绝对模式，点哪指哪），
+完整实现/构建/排错见 [TOUCHPAD-CN.md](TOUCHPAD-CN.md)：
 
 - **开**：上游项目
   [TouchpadEmulator](https://github.com/CalcProgrammer1/TouchpadEmulator)
