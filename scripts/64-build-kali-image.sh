@@ -195,7 +195,7 @@ $SUDO ln -sf /lib/systemd/system/bluetooth.service \
 # show up as failed: lightdm takes tty7 (the Wayland session then gets no DRM
 # master), plymouth is not running, and there is no smartcard reader or NFS.
 for u in lightdm.service plymouth-quit.service plymouth-quit-wait.service \
-	pcscd.socket run-rpc_pipefs.mount; do
+	plymouth-start.service pcscd.socket run-rpc_pipefs.mount; do
 	$SUDO ln -sf /dev/null "$KALI_ROOT/etc/systemd/system/$u"
 done
 
@@ -417,6 +417,14 @@ if [ "${KALI_BUILD_TOUCHPAD:-1}" = 1 ] && command -v docker >/dev/null 2>&1; the
 	fi
 else
 	log "skipping the TouchpadEmulator build (no docker or KALI_BUILD_TOUCHPAD=$KALI_BUILD_TOUCHPAD)"
+fi
+
+# repair LAST: ownership/setuid of everything the graft put in place, and
+# reinstall whatever the (stripped) package database still misses
+if [ "${KALI_REPAIR:-1}" = 1 ]; then
+	if ! KALI_ROOT="$KALI_ROOT" "$PROJECT_ROOT/scripts/68-fix-kali-rootfs.sh"; then
+		warn "rootfs repair failed - sudo/wifi may be broken in this image"
+	fi
 fi
 
 # --------------------------------------------------------------- e2fs image ---

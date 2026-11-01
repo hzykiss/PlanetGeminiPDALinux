@@ -215,6 +215,37 @@ gemini-display-scale 1        # 回原生
 xfconf-query -c xsettings -p /Xft/DPI -s 144   # 默认 96；越大字越大
 ```
 
+## NetHunter rootfs 的两个"先天缺陷"（2026-11-01 修复）
+
+Kali 的 NetHunter tarball 是**给 Android chroot 用的**，不是给独立启动用的，所以：
+
+1. **所有文件的属主都是 uid/gid 1000，而且 setuid 位被去掉了**。后果：
+   ```
+   $ sudo -i
+   sudo: /usr/bin/sudo must be owned by uid 0 and have the setuid bit set
+   ```
+   `su`、`mount`、`ping`、`pkexec`、`unix_chkpwd` 同理；logrotate / plocate 也写不了缓存。
+   实测整个 rootfs 有 **31 万个**文件属于 uid 1000。
+2. **包里该有的文件被裁掉了**，但 dpkg 数据库还记着。最典型的是
+   `/usr/lib/aarch64-linux-gnu/NetworkManager/1.58.1/libnm-device-plugin-wifi.so`——
+   少了它 NetworkManager 日志会说
+   `manager: (wlan0): 'wifi' plugin not available; creating generic device`，
+   **wlan0 一直是 unmanaged**，于是右上角网络菜单里根本没有 Wi-Fi 列表。
+
+修复脚本 `scripts/68-fix-kali-rootfs.sh`（`64-build-kali-image.sh` 在生成镜像前调用）：
+
+1. `find -xdev -uid 1000 -not -path '$ROOT/home/*' -exec chown -h 0:0 {} +`
+2. 按清单恢复 setuid：`sudo su passwd chsh chfn newgrp gpasswd expiry mount umount ping
+   pkexec fusermount3 polkit-agent-helper-1 unix_chkpwd dbus-daemon-launch-helper(4754)`
+3. 在 arm64 容器里跑 `dpkg -V`，把"文件缺失/被改"的包 `apt-get install --reinstall`
+   （network-manager 的插件就是这样补回来的）
+4. 另外 mask 掉 `plymouth-start.service`（这板子没有 splash，只会 failed）
+
+已经在跑的设备可以只做第 1、2 步（第 3 步联网 `apt-get install --reinstall
+network-manager`）；做完之后 `systemctl restart NetworkManager`，`wlan0` 立刻变成
+`disconnected`（受管），面板可以正常连 Wi-Fi，`systemctl is-system-running` 也回到
+`running`。
+
 ## 桌面外观：为什么之前"跟官方 Kali 完全不一样"（已修）
 
 rootfs 没问题（`kali-desktop-xfce`、`kali-themes`、`xfce4-goodies`、`nm-applet`、
