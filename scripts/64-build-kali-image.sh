@@ -377,6 +377,13 @@ PROF
 			$SUDO ln -sf ../gemini-display.service \
 				"$KALI_ROOT$KHOME/.config/systemd/user/default.target.wants/gemini-display.service"
 		fi
+		# X11 (gemini-session-type x11) needs the display controller pinned as the
+		# primary device, otherwise Xorg picks the panfrost GPU and dies with
+		# "Cannot run in framebuffer mode"
+		if [ -f "$KDESK/xorg.conf.d/20-gemini.conf" ]; then
+			$SUDO install -Dm644 "$KDESK/xorg.conf.d/20-gemini.conf" \
+				"$KALI_ROOT/etc/X11/xorg.conf.d/20-gemini.conf"
+		fi
 		# X11 session (gemini-session-type x11) starts through ~/.xinitrc
 		if [ -f "$KDESK/x11-xinitrc" ]; then
 			$SUDO install -o "$KUID" -g "$KGID" -m 755 "$KDESK/x11-xinitrc" \
