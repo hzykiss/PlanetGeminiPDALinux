@@ -1,0 +1,35 @@
+#!/bin/sh
+# Set the Wayland output scale (and keep it across logins).
+#
+#   gemini-display-scale            # show the current setting
+#   gemini-display-scale 1.25       # smaller UI
+#   gemini-display-scale 1.5        # comfortable on the 6" 2160x1080 panel
+#   gemini-display-scale 1          # back to native
+#
+# XFCE's own Display dialog cannot do this in a Wayland session (it talks to
+# xrandr); the compositor owns the scale, so we drive wlr-randr and remember the
+# value in ~/.config/gemini-display.conf, which labwc's autostart re-applies.
+#
+# Note for GTK3 apps: GTK3 has no fractional scaling on Wayland, so at 1.5 they
+# are rendered at 1x and upscaled (slightly soft).  GTK4/Qt apps are sharp.
+# If you prefer crisp text, keep scale=1 and raise the font DPI instead:
+#   xfconf-query -c xsettings -p /Xft/DPI -s 144
+set -u
+CONF=${GEMINI_DISPLAY_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/gemini-display.conf}
+
+cur() { sed -n 's/^scale=//p' "$CONF" 2>/dev/null | tail -1; }
+
+if [ $# -eq 0 ]; then
+	printf 'scale = %s (config: %s)\n' "$(cur 2>/dev/null || true)" "$CONF"
+	wlr-randr 2>/dev/null | sed -n 's/^\([A-Za-z0-9._-]*\) .*/output \1/p;/Scale:/p'
+	exit 0
+fi
+
+case "$1" in
+''|*[!0-9.]*) echo "usage: gemini-display-scale [1|1.25|1.5|2]" >&2; exit 2 ;;
+esac
+
+mkdir -p "$(dirname "$CONF")"
+{ [ -f "$CONF" ] && grep -v '^scale=' "$CONF"; echo "scale=$1"; } >"$CONF.tmp" &&
+	mv "$CONF.tmp" "$CONF" || exit 1
+exec /usr/local/bin/gemini-output-rotate

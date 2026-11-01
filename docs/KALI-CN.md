@@ -141,6 +141,31 @@ x86 主机上、没有 arm64 chroot，装不了这些包。所以：
 那个条目（面板/桌面都起来了，屏幕还是 1080×2160 竖屏）。修好后 `grim` 出来的图应该
 是 **2160×1080**。
 
+### 缩放（为什么 XFCE 里设 1.5 倍没反应）
+
+XFCE 的「显示」对话框在 **Wayland 会话里改不了缩放**：它只会去调 X11 的 xrandr
+（外加一个只影响 GTK 的 DPI 提示），而输出缩放归合成器（labwc）管，所以点
+Apply 什么都不发生。要用我们的小工具（它会记住设置，登录时自动重放）：
+
+```bash
+gemini-display-scale          # 看当前值
+gemini-display-scale 1.25     # 更小
+gemini-display-scale 1.5      # 6 寸 2160x1080 上比较舒服
+gemini-display-scale 1        # 回原生
+```
+
+实现上就是 `wlr-randr --output DSI-1 --transform 90 --scale 1.5`，值写进
+`~/.config/gemini-display.conf`，由 `~/.config/xfce4/labwc/autostart` 里的
+`gemini-output-rotate` 每次登录重放（顺带保证横屏）。
+
+**注意 GTK3 的分数缩放**：GTK3 在 Wayland 下不支持 1.25/1.5 这类非整数缩放，
+面板/对话框会被合成器整体放大一圈（略糊），GTK4/Qt 应用是清晰的。
+想要"清晰 + 字大"，就保持 `scale=1` 只调字体 DPI：
+
+```bash
+xfconf-query -c xsettings -p /Xft/DPI -s 144   # 默认 96；越大字越大
+```
+
 ## 桌面外观：为什么之前"跟官方 Kali 完全不一样"（已修）
 
 rootfs 没问题（`kali-desktop-xfce`、`kali-themes`、`xfce4-goodies`、`nm-applet`、

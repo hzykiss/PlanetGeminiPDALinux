@@ -1,0 +1,9 @@
+# Hide the Gemini's internal eMMC partitions from the desktop.
+#
+# The eMMC carries ~30 tiny Android partitions (p1..p33).  udisks2 offers every
+# one of them to the desktop session, so XFCE/KDE shows a wall of "13 MB Volume"
+# icons that cannot be mounted usefully (the rootfs is p29 and is already
+# mounted).  Ignore the whole internal eMMC for udisks; real removable media
+# (microSD on mmcblk1, USB sticks) keep working.
+SUBSYSTEM=="block", KERNEL=="mmcblk0p[0-9]*", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", KERNEL=="mmcblk0boot[01]", ENV{UDISKS_IGNORE}="1"

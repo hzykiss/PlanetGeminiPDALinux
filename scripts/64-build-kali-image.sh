@@ -109,7 +109,8 @@ for f in etc/vconsole.conf etc/locale.conf etc/modprobe.d/gemini-wifi-blacklist.
 	etc/NetworkManager/conf.d/99-gemini.conf etc/NetworkManager/conf.d/00-gemini.conf \
 	etc/ssh/sshd_config.d/10-gemini-password-login.conf \
 	etc/systemd/journald.conf.d/10-persistent.conf \
-	etc/systemd/timesyncd.conf.d/10-gemini.conf; do
+	etc/systemd/timesyncd.conf.d/10-gemini.conf \
+	etc/udev/rules.d/71-gemini-hide-internal-disks.rules; do
 	[ -f "$OVERLAY/$f" ] || continue
 	$SUDO install -Dm644 "$OVERLAY/$f" "$KALI_ROOT/$f"
 done
@@ -118,7 +119,8 @@ done
 for b in gemini-firstboot-resize gemini-audio gemini-brightness gemini-info gemini-health \
 	gemini-wifi-start gemini-bt gemini-keymap gemini-cpufreq gemini-battery \
 	gemini-time-sync gemini-dvfsp-late-probe gemini-a72-online gemini-loglevel \
-	gemini-wifi-power gemini-config gemini-output-rotate gemini-usb-gateway; do
+	gemini-wifi-power gemini-config gemini-output-rotate gemini-display-scale \
+	gemini-usb-gateway; do
 	[ -f "$OVERLAY/usr/local/bin/$b" ] || continue
 	$SUDO install -Dm755 "$OVERLAY/usr/local/bin/$b" "$KALI_ROOT/usr/local/bin/$b"
 done
@@ -271,6 +273,14 @@ if [ -d "$KDESK" ]; then
 	# 模板目录 xfce4/ 直接对应 ~/.config/xfce4（xfconf 也在里面）
 	$SUDO cp -a "$PROJECT_ROOT/rootfs/desktop-configs/xfce/udev/70-gemini-touch-labwc.rules" \
 		"$KALI_ROOT/usr/share/gemini/" 2>/dev/null || true
+	# labwc does not rotate absolute input devices with the output, so the touch
+	# panel needs the libinput calibration matrix.  Install it here: with the
+	# desktop packages baked in, nobody runs 'gemini-kali-gui install' on the device.
+	if [ -f "$PROJECT_ROOT/rootfs/desktop-configs/xfce/udev/70-gemini-touch-labwc.rules" ]; then
+		$SUDO install -Dm644 \
+			"$PROJECT_ROOT/rootfs/desktop-configs/xfce/udev/70-gemini-touch-labwc.rules" \
+			"$KALI_ROOT/etc/udev/rules.d/70-gemini-touch-labwc.rules"
+	fi
 	$SUDO install -Dm755 "$KDESK/bin/gemini-kali-gui" "$KALI_ROOT/usr/local/bin/gemini-kali-gui"
 	# Kali's stock panel default lists plugin ids 16/18 without definitions
 	# ("Plugin (null) could not be loaded"); ship the fixed layout system-wide

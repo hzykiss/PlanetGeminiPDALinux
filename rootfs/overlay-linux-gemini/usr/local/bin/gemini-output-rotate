@@ -1,18 +1,35 @@
 #!/bin/sh
-# Put the Gemini panel into landscape by rotating the Wayland output 90°.
+# Put the Gemini panel into landscape, and apply the user's display scale.
 #
 # The DTS declares the panel as portrait with rotation=<270>: compositors that
 # read the DRM panel-orientation property (KWin, niri, mutter) rotate by
 # themselves, but labwc/wlroots does NOT, so on the XFCE Wayland session the
 # desktop comes up in 1080x2160 portrait.  The touchscreen follows the output
-# transform automatically, so this one call fixes both.
+# transform, so this one call fixes both.
 #
-#   gemini-output-rotate            # wait for the compositor, then rotate
-#   gemini-output-rotate 270        # other direction
+# The scale has to be set here too: XFCE's "Display" dialog only drives X11
+# (xrandr) and a GTK-only DPI hint, so picking "1.50" there does nothing under
+# labwc.  Use `gemini-display-scale 1.5` (writes ~/.config/gemini-display.conf
+# and applies it) - this script re-applies that file at every login.
+#
+#   gemini-output-rotate            # apply transform+scale from the config
+#   gemini-output-rotate 270        # force another transform (not persisted)
 set -u
-TRANSFORM=${1:-90}
 
-# the compositor may still be coming up when an XDG autostart entry runs
+CONF=${GEMINI_DISPLAY_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/gemini-display.conf}
+[ -r /etc/gemini/display.conf ] && SYS_CONF=/etc/gemini/display.conf || SYS_CONF=
+
+get() { # key default
+	v=$(sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1)
+	[ -n "${v:-}" ] || { [ -n "$SYS_CONF" ] && v=$(sed -n "s/^$1=//p" "$SYS_CONF" | tail -1); }
+	[ -n "${v:-}" ] || v=$2
+	printf '%s' "$v"
+}
+
+TRANSFORM="${1:-$(get transform 90)}"
+SCALE=$(get scale 1)
+
+# the compositor may still be coming up when this runs from labwc's autostart
 i=0
 while [ "$i" -lt 40 ]; do
 	i=$((i + 1))
@@ -26,8 +43,8 @@ outs=$(wlr-randr 2>/dev/null | sed -n 's/^\([A-Za-z0-9._-]*\) .*/\1/p')
 [ -n "${outs:-}" ] || { echo "gemini-output-rotate: no output (wayland not reachable?)" >&2; exit 1; }
 
 for o in $outs; do
-	if wlr-randr --output "$o" --transform "$TRANSFORM" >/dev/null 2>&1; then
-		echo "rotated $o by $TRANSFORM°"
+	if wlr-randr --output "$o" --transform "$TRANSFORM" --scale "$SCALE" >/dev/null 2>&1; then
+		echo "output $o: transform=$TRANSFORM scale=$SCALE"
 		exit 0
 	fi
 done
