@@ -331,3 +331,75 @@ fi
   `xfce4-terminal` 的字体设置）才会显示；字体只是装进 `/usr/share/fonts`。
 - `p10k-lean.zsh` 是免交互的现成配置，不需要跑 `p10k configure`（那个向导要 TTY）。
 - Kali 里桌面用户是 `kali`，Arch 里是 `gemini`，`usermod -s` 别写错。
+
+## 汉化 + fcitx5 中文输入法（KDE / Arch，2026-11-01 实机验证）
+
+```bash
+# 1. 中文 locale
+sed -i 's/^#zh_CN.UTF-8/zh_CN.UTF-8/' /etc/locale.gen
+locale-gen
+echo 'LANG=zh_CN.UTF-8' > /etc/locale.conf      # 系统级；Plasma 也会读 ~/.config/plasma-localerc
+
+# 2. 输入法
+pacman -S --needed fcitx5 fcitx5-chinese-addons fcitx5-configtool fcitx5-gtk fcitx5-qt
+```
+
+用户侧配置（`gemini`）：
+
+```ini
+# ~/.config/kwinrc  —— Plasma 6 Wayland 把 text-input 交给 fcitx5
+[Wayland]
+InputMethod=fcitx
+```
+
+```ini
+# ~/.config/plasma-localerc —— 桌面语言/格式
+[Formats]
+LANG=zh_CN.UTF-8
+
+[Translations]
+LANGUAGE=zh_CN
+```
+
+```ini
+# ~/.config/fcitx5/profile —— 默认输入法 = 拼音
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+[GroupOrder]
+0=Default
+```
+
+```sh
+# ~/.config/environment.d/50-fcitx5.conf —— 只给 XWayland/X11 应用用；
+# Wayland 原生应用走 kwin 的 text-input，**不要**再设 GTK_IM_MODULE/QT_IM_MODULE
+XMODIFIERS=@im=fcitx
+```
+
+验证：
+
+```bash
+grep -E '^(LANG|LANGUAGE)' /proc/$(pgrep -x plasmashell)/environ   # LANG=zh_CN.UTF-8 / LANGUAGE=zh_CN
+ls /usr/share/locale/zh_CN/LC_MESSAGES/ | grep -c plasma           # 139 份等离子翻译
+pgrep -af fcitx5                                                   # /usr/bin/fcitx5（用户 gemini）
+kreadconfig6 --file kwinrc --group Wayland --key InputMethod        # fcitx
+fcitx5-diagnose | grep -E 'DefaultIM|wayland'                      # DefaultIM=pinyin
+```
+
+使用：`Ctrl+Space` 切换中英（fcitx5 默认），托盘里也有 fcitx5 图标；
+`fcitx5-configtool` 可以加/换输入法（拼音、双拼、五笔…）。
+
+### ⚠️ 一个必须记住的坑：换 zsh 登录 shell 会“丢桌面”
+
+KDE 会话是由**登录 shell** 在 tty1 上启动的（Arch 镜像写在 `~/.bash_profile` 里：
+设置 `KWIN_DRM_DEVICES` → `startplasma-wayland` → 等 wayland socket 后转屏）。
+把 `gemini` 的 shell 改成 zsh 之后 `.bash_profile` 不再执行，**开机只剩 tty、没有桌面**。
+修法：把同样的内容放到 `~/.zprofile`（本次就是 `cp .bash_profile .zprofile`）。
+以后构建如果默认用 zsh，模板里这两个文件都要写。
