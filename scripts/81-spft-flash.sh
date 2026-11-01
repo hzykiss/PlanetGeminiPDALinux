@@ -32,7 +32,10 @@ CHIP="${CHIP:-MT6797}"
 # state harder to recover from.  Retry explicitly with --attempts N, after the
 # device has been power-cycled.
 ATTEMPTS="${ATTEMPTS:-1}"
-WAIT_SECONDS="${WAIT_SECONDS:-130}"
+# How long to wait without *progress* before giving up.  A 6-9 GiB image takes
+# minutes at 35 MB/s, so a fixed short timeout used to kill healthy transfers;
+# the loop below resets this timer whenever the percentage advances.
+WAIT_SECONDS="${WAIT_SECONDS:-180}"
 DEVICES="${DEVICES:-10.15.19.82:10.15.20.83}"
 
 # libusb is only allowed to buffer 16 MiB of usbfs memory by default, and SPFT's
@@ -163,16 +166,33 @@ PY
 		else
 			warn "no --reboot given: reboot the device now (${WAIT_SECONDS}s)"
 		fi
-		local waited=0
-		while [ "$waited" -lt "$WAIT_SECONDS" ]; do
+		# wait for the transfer: reset the stall timer whenever the percentage
+		# advances, so a long but healthy download is never killed
+		local waited=0 stall=0 last_pct=""
+		while :; do
 			sleep 2
 			waited=$((waited + 2))
+			pct=$(grep -ao '[0-9][0-9]*% of image data' "$logf" 2>/dev/null | tail -1 | tr -dc '0-9')
+			if [ -n "$pct" ] && [ "$pct" != "$last_pct" ]; then
+				last_pct=$pct
+				stall=0
+			else
+				stall=$((stall + 2))
+			fi
 			if grep -qa "Download Succeeded" "$logf"; then
 				rc=0
 				break
 			fi
 			if grep -qaE "ERROR|Download Failed|failed to|BROM exception" "$logf"; then
 				warn "SPFT reported an error (see $logf)"
+				break
+			fi
+			if [ "$stall" -ge "$WAIT_SECONDS" ]; then
+				warn "no progress for ${WAIT_SECONDS}s (see $logf)"
+				break
+			fi
+			if [ "$waited" -ge 7200 ]; then
+				warn "gave up after 2 h"
 				break
 			fi
 		done
