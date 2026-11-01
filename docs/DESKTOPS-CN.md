@@ -267,3 +267,67 @@ Makefile                                     rootfs-{kde,niri,hyprland,xfce} 目
      带上 `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`/`WAYLAND_DISPLAY`）；
    - 主题是否生成看 `ls /usr/share/themes` 里有没有 `WhiteSur-Dark-solid`，
      构建日志里有 `[rootfs] WhiteSur themes installed: …`。
+
+## 可选增强：zsh + powerlevel10k + Meslo Nerd Font + fastfetch
+
+**状态：2026-11-01 在 KDE（Arch）镜像上实机装好并验证；尚未写进构建脚本**，
+以后做完整构建时按 `GEMINI_SHELL_EXTRAS=1` 打开即可（见下）。
+
+装的是什么 / 为什么：
+
+| 组件 | 包 / 来源 | 说明 |
+| --- | --- | --- |
+| `zsh` | `pacman -S zsh` / `apt install zsh` | 登录 shell |
+| powerlevel10k | <https://github.com/romkatv/powerlevel10k>，钉 `d05a1b0` | 装到 `/usr/share/zsh-theme-powerlevel10k`（Arch 仓库没有这个包，AUR 也只是一个 clone 包装） |
+| 图标字体 | Arch: `ttf-meslo-nerd`（3.5.1，72 个 face，含 Regular/Bold/Italic/BoldItalic） | p10k 的图标全部来自 Nerd Font；这四种样式齐了才算“图标齐全” |
+| `fastfetch` | `pacman -S fastfetch` / `apt install fastfetch` | 登录时打印系统信息 |
+
+设备上实际执行的步骤（可直接复用）：
+
+```bash
+pacman -S --needed zsh fastfetch ttf-meslo-nerd
+git clone --depth=1 https://github.com/romkatv/powerlevel10k /tmp/p10k
+install -d /usr/share/zsh-theme-powerlevel10k && cp -a /tmp/p10k/. /usr/share/zsh-theme-powerlevel10k/
+cp /usr/share/zsh-theme-powerlevel10k/config/p10k-lean.zsh ~/.p10k.zsh
+# ~/.zshrc：
+#   source /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme
+#   [[ -r ~/.p10k.zsh ]] && source ~/.p10k.zsh
+#   command -v fastfetch >/dev/null && fastfetch --logo arch --structure ...
+usermod -s /usr/bin/zsh gemini      # Kali 镜像里是 kali 用户
+fc-cache -f                          # ttf-meslo-nerd 的 post-install 已经做过
+```
+
+验证：
+
+```bash
+pacman -Q zsh fastfetch ttf-meslo-nerd        # 三个包都在
+fc-list | grep -ci meslo                       # 72 个 face
+getent passwd gemini | cut -d: -f7             # /usr/bin/zsh
+zsh -ic 'echo $POWERLEVEL9K_MODE'              # nerdfont-complete
+fastfetch --version                            # 2.70.0
+```
+
+### 以后接进构建（计划）
+
+在 `scripts/60-rootfs-inner.sh`（Arch 容器内）和 `scripts/65-kali-packages.sh`（Kali 容器内）
+各加一段，由 `GEMINI_SHELL_EXTRAS=1` 控制：
+
+```sh
+if [ "${GEMINI_SHELL_EXTRAS:-0}" = 1 ]; then
+	# Arch: pacman -S --needed zsh fastfetch ttf-meslo-nerd
+	# Kali: apt install -y zsh fastfetch fonts-meslo-nerd   （没有这个包就放 4 个 MesloLGS NF ttf）
+	git clone --depth=1 https://github.com/romkatv/powerlevel10k /tmp/p10k
+	git -C /tmp/p10k checkout -q d05a1b0
+	install -d /usr/share/zsh-theme-powerlevel10k
+	cp -a /tmp/p10k/. /usr/share/zsh-theme-powerlevel10k/
+	# 桌面用户的 ~/.zshrc / ~/.p10k.zsh（模板放 desktop-configs/）
+	usermod -s /usr/bin/zsh <user>
+fi
+```
+
+注意：
+
+- 图标只有在**终端模拟器里选了这个 Nerd Font**（KDE 是 Konsole 配置文件、XFCE 是
+  `xfce4-terminal` 的字体设置）才会显示；字体只是装进 `/usr/share/fonts`。
+- `p10k-lean.zsh` 是免交互的现成配置，不需要跑 `p10k configure`（那个向导要 TTY）。
+- Kali 里桌面用户是 `kali`，Arch 里是 `gemini`，`usermod -s` 别写错。
