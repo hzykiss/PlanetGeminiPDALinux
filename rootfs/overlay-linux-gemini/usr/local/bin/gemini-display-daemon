@@ -1,0 +1,57 @@
+#!/bin/sh
+# Keep the Gemini's panel in landscape (and at the chosen scale).
+#
+# wlroots/labwc does not read the DRM panel-orientation property, so the output
+# has to be rotated from userspace.  Setting it once is not enough: XFCE's
+# "Display" dialog can reset the output (Rotation=None) and every session start
+# begins at "normal", so this small daemon re-applies the wanted state whenever
+# it drifts.  It reads the same file as gemini-display-scale:
+#
+#   ~/.config/gemini-display.conf     transform=90 / scale=1.5
+#
+# Runs as the desktop user (gemini-display.service, systemd --user).
+set -u
+CONF=${GEMINI_DISPLAY_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/gemini-display.conf}
+get() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1; }
+TRANSFORM=${GEMINI_DISPLAY_TRANSFORM:-$(get transform)}
+[ -n "${TRANSFORM:-}" ] || TRANSFORM=90
+SCALE=${GEMINI_DISPLAY_SCALE:-$(get scale)}
+[ -n "${SCALE:-}" ] || SCALE=1
+INTERVAL=${GEMINI_DISPLAY_INTERVAL:-3}
+
+# find the compositor socket if the user manager did not inherit it
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+	for s in /run/user/"$(id -u)"/wayland-[0-9]*; do
+		[ -S "$s" ] || continue
+		WAYLAND_DISPLAY=$(basename "$s")
+		export WAYLAND_DISPLAY
+		break
+	done
+fi
+# X11 session (gemini-session-type x11): nothing to do, and exit 0 so the unit
+# does not restart us in a loop (Restart=on-failure)
+[ -n "${WAYLAND_DISPLAY:-}" ] || { echo "gemini-display: no wayland socket (X11 session?)"; exit 0; }
+
+last=""
+while :; do
+	if command -v wlr-randr >/dev/null 2>&1 && out=$(wlr-randr 2>/dev/null); then
+		name=$(printf '%s\n' "$out" | sed -n 's/^\([A-Za-z0-9._-]*\) .*/\1/p' | head -1)
+		cur_t=$(printf '%s\n' "$out" | sed -n 's/^ *Transform: //p' | head -1)
+		cur_s=$(printf '%s\n' "$out" | sed -n 's/^ *Scale: //p' | head -1)
+		want_t=$TRANSFORM
+		case "$cur_t" in
+		90)  [ "$TRANSFORM" = 90 ] && have_t=90 || have_t=$cur_t ;;
+		normal) have_t=0 ;;
+		*) have_t=$cur_t ;;
+		esac
+		[ "$TRANSFORM" = 0 ] && want_t=normal
+		if [ -n "$name" ] && { [ "$have_t" != "$want_t" ] || [ "${cur_s:-0}" != "$SCALE" ]; }; then
+			if wlr-randr --output "$name" --transform "$TRANSFORM" --scale "$SCALE" >/dev/null 2>&1; then
+				msg="display: $name transform=$TRANSFORM scale=$SCALE (was $cur_t / ${cur_s:-?})"
+				[ "$msg" = "$last" ] || echo "$msg"
+				last=$msg
+			fi
+		fi
+	fi
+	sleep "$INTERVAL"
+done

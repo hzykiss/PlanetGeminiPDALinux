@@ -121,7 +121,7 @@ for b in gemini-firstboot-resize gemini-audio gemini-brightness gemini-info gemi
 	gemini-time-sync gemini-dvfsp-late-probe gemini-a72-online gemini-loglevel \
 	gemini-wifi-power gemini-config gemini-output-rotate gemini-display-scale \
 	gemini-usb-gateway gemini-touchpad-check gemini-session-type \
-	gemini-session-guard; do
+	gemini-session-guard gemini-display-daemon; do
 	[ -f "$OVERLAY/usr/local/bin/$b" ] || continue
 	$SUDO install -Dm755 "$OVERLAY/usr/local/bin/$b" "$KALI_ROOT/usr/local/bin/$b"
 done
@@ -368,6 +368,15 @@ fi
 PROF
 		$SUDO chown "$KUID:$KGID" "$KALI_ROOT$KHOME/.zprofile"
 		$SUDO chmod 644 "$KALI_ROOT$KHOME/.zprofile"
+		# keep the panel rotated even if something resets the output
+		if [ -f "$OVERLAY/usr/lib/systemd/user/gemini-display.service" ]; then
+			$SUDO install -Dm644 "$OVERLAY/usr/lib/systemd/user/gemini-display.service" \
+				"$KALI_ROOT$KHOME/.config/systemd/user/gemini-display.service"
+			$SUDO install -d -o "$KUID" -g "$KGID" \
+				"$KALI_ROOT$KHOME/.config/systemd/user/default.target.wants"
+			$SUDO ln -sf ../gemini-display.service \
+				"$KALI_ROOT$KHOME/.config/systemd/user/default.target.wants/gemini-display.service"
+		fi
 		# X11 session (gemini-session-type x11) starts through ~/.xinitrc
 		if [ -f "$KDESK/x11-xinitrc" ]; then
 			$SUDO install -o "$KUID" -g "$KGID" -m 755 "$KDESK/x11-xinitrc" \

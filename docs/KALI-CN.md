@@ -178,6 +178,17 @@ X11 下转屏和触摸由 `~/.xinitrc` 负责（`xrandr --rotate left` +
    `gemini-session-guard.timer`（boot+60 s）发现没有 Xorg 就把
    `/etc/gemini/session-type` 改回 `wayland` 并重启 getty —— 不会死循环。
 
+### 屏幕方向"固化"（守护进程）
+
+labwc 不读 panel-orientation，转屏只能靠 userspace；但 XFCE 的「显示」对话框、
+会话重启都会把输出打回 `Transform: normal`（竖屏）。所以有一个用户级守护：
+
+- `~/.config/systemd/user/gemini-display.service`（enabled）→
+  `/usr/local/bin/gemini-display-daemon`：每 3 秒读一次 `wlr-randr`，发现
+  `Transform`/`Scale` 跟 `~/.config/gemini-display.conf` 不一致就重新应用。
+- 实测：手动把输出设成 `normal`，6 秒内自动回到 `Transform: 90`。
+- X11 会话里没有 Wayland socket，daemon 直接干净退出（`Restart=on-failure` 不会循环）。
+
 ### 缩放（为什么 XFCE 里设 1.5 倍没反应）
 
 XFCE 的「显示」对话框在 **Wayland 会话里改不了缩放**：它只会去调 X11 的 xrandr

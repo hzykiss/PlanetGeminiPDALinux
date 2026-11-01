@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the Gemini panel in landscape (wlr-randr watchdog)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-display-daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
