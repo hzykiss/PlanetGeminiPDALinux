@@ -431,17 +431,8 @@ localectl status                      # VC Keymap: gemini-us
 gemini-keymap us        # 或 gemini-keymap gb
 ```
 
-GUI（KDE/Wayland）用的是 XKB 布局，跟控制台 keymap 是两套：
-
-```bash
-localectl set-x11-keymap us pc105      # 写 /etc/X11/xorg.conf.d/00-keyboard.conf + kxkbrc 默认
-# 或直接给用户写 ~/.config/kxkbrc：
-#   [Layout]
-#   LayoutList=us
-#   Model=pc105
-#   ResetOldOptions=true
-#   Use=true
-```
+GUI（KDE/Wayland）用的是 XKB 布局，跟控制台 keymap 是两套。镜像里给用户写的是
+`~/.config/kxkbrc` → `LayoutList=gemini`（`gemini` = 标准 `us` + 3 个键的修正，见下节）。
 
 ⚠️ **坑**：`localectl set-keymap gemini-us` 会被模糊匹配成发行版自带的 **`us-acentos`**
 （因为 kbd 的 keymap 名在 `/usr/share/kbd/keymaps/gemini/` 子目录里，localectl 的搜索会命中别的 `us*`）。
@@ -450,33 +441,104 @@ localectl set-x11-keymap us pc105      # 写 /etc/X11/xorg.conf.d/00-keyboard.co
 改完控制台 keymap 后当前 VT 立即生效；GUI 的布局改动需要**重新登录**（或 System Settings →
 Keyboard 里手动选 `us`）。
 
-### Fn 层在 GUI 里打不出来（`-` `_` `=` `/` `~` …）—— 已修
+### 键盘映射（2026-11-02 定稿：Fn 层在 keyd，XKB 只补 3 个键）
 
-现象：控制台能打 `-`/`_`/`/`，但 Konsole 等 GUI 应用里这些符号完全出不来。
+先把整块键盘**逐个键测**了一遍（`tools/keymap-probe.py`，每行一批、按满就停），
+拿到的是 LED 图和厂商 kbd keymap 都不可靠、只有实测才准的表：
 
-原因：这台键盘的 **Fn 物理键上报的是 `KEY_LEFTMETA`（Super/Mod4）**（`evtest` 实测：
-按 Fn 出 `code 125 (KEY_LEFTMETA)`）。控制台的 kbd keymap 有 `Meta_*` 列，所以 VT 正常；
-而 Wayland/X11 用的 XKB `us` 布局**根本没有 Mod4 层**，于是整个 Fn 层
-（`- _ = + ~ @ # [ ] { }`、方向键、F1–F10、媒体键）在 GUI 里全部丢失。
+| 印在键上的字 | 矩阵上报 | 备注 |
+| --- | --- | --- |
+| `1`…`0` `Q`…`P` `A`…`L` `Z`…`M` `Tab` `Ctrl` `Alt` `Shift` | 就是同名 keycode | 和标准 US 完全一致 |
+| `Del`（右上角） | **`KEY_BACKSPACE`** | 全键盘唯一能擦字的键 |
+| `\` `\|` `:` | **`KEY_APOSTROPHE`** | 位置是反斜杠，keycode 却是单引号 |
+| `,` `/` `×` | **`KEY_COMMA`** | 普通层 `,`，Shift 层要 `/`（US 默认是 `<`） |
+| `.` `?` `☺` | **`KEY_DOT`** | 普通层 `.`，Shift 层要 `?`（US 默认是 `>`） |
+| `△` `▽` `◁` `▷` | `KEY_UP/DOWN/LEFT/RIGHT` | Fn 层 = PgUp/PgDn/Home/End |
+| `Fn` | `KEY_LEFTMETA` | 因此**不能**用 XKB level3 做 Fn 层 |
+| `Esc` | **什么都不发** | 它在矩阵 row7 col3..6 四个未定义的格子里（见下） |
 
-修法：生成一个 Gemini 专用 XKB 布局（`rootfs/desktop-configs/gemini-xkb-symbols`，
-装到 `/usr/share/X11/xkb/symbols/gemini`，以 console keymap 的第 3/4 列为 Fn/Fn+Shift 层）：
+分两层实现：
 
-```xkb
-default partial alphanumeric_keys modifier_keys
-xkb_symbols "us" {
-    include "us(basic)"
-    modifier_map Mod5 { <LWIN> };        // Fn 同时是 LevelThree
-    key <AD09> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ o, O, minus, Oslash ] };
-    key <AD10> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ p, P, equal, THORN ] };
-    key <AB08> { type[Group1]="FOUR_LEVEL", symbols[Group1]=[ comma, slash, multiply, multiply ] };
-    …
-};
+1. **Fn 层放 keyd**（`rootfs/desktop-configs/keyd/default.conf` → `/etc/keyd/default.conf`，
+   `keyd.service` 已 enable）。因为 Fn 上报 `KEY_LEFTMETA`，若用 XKB 的 level3，
+   Fn+X 到应用那儿就成了 Super+X，会被 KWin 的全局快捷键先吃掉；放在合成器
+   下面还顺带让 Fn 层在 VT 里也能用。`[main]` 里只有两条：
+   `leftmeta = layer(fn)`、`apostrophe = backslash`（把那个反斜杠键修正回来）。
+   Fn 层按**键帽上印的字**做，不按厂商 keymap（厂商那份是欧洲版的第三/四列）：
+   `1`→`~` `2`→`` ` `` `5`→`<` `6`→`>` `7`→`[` `8`→`]` `9`→`{` `0`→`}`、
+   `U`→`+` `I`→`-` `O`→`=`、`J`→`_` `K`→`;` `L`→`"`、反斜杠键→`:`、`M`→`'`、
+   `Q`→play `W`→prev `E`→next `R`→F11（键帽的 ⧉ 当全屏用）`T`→mute、
+   `C`→vol- `V`→vol+ `B`→bright- `N`→bright+、`Tab`→CapsLock、`Del`→Delete、
+   方向键→Home/PgDn/PgUp/End，另外 `[fn+shift]` 的 `1`…`0` → F1…F10。
+2. **XKB 只补 3 个键**（`rootfs/desktop-configs/gemini-xkb-symbols` →
+   `/usr/share/X11/xkb/symbols/gemini`，`kxkbrc` 选 `LayoutList=gemini`）：
+   `include "us(basic)"` + `<AB08>`=`[comma, slash]`、`<AB09>`=`[period, question]`、
+   `<AC11>`=`[backslash, bar]`（keyd 关掉时的兜底），外加 `<LSGT>`=`[less, greater]`。
+   最后这条是因为 Shift 层被 `?` `/` 占了：**`<` `>` 改由 Fn+5 / Fn+6 发 `KEY_102ND`**
+   （ISO 102nd 键），再由 `<LSGT>` 映射成 `less`/`greater`。
+   控制台那份 kbd map 本来就对（`keycode 51/52/86`），不用改。
+
+`Del` 的取舍：普通层 = BackSpace（打字必需），Shift+Del 与 Fn+Del = Delete（向后删）。
+控制台 map 也已改成 `keycode 14 = BackSpace Delete … Meta_Delete`，两边一致。
+
+验证办法（不需要人肉按键）：
+
+```bash
+# 设备上：keyd 把注入的虚拟键盘也当键盘处理，monitor 直接打印重映射后的键名
+timeout 20 keyd monitor > /tmp/mon.log &
+python3 tools/keymap-inject.py meta+1 meta+7 meta+u apostrophe shift+dot meta+6
+# -> 应该看到 ` `[` `=` `\` `?` `<`（前者是 keyd 输出，后者是 XKB 之后的字符）
 ```
 
-然后让 KDE 用它：`~/.config/kxkbrc` → `LayoutList=gemini`（构建时已写入）。
-验证：`xkbcli compile-keymap --layout gemini`（不能有 ERROR / unrecognized keysym），
-`journalctl -b _COMM=kwin_wayland | grep XKB` 应为空。改完需重新登录。
+或走整条 GUI 链路再截图：`spectacle --fullscreen -b -n -o /tmp/x.png`
+（跑在 `env -i` 里时必须给 `QT_QPA_PLATFORM=wayland`，否则 Qt 会去试 xcb 然后 core dump）。
+
+#### 踩过的坑（都别再踩）
+
+- **keyd 2.6.0 不支持行尾注释**：`1 = S-grave   # ~` 会让 keyd 把 `#` 之后当 action，
+  整条绑定被丢弃（`keyd check` 报 `invalid key or action`）。注释只能单独一行。
+  上一版配置就是因为这个**一条都没生效**，却看起来“测过了”。
+- **厂商 kbd map 里有一批 kbd 不认识的 keysym**（`U+03a9`→`Omega`、`U+2122`→`trademark`、
+  `U+2190`→箭头、`U+263a`），`loadkeys` 会报 `unknown keysym` 并让整份 map 落到
+  `lk_add_key called with bad keycode -1`，结果是**只加载了一半**。镜像里的
+  `gemini-us.map`/`gemini-gb.map` 已把这些 >U+00FF 的符号换成 `VoidSymbol`
+  （`U+20AC` 欧元保留，kbd 支持），现在 `loadkeys gemini-us` 零告警。
+- **KWin 不会因为 `kxkbrc` 改动就换布局**：`org.kde.keyboard /Layouts` 只有
+  `getLayoutsList`/`setLayout(u)`（没有按名字设），改完必须**重启会话/重启**。
+  这台机器没有 sddm，桌面是 `getty@tty1` 自动登录后 `.zprofile` 里 `startplasma-wayland`。
+- 这台机器上 Wayland display 是 **`wayland-1`**（不是 `wayland-0`）；
+  root 想用 `busctl --user` 得清掉继承来的 `DBUS_SESSION_BUS_ADDRESS`（root 指向
+  `/run/user/0/bus`，会 `Operation not permitted`）：
+  ```bash
+  su gemini -c 'env -i PATH=/usr/bin XDG_RUNTIME_DIR=/run/user/1001 \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus busctl --user ...'
+  ```
+
+#### 还没做的
+
+- **`Esc` 是死的**：DT 的 `linux,keymap` 只有 52 个格子（`row7` 只定义了 col 0/1/2），
+  Esc 落在 row7 col3–6 中某一个上，内核根本没给它 keycode。
+  修法（要刷 boot.img）：先在 DT 里把 (7,3)…(7,6) 映射成 `KEY_F13`…`KEY_F16`，
+  刷一次、按一下 Esc 看哪个 F 键出现，再改成 `KEY_ESC` 刷第二次（或者直接用 keyd 把
+  那个 F 键转成 `esc`，省一次刷机）。
+- Fn+3 / Fn+4 的 `£` `€`、`.?` 键上的 `☺`、A/D/F 上的 □▦✛ 三个窗口图标、`,/` 键的
+  `Sym` 层都没做：keyd 只能发键名，这些要么走 keyd 的 UTF-8+`~/.XCompose`
+  （GTK4 对超大 XCompose 有崩溃 bug），要么先不做。
+
+### 测量工具（以后键盘再对不上时用这个）
+
+```bash
+# ① 逐键测量（设备上，root）：每批 N 次按键后自己停，空闲 30 s 也停
+tools/keymap-probe.py 11 180 30          # 只看这一批该按的几个键
+#   -> idx=1 scan=0 code=2 KEY_1 …
+# ② 验证 keyd 的行不行（不需要碰真键盘）
+python3 tools/keymap-inject.py meta+7 shift+dot
+keyd monitor | grep down                # 同时开一个窗口看输出
+```
+
+老脚本 `tools/keymap-learn.sh` + `tools/keymap-legend.txt` + `tools/keymap-to-xkb.py`
+还在（它按固定时长录、再拿 legend 顺序对齐，一次按错就跑偏），现在只作为
+“想再生成一份带 Fn 层的 XKB 布局”的参考；当前方案不需要它。
 
 ### ⚠️ 不要在 KDE 里用分数缩放（1.25/1.5）——会把 panfrost 打死
 
@@ -489,37 +551,29 @@ KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷�
 结论：这台机器的 KDE 桌面**只用 scale=1（2160×1080）**；需要更大 UI 就调字体 DPI
 （`系统设置 → 字体`），不要碰分数缩放。`kwinrc` 里的模糊/半透明特效也建议关掉。
 
-### 测量式重建键盘映射（键盘还有键对不上时用这个）
+### 旧方案：靠 legend 反向生成 XKB 布局（已不再用于 Fn 层）
 
-厂商的 kbd keymap（`/usr/share/kbd/keymaps/gemini/gemini-us.map`）**和主线的
-`keyboard-matrix` 驱动对不上**：按它生成的 XKB 布局在真机上会出现「Del 打出 `~`」这类
-错位。所以正确做法是**先测**，再反向生成：
+`tools/keymap-learn.sh`（定长录制）+ `tools/keymap-legend.txt`（每键四个符号）+
+`tools/keymap-to-xkb.py`（生成 FOUR_LEVEL 布局）这套还在，但**不再用于当前镜像**：
+它把 Fn 当成 `Mod5`/LevelThree，Fn+X 会和 Super+X 撞车（见上一节）；
+而且它要求“按键顺序和 legend 完全一致”，按错一个就整份错，采到的数据也没法自我校验。
+现在它只作为“想再生成一份带 Fn 层的 XKB 布局”的参考。
 
-```bash
-# ① 设备上跑（root），按文档里的顺序把键一个个按完（默认 300 s）
-sudo /path/to/tools/keymap-learn.sh /tmp/keys.log 300
-#   -> /tmp/keys.log.summary   每行一次按键：scan=<硬件码> code=<linux keycode> KEY_xxx
+### 键盘映射速查表（2026-11-02 实测，B 机）
 
-# ② 把 summary 拿回主机
-scp root@<设备IP>:/tmp/keys.log.summary .
-
-# ③ 按 tools/keymap-legend.txt 里同样的顺序填好"每个键应该出哪四个符号"
-#    （plain / shift / fn / fn+shift；字母数字可以直接写，符号用 keysym 名）
-
-# ④ 生成布局并验证
-tools/keymap-to-xkb.py keys.log.summary tools/keymap-legend.txt
-xkbcli compile-keymap --layout gemini        # 必须没有 ERROR
-```
-
-生成的 `rootfs/desktop-configs/gemini-xkb-symbols` 会被
-`scripts/60-rootfs-inner.sh` 装进镜像，`~/.config/kxkbrc` 选 `LayoutList=gemini`。
-
-要点：
-
-- 采集顺序**必须**和 legend 顺序一致；数量不一致脚本会直接报错，避免"按错一个键就生成错布局"。
-- Fn 键上报 `KEY_LEFTMETA`，生成器把它同时映射到 Mod5（LevelThree），所以
-  `Fn+键` 走 level3/4，Super 快捷键仍然可用。
-- 已经确认不能用的假设：**不要**再把 `gemini-us.map` 的第 3/4 列当成"真机的 Fn 层"，
-  那次就是这么把 Delete 变成 `~` 的。
-- 没上机测量之前，`~/.config/kxkbrc` 保持 `LayoutList=us`（标准 US 布局），
-  至少字母/数字/Del/Backspace 行为可预测。
+| 按键 | 普通 | Shift | Fn | Fn+Shift |
+| --- | --- | --- | --- | --- |
+| `1`…`0` | 1…0 | ! @ # $ % ^ & * ( ) | ~ ` £ € < > [ ] { } | F1…F10 |
+| `Q` `W` `E` `R` `T` | — | — | play prev next F11 mute | — |
+| `U` `I` `O` | — | — | `+` `-` `=` | — |
+| `J` `K` `L` | — | — | `_` `;` `"` | — |
+| `\ \| :` 键 | `\` | `\|` | `:` | — |
+| `M` | — | — | `'` | — |
+| `, / ×` 键 | `,` | `/` | — | — |
+| `. ? ☺` 键 | `.` | `?` | — | — |
+| `C` `V` `B` `N` | — | — | vol- vol+ bright- bright+ | — |
+| `Tab` | — | — | CapsLock | — |
+| `Del` | BackSpace | Delete | Delete | Delete |
+| `△` `▽` `◁` `▷` | 方向键 | — | PgUp PgDn Home End | — |
+| `Esc` | **无事件（DT 没定义那个矩阵格子）** | | | |
+| `Fn` | Modifier（`layer(fn)` in keyd，不再发 Super） | | | |

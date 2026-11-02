@@ -97,7 +97,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 			noto-fonts-emoji ttf-dejavu \
 			pipewire pipewire-pulse wireplumber \
 			xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
-			git sassc
+			keyd git sassc
 	fi
 	case "${DESKTOP:-none}" in
 	kde)
@@ -349,12 +349,19 @@ PROF
 	esac
 	chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.bash_profile' 2>/dev/null || true
 
-	# --- Gemini keyboard: XKB layout with the Fn layer ------------------------
-	# The Fn key reports KEY_LEFTMETA, so the console keymap gets the Fn symbols
-	# from its Meta_* columns, but Wayland/X11 applications use XKB and the stock
-	# "us" layout has no Mod4 layer: - _ = + ~ [ ] { } arrows, F1..F10 and the
-	# media keys were unreachable.  Installed for every desktop (harmless for the
-	# wlroots ones, they can select "gemini" too).
+	# --- Gemini keyboard: Fn layer in keyd, plain/shift fixes in XKB -----------
+	# The Fn key reports KEY_LEFTMETA, so an XKB level-3 layout would hand Fn+X to
+	# the application as Super+X and the compositor eats it.  The Fn layer is
+	# therefore implemented in keyd (below the compositor, works in a VT as
+	# well).  XKB keeps the stock US layout and only overrides the three keys
+	# whose matrix keycode does not match the legend printed on the key.
+	if [ -f /desktop-configs/keyd/default.conf ]; then
+		install -Dm644 /desktop-configs/keyd/default.conf \
+			"$ROOT/etc/keyd/default.conf"
+		mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
+		ln -sf /usr/lib/systemd/system/keyd.service \
+			"$ROOT/etc/systemd/system/multi-user.target.wants/keyd.service"
+	fi
 	if [ -f /desktop-configs/gemini-xkb-symbols ]; then
 		install -Dm644 /desktop-configs/gemini-xkb-symbols \
 			"$ROOT/usr/share/X11/xkb/symbols/gemini"
