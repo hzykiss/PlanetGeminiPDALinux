@@ -1,0 +1,68 @@
+# Physical key labels of the Gemini's US keyboard (fill this in from the device).
+#
+# The generator (tools/keymap-to-xkb.py) joins this file with a capture made by
+# tools/keymap-learn.sh:
+#
+#   * keymap-learn.sh tells us:  physical key  ->  (scancode, keycode)
+#   * this file tells us:        physical key  ->  the four symbols it should make
+#
+# Format, one line per key, four symbols: plain, shift, fn, fn+shift.
+# Use "-" for "nothing" and the XKB keysym name for everything else
+# (letters/digits may be written literally: a, A, 1, !; symbols by name:
+# minus, equal, underscore, asciitilde, bar, bracketleft, braceleft, slash,
+# question, semicolon, colon, apostrophe, quotedbl, backslash, grave,
+# dead_grave, dead_circumflex, dead_diaeresis, dead_acute, Left, Right, Up, Down,
+# F1..F12, Prior, Next, Home, End, Delete, BackSpace, Return, space, ...).
+#
+# The labels are the ORDER the capture will be compared against, so press the
+# keys in exactly this order when recording.
+#
+# label          plain    shift    fn         fn+shift
+esc              Escape   Escape   Escape     Escape
+1                1        exclam   asciitilde F1
+2                2        at       grave      F2
+3                3        numbersign sterling F3
+4                4        dollar   EuroSign   F4
+5                5        percent  less       F5
+6                6        asciicircum greater  F6
+7                7        ampersand bracketleft F7
+8                8        asterisk bracketright F8
+9                9        parenleft braceleft F9
+0                0        parenright braceright F10
+q                q        Q        Omega      Omega
+w                w        W        Lstroke    Lstroke
+e                e        E        trademark  trademark
+r                r        R        backslash  registered
+t                t        T        yen        yen
+y                y        Y        Left       Right
+u                u        U        Down       Up
+i                i        I        plus       plusminus
+o                o        O        minus      Oslash
+p                p        P        equal      Thorn
+a                a        A        ae         ae
+s                s        S        ssharp     section
+d                d        D        ETH        ETH
+f                f        F        ordfeminine ordfeminine
+g                g        G        eng        ENG
+h                h        H        division   dead_diaeresis
+j                j        J        underscore dead_circumflex
+k                k        K        semicolon  degree
+l                l        L        quotedbl   dead_caron
+semicolon        semicolon colon    dead_acute dead_acute
+apostrophe       apostrophe quotedbl backslash bar
+z                z        Z        guillemotleft dead_belowdot
+x                x        X        guillemotright dead_abovedot
+c                c        C        copyright  copyright
+v                v        V        registered registered
+b                b        B        minus      minus
+n                n        N        plus       plus
+m                m        M        apostrophe dead_grave
+comma            comma    slash    multiply   multiply
+period           period   greater  division   division
+slash            slash    question backslash  bar
+# keys below have no Fn layer on the vendor map but are listed so the capture
+# order is unambiguous
+BackSpace        Delete   Delete   Delete     Delete
+Delete           Delete   Delete   Delete     Delete
+Return           Return   Return   Return     Return
+space            space    space    space      space

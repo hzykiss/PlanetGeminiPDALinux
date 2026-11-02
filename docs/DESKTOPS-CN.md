@@ -488,3 +488,38 @@ KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷�
 
 结论：这台机器的 KDE 桌面**只用 scale=1（2160×1080）**；需要更大 UI 就调字体 DPI
 （`系统设置 → 字体`），不要碰分数缩放。`kwinrc` 里的模糊/半透明特效也建议关掉。
+
+### 测量式重建键盘映射（键盘还有键对不上时用这个）
+
+厂商的 kbd keymap（`/usr/share/kbd/keymaps/gemini/gemini-us.map`）**和主线的
+`keyboard-matrix` 驱动对不上**：按它生成的 XKB 布局在真机上会出现「Del 打出 `~`」这类
+错位。所以正确做法是**先测**，再反向生成：
+
+```bash
+# ① 设备上跑（root），按文档里的顺序把键一个个按完（默认 300 s）
+sudo /path/to/tools/keymap-learn.sh /tmp/keys.log 300
+#   -> /tmp/keys.log.summary   每行一次按键：scan=<硬件码> code=<linux keycode> KEY_xxx
+
+# ② 把 summary 拿回主机
+scp root@<设备IP>:/tmp/keys.log.summary .
+
+# ③ 按 tools/keymap-legend.txt 里同样的顺序填好"每个键应该出哪四个符号"
+#    （plain / shift / fn / fn+shift；字母数字可以直接写，符号用 keysym 名）
+
+# ④ 生成布局并验证
+tools/keymap-to-xkb.py keys.log.summary tools/keymap-legend.txt
+xkbcli compile-keymap --layout gemini        # 必须没有 ERROR
+```
+
+生成的 `rootfs/desktop-configs/gemini-xkb-symbols` 会被
+`scripts/60-rootfs-inner.sh` 装进镜像，`~/.config/kxkbrc` 选 `LayoutList=gemini`。
+
+要点：
+
+- 采集顺序**必须**和 legend 顺序一致；数量不一致脚本会直接报错，避免"按错一个键就生成错布局"。
+- Fn 键上报 `KEY_LEFTMETA`，生成器把它同时映射到 Mod5（LevelThree），所以
+  `Fn+键` 走 level3/4，Super 快捷键仍然可用。
+- 已经确认不能用的假设：**不要**再把 `gemini-us.map` 的第 3/4 列当成"真机的 Fn 层"，
+  那次就是这么把 Delete 变成 `~` 的。
+- 没上机测量之前，`~/.config/kxkbrc` 保持 `LayoutList=us`（标准 US 布局），
+  至少字母/数字/Del/Backspace 行为可预测。
