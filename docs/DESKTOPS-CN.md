@@ -599,6 +599,44 @@ python3 tools/keymap-inject.py meta+1 meta+7 meta+u apostrophe shift+dot meta+6
   不再是 `KEY_POWER`；真实电源键（keyd 没跑的时候）由 PowerDevil 的
   `PowerButtonAction=16` 处理（什么都不做，所以不会误关机）。
 
+### ⚠️ 同一行的两个键不能同时按（`drive-inactive-cols`，2026-11-03 实测修好）
+
+症状：`Fn+M` 没反应（`Fn+L` 正常）、`Fn+空格` `Fn+.` `Fn+,` 也全都没反应，
+最后连"按住 M 再按空格"（完全不涉及 Fn）也丢键。
+
+用 `evtest --grab /dev/input/event2` 抓原始事件就能看出来：按住 Fn 时硬件根本
+没产生第二个键的 `EV_KEY`。对照板级 DTS 的 `linux,keymap` 发现 `M`、空格、`.`、`,`、
+`Fn`、`Alt`、`Ctrl` **全在同一根行线（行 4）上**，而键盘节点里有
+`drive-inactive-cols`：
+
+```dts
+keyboard_matrix: keyboard-matrix {
+        compatible = "gpio-matrix-keypad";
+        gpio-activelow;
+        drive-inactive-cols;        /* ← 罪魁祸首，已删 */
+```
+
+这个属性让"当前没被选中的列"被**推挽驱动成高电平**。同一行两个键同时按下时，
+行线被同时短接到"低电平的活动列"和"高电平的非活动列"——两个推挽输出对打，
+行线读到高电平，于是后按的那个键永远读不到。不同行的组合（`Fn+L`）不受影响。
+
+修法：**删掉 `drive-inactive-cols`**。没有这个属性时内核把非活动列设成输入
+（高阻），行线只靠外部上拉，任何同行组合都能正常识别。代价是无二极管的矩阵
+理论上有 ghosting（三键成矩形时可能多出一个幻影键），实际使用中可忽略。
+
+验证方法（不刷机、用 `tools/kbscan-i2c.py`）：解绑内核驱动 → 用 userspace 通过
+i2c 直接扫 AW9523（非活动列保持高阻）→ 按 `Fn+M`，日志里应该出现
+`LEFTMETA M` 两个键；改回推挽就是只剩 `LEFTMETA`。实测高阻模式下
+`Fn+M`、`M+SPACE` 都正常，于是才改 DTS 重建内核并刷 boot。
+
+- 板级 DTS 是 `patches/dts/mt6797-gemini-pda-linux-gemini.dts`（权威文件），
+  改完 `make kernel-gemini bootimg-gemini` 再 `scripts/81-spft-flash.sh` 刷 boot；
+- 用 `dtc -I dtb -O dts out-gemini/boot/mt6797-gemini-pda.dtb | grep -c drive-inactive-cols`
+  应为 0，刷完在设备上 `grep -c drive-inactive-cols /sys/firmware/fdt` 也应为 0；
+- ⚠️ 暂停中的 LK 键盘扫描（`docs/LK-CN.md`）用的是 `OUT1 = ~(1<<col)`，即
+  **同样把非活动列推挽拉高**，恢复那项工作时必须改成逐列切 CONF（非活动列高阻），
+  否则 Fn 层的行 4 组合同样全废。
+
 ### 测量工具（以后键盘再对不上时用这个）
 
 ```bash
