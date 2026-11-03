@@ -451,7 +451,7 @@ Keyboard 里手动选 `us`）。
 | `1`…`0` `Q`…`P` `A`…`L` `Z`…`M` `Tab` `Ctrl` `Alt` `Shift` | 就是同名 keycode | 和标准 US 完全一致 |
 | `Del`（右上角） | **`KEY_BACKSPACE`** | 全键盘唯一能擦字的键 |
 | `\` `\|` `:` | **`KEY_APOSTROPHE`** | 位置是反斜杠，keycode 却是单引号 |
-| `,` `/` `×` | **`KEY_COMMA`** | 普通层 `,`，Shift 层要 `/`（US 默认是 `<`） |
+| `/` 在上 `,` 在下（`Sym`） | **`KEY_COMMA`** | 普通层 `/`，Shift 层 `,`（US 默认是 `,`/`<`） |
 | `.` `?` `☺` | **`KEY_DOT`** | 普通层 `.`，Shift 层要 `?`（US 默认是 `>`） |
 | `△` `▽` `◁` `▷` | `KEY_UP/DOWN/LEFT/RIGHT` | Fn 层 = PgUp/PgDn/Home/End |
 | `Fn` | `KEY_LEFTMETA` | 因此**不能**用 XKB level3 做 Fn 层 |
@@ -462,24 +462,37 @@ Keyboard 里手动选 `us`）。
 1. **Fn 层放 keyd**（`rootfs/desktop-configs/keyd/default.conf` → `/etc/keyd/default.conf`，
    `keyd.service` 已 enable）。因为 Fn 上报 `KEY_LEFTMETA`，若用 XKB 的 level3，
    Fn+X 到应用那儿就成了 Super+X，会被 KWin 的全局快捷键先吃掉；放在合成器
-   下面还顺带让 Fn 层在 VT 里也能用。`[main]` 里只有两条：
-   `leftmeta = layer(fn)`、`apostrophe = backslash`（把那个反斜杠键修正回来）。
+   下面还顺带让 Fn 层在 VT 里也能用。`[main]` 里三条：
+   `leftmeta = layer(fn)`、`apostrophe = backslash`（把那个反斜杠键修正回来）、
+   `esc = timeout(esc, 500, power)`（单击 Esc / 长按 0.5 s = 电源键，**要等 DT 修好
+   那个矩阵格子后才有效**，见下面「还没做的」）。
    Fn 层按**键帽上印的字**做，不按厂商 keymap（厂商那份是欧洲版的第三/四列）：
    `1`→`~` `2`→`` ` `` `5`→`<` `6`→`>` `7`→`[` `8`→`]` `9`→`{` `0`→`}`、
-   `U`→`+` `I`→`-` `O`→`=`、`J`→`_` `K`→`;` `L`→`"`、反斜杠键→`:`、`M`→`'`、
-   `Q`→play `W`→prev `E`→next `R`→F11（键帽的 ⧉ 当全屏用）`T`→mute、
-   `C`→vol- `V`→vol+ `B`→bright- `N`→bright+、`Tab`→CapsLock、`Del`→Delete、
+   `I`→`+` `O`→`-` `P`→`=`（`U` 没有 Fn 标记，按了就是 `u`）、
+   `J`→`_` `K`→`;` `L`→`"`、反斜杠键→`:`、`M`→`'`、
+   `Q`→play `W`→prev `E`→next `R`→截图 `T`→麦克风静音、
+   `C`→vol- `V`→vol+ `B`→bright- `N`→bright+、`Tab`→CapsLock、
    方向键→Home/PgDn/PgUp/End，另外 `[fn+shift]` 的 `1`…`0` → F1…F10。
+   注意 **Fn 的符号标记印在键帽的下边缘**（不是上边缘），第一版就是把这个读错了一格。
 2. **XKB 只补 3 个键**（`rootfs/desktop-configs/gemini-xkb-symbols` →
    `/usr/share/X11/xkb/symbols/gemini`，`kxkbrc` 选 `LayoutList=gemini`）：
-   `include "us(basic)"` + `<AB08>`=`[comma, slash]`、`<AB09>`=`[period, question]`、
+   `include "us(basic)"` + `<AB08>`=`[slash, comma]`、`<AB09>`=`[period, question]`、
    `<AC11>`=`[backslash, bar]`（keyd 关掉时的兜底），外加 `<LSGT>`=`[less, greater]`。
    最后这条是因为 Shift 层被 `?` `/` 占了：**`<` `>` 改由 Fn+5 / Fn+6 发 `KEY_102ND`**
    （ISO 102nd 键），再由 `<LSGT>` 映射成 `less`/`greater`。
-   控制台那份 kbd map 本来就对（`keycode 51/52/86`），不用改。
+   控制台 kbd map 里 `keycode 51 = slash comma`、`52 = period question`、`86 = less greater`
+   已经对齐（kbd map 只在 keyd 没跑时才起作用）。
 
-`Del` 的取舍：普通层 = BackSpace（打字必需），Shift+Del 与 Fn+Del = Delete（向后删）。
-控制台 map 也已改成 `keycode 14 = BackSpace Delete … Meta_Delete`，两边一致。
+`Del` 的取舍：**所有层都是 BackSpace**（这是全键盘唯一能擦字的键），没有 Delete；
+控制台 map 也改成 `keycode 14 = BackSpace`，两边一致。要 Delete 只能另找键。
+
+`Fn+R` 的截图：keyd 里是 `r = command(gemini-screenshot)`，
+`/usr/local/bin/gemini-screenshot` 会找 seat0 的登录用户，用
+`busctl --user --machine=<user>@.host call org.kde.Spectacle / org.kde.Spectacle FullScreen i 0`
+让 Spectacle 存图（默认 `~/图片/Screenshots`），非 KDE 桌面回落到 `grim`。
+不用 `Print` 键是因为这个桌面里没有任何组件绑定 Print，按了没反应。
+`Fn+T` 是 `t = micmute`（`KEY_MICMUTE` → `XF86AudioMicMute`），Plasma 的音量小程序
+自己绑了 `mic_mute`，所以直接生效（实测 `wpctl` 里出现 `[MUTED]`）。
 
 验证办法（不需要人肉按键）：
 
@@ -516,14 +529,16 @@ python3 tools/keymap-inject.py meta+1 meta+7 meta+u apostrophe shift+dot meta+6
 
 #### 还没做的
 
-- **`Esc` 是死的**：DT 的 `linux,keymap` 只有 52 个格子（`row7` 只定义了 col 0/1/2），
-  Esc 落在 row7 col3–6 中某一个上，内核根本没给它 keycode。
-  修法（要刷 boot.img）：先在 DT 里把 (7,3)…(7,6) 映射成 `KEY_F13`…`KEY_F16`，
-  刷一次、按一下 Esc 看哪个 F 键出现，再改成 `KEY_ESC` 刷第二次（或者直接用 keyd 把
-  那个 F 键转成 `esc`，省一次刷机）。
+- **`Esc` 是死的，只能刷 boot.img 救**：DT 的 `linux,keymap` 只有 52 个格子
+  （`row7` 只定义了 col 0/1/2），物理 Esc 落在 row7 col3–6 中某一个上，内核没给它
+  keycode，所以按下没有任何事件。**一次刷机就够**：把 (7,3)…(7,6) 四个格子**全部**
+  映射成 `KEY_ESC`（反正没人用），不用先探哪一格；keyd 里已经写好
+  `esc = timeout(esc, 500, power)`，刷完就是「单击 Esc、长按 0.5 s = 电源键」。
 - Fn+3 / Fn+4 的 `£` `€`、`.?` 键上的 `☺`、A/D/F 上的 □▦✛ 三个窗口图标、`,/` 键的
   `Sym` 层都没做：keyd 只能发键名，这些要么走 keyd 的 UTF-8+`~/.XCompose`
   （GTK4 对超大 XCompose 有崩溃 bug），要么先不做。
+- 长按 Esc 发的是 `KEY_POWER`，具体动作由 PowerDevil（`powerdevilrc` 里
+  `PowerButtonAction`）决定，默认是弹电源菜单/关机，不是强制断电。
 
 ### 测量工具（以后键盘再对不上时用这个）
 
@@ -561,22 +576,23 @@ KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷�
 
 ### 键盘映射速查表（2026-11-02 实测，B 机）
 
-电子表格版（每排物理键三行：原键 / Shift / Fn，留着打勾核对）：
-`docs/gemini-keymap-check.xlsx`（第二张表是含 keycode 的完整明细）。
+电子表格版：`docs/gemini-keymap-check.xlsx`（每排物理键三行，第二张表含 keycode 明细）；
+用户核对后定稿的是 `docs/gemini-keymap-check-modify.xlsx`——keyd/XKB 就是按它实现的。
 
 | 按键 | 普通 | Shift | Fn | Fn+Shift |
 | --- | --- | --- | --- | --- |
 | `1`…`0` | 1…0 | ! @ # $ % ^ & * ( ) | ~ ` £ € < > [ ] { } | F1…F10 |
-| `Q` `W` `E` `R` `T` | — | — | play prev next F11 mute | — |
-| `U` `I` `O` | — | — | `+` `-` `=` | — |
+| `Q` `W` `E` `R` `T` | — | — | play prev next 截图 麦克风静音 | — |
+| `U` | — | — | —（按了就是 `u`） | — |
+| `I` `O` `P` | — | — | `+` `-` `=` | — |
 | `J` `K` `L` | — | — | `_` `;` `"` | — |
 | `\ \| :` 键 | `\` | `\|` | `:` | — |
 | `M` | — | — | `'` | — |
-| `, / ×` 键 | `,` | `/` | — | — |
+| `/ ,` 键（Sym） | `/` | `,` | — | — |
 | `. ? ☺` 键 | `.` | `?` | — | — |
 | `C` `V` `B` `N` | — | — | vol- vol+ bright- bright+ | — |
 | `Tab` | — | — | CapsLock | — |
-| `Del` | BackSpace | Delete | Delete | Delete |
+| `Del` | BackSpace | BackSpace | BackSpace | BackSpace |
 | `△` `▽` `◁` `▷` | 方向键 | — | PgUp PgDn Home End | — |
-| `Esc` | **无事件（DT 没定义那个矩阵格子）** | | | |
-| `Fn` | Modifier（`layer(fn)` in keyd，不再发 Super） | | | |
+| `Esc` | **无事件（要改 DT 刷 boot.img；改好后单击 Esc、长按 = 电源键）** | | | |
+| `Fn` | 层键（keyd `layer(fn)`，不再发 Super） | | | |

@@ -1,0 +1,34 @@
+#!/bin/sh
+# gemini-screenshot -- take a full screen screenshot as the user who owns the
+# active seat0 session.  Called by keyd (Fn+R, see /etc/keyd/default.conf),
+# which runs as root, so hop into the session instead of inheriting root's env.
+#
+# KDE: Spectacle is D-Bus activatable and saves to the user's picture folder
+#      (its own default, ~/图片/Screenshots on a zh_CN session).
+# Anything else (labwc/XFCE on the Kali image): grim to ~/Pictures.
+set -u
+
+sess=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$4 == "seat0" { print $1; exit }')
+[ -n "${sess:-}" ] || exit 1
+user=$(loginctl show-session "$sess" -p Name --value 2>/dev/null)
+[ -n "${user:-}" ] || exit 1
+
+# Plasma: D-Bus activated, no environment needed.
+if busctl --user --machine="$user@.host" call org.kde.Spectacle / \
+	org.kde.Spectacle FullScreen i 0 >/dev/null 2>&1; then
+	exit 0
+fi
+
+# wlroots fallback (grim).
+uid=$(id -u "$user" 2>/dev/null) || exit 1
+home=$(getent passwd "$user" | cut -d: -f6)
+out="$home/screenshot-$(date +%Y%m%d-%H%M%S).png"
+for sock in /run/user/"$uid"/wayland-[0-9]*; do
+	case "$sock" in *.lock) continue ;; esac
+	[ -S "$sock" ] || continue
+	if runuser -u "$user" -- env XDG_RUNTIME_DIR=/run/user/"$uid" \
+		WAYLAND_DISPLAY=$(basename "$sock") grim "$out" >/dev/null 2>&1; then
+		exit 0
+	fi
+done
+exit 1

@@ -17,8 +17,9 @@ xkb_symbols "us" {
     // key printed "\ | :" -- the matrix sends KEY_APOSTROPHE for it (keyd also
     // remaps it to KEY_BACKSLASH so this only matters with keyd disabled)
     key <AC11> { [ backslash, bar ] };
-    // key printed ", /"   -- KEY_COMMA: shift must be "/" not "<"
-    key <AB08> { [ comma, slash ] };
+    // key printed "/ over ," -- KEY_COMMA: unshifted is "/", shift is "," (the
+    // stock US layout has it the other way round and puts "<" on shift)
+    key <AB08> { [ slash, comma ] };
     // key printed ". ?"   -- KEY_DOT: shift must be "?" not ">"
     key <AB09> { [ period, question ] };
     // the Fn layer's "<" and ">" (keyd sends KEY_102ND for Fn+5 / Fn+6, because
