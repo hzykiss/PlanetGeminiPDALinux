@@ -82,3 +82,8 @@ CONFIG_SECURITY_LANDLOCK=y
 # relative pointer (a virtual mouse node created from userspace), which needs
 # /dev/uinput.  Absolute mode does not use it.
 CONFIG_INPUT_UINPUT=m
+# BLE HID (HOGP) mice and keyboards: BlueZ's input-hog profile forwards the GATT
+# report descriptor to /dev/uhid, so without UHID a paired BLE mouse shows
+# "Connected: yes" but no input device ever appears ("input-hog profile accept
+# failed").  hidp covers classic BR/EDR HID and is already =m.
+CONFIG_UHID=m

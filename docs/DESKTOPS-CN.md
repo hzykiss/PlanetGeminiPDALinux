@@ -337,6 +337,13 @@ fastfetch --version                            # 2.70.0
 - `p10k-lean.zsh` 是免交互的现成配置，不需要跑 `p10k configure`（那个向导要 TTY）。
 - Kali 里桌面用户是 `kali`（登录 shell 本来就是 zsh，不用复制 profile），Arch 里是 `gemini`。
 
+### BLE 鼠标/键盘（HOGP）需要 CONFIG_UHID
+
+`input-hog` 把 GATT 报文经 `/dev/uhid` 交给内核，缺 `CONFIG_UHID` 时设备会显示
+"已连接"却没有任何输入设备（日志 `input-hog profile accept failed`）。镜像已在
+内核 fragment 里开 `CONFIG_UHID=m`，并由 `etc/modules-load.d/gemini-bt-hid.conf`
+在 bluetoothd 之前加载 `uhid`/`hidp`。细节见 `docs/BT-BATTERY-CN.md`。
+
 ### fastfetch 不再随登录运行（2026-11-03）
 
 `~/.zshrc` 里原来有一句 `command -v fastfetch >/dev/null && fastfetch ...`，因为这台机器的

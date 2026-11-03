@@ -104,6 +104,10 @@ load() {
 	if command -v flock >/dev/null 2>&1; then
 		flock -n 9 || { echo "bt: another 'gemini-bt load' is already running"; return 0; }
 	fi
+	# BLE HID (HOGP) goes through /dev/uhid; BlueZ's input-hog plugin only
+	# accepts those connections when that device exists, so load it first.
+	modprobe uhid 2>&1 | tail -1
+	modprobe hidp 2>&1 | tail -1
 	modprobe bluetooth 2>&1 | tail -1
 	modprobe hci_uart 2>&1 | tail -1
 	modprobe btmtk 2>&1 | tail -1

@@ -1,5 +1,48 @@
 # 蓝牙与电量/充电
 
+## BLE 鼠标连上了但不动（缺 CONFIG_UHID，2026-11-03 修）
+
+现象：BLE 鼠标在蓝牙设置里显示**已连接**，但指针完全不动；`bluetoothctl info` 有
+`UUID: Human Interface Device (00001812…)`，日志里是
+
+```
+src/service.c:service_accept() input-hog profile accept failed for D0:35:4E:A0:6D:22
+```
+
+原因是这类鼠标走 **HOGP（HID over GATT）**，BlueZ 的 `input-hog` 插件把 GATT 报文
+通过 `/dev/uhid` 交给内核，再由 `hid-generic` 生成 input 设备。我们的内核原来
+`# CONFIG_UHID is not set`，`/dev/uhid` 根本不存在，于是"连接成功但没有输入设备"。
+经典（BR/EDR）HID 走的是 `hidp`，那个模块本来就是 `=m`，所以只有 BLE 设备中招。
+
+修法三处，都已进仓库：
+
+1. `patches/config/gemini-arch-linux-gemini.fragment` 加 `CONFIG_UHID=m`；
+2. `rootfs/overlay-linux-gemini/etc/modules-load.d/gemini-bt-hid.conf` 开机先加载
+   `uhid` 和 `hidp` —— 必须在 bluetoothd 之前，因为它启动时才注册 hog 插件；
+   传输模块（btmtk/hci_mt6797）仍留在 blacklist 里由 `gemini-bt` 延迟加载；
+3. `gemini-bt` 的 `load()` 开头 `modprobe uhid` / `modprobe hidp`，作为兜底。
+
+⚠️ 新内核的 `uhid.ko` 必须同时在 **rootfs** 里（`make rootfs-kde` 会做
+`modules_install`）。给已刷好的旧镜像补装：把 `out-gemini/kernel/drivers/hid/uhid.ko`
+拷到 `/usr/lib/modules/$(uname -r)/kernel/drivers/hid/`，`depmod -a`，`modprobe uhid`。
+实测这个模块可以直接加载到**没有** UHID 的旧内核上（vermagic 相同），所以补装时
+不必重新刷 boot.img，加载后重启 `bluetooth.service` 并重连鼠标即可。
+
+验证：
+
+```bash
+modprobe uhid; ls -l /dev/uhid          # crw------- root root 10, 239
+systemctl restart bluetooth
+bluetoothctl connect <鼠标 MAC>
+dmesg | grep -i "aigo\|hid-generic"     # input: aigo Mouse as /devices/virtual/misc/uhid/...
+evtest /dev/input/eventN                # 移动鼠标应有事件
+```
+
+已知无害噪音：重连瞬间旧 uhid 实例会刷几条
+`hog-lib.c:report_value_cb() bt_uhid_input: Invalid argument (22)`（内核
+`uhid_dev_input()` 在 `uhid->running == false` 时返回 EINVAL，即设备已被销毁），
+新实例正常收报文，不需要处理。
+
 ## 开机偶发"没有蓝牙适配器"（2026-11-03 修）
 
 现象：偶尔某次开机后系统设置里**没有蓝牙适配器**，重启一次就好。
