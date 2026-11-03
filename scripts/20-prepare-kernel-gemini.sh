@@ -41,6 +41,15 @@ install_bc_if_needed
 #   0030 mtk-jpeg: finish the V4L2 m2m drain (EOS/LAST) so MJPEG hardware
 #             decode/encode streams instead of producing one frame and hanging
 #   0031 dts: keep the BMI160/STK3310 enabled so gemini-config can bind them
+#   0032 dts: the four unused row-7 matrix cells report KEY_ESC (the physical
+#             Esc key has no keycode otherwise)
+
+# The linux-gemini tarball ships read-only directories and patch(1) creates its
+# temporary file next to the target, so the DTS directory has to be writable
+# even though the loop below already chmods every patched file.
+chmod u+w "$LINUX_DIR"/arch "$LINUX_DIR"/arch/arm64 "$LINUX_DIR"/arch/arm64/boot \
+	  "$LINUX_DIR"/arch/arm64/boot/dts "$LINUX_DIR"/arch/arm64/boot/dts/mediatek 2>/dev/null || true
+
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -71,7 +80,8 @@ for p in \
 	patches/kernel/0028-afe-do-not-advertise-s32-capture.patch \
 	patches/kernel/0029-afe-do-not-advertise-s32-playback.patch \
 	patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch \
-	patches/kernel/0031-dts-keep-sensors-enabled-for-userspace.patch; do
+	patches/kernel/0031-dts-keep-sensors-enabled-for-userspace.patch \
+	patches/kernel/0032-dts-give-the-unmapped-matrix-cells-key-esc.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

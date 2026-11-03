@@ -1,0 +1,34 @@
+From: Gemini PDA Linux <gemini@localhost>
+Subject: [PATCH 0032] dts: give the unmapped matrix cells KEY_ESC
+
+The physical Esc key has no keycode: the keymap only describes 52 of the 56
+matrix cells and Esc is wired to one of the four cells in row 7 that were left
+undefined, so pressing it produced no input event at all.
+
+Map all four unused cells (row 7, columns 3..6) to KEY_ESC instead of probing
+which one the key really sits on: the remaining three cells are unused on this
+keypad, so the cost is zero and one flash is enough.  keyd then turns the key
+into tap = Esc / hold = power button.
+
+Signed-off-by: Gemini PDA Linux <gemini@localhost>
+---
+
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -720,6 +720,16 @@
+ 			MATRIX_KEY(5, 2, KEY_DOWN)
+ 			MATRIX_KEY(6, 2, KEY_BACKSPACE)
+ 			MATRIX_KEY(7, 2, KEY_I)
++			/*
++			 * The physical Esc key is wired to one of the four matrix
++			 * cells row 7 never used.  All four get KEY_ESC so the key
++			 * works without first probing which cell it is; the other
++			 * three cells are unused on this keypad.
++			 */
++			MATRIX_KEY(7, 3, KEY_ESC)
++			MATRIX_KEY(7, 4, KEY_ESC)
++			MATRIX_KEY(7, 5, KEY_ESC)
++			MATRIX_KEY(7, 6, KEY_ESC)
+ 			MATRIX_KEY(0, 3, KEY_4)
+ 			MATRIX_KEY(1, 3, KEY_T)
+ 			MATRIX_KEY(2, 3, KEY_F)

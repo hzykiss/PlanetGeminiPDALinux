@@ -29,6 +29,9 @@ EV_SYN, EV_KEY = 0, 1
 
 EVENT = "@llHHi" if struct.calcsize("@l") == 8 else "@iiHHi"
 
+# how long the keys stay pressed; override for hold/tap tests
+HOLD = float(os.environ.get("HOLD", "0.05"))
+
 CODES = {}
 _hdr = "/usr/include/linux/input-event-codes.h"
 if os.path.exists(_hdr):
@@ -40,7 +43,7 @@ if os.path.exists(_hdr):
 ALIASES = {
     "meta": "leftmeta", "super": "leftmeta", "win": "leftmeta",
     "shift": "leftshift", "ctrl": "leftcontrol", "control": "leftcontrol",
-    "alt": "leftalt", "esc": "escape", "del": "delete", "bs": "backspace",
+    "alt": "leftalt", "escape": "esc", "del": "delete", "bs": "backspace",
     "enter": "enter", "return": "enter", "space": "space",
 }
 
@@ -83,7 +86,9 @@ def main() -> int:
     for spec in specs:
         for code in spec:
             emit(fd, EV_KEY, code, 1)
-        time.sleep(0.05)
+        # HOLD=<seconds> keeps the keys down that long (to test keyd's
+        # timeout()/overload() hold-versus-tap actions), default 0.05 s.
+        time.sleep(HOLD)
         for code in reversed(spec):
             emit(fd, EV_KEY, code, 0)
         time.sleep(0.12)

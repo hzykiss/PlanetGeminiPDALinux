@@ -464,7 +464,7 @@ Keyboard 里手动选 `us`）。
    Fn+X 到应用那儿就成了 Super+X，会被 KWin 的全局快捷键先吃掉；放在合成器
    下面还顺带让 Fn 层在 VT 里也能用。`[main]` 里三条：
    `leftmeta = layer(fn)`、`apostrophe = backslash`（把那个反斜杠键修正回来）、
-   `esc = timeout(esc, 500, power)`（单击 Esc / 长按 0.5 s = 电源键，**要等 DT 修好
+   `esc = timeout(esc, 2000, power)`（单击 Esc / 长按 2 s = 电源键，**要等 DT 修好
    那个矩阵格子后才有效**，见下面「还没做的」）。
    Fn 层按**键帽上印的字**做，不按厂商 keymap（厂商那份是欧洲版的第三/四列）：
    `1`→`~` `2`→`` ` `` `5`→`<` `6`→`>` `7`→`[` `8`→`]` `9`→`{` `0`→`}`、
@@ -533,7 +533,7 @@ python3 tools/keymap-inject.py meta+1 meta+7 meta+u apostrophe shift+dot meta+6
   （`row7` 只定义了 col 0/1/2），物理 Esc 落在 row7 col3–6 中某一个上，内核没给它
   keycode，所以按下没有任何事件。**一次刷机就够**：把 (7,3)…(7,6) 四个格子**全部**
   映射成 `KEY_ESC`（反正没人用），不用先探哪一格；keyd 里已经写好
-  `esc = timeout(esc, 500, power)`，刷完就是「单击 Esc、长按 0.5 s = 电源键」。
+  `esc = timeout(esc, 2000, power)`，刷完就是「单击 Esc、长按 2 s = 电源键」。
 - Fn+3 / Fn+4 的 `£` `€`、`.?` 键上的 `☺`、A/D/F 上的 □▦✛ 三个窗口图标、`,/` 键的
   `Sym` 层都没做：keyd 只能发键名，这些要么走 keyd 的 UTF-8+`~/.XCompose`
   （GTK4 对超大 XCompose 有崩溃 bug），要么先不做。
