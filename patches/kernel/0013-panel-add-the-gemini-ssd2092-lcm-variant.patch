@@ -1,14 +1,15 @@
 --- a/drivers/gpu/drm/panel/panel-novatek-nt36672e.c
 +++ b/drivers/gpu/drm/panel/panel-novatek-nt36672e.c
-@@ -6,6 +6,7 @@
- #include <linux/module.h>
+@@ -7,6 +7,8 @@
  #include <linux/of.h>
  #include <linux/regulator/consumer.h>
-+#include <linux/string.h>
  
++#include <linux/string.h>
++
  #include <drm/drm_mipi_dsi.h>
  #include <drm/drm_modes.h>
-@@ -46,6 +47,8 @@
+ #include <drm/drm_panel.h>
+@@ -46,6 +48,8 @@
  	unsigned int sleep_in_delay_ms;
  	unsigned int exit_sleep_delay_ms;
  	unsigned int display_on_delay_ms;
@@ -17,7 +18,7 @@
  };
  
  struct nt36672e_panel {
-@@ -664,6 +667,211 @@
+@@ -664,6 +668,213 @@
  	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x36, 0x03 }, 2);
  }
  
@@ -220,16 +221,18 @@
 +	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xb3, 0x1d, 0x80 }, 3);
 +	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0xbd, 0x11, 0x02, 0x22 }, 4);
 +	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x36, 0x09 }, 2);
-+	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x11, 0x00 }, 2);
-+	mipi_dsi_msleep(ctx, 120);
-+	nt36672e_gemini_write_cmd(ctx, (const u8[]){ 0x29, 0x00 }, 2);
-+	mipi_dsi_msleep(ctx, 50);
++	/*
++	 * The vendor table ends with sleep-out (0x11), 120 ms, display-on
++	 * (0x29), 50 ms.  nt36672e_on() sends both again around this
++	 * sequence, so leave them to it: repeating 0x11 right after 0x29 is
++	 * not what the vendor does and the SSD2092 TDDI does not like it.
++	 */
 +}
 +
  static void nt36672e_delay_ms(unsigned int delay_ms)
  {
  	if (delay_ms)
-@@ -890,6 +1098,61 @@
+@@ -890,6 +1101,61 @@
  	.display_on_delay_ms = 10,
  };
  
@@ -291,7 +294,7 @@
  static int nt36672e_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector)
  {
  	struct nt36672e_panel *ctx = to_nt36672e_panel(panel);
-@@ -916,13 +1179,70 @@
+@@ -916,13 +1182,70 @@
  	return ctx->orientation;
  }
  
@@ -362,7 +365,7 @@
  static int nt36672e_panel_probe(struct mipi_dsi_device *dsi)
  {
  	struct device *dev = &dsi->dev;
-@@ -941,6 +1261,13 @@
+@@ -941,6 +1264,13 @@
  		return -ENODEV;
  	}
  

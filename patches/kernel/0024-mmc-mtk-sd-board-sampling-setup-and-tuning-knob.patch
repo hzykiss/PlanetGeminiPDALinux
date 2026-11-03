@@ -33,11 +33,10 @@ Signed-off-by: hzy <hzy@localhost>
  	u32 hs400_cmd_int_delay; /* cmd internal delay for HS400 */
  	u32 tuning_step;
  	bool hs400_cmd_resp_sel_rising;
-@@ -2399,7 +2405,11 @@
+@@ -2399,6 +2405,11 @@
  
  	host->def_tune_para.iocon = readl(host->base + MSDC_IOCON);
  	host->saved_tune_para.iocon = readl(host->base + MSDC_IOCON);
--
 +	if (host->dt_iocon_set) {
 +		writel(host->dt_iocon, host->base + MSDC_IOCON);
 +		host->def_tune_para.iocon = host->dt_iocon;
@@ -46,11 +45,10 @@ Signed-off-by: hzy <hzy@localhost>
  	if (host->top_base) {
  		host->def_tune_para.emmc_top_control =
  			readl(host->top_base + EMMC_TOP_CONTROL);
-@@ -2412,7 +2422,11 @@
+@@ -2411,6 +2422,11 @@
  	} else {
  		host->def_tune_para.pad_tune = readl(host->base + tune_reg);
  		host->saved_tune_para.pad_tune = readl(host->base + tune_reg);
--
 +		if (host->dt_pad_tune_set) {
 +			writel(host->dt_pad_tune, host->base + tune_reg);
 +			host->def_tune_para.pad_tune = host->dt_pad_tune;
@@ -59,11 +57,10 @@ Signed-off-by: hzy <hzy@localhost>
  	}
  	dev_dbg(host->dev, "init hardware done!");
  	host->reset_error = 0;
-@@ -3334,7 +3348,12 @@
+@@ -3332,6 +3348,12 @@
  
  	of_property_read_u32(pdev->dev.of_node, "mediatek,hs200-cmd-int-delay",
  			     &host->hs200_cmd_int_delay);
--
 +	host->dt_iocon_set = !of_property_read_u32(pdev->dev.of_node,
 +						   "mediatek,iocon",
 +						   &host->dt_iocon);
@@ -73,10 +70,11 @@ Signed-off-by: hzy <hzy@localhost>
  
  	of_property_read_u32(pdev->dev.of_node, "mediatek,hs400-cmd-int-delay",
  			     &host->hs400_cmd_int_delay);
-@@ -3414,6 +3433,81 @@
+@@ -3410,6 +3432,98 @@
+ 	return 0;
  }
  
- 
++
 +/*
 + * Bring-up knob: the MT6797 HS200 sampling delays cannot be derived from the
 + * mainline defaults (HS200 negotiates, but the data path keeps retransmitting),
@@ -94,17 +92,20 @@ Signed-off-by: hzy <hzy@localhost>
 +	if (!host)
 +		return 0;
 +	tune_reg = host->dev_comp->pad_tune_reg;
-+	seq_printf(s, "cfg=0x%08x iocon=0x%08x patch_bit2=0x%08x pad_tune=0x%08x pad_tune0=0x%08x timing=%u\n",
++	seq_printf(s, "cfg=0x%08x iocon=0x%08x patch_bit2=0x%08x\n",
 +		   readl(host->base + MSDC_CFG),
 +		   readl(host->base + MSDC_IOCON),
-+		   readl(host->base + MSDC_PATCH_BIT2),
++		   readl(host->base + MSDC_PATCH_BIT2));
++	seq_printf(s, "pad_tune=0x%08x pad_tune0=0x%08x pad_cmd_tune=0x%08x pad_ds_tune=0x%08x timing=%u\n",
 +		   readl(host->base + MSDC_PAD_TUNE),
 +		   readl(host->base + MSDC_PAD_TUNE0),
++		   readl(host->base + PAD_CMD_TUNE),
++		   readl(host->base + PAD_DS_TUNE),
 +		   mmc_from_priv(host)->ios.timing);
-+	seq_printf(s, "def: iocon=0x%08x pad_tune=0x%08x | saved: iocon=0x%08x pad_tune=0x%08x (reg 0x%x)\n",
++	seq_printf(s, "def: iocon=0x%08x pad_tune=0x%08x | saved: iocon=0x%08x pad_tune=0x%08x pad_cmd_tune=0x%08x (reg 0x%x)\n",
 +		   host->def_tune_para.iocon, host->def_tune_para.pad_tune,
 +		   host->saved_tune_para.iocon, host->saved_tune_para.pad_tune,
-+		   tune_reg);
++		   host->saved_tune_para.pad_cmd_tune, tune_reg);
 +	return 0;
 +}
 +
@@ -128,16 +129,29 @@ Signed-off-by: hzy <hzy@localhost>
 +	if (sscanf(buf, "%23s %x", name, &value) != 2)
 +		return -EINVAL;
 +
-+	if (!strcmp(name, "iocon"))
++	if (!strcmp(name, "iocon")) {
 +		writel(value, host->base + MSDC_IOCON);
-+	else if (!strcmp(name, "pad_tune"))
++		/* Keep the caches in sync: msdc_set_timing() rewrites them. */
++		host->def_tune_para.iocon = value;
++		host->saved_tune_para.iocon = value;
++	} else if (!strcmp(name, "pad_tune")) {
 +		writel(value, host->base + MSDC_PAD_TUNE);
-+	else if (!strcmp(name, "pad_tune0"))
++		host->def_tune_para.pad_tune = value;
++		host->saved_tune_para.pad_tune = value;
++	} else if (!strcmp(name, "pad_tune0")) {
 +		writel(value, host->base + MSDC_PAD_TUNE0);
-+	else if (!strcmp(name, "patch_bit2"))
++		host->def_tune_para.pad_tune = value;
++		host->saved_tune_para.pad_tune = value;
++	} else if (!strcmp(name, "pad_cmd_tune")) {
++		writel(value, host->base + PAD_CMD_TUNE);
++		host->saved_tune_para.pad_cmd_tune = value;
++	} else if (!strcmp(name, "pad_ds_tune")) {
++		writel(value, host->base + PAD_DS_TUNE);
++	} else if (!strcmp(name, "patch_bit2")) {
 +		writel(value, host->base + MSDC_PATCH_BIT2);
-+	else
++	} else {
 +		return -EINVAL;
++	}
 +
 +	dev_info(host->dev, "debugfs: %s = 0x%08x\n", name, value);
 +	return len;
@@ -155,7 +169,7 @@ Signed-off-by: hzy <hzy@localhost>
  static int msdc_drv_probe(struct platform_device *pdev)
  {
  	struct mmc_host *mmc;
-@@ -3547,6 +3641,10 @@
+@@ -3543,6 +3657,10 @@
  	mmc_dev(mmc)->dma_mask = &host->dma_mask;
  
  	host->timeout_clks = 3 * 1048576;

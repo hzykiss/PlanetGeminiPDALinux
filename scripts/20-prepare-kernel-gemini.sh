@@ -50,6 +50,14 @@ install_bc_if_needed
 chmod u+w "$LINUX_DIR"/arch "$LINUX_DIR"/arch/arm64 "$LINUX_DIR"/arch/arm64/boot \
 	  "$LINUX_DIR"/arch/arm64/boot/dts "$LINUX_DIR"/arch/arm64/boot/dts/mediatek 2>/dev/null || true
 
+# The board DTS is shipped as a whole file and installed *after* the patch
+# loop: a dozen of the patches below touch it, several of them were written
+# against a different base and a few hunks no longer line up, so the patched
+# result drifts from what actually booted on the device.  The file in
+# patches/dts/ is the tree the images were built from and always wins; edit it
+# (and only it) for DT changes.
+GEMINI_DTS="patches/dts/mt6797-gemini-pda-linux-gemini.dts"
+
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -126,6 +134,14 @@ for p in \
 		log "$(basename "$p"): already applied or not needed"
 	fi
 done
+
+# DT hunks of the older patches no longer line up with this base, so patch(1)
+# leaves rejects behind even though the file below replaces them wholesale.
+find "$LINUX_DIR/arch/arm64/boot/dts/mediatek" -name '*.rej' -delete 2>/dev/null || true
+find "$LINUX_DIR/arch/arm64/boot/dts/mediatek" -name '*.orig' -delete 2>/dev/null || true
+install -m644 "$PROJECT_ROOT/$GEMINI_DTS" \
+	"$LINUX_DIR/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts"
+log "installed $GEMINI_DTS as the board DTS"
 
 log "generating linux-gemini kernel configuration"
 make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" gemini_defconfig </dev/null

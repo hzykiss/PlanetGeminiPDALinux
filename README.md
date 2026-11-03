@@ -3,13 +3,19 @@
 在 **Planet Computers Gemini PDA**（联发科 MT6797 / Helio X27）上运行
 **Arch Linux ARM + `linux-gemini 7.2.9` 内核**的移植工程。
 
-本工程的目标是"能日常用的命令行 Linux 设备"，而不是研究快照：内核、rootfs、
-initramfs、刷机包、调试通道全部可复现，并且每一项适配都记录实测证据。
+本工程的目标是"能日常用的 Linux 设备"（现在是一台跑 KDE Plasma 的中文口袋电脑），
+而不是研究快照：内核、rootfs、initramfs、刷机包、桌面、调试通道全部可复现，
+并且每一项适配都记录实测证据。
 
-> **一句话状态（2026-10-30）**：显示、触摸、键盘、扬声器+麦克风（PipeWire）、电池/充电、
-> SD 卡、8×A53 + 2×A72（自动上线）、cpufreq、热节流、**2.4 GHz + 5 GHz WiFi**、
-> 经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；**缺 cpuidle/suspend**（故已
-> 屏蔽系统睡眠）、BLE 配对连接、WiFi WMM/HT 吞吐、蜂窝基带/GPS/摄像头。
+> **一句话状态（2026-11-03）**：内核、显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、
+> 扬声器+麦克风（PipeWire）、电池/充电、SD 卡、8×A53 + 2×A72、cpufreq、热节流、
+> **2.4 GHz + 5 GHz WiFi**、经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；
+> 桌面已跑到 **KDE Plasma（中文 + fcitx5）/ Kali XFCE / niri / Hyprland / XFCE**，
+> 2160×1080 横屏、RDP 与截图可用；**缺 cpuidle/suspend**（故已屏蔽系统睡眠）、BLE 配对连接、
+> 蜂窝基带/GPS/摄像头，以及 **Esc 键**（DT 已改好并刷入，等实机按键确认）。
+>
+> 两套可刷镜像：`make arch-x25-spflash`（Arch，KDE 桌面）、`make kali-image`（Kali
+> NetHunter + XFCE）。设备侧工具 `gemini-config` 提供 raspi-config 风格的开关界面。
 
 ---
 
@@ -17,7 +23,7 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 
 | 项目 | 实测值 |
 | --- | --- |
-| 内核 | `7.2.9-gemini-da921x-lkro`（`linux-gemini` 树 + 9 个本工程补丁） |
+| 内核 | `7.2.9-gemini-da921x-lkro`（`linux-gemini` 树 + **32 个本工程补丁**，另有一份权威 DTS） |
 | 启动 | **kernel 1.88 s + userspace 10.5 s ≈ 12.4 s** 到 multi-user |
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
 | 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略） |
@@ -30,6 +36,9 @@ initramfs、刷机包、调试通道全部可复现，并且每一项适配都�
 | WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
+| 键盘 | 逐键实测（`tools/keymap-probe.py`）：字母/数字/Enter/Tab 就是标准 US；`Del` 上报 `KEY_BACKSPACE`、`\|:` 键 `KEY_APOSTROPHE`、`Sym` 键 `KEY_COMMA`、`.?` 键 `KEY_DOT`。**Fn 层在 keyd 里**（Fn 上报 `KEY_LEFTMETA`），XKB 只补 4 个键；键位表见 `docs/gemini-keymap-check.xlsx` |
+| 桌面 | KDE Plasma 6（zh_CN + fcitx5，2160×1080，scale=1）/ Kali XFCE(labwc) / niri / Hyprland / XFCE；xorg-xwayland 可用，**X11 会话不行**（DSI 驱动在 CRTC 重编程后不返回） |
+| 输入 | `TouchpadEmulator` 把触摸屏当触摸板（相对模式），另有绝对模式；`gemini-config nonint do_touchpad` 切换 |
 | 引导 | LK Android-v0 boot image（p22，16 MiB），initramfs 找 `LABEL=GEMINIROOT` |
 
 ---
@@ -86,13 +95,26 @@ ssh root@<device> 'systemctl reboot'
 ```
 
 实测 `26 MB/s`，日志 `BROM connected → DA Connected → WRITE TO PARTITION [boot]
-→ Download Succeeded`。**驱动模块（`mt6797-wifi.ko` 等）不需要刷机**：
+→ Download Succeeded`。
+
+**C. 一条命令（日常用这个）**：`scripts/81-spft-flash.sh` 把上面那套全包了——生成
+只刷一个分区的 scatter、起 SPFT、等 `Search usb`、ssh 让设备重启、抓 preloader、
+等 `Download Succeeded`：
+
+```bash
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --reboot 10.15.20.83           # 刷 boot
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 out-gemini/gemini-rootfs.img
+```
+
+前提：`usbfs_memory_mb ≥ 32`（见 [docs/FLASHING-CN.md](docs/FLASHING-CN.md)），
+失败**不要立刻重试**（设备会停在 DA 模式，只能长按电源 10 s 冷启动）。**驱动模块（`mt6797-wifi.ko` 等）不需要刷机**：
 `scp` 到 `/usr/lib/modules/<kver>/…` 后 `depmod -a` + 重启即可。
 
 ### 2.3 登录
 
 ```text
-用户：root / gemini      默认密码：gemini
+Arch 镜像：root / gemini   默认密码：gemini（gemini 自启 Plasma，无显示管理器）
+Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 控制台：tty1（面板）或 ttyS0 921600n8（串口）
 远程：USB gadget A = 10.15.19.82/24（host 10.15.19.1），B = 10.15.20.83/24（host 10.15.20.1）；SSH 已启用
 ```
@@ -117,6 +139,12 @@ ssh root@<device> 'systemctl reboot'
 | `gemini-time-sync` | HTTP `Date:` 兜底对时（本网络封了 UDP/123） |
 | `gemini-wifi-power` | WiFi 省电状态（驱动未实现，仅报告） |
 | `gemini-keymap` | `gb / us` 控制台键盘切换 |
+| `gemini-config` | raspi-config 风格的 whiptail 界面（ssh/bt/wifi/指纹/传感器/大核/音频唤醒/触摸板模式），`nonint do_<f> 0\|1` 可脚本化 |
+| `gemini-output-rotate` / `gemini-display-scale` | 面板转 90°（labwc/XFCE 用）与缩放（`1.5` 等），存 `~/.config/gemini-display.conf` |
+| `gemini-screenshot` | 截图（Fn+R 调它）：找 seat0 用户 → Spectacle D-Bus，非 KDE 回落 `grim` |
+| `gemini-touchpad-check` | 触摸屏绝对/相对模式判定（`gemini-touchpad.service` 的 `ExecCondition`） |
+| `gemini-session-type` / `gemini-session-guard` | X11/Wayland 会话切换与看门狗（X11 目前不可用） |
+| `gemini-usb-gateway` | 给 USB gadget 侧配默认路由（`10.15.x.x → .1`，metric 1000） |
 | `gemini-flash-boot` | 把 `/boot/gemini-boot.img` 写到 `recovery` 槽 |
 
 ---
@@ -138,19 +166,44 @@ ssh root@<device> 'systemctl reboot'
 
 | 补丁 | 解决的问题 |
 | --- | --- |
-| `0001-netconsole-*` | 把 NETCONSOLE 移出 NET_CORE 菜单守卫，能在不编整个网络驱动栈的前提下启用 |
-| `0002-mt6797-wifi-accept-multi-akm-sta-rsn` | wpa_supplicant 2.12 的 RSN IE 同时声明 PSK + PSK-SHA256，驱动只接受 1 个 → 连不上任何 WPA2 |
-| `0003-mt6797-wifi-wpa-supplicant-2.12-assoc-ies` | 容忍但不转发厂商 IE（WMM），否则关联请求被驱动白名单拒绝 |
-| `0004-mt6797-dvfsp-do-not-block-probe-on-late-sample` | 45 s 的 late 采样不再阻塞 probe（`probe_wait_late_ms=0`），开机时间 46 s → 1.9 s |
-| `0005-i2c6-defer-until-dvfsp-ready` | I2C6 在 handoff 未就绪时改为 `-EPROBE_DEFER`，而不是整轮启动都不可用 |
-| `0006-gemini-dts-register-drm-at-boot-for-the-logo` | 去掉 `mediatek,drm-on-demand`，让 DRM 在 logo 数据被释放前注册 → 企鹅 logo 可见 |
-| `0007-defer-cpu-clock-and-sram-probe-until-handoff-ready` | `clk-mt6797-cpu` / `cpu-sram-regulator` 失败改为延迟，配合用户态补探恢复 cpufreq |
-| `0008-mt6797-wifi-report-signal-from-data-frames` | 固件关联后不再上报 beacon，RSSI 改由数据帧刷新（`iw link` 才有信号） |
-| `0009-afe-register-one-component-with-dais` | AFE 拆成两个组件注册造成竞态（`CPU DAI DL1 not registered`）；改为单组件 |
-| `0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params` | 5 GHz beacon 只要带 DS Parameter Set 就被丢（多数 AP 都带）→ **5 GHz 扫描/关联可用** |
-| `0013-panel-add-the-gemini-ssd2092-lcm-variant` | Gemini 出厂有两种 LCM（NT36672 / SSD2092）；按 LK 写下的 `/chosen/atag,videolfb` 在运行时选描述符，**同一个镜像两台机器都能出图** |
-| `0028-afe-do-not-advertise-s32-capture` | AFE/ADDA capture 不再声明 S32_LE（S32 录音只有几 LSB 噪声）；PipeWire 因此用 S24_LE，**麦克风在桌面里可用** |
-| `0014-mtk-dsi-restart-the-video-stream-once-after-enable` | DSI 超时/复位后 PHY lane 不再重新武装、SSD2092 又不会锁上第一帧视频流 → 恢复动作 + 启用后 300 ms 重启一次视频流，并附 `mtk_dsi_regs` 调试节点 |
+| `0001-netconsole` | 把 NETCONSOLE 移出 NET_CORE 菜单守卫，不必编整个网络栈 |
+| `0002-mt6797-wifi RSN` | wpa_supplicant 2.12 的 RSN IE 同时声明 PSK + PSK-SHA256，驱动只接受 1 个 → 连不上任何 WPA2 |
+| `0003-mt6797-wifi assoc IEs` | 容忍但不转发厂商 IE（WMM），否则关联请求被驱动白名单拒绝 |
+| `0004-mt6797-dvfsp probe` | 45 s 的 late 采样不再阻塞 probe，开机 46 s → 1.9 s |
+| `0005-i2c6` | handoff 未就绪时 `-EPROBE_DEFER`，而不是整轮启动都不可用 |
+| `0006-dts: DRM at boot` | 去掉 `mediatek,drm-on-demand`，让 DRM 在 logo 数据释放前注册 → 企鹅可见 |
+| `0007-clk / cpu-sram` | DVFSP 未就绪时改为延迟，配合用户态补探恢复 cpufreq |
+| `0008-mt6797-wifi RSSI` | 固件关联后不再上报 beacon，RSSI 改由数据帧刷新 |
+| `0009-AFE 单组件` | 拆成两个组件注册造成 `CPU DAI DL1 not registered` |
+| `0010-mt6797-wifi 5 GHz` | 带 DS Parameter Set 的 5 GHz beacon 被丢 → 5 GHz 扫描/关联可用 |
+| `0011-mt6797-wifi RX backlog` | 有界 RX 积压续跑（`rx_work` 重挂），吞吐前提 |
+| `0012-mt6797-wifi WMM/HT/A-MPDU` | WMM/QoS + HT20/HT40 + 接收 A-MPDU，速率 46/29 Mbit/s |
+| `0013-panel: SSD2092` | 第二种 LCM（SSD2092），按 `/chosen/atag,videolfb` 运行时选描述符，一个镜像两台机器都出图 |
+| `0014-mtk-dsi 恢复` | PHY 重新武装 + 启用后 300 ms 重启一次视频流，附 `mtk_dsi_regs` |
+| `0015-console 字体` | 把 Terminus 12x24 编进内核（`fbcon=font:TER12x24`），180×45 网格 |
+| `0017-touch: SSD20xx` | Solomon SSD20xx 驱动（第二种 LCM 的触摸），新驱动 + Kconfig/Makefile |
+| `0018-dts: 关加速度计` | 否则 KWin 跟姿态转屏，横屏保不住 |
+| `0019-dts: 关环境光` | 亮度手动（传感器留着给 `gemini-config` 开关，见 0031） |
+| `0020-dts: eMMC DDR52/HS200` | 应用启动快一截 |
+| `0021-dts: 簇容量` | `capacity-dmips-mhz`，调度器才会用 A72 |
+| `0022-touch: 跳过不存在的控制器` | 两块板都带两个触摸节点，按 `/chosen/atag,videolfb` 跳过没有的那颗（否则共享 EINT 被占死） |
+| `0023-dts: microSD 高速` | SD 高速 50 MHz / 3.3 V（UHS 实测不稳，见 0026） |
+| `0024-mtk-sd 采样/调参` | `mediatek,iocon`/`pad-tune` + debugfs 调参口，找这块板的采样延迟 |
+| `0025-dts: eMMC HS400` | 把 data-strobe 引脚 mux 出来跑 HS400 |
+| `0026-dts: microSD pad` | 时钟引脚、驱动强度、上拉补齐 |
+| `0027-power: 电量/充电` | 电池 health/energy 属性；充电器安全定时器 + ICO |
+| `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
+| `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
+| `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
+| `0031-dts: 保留传感器` | BMI160/STK3310 留在 DT 里，由 `gemini-config` 决定 bind 不 bind |
+| `0032-dts: Esc 的矩阵格子` | row7 col3–6 四个没用过的格子映射成 `KEY_ESC`，物理 Esc 才有 keycode |
+
+DTS 的改法变了（2026-11-03）：`patches/dts/mt6797-gemini-pda-linux-gemini.dts` 是**整份权威
+DTS**，`20-prepare-kernel-gemini.sh` 在打完补丁后把它覆盖进内核树。原因是一打补丁
+（0006、0018…0031、0032）都动 DT，其中几份是照着别的基线写的、hunk 早已对不上，
+树里的 DT 才是真正刷进设备的那份。**以后改 DT 只改这个文件**；补丁里残留的 DT hunk
+只作历史记录。同理，0013/0017/0022/0024/0027 都按当前树重新生成过，保证
+「干净源码 + 补丁 + 权威 DTS」逐字节等于刷机用的树。
 
 补丁由 `scripts/20-prepare-kernel-gemini.sh` 自动、幂等地应用。
 
@@ -163,15 +216,17 @@ config.env                    # 版本/路径/命令行集中配置
 Makefile                      # 构建与刷机入口（make help）
 scripts/                      # 00-deps … 99-status，全部可单独运行
 initramfs/init                # watchdog / usb0 / netconsole / pstore / 找根分区
-patches/kernel/               # 上面 9 个补丁
-patches/dts/                  # 主线路径用的 DTS（Arch 路径用 linux-gemini 自带 DTS）
+patches/kernel/               # 32 个内核补丁（见上一节）
+patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
 patches/config/               # 内核 config fragment（cmdline 也在这里）
 rootfs/overlay-linux-gemini/  # Arch rootfs 的 /etc、/usr/local/bin、固件、asound.state
+rootfs/desktop-configs/       # 桌面模板：kde / niri / hyprland / xfce / kali，
+                              #   以及 keyd 的键盘映射和 symbols/gemini
 rootfs/overlay/               # 主线 7.3-rc7 路径的 overlay
-tools/                        # mkbootimg / unpackbootimg / mksdcard / netconsole-listen
+tools/                        # 键盘测量/注入、mkbootimg、netconsole、usbfs、qemu-test
 nixos-adaptation/             # NixOS 侧已验证配置的参考副本
 docs/                         # 见下
-out-gemini/                   # 构建产物（不提交）
+out-gemini/ out-kali/ out/    # 构建产物（不提交）
 ```
 
 ---
@@ -188,8 +243,10 @@ out-gemini/                   # 构建产物（不提交）
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | **GNSS / FM / 摄像头** | 无定位、无 FM、无拍照 | 无驱动 |
-| **图形桌面** | 只有 console（fbcon）；panfrost 已就绪但无 Mesa/Wayland 栈 | 需另行集成 |
-| **触摸方向** | 驱动/10 点正常，旋转后是否需要 swap/invert 未真机确认 | 需手指验证（`evtest`） |
+| ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md` |
+| ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
+| ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc 待实机确认**（DT 已改、已刷入） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
+| **上游化** | 32 个补丁仍是树外补丁，只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线 |
 
 ---
 
@@ -216,6 +273,13 @@ out-gemini/                   # 构建产物（不提交）
 | [docs/SERIAL.md](docs/SERIAL.md) | 串口调试（左侧 USB 口切 UART） |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 常见故障 |
 | [docs/NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md](docs/NIXOS-WIFI-KEYBOARD-ADAPTATION-CN.md) | NixOS 侧 WiFi/键盘/显示适配记录（本工程的输入之一） |
+| [docs/KALI-CN.md](docs/KALI-CN.md) | **Kali NetHunter 镜像**：rootfs 来源与那条坑（uid 1000/setuid/缺文件）、首启装桌面、音频 UCM、systemd 单元对齐、桌面模板 |
+| [docs/TOUCHPAD-CN.md](docs/TOUCHPAD-CN.md) | 触摸屏当触摸板（`TouchpadEmulator`）：手势、unit、arm64 构建、uinput |
+| [docs/WIFI-RATE-CN.md](docs/WIFI-RATE-CN.md) | WiFi 速率剖析：每帧一次中断的上限、A-MPDU 取舍 |
+| [docs/CPUIDLE-CN.md](docs/CPUIDLE-CN.md) | cpuidle 尝试与回滚（PSCI idle 状态会挂死） |
+| [docs/VALIDATION-CN.md](docs/VALIDATION-CN.md) | 各子系统的验收脚本与预期输出 |
+| [docs/PORTING.md](docs/PORTING.md) · [docs/REFERENCES.md](docs/REFERENCES.md) | 移植步骤总览与参考链接 |
+| [docs/SPFLASH-NO-SD.md](docs/SPFLASH-NO-SD.md) | 没有 SD 卡时用 SPFT 直接刷 eMMC |
 | [docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt](docs/ARCHLINUX-X25-X27-WIFI-SPFLASH-CN.txt) | 随刷机包分发的中文说明 |
 
 ---
@@ -238,5 +302,6 @@ out-gemini/                   # 构建产物（不提交）
   与 [`ixoo/gemini-pda-mainline`](https://github.com/ixoo/gemini-pda-mainline) 的公开研究；
   对照笔记见 [docs/IXOO-REFERENCE-CN.md](docs/IXOO-REFERENCE-CN.md)；
 - Gemian / postmarketOS / Planet 社区提供了设备信息与早期引导资料；
-- 本工程新增：Arch rootfs 与刷机包、netconsole/pstore 调试链路、9 个针对
-  wpa_supplicant 2.12 / DVFSP 门控 / AFE 组件 / 启动耗时的修复。
+- 本工程新增：Arch/Kali rootfs 与刷机包、桌面与中文输入、键盘逐键实测与 keyd Fn 层、
+  `gemini-config`、触摸板模拟、netconsole/pstore 调试链路，以及 32 个针对
+  wpa_supplicant 2.12 / DVFSP 门控 / AFE 组件 / DSI 恢复 / 启动耗时的修复。

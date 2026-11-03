@@ -16,10 +16,32 @@ Signed-off-by: hzy <hzy@localhost>
 ---
 --- a/drivers/input/touchscreen/novatek-nt36xxx.c
 +++ b/drivers/input/touchscreen/novatek-nt36xxx.c
-@@ -636,8 +636,46 @@
- 	return lcm && strstr(lcm, "ssd2092");
+@@ -614,8 +614,68 @@
+ 	return 0;
  }
  
++
++/*
++ * Both LCM batches ship the two touch controllers' nodes in the same DT; only
++ * one of them is populated.  The Gemini bootloader passes the panel it found
++ * in /chosen/atag,videolfb, so use that to skip the controller that cannot be
++ * there - otherwise the absent driver keeps the shared EINT (GPIO85) and the
++ * Solomon controller has to poll.
++ */
++static bool nvt36xxx_board_is_ssd2092(void)
++{
++	struct device_node *chosen;
++	const char *lcm = NULL;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return false;
++	of_property_read_string(chosen, "atag,videolfb", &lcm);
++	of_node_put(chosen);
++
++	return lcm && strstr(lcm, "ssd2092");
++}
++
 +/*
 + * The bootloader tells us which panel it found in /chosen/atag,videolfb.  The
 + * property carries a binary prefix (with embedded NULs) in front of the LCM

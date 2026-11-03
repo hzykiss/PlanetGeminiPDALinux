@@ -30,8 +30,90 @@ short-circuited reports current spikes of +3.3 A / -13.2 A and voltage swings of
 
 Signed-off-by: hzy <hzy@localhost>
 ---
---- a/drivers/power/supply/mt6351-fgadc.c	2026-10-29 23:46:46.911412220 +0800
-+++ b/drivers/power/supply/mt6351-fgadc.c	2026-10-29 23:46:46.911101447 +0800
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -88,6 +88,7 @@
+ 	u8 boosti;	/* boost current limit		*/
+ 	u8 boostf;	/* boost frequency		*/
+ 	u8 ilim_en;	/* enable ILIM pin		*/
++	u8 ico_en;	/* input current optimizer	*/
+ 	u8 treg;	/* thermal regulation threshold */
+ 	u8 rbatcomp;	/* IBAT sense resistor value    */
+ 	u8 vclamp;	/* IBAT compensation voltage limit */
+@@ -128,6 +129,8 @@
+ 	bool read_only;
+ 	bool read_only_adc;
+ 	bool status_poll_enabled;
++	/* Keep the charge safety timer from stopping an always-plugged device. */
++	bool reset_safety_timer;
+ 	bool force_hiz;
+ 	u32 pump_express_vbus_max;
+ 	u32 iinlim_percentage;
+@@ -465,6 +468,7 @@
+ }
+ 
+ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq);
++static void bq25890_kick_safety_timer(struct bq25890_device *bq);
+ 
+ static int bq25890_get_vbus_voltage(struct bq25890_device *bq)
+ {
+@@ -913,12 +917,27 @@
+ 
+ 	mutex_lock(&bq->lock);
+ 	ret = __bq25890_handle_irq(bq);
++	bq25890_kick_safety_timer(bq);
+ 	mutex_unlock(&bq->lock);
+ 
+ 	return ret;
+ }
+ 
+ /*
++ * The charge safety timer (12 h in the current configuration) suspends
++ * charging when it expires and only a VBUS replug or a TMR_RST write restarts
++ * it, which shows up as charging that "stops by itself" on a device that is
++ * plugged in for days.  Reset it whenever we look at the charger.
++ */
++static void bq25890_kick_safety_timer(struct bq25890_device *bq)
++{
++	if (bq->read_only || !bq->reset_safety_timer || bq->state.hiz)
++		return;
++	if (bq25890_field_write(bq, F_WD_RST, 1) < 0)
++		dev_dbg(bq->dev, "Resetting the safety timer failed\n");
++}
++
++/*
+  * For boards whose INT pin is not wired to an interrupt: do what the
+  * interrupt thread would. With ti,read-only this reads only the four
+  * non-destructive state fields in bq25890_get_chip_state().
+@@ -931,6 +950,7 @@
+ 
+ 	mutex_lock(&bq->lock);
+ 	__bq25890_handle_irq(bq);
++	bq25890_kick_safety_timer(bq);
+ 	mutex_unlock(&bq->lock);
+ 
+ 	if (READ_ONCE(bq->status_poll_enabled))
+@@ -980,6 +1000,7 @@
+ 		{F_BOOSTI,	 &bq->init_data.boosti},
+ 		{F_BOOSTF,	 &bq->init_data.boostf},
+ 		{F_EN_ILIM,	 &bq->init_data.ilim_en},
++		{F_ICO_EN,	 &bq->init_data.ico_en},
+ 		{F_TREG,	 &bq->init_data.treg},
+ 		{F_BATCMP,	 &bq->init_data.rbatcomp},
+ 		{F_VCLAMP,	 &bq->init_data.vclamp},
+@@ -1580,6 +1601,10 @@
+ 		return ret;
+ 
+ 	init->ilim_en = device_property_read_bool(bq->dev, "ti,use-ilim-pin");
++	bq->reset_safety_timer =
++		device_property_read_bool(bq->dev, "ti,reset-safety-timer");
++	/* Let the charger find the maximum current the source can really give. */
++	init->ico_en = device_property_read_bool(bq->dev, "ti,enable-ico");
+ 	init->boostf = device_property_read_bool(bq->dev, "ti,boost-low-freq");
+ 
+ 	return 0;
+--- a/drivers/power/supply/mt6351-fgadc.c
++++ b/drivers/power/supply/mt6351-fgadc.c
 @@ -43,6 +43,8 @@
  /* Vendor UNIT_FGCURRENT (158122) expressed as nanoamps per raw count. */
  #define MT6351_FGADC_CURRENT_LSB_NA	1581220
@@ -176,104 +258,3 @@ Signed-off-by: hzy <hzy@localhost>
  		return mt6351_fgadc_model_property(fg, psp, val);
  	case POWER_SUPPLY_PROP_MANUFACTURER:
  		val->strval = "MediaTek";
---- a/drivers/power/supply/bq25890_charger.c	2026-10-29 23:46:46.912712789 +0800
-+++ b/drivers/power/supply/bq25890_charger.c	2026-10-29 23:46:46.912242215 +0800
-@@ -88,6 +88,7 @@
- 	u8 boosti;	/* boost current limit		*/
- 	u8 boostf;	/* boost frequency		*/
- 	u8 ilim_en;	/* enable ILIM pin		*/
-+	u8 ico_en;	/* input current optimizer	*/
- 	u8 treg;	/* thermal regulation threshold */
- 	u8 rbatcomp;	/* IBAT sense resistor value    */
- 	u8 vclamp;	/* IBAT compensation voltage limit */
-@@ -128,6 +129,8 @@
- 	bool read_only;
- 	bool read_only_adc;
- 	bool status_poll_enabled;
-+	/* Keep the charge safety timer from stopping an always-plugged device. */
-+	bool reset_safety_timer;
- 	bool force_hiz;
- 	u32 pump_express_vbus_max;
- 	u32 iinlim_percentage;
-@@ -465,6 +468,7 @@
- }
- 
- static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq);
-+static void bq25890_kick_safety_timer(struct bq25890_device *bq);
- 
- static int bq25890_get_vbus_voltage(struct bq25890_device *bq)
- {
-@@ -913,12 +917,27 @@
- 
- 	mutex_lock(&bq->lock);
- 	ret = __bq25890_handle_irq(bq);
-+	bq25890_kick_safety_timer(bq);
- 	mutex_unlock(&bq->lock);
- 
- 	return ret;
- }
- 
- /*
-+ * The charge safety timer (12 h in the current configuration) suspends
-+ * charging when it expires and only a VBUS replug or a TMR_RST write restarts
-+ * it, which shows up as charging that "stops by itself" on a device that is
-+ * plugged in for days.  Reset it whenever we look at the charger.
-+ */
-+static void bq25890_kick_safety_timer(struct bq25890_device *bq)
-+{
-+	if (bq->read_only || !bq->reset_safety_timer || bq->state.hiz)
-+		return;
-+	if (bq25890_field_write(bq, F_WD_RST, 1) < 0)
-+		dev_dbg(bq->dev, "Resetting the safety timer failed\n");
-+}
-+
-+/*
-  * For boards whose INT pin is not wired to an interrupt: do what the
-  * interrupt thread would. With ti,read-only this reads only the four
-  * non-destructive state fields in bq25890_get_chip_state().
-@@ -931,6 +950,7 @@
- 
- 	mutex_lock(&bq->lock);
- 	__bq25890_handle_irq(bq);
-+	bq25890_kick_safety_timer(bq);
- 	mutex_unlock(&bq->lock);
- 
- 	if (READ_ONCE(bq->status_poll_enabled))
-@@ -980,6 +1000,7 @@
- 		{F_BOOSTI,	 &bq->init_data.boosti},
- 		{F_BOOSTF,	 &bq->init_data.boostf},
- 		{F_EN_ILIM,	 &bq->init_data.ilim_en},
-+		{F_ICO_EN,	 &bq->init_data.ico_en},
- 		{F_TREG,	 &bq->init_data.treg},
- 		{F_BATCMP,	 &bq->init_data.rbatcomp},
- 		{F_VCLAMP,	 &bq->init_data.vclamp},
-@@ -1580,7 +1601,10 @@
- 		return ret;
- 
- 	init->ilim_en = device_property_read_bool(bq->dev, "ti,use-ilim-pin");
--
-+	bq->reset_safety_timer =
-+		device_property_read_bool(bq->dev, "ti,reset-safety-timer");
-+	/* Let the charger find the maximum current the source can really give. */
-+	init->ico_en = device_property_read_bool(bq->dev, "ti,enable-ico");
- 	init->boostf = device_property_read_bool(bq->dev, "ti,boost-low-freq");
- 
- 	return 0;
---- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts	2026-10-29 23:46:46.913972642 +0800
-+++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts	2026-10-29 23:46:46.913691077 +0800
-@@ -2245,6 +2245,15 @@
- 		ti,ibatcomp-micro-ohms = <80000>;
- 		ti,ibatcomp-clamp-microvolt = <224000>;
- 		ti,use-ilim-pin;
-+		/* Days-long charging must not be stopped by the 12 h safety timer. */
-+		ti,reset-safety-timer;
-+		/*
-+		 * Sources differ wildly (0.5 A SDP to 2 A chargers): let the
-+		 * input current optimizer find the limit instead of pulling 2 A
-+		 * from a port that collapses, which looked like charging that
-+		 * stops by itself.
-+		 */
-+		ti,enable-ico;
- 	};
- };
- 

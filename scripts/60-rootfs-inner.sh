@@ -103,7 +103,8 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	kde)
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 			plasma-meta konsole dolphin \
-			xdg-desktop-portal-kde polkit-kde-agent
+			xdg-desktop-portal-kde polkit-kde-agent \
+			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
 		;;
 	niri)
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
@@ -348,6 +349,18 @@ PROF
 		;;
 	esac
 	chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.bash_profile' 2>/dev/null || true
+
+	# --- KDE image: Chinese locale --------------------------------------------
+	# The KDE image is handed out in Chinese.  This has to be done from outside
+	# the chroot block above (it is a single-quoted string, so a shell test in
+	# there would evaluate in the build container, not in the image).
+	if [ "${DESKTOP}" = kde ]; then
+		sed -i 's/^#zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' "$ROOT/etc/locale.gen"
+		grep -q '^zh_CN.UTF-8 UTF-8' "$ROOT/etc/locale.gen" || \
+			echo "zh_CN.UTF-8 UTF-8" >> "$ROOT/etc/locale.gen"
+		echo "LANG=zh_CN.UTF-8" > "$ROOT/etc/locale.conf"
+		chroot "$ROOT" locale-gen >/dev/null 2>&1 || true
+	fi
 
 	# --- Gemini keyboard: Fn layer in keyd, plain/shift fixes in XKB -----------
 	# The Fn key reports KEY_LEFTMETA, so an XKB level-3 layout would hand Fn+X to
