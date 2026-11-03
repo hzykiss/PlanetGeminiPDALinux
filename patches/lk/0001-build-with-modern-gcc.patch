@@ -1,0 +1,65 @@
+diff --git a/lk/makefile b/lk/makefile
+index a975d36..7471d71 100644
+--- a/lk/makefile
++++ b/lk/makefile
+@@ -48,7 +48,7 @@ ifeq ($(ENABLE_TRUSTZONE),1)
+ endif
+ 
+ INCLUDES := -I$(BUILDDIR) -Iinclude
+-CFLAGS := -O2 -g -gdwarf-2 -fno-builtin -finline -W -Wall -Wno-multichar -Wno-unused-parameter -Wno-unused-function -include $(CONFIGHEADER)
++CFLAGS := -fcommon -O2 -g -gdwarf-2 -fno-builtin -finline -W -Wall -Wno-multichar -Wno-unused-parameter -Wno-unused-function -include $(CONFIGHEADER)
+ #CFLAGS += -Werror
+ 
+ ifeq ($(EMMC_BOOT),1)
+@@ -70,6 +70,13 @@ ASMFLAGS := -DASSEMBLY
+ LDFLAGS :=
+ 
+ CFLAGS += -ffunction-sections -fdata-sections
++
++# This tree is from 2018 and relies on diagnostics that newer GCC turns into
++# hard errors (implicit declarations, int/pointer conversions).  Keep the old
++# permissive behaviour instead of rewriting vendor code.
++CFLAGS += -Wno-error=implicit-function-declaration -Wno-error=implicit-int \
++          -Wno-error=incompatible-pointer-types -Wno-error=int-conversion \
++          -Wno-error=return-mismatch -Wno-error=declaration-missing-parameter-type
+ LDFLAGS += -gc-sections
+ 
+ # top level rule
+diff --git a/lk/platform/mt6797/include/platform/mmc_core.h b/lk/platform/mt6797/include/platform/mmc_core.h
+index 401b374..c358119 100644
+--- a/lk/platform/mt6797/include/platform/mmc_core.h
++++ b/lk/platform/mt6797/include/platform/mmc_core.h
+@@ -1055,6 +1055,11 @@ extern int mmc_sdio_enable_irq_gap(struct mmc_card *card, int enable);
+ 
+ extern int mmc_legacy_init(int verbose);
+ extern unsigned int mmc_set_write_protect(int dev_num,u32 partition_id,unsigned long blknr,u32 blkcnt,EMMC_WP_TYPE type);
++/* Forward declarations: the definitions below use these before they appear,
++   which newer GCC refuses to treat as an implicit declaration. */
++extern int mmc_set_boot_wp(struct mmc_card *card, EMMC_WP_TYPE type);
++extern int mmc_set_user_wp(struct mmc_card *card, EMMC_WP_TYPE type,
++                           unsigned long blknr, u32 blkcnt, u32 partition);
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/lk/platform/mt6797/mmc_core.c b/lk/platform/mt6797/mmc_core.c
+index 2a6f0be..f5f0647 100644
+--- a/lk/platform/mt6797/mmc_core.c
++++ b/lk/platform/mt6797/mmc_core.c
+@@ -2664,7 +2664,7 @@ int mmc_set_write_protect_by_group(struct mmc_card *card,
+ 	return err;
+ }
+ 
+-unsigned int mmc_set_write_protect(int dev_num, Region partition,unsigned long blknr,u32 blkcnt, EMMC_WP_TYPE type)
++unsigned int mmc_set_write_protect(int dev_num, u32 partition,unsigned long blknr,u32 blkcnt, EMMC_WP_TYPE type)
+ {
+ 	int err = MMC_ERR_FAILED;
+ //	struct mmc_host *host = mmc_get_host(dev_num);
+@@ -2788,7 +2788,7 @@ out:
+ }
+ 
+ int mmc_set_user_wp(struct mmc_card *card, EMMC_WP_TYPE type, unsigned long blknr,
+-                    u32 blkcnt,Region partition)
++                    u32 blkcnt, u32 partition)
+ {
+ 	int err = MMC_ERR_FAILED;
+ 	u8 value;

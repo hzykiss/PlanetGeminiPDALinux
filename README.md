@@ -117,6 +117,12 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --reboot 10.15.20.83          
 DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 out-gemini/gemini-rootfs.img
 ```
 
+**引导程序（LK）本身也能改**：`make lk-gemini` 从厂商 LK 源码编出
+`out-gemini/lk.bin`，里面带一个用电源键操作的启动菜单（boot / boot2 / boot3 /
+recovery / fastboot / 关机，可以三系统启动）；`./scripts/81-spft-flash.sh -p lk
+out-gemini/lk.bin --reboot 10.15.20.83` 刷入，细节和救砖方法见
+[docs/LK-CN.md](docs/LK-CN.md)。
+
 前提：`usbfs_memory_mb ≥ 32`（见 [docs/FLASHING-CN.md](docs/FLASHING-CN.md)），
 失败**不要立刻重试**（设备会停在 DA 模式，只能长按电源 10 s 冷启动）。**驱动模块（`mt6797-wifi.ko` 等）不需要刷机**：
 `scp` 到 `/usr/lib/modules/<kver>/…` 后 `depmod -a` + 重启即可。
@@ -265,6 +271,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 
 | 文档 | 内容 |
 | --- | --- |
+| [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单**：源码来源、为什么不能直接 make、菜单操作、刷机与回滚 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/KERNEL-STATUS.md](docs/KERNEL-STATUS.md) | 主线 7.3-rc7 路径的驱动支持矩阵（历史基线） |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | 硬件与引导要点（分区、PMIC、键盘、面板） |

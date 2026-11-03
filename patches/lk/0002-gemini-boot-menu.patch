@@ -1,0 +1,288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH 2/2] app/mt_boot: add the Gemini boot menu
+
+The vendor LK can already load a kernel from boot, boot2, boot3 and recovery,
+but it selects between them with volume keys that the Gemini does not have (its
+keyboard hangs off an I2C GPIO expander that LK cannot read).  The only key LK
+can see is the MT6351 PMIC power key, so the menu is driven by that:
+
+  * 3 s countdown, then boot the highlighted entry;
+  * a tap during the countdown opens the menu, a tap moves the selection and a
+    >= 1.2 s hold boots the selection (the PMIC only force-resets after 11 s);
+  * 20 s of inactivity in the menu boots the highlighted entry, so the device
+    cannot get stuck there.
+
+Choosing boot/boot2/boot3 sets g_gemini_boot_part, which mt_boot.c now uses
+instead of the hardcoded "boot" (and instead of the vendor volume-key test),
+which is what makes triple boot possible.
+
+diff --git a/lk/app/mt_boot/gemini_menu.c b/lk/app/mt_boot/gemini_menu.c
+new file mode 100644
+--- /dev/null
++++ b/lk/app/mt_boot/gemini_menu.c
+@@ -0,0 +1,201 @@
++/* Gemini boot menu
++ *
++ * The vendor LK already knows how to load a kernel from "boot", "boot2",
++ * "boot3" and "recovery", but it selects between them with volume keys that a
++ * Gemini does not have (the keyboard is behind an I2C GPIO expander that LK
++ * cannot read).  The only key visible from LK is the MT6351 PMIC power key, so
++ * this menu is driven by it alone:
++ *
++ *   - a 3 s countdown boots the highlighted entry, so a normal power-on is not
++ *     slowed down by more than that;
++ *   - tapping the power key during the countdown stops it and enters the menu;
++ *   - in the menu a tap moves to the next entry and a >= 1.2 s hold boots it
++ *     (the PMIC only force-resets after 11 s, so a 1.2 s hold is safe);
++ *   - if the menu is left alone for 20 s the highlighted entry is booted, so
++ *     the device can never sit in the menu forever.
++ *
++ * g_gemini_boot_part is what mt_boot.c loads the kernel from, which is how a
++ * plain Linux boot can be pointed at boot/boot2/boot3 (triple boot).
++ */
++#include <debug.h>
++#include <err.h>
++#include <sys/types.h>
++#include <string.h>
++#include <video.h>
++#include <platform/boot_mode.h>
++#include <platform/mt_pmic.h>
++#include <platform/mt_leds.h>
++#include <platform/mt_rtc.h>
++#include <platform/mt_gpt.h>
++
++extern BOOTMODE g_boot_mode;
++
++/* read by mt_boot.c when loading the kernel for NORMAL_BOOT */
++char g_gemini_boot_part[16] = "boot";
++
++#define GM_COUNTDOWN_MS 3000
++#define GM_HOLD_MS      1200
++#define GM_IDLE_MS      20000
++#define GM_POLL_MS      20
++
++enum {
++	GM_BOOT = 0,
++	GM_RECOVERY,
++	GM_FASTBOOT,
++	GM_POWEROFF,
++};
++
++struct gm_entry {
++	const char *label;
++	const char *part;
++	int action;
++};
++
++static const struct gm_entry gm_entries[] = {
++	{ "Linux      (boot)",         "boot",  GM_BOOT },
++	{ "Linux      (boot2)",        "boot2", GM_BOOT },
++	{ "Linux      (boot3)",        "boot3", GM_BOOT },
++	{ "Recovery   (recovery)",     NULL,    GM_RECOVERY },
++	{ "Fastboot   (USB download)", NULL,    GM_FASTBOOT },
++	{ "Power off",                 NULL,    GM_POWEROFF },
++};
++
++#define GM_N ((int)(sizeof(gm_entries) / sizeof(gm_entries[0])))
++
++static void gm_draw(int sel, int in_menu, int remaining_s)
++{
++	int lines = GM_N + 5;
++	int row = (video_get_rows() - lines) / 2;
++	int i;
++
++	if (row < 0)
++		row = 0;
++
++	video_clean_screen();
++
++	video_set_cursor(row++, 3);
++	video_printf("Gemini boot menu\n");
++	row++;
++
++	for (i = 0; i < GM_N; i++) {
++		video_set_cursor(row++, 3);
++		video_printf("%s %s\n", (i == sel) ? ">>" : "  ",
++		             gm_entries[i].label);
++	}
++	row++;
++
++	video_set_cursor(row++, 3);
++	if (in_menu)
++		video_printf("tap = next    hold 1.2 s = boot\n");
++	else
++		video_printf("tapping the power key opens the menu\n");
++	video_set_cursor(row++, 3);
++	if (in_menu)
++		video_printf("auto-boot %s in %d s\n", gm_entries[sel].label,
++		             remaining_s);
++	else
++		video_printf("booting %s in %d s\n", gm_entries[sel].label,
++		             remaining_s);
++}
++
++static void gm_apply(int sel)
++{
++	const struct gm_entry *e = &gm_entries[sel];
++
++	dprintf(CRITICAL, "[GEMINI_MENU] selected: %s\n", e->label);
++
++	switch (e->action) {
++	case GM_BOOT:
++		strncpy(g_gemini_boot_part, e->part, sizeof(g_gemini_boot_part) - 1);
++		g_boot_mode = NORMAL_BOOT;
++		break;
++	case GM_RECOVERY:
++		g_boot_mode = RECOVERY_BOOT;
++		break;
++	case GM_FASTBOOT:
++		g_boot_mode = FASTBOOT;
++		break;
++	case GM_POWEROFF:
++		dprintf(CRITICAL, "[GEMINI_MENU] power off requested\n");
++		mt6575_power_off();
++		break;
++	}
++}
++
++void gemini_boot_menu(void)
++{
++	unsigned long t0, now, pressed_at, last_activity;
++	int sel = 0, down, was_down, in_menu = 0, shown_s = -1;
++
++	/* only for a plain boot; recovery/fastboot/charging paths keep their
++	 * existing vendor behaviour */
++	if (g_boot_mode != NORMAL_BOOT && g_boot_mode != SW_REBOOT &&
++	    g_boot_mode != ALARM_BOOT)
++		return;
++
++	mt65xx_backlight_on();
++	video_clean_screen();
++
++	t0 = get_timer(0);
++	last_activity = t0;
++
++	/* The power key that switched the device on is usually still held here,
++	 * so wait for it to come up and forget that press entirely; otherwise the
++	 * very first iteration would see a "release" and open the menu on every
++	 * boot.  A deliberate 5 s hold is still treated as a press afterwards. */
++	{
++		int guard = 0;
++
++		while (pmic_detect_powerkey() && guard++ < 250)
++			mdelay(GM_POLL_MS);
++	}
++	was_down = 0;
++	pressed_at = get_timer(t0);
++
++	for (;;) {
++		now = get_timer(t0);
++		down = pmic_detect_powerkey() ? 1 : 0;
++
++		if (down && !was_down) {
++			pressed_at = now;
++			last_activity = now;
++		}
++
++		if (!down && was_down) {
++			unsigned long held = now - pressed_at;
++
++			last_activity = now;
++			if (held >= GM_HOLD_MS) {
++				in_menu = 1;
++				shown_s = -1;
++				break;
++			}
++			if (!in_menu)
++				in_menu = 1;
++			else
++				sel = (sel + 1) % GM_N;
++			shown_s = -1;
++		}
++		was_down = down;
++
++		if (!in_menu && now >= GM_COUNTDOWN_MS)
++			break;
++		if (in_menu && (now - last_activity) >= GM_IDLE_MS)
++			break;
++
++		{
++			int left = in_menu
++				? (int)((GM_IDLE_MS - (now - last_activity)) / 1000)
++				: (int)((GM_COUNTDOWN_MS - now) / 1000);
++
++			if (left != shown_s) {
++				shown_s = left;
++				gm_draw(sel, in_menu, left);
++			}
++		}
++
++		mdelay(GM_POLL_MS);
++	}
++
++	gm_apply(sel);
++}
+diff --git a/lk/app/mt_boot/mt_boot.c b/lk/app/mt_boot/mt_boot.c
+index c668987..f6401a8 100644
+--- a/lk/app/mt_boot/mt_boot.c
++++ b/lk/app/mt_boot/mt_boot.c
+@@ -91,6 +91,8 @@ extern unsigned *target_atag_ptp(unsigned *ptr);
+ extern void platform_uninit(void);
+ extern int mboot_android_load_bootimg_hdr(char *part_name, unsigned long addr);
+ extern int mboot_android_load_bootimg(char *part_name, unsigned long addr);
++extern void gemini_boot_menu(void);
++extern char g_gemini_boot_part[16];
+ extern int mboot_android_load_recoveryimg_hdr(char *part_name, unsigned long addr);
+ extern int mboot_android_load_recoveryimg(char *part_name, unsigned long addr);
+ extern int mboot_android_load_factoryimg_hdr(char *part_name, unsigned long addr);
+@@ -1498,12 +1500,7 @@ int boot_linux_from_storage(void)
+ 			cmdline_append(cmdline_tmpbuf);
+ #endif
+ #ifdef MTK_GPT_SCHEME_SUPPORT
+-		        if (mtk_detect_key(17) && mtk_detect_key(8)) // 8 = POWER KEY
+-			    ret = mboot_android_load_bootimg_hdr("boot3", CFG_BOOTIMG_LOAD_ADDR);
+-			else if (mtk_detect_key(17)) // 17 = SIDE BUTTON KEY
+-			    ret = mboot_android_load_bootimg_hdr("boot2", CFG_BOOTIMG_LOAD_ADDR);
+-			else
+-			    ret = mboot_android_load_bootimg_hdr("boot", CFG_BOOTIMG_LOAD_ADDR);
++			ret = mboot_android_load_bootimg_hdr(g_gemini_boot_part, CFG_BOOTIMG_LOAD_ADDR);
+ #else
+ 			ret = mboot_android_load_bootimg_hdr(PART_BOOTIMG, CFG_BOOTIMG_LOAD_ADDR);
+ #endif
+@@ -1518,12 +1515,7 @@ int boot_linux_from_storage(void)
+ 			}
+ 
+ #ifdef MTK_GPT_SCHEME_SUPPORT
+-			if (mtk_detect_key(17) && mtk_detect_key(8))
+-			    ret = mboot_android_load_bootimg("boot3", kimg_load_addr);
+-                        else if (mtk_detect_key(17))
+-			    ret = mboot_android_load_bootimg("boot2", kimg_load_addr);
+-			else
+-			    ret = mboot_android_load_bootimg("boot", kimg_load_addr);
++			ret = mboot_android_load_bootimg(g_gemini_boot_part, kimg_load_addr);
+ #else
+ 			ret = mboot_android_load_bootimg(PART_BOOTIMG, kimg_load_addr);
+ #endif
+@@ -1816,6 +1808,10 @@ void mt_boot_init(const struct app_descriptor *app)
+ 	sn_buf[SN_BUF_LEN] = '\0';
+ 	surf_udc_device.serialno = sn_buf;
+ 
++	/* Gemini boot menu: may switch to recovery/fastboot/poweroff or pick a
++	 * different boot image partition (boot/boot2/boot3). */
++	gemini_boot_menu();
++
+ 	if (g_boot_mode == FASTBOOT)
+ 		goto fastboot;
+ 
+diff --git a/lk/app/mt_boot/rules.mk b/lk/app/mt_boot/rules.mk
+index ee43232..3fcad94 100644
+--- a/lk/app/mt_boot/rules.mk
++++ b/lk/app/mt_boot/rules.mk
+@@ -9,6 +9,7 @@ endif
+ 
+ OBJS += \
+ 	$(LOCAL_DIR)/mt_boot.o \
++	$(LOCAL_DIR)/gemini_menu.o \
+ 	$(LOCAL_DIR)/decompressor.o\
+ 	$(LOCAL_DIR)/fastboot.o \
+ 	$(LOCAL_DIR)/sec_hrid.o \

@@ -12,7 +12,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
-        initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash \
+        initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla \
         rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce kali-image \
         netconsole netconsole-host status check test spflash clean clean-images distclean
 
@@ -77,6 +77,15 @@ initramfs-gemini: kernel-gemini
 
 bootimg-gemini: initramfs-gemini
 	@$(GEMINI_ARCH_ENV) bash scripts/50-bootimg.sh
+
+# The MediaTek bootloader (LK) itself: scripts/90 clones dguidipc/gemini-lk,
+# applies patches/lk/*.patch and builds out-gemini/lk.bin (boot menu) or
+# out-gemini/lk-vanilla.bin (vendor behaviour).  Flashing it is a separate,
+# recoverable-but-scary step: ./scripts/81-spft-flash.sh -p lk out-gemini/lk.bin
+lk-gemini:
+	@bash scripts/90-build-gemini-lk.sh
+lk-vanilla:
+	@bash scripts/90-build-gemini-lk.sh --vanilla
 
 # Desktop flavours: DESKTOP=<kde|niri|hyprland|xfce> is what 60-rootfs-inner.sh
 # switches on; the image size grows to 6 GiB automatically for a GUI desktop.
