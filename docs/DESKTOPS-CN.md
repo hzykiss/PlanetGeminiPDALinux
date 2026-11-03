@@ -285,7 +285,7 @@ GEMINI_SHELL_EXTRAS=1 make kali-image      # Kali（scripts/69-shell-extras.sh�
 | `zsh` | `pacman -S zsh` / `apt install zsh` | 登录 shell |
 | powerlevel10k | <https://github.com/romkatv/powerlevel10k>，钉 `d05a1b0` | 装到 `/usr/share/zsh-theme-powerlevel10k`（Arch 仓库没有这个包，AUR 也只是一个 clone 包装） |
 | 图标字体 | Arch: `ttf-meslo-nerd`（3.5.1，72 个 face，含 Regular/Bold/Italic/BoldItalic） | p10k 的图标全部来自 Nerd Font；这四种样式齐了才算“图标齐全” |
-| `fastfetch` | `pacman -S fastfetch` / `apt install fastfetch` | 登录时打印系统信息 |
+| `fastfetch` | `pacman -S fastfetch` / `apt install fastfetch` | 装了但**不自动运行**，手动敲 `ff` 才显示（2026-11-03 按用户要求改） |
 
 设备上实际执行的步骤（可直接复用）：
 
@@ -297,7 +297,7 @@ cp /usr/share/zsh-theme-powerlevel10k/config/p10k-lean.zsh ~/.p10k.zsh
 # ~/.zshrc：
 #   source /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme
 #   [[ -r ~/.p10k.zsh ]] && source ~/.p10k.zsh
-#   command -v fastfetch >/dev/null && fastfetch --logo arch --structure ...
+#   ff                                   # 手动调用才显示，登录不再自动打印
 usermod -s /usr/bin/zsh gemini      # Kali 镜像里是 kali 用户
 fc-cache -f                          # ttf-meslo-nerd 的 post-install 已经做过
 ```
@@ -319,7 +319,7 @@ fastfetch --version                            # 2.70.0
 | `scripts/60-rootfs.sh` | 把 `GEMINI_SHELL_EXTRAS` 和 `WS_THEME` 转发进 docker（**两个都没转发过**，所以 `WS_THEME=0` 以前也无效） |
 | `scripts/60-rootfs-inner.sh`（Arch） | `GEMINI_SHELL_EXTRAS=1` 时在 chroot 里 `pacman -S zsh git fastfetch ttf-meslo-nerd`、clone p10k 到 `/usr/share/zsh-theme-powerlevel10k`、写 `~/.p10k.zsh`（`config/p10k-lean.zsh`）、`usermod -s /usr/bin/zsh gemini`、**`cp .bash_profile .zprofile`** |
 | `scripts/69-shell-extras.sh`（Kali） | 同样的东西走 arm64 Kali 容器 + `apt install zsh fastfetch fonts-meslo-nerd`（没有那个包就打日志跳过），p10k 从 **宿主机** clone（Kali rootfs 里没有 git），装给用户 `kali`；`64-build-kali-image.sh` 里由 `GEMINI_SHELL_EXTRAS` 控制调用，失败只 warn |
-| `rootfs/desktop-configs/shell/zshrc` | 唯一的 `~/.zshrc` 模板（两个发行版共用）：p10k 主题 + lean 配置 + 历史设置 + 登录时 fastfetch（logo 按 `/etc/os-release` 的 ID 选 arch/kali/auto） |
+| `rootfs/desktop-configs/shell/zshrc` | 唯一的 `~/.zshrc` 模板（两个发行版共用）：p10k 主题 + lean 配置 + 历史设置 + **`ff` 函数**（fastfetch 只在手动调用时运行；2026-11-03 之前是登录即打印，导致 tty1 和每个新 Konsole 都会刷一屏） |
 
 **换登录 shell 必须同步 `.zprofile`**：这个镜像没有显示管理器，桌面是 tty1 的登录 shell
 自己启动的，配置写在 `~/.bash_profile`；zsh 永远不读 `.bash_profile`，不复制就是
@@ -336,6 +336,13 @@ fastfetch --version                            # 2.70.0
   设备上没配 Konsole profile，所以第一眼图标可能是方框。
 - `p10k-lean.zsh` 是免交互的现成配置，不需要跑 `p10k configure`（那个向导要 TTY）。
 - Kali 里桌面用户是 `kali`（登录 shell 本来就是 zsh，不用复制 profile），Arch 里是 `gemini`。
+
+### fastfetch 不再随登录运行（2026-11-03）
+
+`~/.zshrc` 里原来有一句 `command -v fastfetch >/dev/null && fastfetch ...`，因为这台机器的
+**登录 shell 就是 tty1 启动 Plasma 的那个 shell**，再加上每个新开的 Konsole 都是交互式
+zsh，于是开机和每次开终端都会刷一屏系统信息。现在改成 `ff` 函数，只在手动敲 `ff` 时显示
+（logo 仍按 `/etc/os-release` 的 ID 选 arch/kali/auto）。fastfetch 包本身保留。
 
 ## 汉化 + fcitx5 中文输入法（KDE / Arch，2026-11-01 实机验证）
 

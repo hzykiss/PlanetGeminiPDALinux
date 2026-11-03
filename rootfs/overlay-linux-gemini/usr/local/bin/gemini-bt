@@ -6,6 +6,7 @@
 # is the step that historically could wedge the unit during boot.
 #
 #   gemini-bt load            load modules and give hci0 a stable address
+#   gemini-bt ensure [N]      like load, but retry up to N times (boot path)
 #   gemini-bt power on|off    power the controller
 #   gemini-bt scan [SEC]      classic BR/EDR discovery (default 20 s)
 #   gemini-bt status          modules / controller / address / last log
@@ -124,8 +125,44 @@ load() {
 	fi
 }
 
+# ensure [ATTEMPTS]: keep retrying until the controller really answers and
+# bluetoothd is running.  The timer used to fire a single 'load' at boot+180s and
+# that one attempt occasionally still lost the race with the CONSYS/WMT
+# handshake, which left the whole session without a Bluetooth adapter (system
+# settings shows "no adapter") until the next reboot.
+ensure() {
+	tries=${1:-10}
+	# NOTE: do not call the counter "i": load() uses the same name for its own
+	# loop and, because this is one shell, that assignment clobbers ours.
+	n=0
+	while [ "$n" -lt "$tries" ]; do
+		n=$((n + 1))
+		load >/dev/null 2>&1
+		if [ -d "/sys/class/bluetooth/hci$IDX" ] &&
+		   bt info 2>/dev/null | grep -q "^hci$IDX:"; then
+			if have systemctl && ! systemctl is-active --quiet bluetooth.service 2>/dev/null; then
+				systemctl --no-block start bluetooth.service >/dev/null 2>&1 || true
+			fi
+			sleep 1
+			if ! have systemctl || systemctl is-active --quiet bluetooth.service 2>/dev/null; then
+				echo "bt: ready after $n attempt(s)"
+				status
+				return 0
+			fi
+			echo "bt: controller ready but bluetooth.service is not running"
+		else
+			echo "bt: attempt $n/$tries not ready, retrying in 45 s"
+		fi
+		sleep 45
+	done
+	echo "bt: gave up after $tries attempts"
+	status
+	return 1
+}
+
 case "${1:-status}" in
 load) load ;;
+ensure) ensure "${2:-10}" ;;
 unload)
 	bt power off >/dev/null 2>&1
 	rmmod hci_mt6797 2>/dev/null || true

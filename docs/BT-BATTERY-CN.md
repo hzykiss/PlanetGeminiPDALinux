@@ -1,5 +1,29 @@
 # 蓝牙与电量/充电
 
+## 开机偶发"没有蓝牙适配器"（2026-11-03 修）
+
+现象：偶尔某次开机后系统设置里**没有蓝牙适配器**，重启一次就好。
+原因不是驱动坏了，而是开机路径只有**一次机会**：`gemini-bt-load.timer` 在 boot+180 s 触发
+一次 `gemini-bt load`，而 CONSYS/WMT 的握手在这段时间里可能还没好
+（实测 40–160 s 失败、182 s 成功），那一次失败之后就再没人重试了。
+
+现在 `gemini-bt` 多了一个 `ensure [N]` 子命令：内部反复调用 `load`，直到
+`/sys/class/bluetooth/hci0` 出现 **且** `btmgmt info` 能回答 **且** `bluetooth.service` 在跑，
+每次失败间隔 45 s，默认 10 次；单元改成
+`ExecStart=/usr/local/bin/gemini-bt ensure 10`、`TimeoutStartSec=700`，timer 提前到 boot+150 s。
+
+排查命令：
+
+```bash
+systemctl status gemini-bt-load.service
+journalctl -u gemini-bt-load.service -b -o cat | grep -E '^bt: '
+gemini-bt status          # 模块 / 控制器 / 地址 / dmesg
+bluetoothctl list         # 有没有 Controller
+```
+
+注意 `ensure` 里的计数器不能叫 `i`：`load()` 自己用 `i` 做循环变量，同一个 shell 里会被覆盖
+（第一版就因此打印成 "ready after 0 attempt(s)"）。
+
 ## 现状（2026-10-27 实测）
 
 | 功能 | 状态 | 证据 |

@@ -24,15 +24,18 @@ setopt hist_ignore_dups share_history
 alias ll='ls -l --color=auto'
 alias la='ls -la --color=auto'
 
-# fastfetch on every interactive login (the logo follows the distribution).
-if [ -t 1 ] && command -v fastfetch >/dev/null; then
-  _logo=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
-  case "$_logo" in
-    arch*) _logo=arch ;;
-    kali)  _logo=kali ;;
-    *)     _logo=auto ;;
+# fastfetch is installed but deliberately NOT run on login: this is a login
+# shell on tty1 (where Plasma is started from) as well as the shell in every new
+# Konsole window, so an automatic run printed the info dump on both.  Type `ff`
+# when you actually want it.
+ff() {
+  local logo
+  logo=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+  case "$logo" in
+    arch*) logo=arch ;;
+    kali)  logo=kali ;;
+    *)     logo=auto ;;
   esac
-  fastfetch --logo "$_logo" \
+  fastfetch --logo "$logo" \
     --structure Title:OS:Kernel:Uptime:Packages:Shell:Terminal:CPU:GPU:Memory:Disk:Locale
-  unset _logo
-fi
+}

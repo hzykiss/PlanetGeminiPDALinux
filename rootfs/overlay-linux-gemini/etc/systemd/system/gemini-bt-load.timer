@@ -4,8 +4,9 @@ Description=Load the MT6797 Bluetooth endpoint once boot has settled
 [Timer]
 # The mgmt socket refuses SET_PUBLIC_ADDRESS for the first ~2-3 minutes of a
 # boot (the CONSYS/WMT handshake has to settle); measured on device B: fails at
-# 40-160 s uptime, succeeds at 182 s.  Bluetooth is on-demand anyway.
-OnBootSec=180s
+# 40-160 s uptime, succeeds at 182 s.  gemini-bt-load.service now retries
+# every 45 s anyway, so an early first attempt is harmless.
+OnBootSec=150s
 AccuracySec=2s
 Unit=gemini-bt-load.service
 

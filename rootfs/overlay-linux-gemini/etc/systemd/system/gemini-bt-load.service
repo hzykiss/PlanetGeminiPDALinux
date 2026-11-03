@@ -10,7 +10,9 @@ Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
 [Service]
 # Type=simple: the mgmt handshake can block for a minute on a fresh boot, and a
 # oneshot unit in the boot transaction would hold up "bootup is finished".
-# modules only; BlueZ has AutoEnable=false so nothing powers the controller
+# modules only; BlueZ has AutoEnable=false so nothing powers the controller.
+# 'ensure' retries internally: one attempt at boot+150s occasionally lost the
+# race with the CONSYS/WMT handshake and the session ended up with no adapter.
 Type=simple
-ExecStart=/usr/local/bin/gemini-bt load
-TimeoutStartSec=300
+ExecStart=/usr/local/bin/gemini-bt ensure 10
+TimeoutStartSec=700
