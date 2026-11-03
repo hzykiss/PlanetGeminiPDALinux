@@ -8,9 +8,13 @@
 | `RFCOMM server failed for Hands-Free unit: Protocol not supported` | 内核没开 `CONFIG_BT_RFCOMM`，但 bluetoothd 仍尝试启动 HFP 配置 | 打开 `CONFIG_BT_RFCOMM=m`（顺带让耳机/免提能用麦克风） |
 | `mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown` | 镜像里没装 `rtkit`，PipeWire 拿不到实时优先级 | 装 `rtkit` + `systemctl enable rtkit-daemon`（已进构建脚本的包列表与 wants 链接） |
 
-注意 `crypto_user.ko` 依赖内核导出的 `crypto_del_default_rng`：只换模块不换内核会报
-`Unknown symbol`，它要在**新的 boot.img** 上才工作；而 `rfcomm.ko`、`uhid.ko` 这类不依赖
-新符号的模块可以直接 scp + `depmod` 补进已刷好的镜像。
+注意 `crypto_user.ko` 依赖 `crypto_del_default_rng`，而这个符号在新配置里是由**模块**
+`rng.ko` 导出的（`CONFIG_CRYPTO_RNG=m`），旧镜像的模块树里根本没有 `rng.ko`，所以只
+insmod `crypto_user.ko` 会报 `Unknown symbol ... (err -2)`。刷完新 boot.img 后还要把
+`crypto/rng.ko` 一起装进 `/usr/lib/modules/$(uname -r)/kernel/crypto/` + `depmod -a`
+（`modprobe crypto_user` 会自动先加载 rng）。`rfcomm.ko`、`uhid.ko` 不依赖新符号，
+可以直接 scp + `depmod` 补进已刷好的镜像，不用刷机。
+下次做 rootfs 镜像时这些模块会由 `modules_install` 自动带上，不用手工补。
 
 ## BLE 鼠标连上了但不动（缺 CONFIG_UHID，2026-11-03 修）
 
