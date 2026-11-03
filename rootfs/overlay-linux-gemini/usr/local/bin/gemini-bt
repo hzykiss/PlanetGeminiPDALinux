@@ -130,12 +130,14 @@ load() {
 }
 
 # ensure [ATTEMPTS]: keep retrying until the controller really answers and
-# bluetoothd is running.  The timer used to fire a single 'load' at boot+180s and
-# that one attempt occasionally still lost the race with the CONSYS/WMT
-# handshake, which left the whole session without a Bluetooth adapter (system
-# settings shows "no adapter") until the next reboot.
+# bluetoothd is running.  A single 'load' occasionally lost the race with the
+# platform probe, which left the whole session without a Bluetooth adapter
+# (system settings shows "no adapter") until the next reboot.
 ensure() {
 	tries=${1:-10}
+	# 10 s, not 45 s: the controller is usable within ~20 s of boot, so a long
+	# sleep only added latency to the retry path (BT_RETRY overrides).
+	retry=${BT_RETRY:-10}
 	# NOTE: do not call the counter "i": load() uses the same name for its own
 	# loop and, because this is one shell, that assignment clobbers ours.
 	n=0
@@ -155,9 +157,9 @@ ensure() {
 			fi
 			echo "bt: controller ready but bluetooth.service is not running"
 		else
-			echo "bt: attempt $n/$tries not ready, retrying in 45 s"
+			echo "bt: attempt $n/$tries not ready, retrying in ${retry}s"
 		fi
-		sleep 45
+		sleep "$retry"
 	done
 	echo "bt: gave up after $tries attempts"
 	status

@@ -351,6 +351,48 @@ fastfetch --version                            # 2.70.0
 zsh，于是开机和每次开终端都会刷一屏系统信息。现在改成 `ff` 函数，只在手动敲 `ff` 时显示
 （logo 仍按 `/etc/os-release` 的 ID 选 arch/kali/auto）。fastfetch 包本身保留。
 
+## 托盘电池图标：满电+插电时会消失（2026-11-03 定位，未修完）
+
+**现象**：电池 100% 且插着充电器时，桌面右下角的电池图标消失（用户报告的就是这个）。
+
+**根因**（读 powerdevil 6.8.2 的 applet 源码确认，设备上 `org.kde.plasma.battery.so`
+就是 powerdevil 提供的）：
+
+```qml
+Plasmoid.status: {                     // applets/batterymonitor/main.qml
+    if (inhibitionControl.isManuallyInhibited || !powerProfilesControl.isInDefaultPowerProfile)
+        return PlasmaCore.Types.ActiveStatus;
+    if (batteryControl.hasCumulative &&
+        (batteryControl.state === BatteryControlModel.Discharging ||
+         batteryControl.state === BatteryControlModel.Charging))
+        return PlasmaCore.Types.ActiveStatus;
+    return PlasmaCore.Types.PassiveStatus;      // ← 满电时走这里
+}
+```
+
+状态为 Passive 的托盘项会被系统托盘收进"隐藏区"（`applets/systemtray/qml/AbstractItem.qml`:
+`inHiddenLayout: effectiveStatus === PassiveStatus`）。而且它的
+`CompactRepresentation.qml` 里各元素都用 `isSomehowFullyCharged` 关掉了，所以即使
+强行显示也是空的。**这台机器没有 power-profiles-daemon**，`isInDefaultPowerProfile`
+恒为真，所以满电时必然是 Passive。
+
+试过但**无效**的：
+- 托盘配置 `shownItems=org.kde.plasma.battery` / `showAllItems=true`
+  （在 `[Containments][2][Applets][7][General]` 里）—— 强制 Active 也不显示，
+  因为 applet 自己什么都不画；
+- 自建挂件 `org.gemini.batterymonitor`（读 `org.kde.plasma.private.battery` 的
+  `BatteryControlModel`）：applet 能被面板创建（`widgetById()` 查得到，
+  `journalctl _COMM=plasmashell` 里没有加载错误），但面板里**画不出来**，
+  尺寸/位置都不对。踩过的坑：类型名是 `BatteryControlModel` 不是
+  `BatteryControl`（写错会报 "BatteryControl is not a type"，plasma 会弹"发生错误"）；
+  面板 applet 的尺寸要靠 `Layout.minimum*/preferred*`，只写 `implicitWidth` 会是 0 宽。
+
+**还能试的路子**（需要在设备前交互调试）：
+1. 继续调自建挂件（用 `plasmoidviewer`/面板里直接加，看它到底被放在哪）；
+2. 装 `power-profiles-daemon` 并把 profile 固定成非默认值（power-saver/performance）——
+   按上面的源码，这会让电池 applet **恒为 Active**，代价是电源策略被改；
+3. 接受现状（满电时不显示）。
+
 ## tty1 开机时的 `no matches found: .../wayland-?` 报错（2026-11-03 修）
 
 现象：每次开机，tty1 上（Plasma 起来之前那几秒）刷一串

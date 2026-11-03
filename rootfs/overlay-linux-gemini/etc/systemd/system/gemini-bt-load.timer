@@ -2,11 +2,13 @@
 Description=Load the MT6797 Bluetooth endpoint once boot has settled
 
 [Timer]
-# The mgmt socket refuses SET_PUBLIC_ADDRESS for the first ~2-3 minutes of a
-# boot (the CONSYS/WMT handshake has to settle); measured on device B: fails at
-# 40-160 s uptime, succeeds at 182 s.  gemini-bt-load.service now retries
-# every 45 s anyway, so an early first attempt is harmless.
-OnBootSec=150s
+# Used to be 150 s because SET_PUBLIC_ADDRESS appeared to be refused for the
+# first ~2-3 minutes of a boot.  That was measured before the flock() fix and
+# before the CONSYS init was understood: an early probe on 2026-11-03 loaded the
+# controller and programmed the address successfully at uptime 22 s (see
+# BT-BATTERY-CN.md), so the delay was pure self-inflicted waiting.  20 s keeps a
+# little margin for the platform probe, and the service retries every 10 s.
+OnBootSec=20s
 AccuracySec=2s
 Unit=gemini-bt-load.service
 
