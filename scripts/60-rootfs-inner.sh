@@ -331,15 +331,20 @@ if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1
     : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
     export XDG_RUNTIME_DIR
     startplasma-wayland &
-    command -v gemini-scale-guard >/dev/null 2>&1 && gemini-scale-guard --watch &
     plasma_pid=$!
+    command -v gemini-scale-guard >/dev/null 2>&1 && gemini-scale-guard --watch &
+    # No globbing here: the login shell is zsh, and zsh aborts an unmatched glob
+    # with "no matches found" - the wayland socket does not exist yet when this
+    # loop starts, so a "$XDG_RUNTIME_DIR"/wayland-? pattern printed that error
+    # on tty1 once per retry until the compositor came up.
     n=0
     while [ "$n" -lt 400 ]; do
-        for sock in "$XDG_RUNTIME_DIR"/wayland-?; do
+        for i in 0 1 2 3 4 5 6 7 8 9; do
+            sock="$XDG_RUNTIME_DIR/wayland-$i"
             [ -S "$sock" ] || continue
-            if WAYLAND_DISPLAY="${sock##*/}" kscreen-doctor \
+            if WAYLAND_DISPLAY="wayland-$i" kscreen-doctor \
                     output.DSI-1.rotation.left >/dev/null 2>&1; then
-                echo "$(date +%T) rotated via ${sock##*/} after $((n / 10)).$((n % 10))s" \
+                echo "$(date +%T) rotated via wayland-$i after $((n / 10)).$((n % 10))s" \
                     >> /tmp/kde-rotation.log
                 n=999
                 break

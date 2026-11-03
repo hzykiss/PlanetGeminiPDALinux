@@ -157,7 +157,7 @@ Signed-off-by: hzy <hzy@local>
  static const struct cfg80211_ops mt6797_radio_ops = {
  	.scan = mt6797_radio_scan,
  	.abort_scan = mt6797_radio_abort_scan,
-@@ -2849,6 +2951,8 @@
+@@ -2849,13 +2951,24 @@
  	.dump_station = mt6797_radio_dump_station,
  	.mgmt_tx = mt6797_radio_mgmt_tx,
  	.external_auth = mt6797_radio_external_auth,
@@ -166,7 +166,24 @@ Signed-off-by: hzy <hzy@local>
  };
  
  static const struct ieee80211_txrx_stypes
-@@ -3165,6 +3269,7 @@
+ mt6797_radio_mgmt_stypes[NUM_NL80211_IFTYPES] = {
+ 	[NL80211_IFTYPE_STATION] = {
+ 		.tx = BIT(IEEE80211_STYPE_AUTH >> 4),
+-		.rx = BIT(IEEE80211_STYPE_AUTH >> 4),
++		/*
++		 * wpa_supplicant registers for management frame types at connect
++		 * time (the GAS/ANQP and frame-filtering paths); with only AUTH
++		 * advertised every registration failed and the boot log filled
++		 * with "nl80211: kernel reports: Registration to specific type
++		 * not supported".  Advertising all RX subtypes lets those
++		 * registrations succeed; the firmware only hands the driver the
++		 * frames it actually delivers, so this grants nothing extra.
++		 */
++		.rx = 0xffff,
+ 	},
+ };
+ 
+@@ -3165,6 +3278,7 @@
  	INIT_WORK(&radio->connection_work, mt6797_radio_connection_work);
  	INIT_WORK(&radio->tx_work, mt6797_radio_tx_work);
  	INIT_WORK(&radio->management_work, mt6797_radio_management_work);
@@ -174,7 +191,22 @@ Signed-off-by: hzy <hzy@local>
  	INIT_DELAYED_WORK(&radio->sa_query_work, mt6797_radio_sa_query_work);
  	skb_queue_head_init(&radio->tx_queue);
  	radio->tx_diag.lifetime_start_ns = ktime_get_ns();
-@@ -3255,6 +3360,7 @@
+@@ -3179,6 +3293,14 @@
+ 	/* WPA3-Personal: user space runs SAE via NL80211_CMD_EXTERNAL_AUTH. */
+ 	wiphy->features |= NL80211_FEATURE_SAE;
+ 	wiphy->mgmt_stypes = mt6797_radio_mgmt_stypes;
++	/*
++	 * wpa_supplicant also asks for management-frame registrations with the
++	 * "receive multicast" attribute; without this feature flag cfg80211
++	 * rejects the request and the boot log carries
++	 * "nl80211: kernel reports: multicast RX registrations are not supported".
++	 * The driver still only forwards what the firmware delivers.
++	 */
++	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MULTICAST_REGISTRATIONS);
+ 	for (index = 0; index < ARRAY_SIZE(rates); index++) {
+ 		radio->rates[index].bitrate = rates[index];
+ 		radio->rates[index].hw_value = index;
+@@ -3255,6 +3377,7 @@
  	flush_work(&radio->connection_work);
  	flush_work(&radio->tx_work);
  	flush_work(&radio->management_work);

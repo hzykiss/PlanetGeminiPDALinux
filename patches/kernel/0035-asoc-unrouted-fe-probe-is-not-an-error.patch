@@ -1,0 +1,34 @@
+From: hzy <hzy@local>
+Subject: [PATCH] ASoC: do not log an unrouted frontend probe at error level
+
+PipeWire/WirePlumber probes every PCM of a card that has no UCM profile, so the
+unused frontend links of the mt6797 AFE (DL2, DL3, ...) always print
+
+  ASoC: no backend DAIs enabled for Playback_2, possibly missing ALSA
+  mixer-based routing or UCM profile
+
+once per boot even though nothing is broken: the link simply has no widgets.
+Keep the message (it is the only hint a developer gets that a frontend has no
+route) but log it at info level instead of error.
+
+Signed-off-by: hzy <hzy@local>
+
+---
+--- a/sound/soc/soc-pcm.c
++++ b/sound/soc/soc-pcm.c
+@@ -2903,7 +2903,14 @@
+ 	/* There is no point starting up this FE if there are no BEs. */
+ 	if (list_empty(&fe->dpcm[stream].be_clients)) {
+ 		/* dev_err_once() for visibility, dev_dbg() for debugging UCM profiles. */
+-		dev_err_once(fe->dev, "ASoC: no backend DAIs enabled for %s, possibly missing ALSA mixer-based routing or UCM profile\n",
++		/*
++		 * info, not error: PipeWire/WirePlumber probes every PCM of the
++		 * card when there is no UCM profile, so the unused FE links (DL2,
++		 * DL3, ...) of this board always land here once per boot.  It is a
++		 * probe artifact, not a fault, and one line is enough to tell a
++		 * developer that the link has no route.
++		 */
++		dev_info_once(fe->dev, "ASoC: no backend DAIs enabled for %s, possibly missing ALSA mixer-based routing or UCM profile\n",
+ 			     fe->dai_link->name);
+ 		dev_dbg(fe->dev, "ASoC: no backend DAIs enabled for %s\n", fe->dai_link->name);
+ 

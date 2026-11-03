@@ -351,6 +351,37 @@ fastfetch --version                            # 2.70.0
 zsh，于是开机和每次开终端都会刷一屏系统信息。现在改成 `ff` 函数，只在手动敲 `ff` 时显示
 （logo 仍按 `/etc/os-release` 的 ID 选 arch/kali/auto）。fastfetch 包本身保留。
 
+## tty1 开机时的 `no matches found: .../wayland-?` 报错（2026-11-03 修）
+
+现象：每次开机，tty1 上（Plasma 起来之前那几秒）刷一串
+`/home/gemini/.zprofile:27: no matches found: /run/user/1001/wayland-?`。
+
+原因：登录 shell 是 **zsh**，而 `.zprofile` 里那段"等到 compositor 起来再转屏"的循环写的是
+
+```sh
+for sock in "$XDG_RUNTIME_DIR"/wayland-?; do
+```
+
+zsh 默认开着 `nomatch`：**通配符匹配不到任何文件就报错并中止该命令**（bash 会把模式原样传下去）。
+KWin 的 socket 在循环刚启动时还不存在，于是每 0.1 秒重试一次就报一次。
+
+修法：不要用通配符，直接枚举编号（这段逻辑在 `scripts/60-rootfs-inner.sh` 的 `.bash_profile`
+heredoc 里，构建时会复制成 `.zprofile`，所以改脚本才不会再犯）：
+
+```sh
+for i in 0 1 2 3 4 5 6 7 8 9; do
+    sock="$XDG_RUNTIME_DIR/wayland-$i"
+    [ -S "$sock" ] || continue
+    ...
+```
+
+顺带修掉一个潜在 bug：原来 `plasma_pid=$!` 写在
+`command -v gemini-scale-guard … && gemini-scale-guard --watch &` **之后**，取到的是
+看门狗的 pid，`wait "$plasma_pid"` 等的不是 Plasma。现在 `startplasma-wayland &` 之后立刻取 pid。
+
+验证：`cat /tmp/kde-rotation.log` 出现 `rotated via wayland-1 after 2.4s`（新写法才打得出
+`wayland-N` 的字面量），tty1 不再刷报错。
+
 ## 汉化 + fcitx5 中文输入法（KDE / Arch，2026-11-01 实机验证）
 
 ```bash

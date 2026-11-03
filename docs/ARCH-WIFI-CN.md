@@ -130,6 +130,32 @@ CQMDBG cqm_work notify event=0 level=-69            ← event=0 就是 …_EVENT
 > 注意：`iw dev wlan0 cqm rssi …` 手动改阈值会被 wpa_supplicant 立刻覆盖回它自己的值，
 > 所以别用 iw 去"测试漫游"，要用日志或真的让信号变差。
 
+### 顺手清掉的开机报错：`nl80211: Registration to specific type not supported`
+
+原来每次开机 4 秒内刷 **56 条**：
+
+```
+wlan0: nl80211: kernel reports: Registration to specific type not supported   (×56)
+wlan0: nl80211: kernel reports: multicast RX registrations are not supported    (×2)
+```
+
+这是 wpa_supplicant 在关联时注册管理帧（GAS/ANQP、帧过滤那套）被 cfg80211 拒绝后的日志。
+驱动 `radio.c` 的 `mt6797_radio_mgmt_stypes` 只声明了 AUTH 的 rx/tx，其余子类型全被拒。
+补法（同一个 `0033` 补丁）：
+
+```c
+	[NL80211_IFTYPE_STATION] = {
+		.tx = BIT(IEEE80211_STYPE_AUTH >> 4),
+		.rx = 0xffff,                       /* 允许注册；固件给什么才转什么 */
+	},
+...
+	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_MULTICAST_REGISTRATIONS);
+```
+
+`tx` 保持只有 AUTH（不额外宣称能发包），`rx` 放宽只是让"注册"这个动作不再失败；
+驱动仍然只把固件真正递交的管理帧转给用户态，所以功能上不多也不少。改完两条计数都是 0，
+连接、速率、漫游都不受影响（改的是模块，`scp mt6797-wifi.ko` + `depmod` + 重启即可，不用刷机）。
+
 ### 用户态：开机自愈 `/usr/local/bin/gemini-wifi-bestap`
 
 CQM + bgscan 要 5 分钟才动作，而且开机时**选错 AP** 这件事本身 CQM 不会纠正。

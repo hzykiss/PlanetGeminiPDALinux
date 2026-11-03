@@ -1,0 +1,30 @@
+From: hzy <hzy@local>
+Subject: [PATCH] pstore: log the Gemini post-ramoops checkpoint at notice level
+
+The checkpoint only says "the built-in ramoops backend registered and console
+storage is active", but it was emitted with KERN_EMERG, so every
+`journalctl -p err` listing on the Gemini started with a line that looks like a
+fault.  Notice still reaches the console (and therefore the ramoops console
+ring) at the default loglevel.
+
+Signed-off-by: hzy <hzy@local>
+
+---
+--- a/fs/pstore/ram.c
++++ b/fs/pstore/ram.c
+@@ -1016,8 +1016,14 @@
+ 		goto fail_buf;
+ 	}
+ #ifdef CONFIG_PSTORE_GEMINI_POST_RAMOOPS_CHECKPOINT
++	/*
++	 * KERN_NOTICE, not KERN_EMERG: this is a "we got this far" checkpoint, and
++	 * at emergency level it showed up in every `journalctl -p err` listing as
++	 * if it were a fault.  Notice still reaches the console (and therefore the
++	 * ramoops console ring) under the default loglevel.
++	 */
+ 	if (cxt->pstore.flags & PSTORE_FLAGS_CONSOLE)
+-		pr_emerg("%s %s %s %s\n",
++		pr_notice("%s %s %s %s\n",
+ 			 "GEMINI_MAINLINE_POST_RAMOOPS_20260815_A",
+ 			 "checkpoint=ramoops-registered pstore_console=active",
+ 			 "storage_access=none regulator_reads=none",
