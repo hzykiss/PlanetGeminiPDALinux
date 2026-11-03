@@ -1,16 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH 2/2] app/mt_boot: add the Gemini boot menu
+Subject: [PATCH 2/2] app/mt_boot: Gemini boot menu, driven by the keyboard and the
+ power key
 
-The vendor LK can already load a kernel from boot, boot2, boot3 and recovery,
-but it selects between them with volume keys that the Gemini does not have (its
-keyboard hangs off an I2C GPIO expander that LK cannot read).  The only key LK
-can see is the MT6351 PMIC power key, so the menu is driven by that:
+The vendor LK already loads a kernel from boot, boot2, boot3 or recovery, but it
+picks one with volume keys that the Gemini does not have.  Two input sources are
+added here:
 
-  * 3 s countdown, then boot the highlighted entry;
-  * a tap during the countdown opens the menu, a tap moves the selection and a
-    >= 1.2 s hold boots the selection (the PMIC only force-resets after 11 s);
-  * 20 s of inactivity in the menu boots the highlighted entry, so the device
-    cannot get stuck there.
+  * gemini_kbd.c reads the keyboard straight off the AW9523 GPIO expander on
+    I2C5 (0x5b): P0 are the eight matrix rows (inputs with the board pull-ups),
+    P1 the seven columns (outputs, one driven low at a time), which is the same
+    scan gpio-matrix-keypad performs in the kernel.  The key table is copied
+    from the board DTS.  Initialisation is allowed to fail - wrong pinmux, a
+    gated I2C clock, a missing pull-up - in which case the menu simply says so
+    and the power key still works.
+  * the MT6351 PMIC power key, the only key the SoC itself sees: tap moves the
+    selection, a >= 1.2 s hold boots it (the PMIC only force-resets after 11 s).
+
+Menu behaviour: a 3 s countdown boots the highlighted entry, any key opens the
+menu, up/down (or a tap) moves, enter/esc/space or a digit boots, and 20 s of
+inactivity boots the highlighted entry so the device cannot get stuck there.
 
 Choosing boot/boot2/boot3 sets g_gemini_boot_part, which mt_boot.c now uses
 instead of the hardcoded "boot" (and instead of the vendor volume-key test),
@@ -20,22 +28,28 @@ diff --git a/lk/app/mt_boot/gemini_menu.c b/lk/app/mt_boot/gemini_menu.c
 new file mode 100644
 --- /dev/null
 +++ b/lk/app/mt_boot/gemini_menu.c
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,301 @@
 +/* Gemini boot menu
 + *
 + * The vendor LK already knows how to load a kernel from "boot", "boot2",
 + * "boot3" and "recovery", but it selects between them with volume keys that a
-+ * Gemini does not have (the keyboard is behind an I2C GPIO expander that LK
-+ * cannot read).  The only key visible from LK is the MT6351 PMIC power key, so
-+ * this menu is driven by it alone:
++ * Gemini does not have.  Two input sources are supported here:
 + *
++ *   - the keyboard, read straight from the AW9523 expander on I2C5 (see
++ *     gemini_kbd.c) - arrow keys / Enter / digits work as expected;
++ *   - the MT6351 PMIC power key, which is the only key the SoC itself sees:
++ *     a tap moves the selection and a >= 1.2 s hold boots it (the PMIC only
++ *     force-resets after 11 s, so a 1.2 s hold is safe).
++ *
++ * Behaviour:
 + *   - a 3 s countdown boots the highlighted entry, so a normal power-on is not
 + *     slowed down by more than that;
-+ *   - tapping the power key during the countdown stops it and enters the menu;
-+ *   - in the menu a tap moves to the next entry and a >= 1.2 s hold boots it
-+ *     (the PMIC only force-resets after 11 s, so a 1.2 s hold is safe);
-+ *   - if the menu is left alone for 20 s the highlighted entry is booted, so
-+ *     the device can never sit in the menu forever.
++ *   - any key press during the countdown opens the menu (a digit boots that
++ *     entry immediately);
++ *   - in the menu the selection moves on every tap / up-down press, Enter,
++ *     Esc or a digit boot immediately;
++ *   - 20 s of inactivity boots the highlighted entry, so the device can never
++ *     sit in the menu forever.
 + *
 + * g_gemini_boot_part is what mt_boot.c loads the kernel from, which is how a
 + * plain Linux boot can be pointed at boot/boot2/boot3 (triple boot).
@@ -45,11 +59,14 @@ new file mode 100644
 +#include <sys/types.h>
 +#include <string.h>
 +#include <video.h>
++#include <linux/input.h>
 +#include <platform/boot_mode.h>
 +#include <platform/mt_pmic.h>
 +#include <platform/mt_leds.h>
 +#include <platform/mt_rtc.h>
 +#include <platform/mt_gpt.h>
++
++#include "gemini_kbd.h"
 +
 +extern BOOTMODE g_boot_mode;
 +
@@ -85,9 +102,15 @@ new file mode 100644
 +
 +#define GM_N ((int)(sizeof(gm_entries) / sizeof(gm_entries[0])))
 +
++/* filled by gemini_boot_menu() and only used for the on-screen footer */
++static int gm_kbd_ok;
++static unsigned char gm_kbd_chipid;
++static int gm_last_row = -1, gm_last_col = -1;
++static unsigned short gm_last_key;
++
 +static void gm_draw(int sel, int in_menu, int remaining_s)
 +{
-+	int lines = GM_N + 5;
++	int lines = GM_N + 7;
 +	int row = (video_get_rows() - lines) / 2;
 +	int i;
 +
@@ -102,16 +125,29 @@ new file mode 100644
 +
 +	for (i = 0; i < GM_N; i++) {
 +		video_set_cursor(row++, 3);
-+		video_printf("%s %s\n", (i == sel) ? ">>" : "  ",
++		video_printf("%s %d. %s\n", (i == sel) ? ">>" : "  ", i + 1,
 +		             gm_entries[i].label);
 +	}
 +	row++;
 +
 +	video_set_cursor(row++, 3);
 +	if (in_menu)
-+		video_printf("tap = next    hold 1.2 s = boot\n");
++		video_printf("keys: up/down select, enter or 1-6 boot\n");
 +	else
-+		video_printf("tapping the power key opens the menu\n");
++		video_printf("any key opens the menu\n");
++	video_set_cursor(row++, 3);
++	video_printf("power key: tap = next, hold 1.2 s = boot\n");
++	video_set_cursor(row++, 3);
++	if (gm_kbd_ok)
++		video_printf("keyboard: AW9523 ok (id 0x%02x)\n", gm_kbd_chipid);
++	else
++		video_printf("keyboard: no answer - use the power key\n");
++	video_set_cursor(row++, 3);
++	if (gm_last_row >= 0)
++		video_printf("last key: row %d col %d code %d\n", gm_last_row,
++		             gm_last_col, gm_last_key);
++	else
++		video_printf("\n");
 +	video_set_cursor(row++, 3);
 +	if (in_menu)
 +		video_printf("auto-boot %s in %d s\n", gm_entries[sel].label,
@@ -145,10 +181,38 @@ new file mode 100644
 +	}
 +}
 +
++/* Returns the entry the key asks for, or -1 when it only moves the cursor.
++ * *boot_now is set when the key means "start this one". */
++static int gm_key_action(unsigned short key, int *boot_now)
++{
++	*boot_now = 0;
++
++	switch (key) {
++	case KEY_UP:
++	case KEY_K:
++		return -2;		/* previous entry */
++	case KEY_DOWN:
++	case KEY_J:
++		return -3;		/* next entry */
++	case KEY_ENTER:
++	case KEY_ESC:
++	case KEY_SPACE:
++		*boot_now = 1;
++		return -1;		/* keep the selection, boot it */
++	case KEY_1 ... KEY_6:
++		*boot_now = 1;
++		return key - KEY_1;	/* boot that entry directly */
++	}
++
++	return -1;
++}
++
 +void gemini_boot_menu(void)
 +{
 +	unsigned long t0, now, pressed_at, last_activity;
 +	int sel = 0, down, was_down, in_menu = 0, shown_s = -1;
++	int kbd_was_down = 0;
++	unsigned char chipid = 0;
 +
 +	/* only for a plain boot; recovery/fastboot/charging paths keep their
 +	 * existing vendor behaviour */
@@ -158,6 +222,11 @@ new file mode 100644
 +
 +	mt65xx_backlight_on();
 +	video_clean_screen();
++
++	gm_kbd_ok = gemini_kbd_init(&chipid);
++	gm_kbd_chipid = chipid;
++	dprintf(CRITICAL, "[GEMINI_MENU] keyboard %s\n",
++	        gm_kbd_ok ? "available" : "unavailable");
 +
 +	t0 = get_timer(0);
 +	last_activity = t0;
@@ -176,6 +245,8 @@ new file mode 100644
 +	pressed_at = get_timer(t0);
 +
 +	for (;;) {
++		int key_src = 0;
++
 +		now = get_timer(t0);
 +		down = pmic_detect_powerkey() ? 1 : 0;
 +
@@ -190,16 +261,53 @@ new file mode 100644
 +			last_activity = now;
 +			if (held >= GM_HOLD_MS) {
 +				in_menu = 1;
-+				shown_s = -1;
-+				break;
++				key_src = 2;	/* boot */
++			} else {
++				if (!in_menu)
++					in_menu = 1;
++				else
++					sel = (sel + 1) % GM_N;
 +			}
-+			if (!in_menu)
-+				in_menu = 1;
-+			else
-+				sel = (sel + 1) % GM_N;
 +			shown_s = -1;
 +		}
 +		was_down = down;
++
++		/* holding the power key past the threshold boots right away */
++		if (down && was_down && (now - pressed_at) >= GM_HOLD_MS)
++			key_src = 2;
++
++		if (key_src != 2 && gm_kbd_ok) {
++			int r = -1, c = -1;
++			unsigned short k = gemini_kbd_scan(&r, &c);
++
++			if (k && !kbd_was_down) {
++				int boot_now = 0;
++				int target;
++
++				gm_last_row = r;
++				gm_last_col = c;
++				gm_last_key = k;
++				last_activity = now;
++				shown_s = -1;
++				if (!in_menu)
++					in_menu = 1;
++
++				target = gm_key_action(k, &boot_now);
++				if (target == -2)
++					sel = (sel + GM_N - 1) % GM_N;
++				else if (target == -3)
++					sel = (sel + 1) % GM_N;
++				else if (boot_now) {
++					if (target >= 0 && target < GM_N)
++						sel = target;
++					key_src = 2;
++				}
++			}
++			kbd_was_down = k ? 1 : 0;
++		}
++
++		if (key_src == 2)
++			break;
 +
 +		if (!in_menu && now >= GM_COUNTDOWN_MS)
 +			break;
@@ -222,6 +330,221 @@ new file mode 100644
 +
 +	gm_apply(sel);
 +}
+diff --git a/lk/app/mt_boot/gemini_kbd.c b/lk/app/mt_boot/gemini_kbd.c
+new file mode 100644
+--- /dev/null
++++ b/lk/app/mt_boot/gemini_kbd.c
+@@ -0,0 +1,188 @@
++/* Gemini keyboard for LK (bootloader) use
++ *
++ * On a Gemini the keyboard is not wired to the SoC at all: it hangs off an
++ * AW9523 GPIO expander on I2C5 (address 0x5b), whose P0 lines are the eight
++ * matrix rows and whose P1 lines are the seven matrix columns.  The kernel
++ * drives it with gpio-matrix-keypad + the aw9523 pinctrl driver; LK has no
++ * such driver, so this file talks to the chip directly over the MT6797 I2C
++ * controller and reproduces the same scan:
++ *
++ *   - rows (P0) are inputs with (board) pull-ups,
++ *   - columns (P1) are outputs, all high, and one at a time is driven low,
++ *   - a pressed key pulls its row low, so IN0 bit n == 0 means (row n, that
++ *     column) is closed.
++ *
++ * The register numbers and the "GCR = 0" value match
++ * drivers/pinctrl/pinctrl-aw9523.c in the kernel tree, and the key table is
++ * copied from the board DTS (linux,keymap).
++ *
++ * Nothing here is fatal for the boot menu: gemini_kbd_init() returns 0 when
++ * the expander does not answer (wrong pinmux, no clock, chip held in reset),
++ * and the menu then falls back to the power key only.
++ */
++#include <debug.h>
++#include <platform/mt_typedefs.h>
++#include <platform/mt_gpio.h>
++#include <platform/mt_i2c.h>
++#include <platform/timer.h>
++#include <linux/input.h>
++
++#include "gemini_kbd.h"
++
++/* I2C5 pads: GPIO240 = SDA5, GPIO241 = SCL5, both function 01 */
++#define GM_PIN_I2C5_SDA	240
++#define GM_PIN_I2C5_SCL	241
++/* AW9523 RSTN; high = running (the kernel only pulses it low to hard-reset) */
++#define GM_PIN_AW9523_RST 58
++
++#define GM_I2C_BUS	5
++#define GM_I2C_ADDR	0x5b		/* 7-bit address, the driver shifts it */
++#define GM_I2C_SPEED	100		/* kHz */
++#define GM_I2C_CLK	66000		/* MT6797 I2C host clock, kHz */
++#define GM_SETTLE_US	200		/* after switching the driven column */
++
++/* AW9523B registers (see drivers/pinctrl/pinctrl-aw9523.c) */
++#define AW_REG_IN0	0x00
++#define AW_REG_OUT0	0x02
++#define AW_REG_OUT1	0x03
++#define AW_REG_CFG0	0x04
++#define AW_REG_CFG1	0x05
++#define AW_REG_INT0	0x06
++#define AW_REG_INT1	0x07
++#define AW_REG_CHIPID	0x10
++#define AW_REG_GCR	0x11
++#define AW_CHIPID	0x23
++
++static mt_i2c gm_i2c;
++static int gm_kbd_ready;
++
++/* row, column -> linux keycode; this is the board DTS table verbatim */
++static const unsigned short gemini_keymap[GM_KBD_ROWS][GM_KBD_COLS] = {
++	{ KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7 },		/* row 0 */
++	{ KEY_U, KEY_W, KEY_Y, KEY_T, KEY_E, KEY_Q, KEY_R },		/* row 1 */
++	{ KEY_S, KEY_D, KEY_TAB, KEY_F, KEY_G, KEY_A, KEY_H },		/* row 2 */
++	{ KEY_Z, KEY_C, KEY_N, KEY_X, KEY_V, KEY_B, KEY_LEFTSHIFT },	/* row 3 */
++	{ KEY_COMMA, KEY_LEFTALT, KEY_M, KEY_LEFTMETA, KEY_SPACE,
++	  KEY_DOT, KEY_LEFTCTRL },					/* row 4 */
++	{ KEY_APOSTROPHE, KEY_LEFT, KEY_DOWN, KEY_RIGHTSHIFT, KEY_UP,
++	  KEY_RIGHT, KEY_L },						/* row 5 */
++	{ KEY_8, KEY_9, KEY_BACKSPACE, KEY_P, KEY_O, KEY_ENTER,
++	  KEY_0 },							/* row 6 */
++	{ KEY_J, KEY_K, KEY_I, KEY_ESC, KEY_ESC, KEY_ESC, KEY_ESC },	/* row 7 */
++};
++
++static int gm_write(unsigned char reg, unsigned char val)
++{
++	unsigned char buf[2];
++
++	buf[0] = reg;
++	buf[1] = val;
++
++	return i2c_write(&gm_i2c, buf, 2) == I2C_OK ? 0 : -1;
++}
++
++static int gm_read(unsigned char reg, unsigned char *val)
++{
++	unsigned char buf[1] = { reg };
++
++	if (i2c_write_read(&gm_i2c, buf, 1, 1) != I2C_OK)
++		return -1;
++	*val = buf[0];
++
++	return 0;
++}
++
++int gemini_kbd_init(unsigned char *chip_id)
++{
++	unsigned char id = 0;
++
++	gm_kbd_ready = 0;
++
++	/* I2C5 is not in the boot-time pinmux, so mux it here */
++	mt_set_gpio_mode(GM_PIN_I2C5_SDA | 0x80000000, GPIO_MODE_01);
++	mt_set_gpio_mode(GM_PIN_I2C5_SCL | 0x80000000, GPIO_MODE_01);
++	mt_set_gpio_pull_enable(GM_PIN_I2C5_SDA | 0x80000000, GPIO_PULL_ENABLE);
++	mt_set_gpio_pull_enable(GM_PIN_I2C5_SCL | 0x80000000, GPIO_PULL_ENABLE);
++
++	mt_set_gpio_mode(GM_PIN_AW9523_RST | 0x80000000, GPIO_MODE_00);
++	mt_set_gpio_dir(GM_PIN_AW9523_RST | 0x80000000, GPIO_DIR_OUT);
++	mt_set_gpio_out(GM_PIN_AW9523_RST | 0x80000000, 1);
++
++	gm_i2c.id = GM_I2C_BUS;
++	gm_i2c.addr = GM_I2C_ADDR;
++	gm_i2c.mode = FS_MODE;
++	gm_i2c.speed = GM_I2C_SPEED;
++	gm_i2c.clk = GM_I2C_CLK;
++
++	if (gm_read(AW_REG_CHIPID, &id) != 0) {
++		dprintf(CRITICAL, "[GEMINI_KBD] no answer on i2c%d addr 0x%02x\n",
++		        GM_I2C_BUS, GM_I2C_ADDR);
++		return 0;
++	}
++	if (chip_id)
++		*chip_id = id;
++	dprintf(CRITICAL, "[GEMINI_KBD] chip id 0x%02x\n", id);
++	if (id != AW_CHIPID)
++		return 0;
++
++	gm_write(AW_REG_GCR, 0x00);
++	gm_write(AW_REG_INT0, 0xff);
++	gm_write(AW_REG_INT1, 0xff);
++	gm_write(AW_REG_OUT0, 0xff);
++	gm_write(AW_REG_OUT1, 0xff);
++	gm_write(AW_REG_CFG0, 0xff);	/* rows: inputs */
++	gm_write(AW_REG_CFG1, 0x00);	/* columns: outputs, all high */
++
++	/*
++	 * With every column high no key can pull a row low, so IN0 must read
++	 * 0xff.  If it does not, the row pull-ups are missing (or a line is
++	 * shorted) and scanning would report a phantom key on every pass - which
++	 * would silently stop the countdown on every boot.  Refuse the keyboard
++	 * instead and let the menu fall back to the power key.
++	 */
++	if (gm_read(AW_REG_IN0, &id) != 0 || id != 0xff) {
++		dprintf(CRITICAL, "[GEMINI_KBD] idle rows read 0x%02x, not 0xff\n",
++		        id);
++		return 0;
++	}
++
++	gm_kbd_ready = 1;
++
++	return 1;
++}
++
++unsigned short gemini_kbd_scan(int *row, int *col)
++{
++	unsigned char in;
++	int c, r;
++
++	if (!gm_kbd_ready)
++		return 0;
++
++	for (c = 0; c < GM_KBD_COLS; c++) {
++		if (gm_write(AW_REG_OUT1, (unsigned char)~(1u << c)))
++			return 0;
++		udelay(GM_SETTLE_US);
++		if (gm_read(AW_REG_IN0, &in)) {
++			gm_write(AW_REG_OUT1, 0xff);
++			return 0;
++		}
++		if (in == 0xff)
++			continue;
++
++		for (r = 0; r < GM_KBD_ROWS; r++) {
++			if (in & (1u << r))
++				continue;
++			if (row)
++				*row = r;
++			if (col)
++				*col = c;
++			gm_write(AW_REG_OUT1, 0xff);
++			return gemini_keymap[r][c];
++		}
++	}
++
++	gm_write(AW_REG_OUT1, 0xff);
++
++	return 0;
++}
+diff --git a/lk/app/mt_boot/gemini_kbd.h b/lk/app/mt_boot/gemini_kbd.h
+new file mode 100644
+--- /dev/null
++++ b/lk/app/mt_boot/gemini_kbd.h
+@@ -0,0 +1,17 @@
++/* Gemini keyboard (AW9523 matrix on I2C5) for LK */
++#ifndef __GEMINI_KBD_H
++#define __GEMINI_KBD_H
++
++#define GM_KBD_ROWS	8
++#define GM_KBD_COLS	7
++
++/* Returns 1 when the expander answered and the matrix is armed; chip_id
++ * receives the AW9523 chip id (0x23 on this board). */
++int gemini_kbd_init(unsigned char *chip_id);
++
++/* First key found pressed, as a linux keycode (0 = nothing pressed).  row and
++ * col, when not NULL, receive the matrix cell so callers can report a key the
++ * table does not map. */
++unsigned short gemini_kbd_scan(int *row, int *col);
++
++#endif
 diff --git a/lk/app/mt_boot/mt_boot.c b/lk/app/mt_boot/mt_boot.c
 index c668987..f6401a8 100644
 --- a/lk/app/mt_boot/mt_boot.c
@@ -275,14 +598,15 @@ index c668987..f6401a8 100644
  		goto fastboot;
  
 diff --git a/lk/app/mt_boot/rules.mk b/lk/app/mt_boot/rules.mk
-index ee43232..3fcad94 100644
+index ee43232..ba8ef82 100644
 --- a/lk/app/mt_boot/rules.mk
 +++ b/lk/app/mt_boot/rules.mk
-@@ -9,6 +9,7 @@ endif
+@@ -9,6 +9,8 @@ endif
  
  OBJS += \
  	$(LOCAL_DIR)/mt_boot.o \
 +	$(LOCAL_DIR)/gemini_menu.o \
++	$(LOCAL_DIR)/gemini_kbd.o \
  	$(LOCAL_DIR)/decompressor.o\
  	$(LOCAL_DIR)/fastboot.o \
  	$(LOCAL_DIR)/sec_hrid.o \

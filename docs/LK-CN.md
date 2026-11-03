@@ -2,7 +2,8 @@
 
 `make lk-gemini` 从 `https://github.com/dguidipc/gemini-lk` 编译出这台机器真正的
 **第一级引导程序 LK**（MediaTek 的 little kernel，就是开机 logo 之前那段），并在里面
-加了一个**用电源键操作的启动菜单**。刷它只需要写 512 KiB 的 `lk` 分区。
+加了一个启动菜单——**键盘方向键 + Enter / 数字键**可选，键盘没反应时**电源键**也能操作
+（轻按换项、按住 1.2 秒启动）。刷它只需要写 512 KiB 的 `lk` 分区。
 
 ```
 make lk-gemini                              # -> out-gemini/lk.bin（带菜单）
@@ -51,32 +52,68 @@ magic `88 16 88 58` + `lk` 名字，和分区里那份结构一致），470 336 
 ## 3. 启动菜单（`patches/lk/0002-gemini-boot-menu.patch`）
 
 原厂 LK 其实已经能按按键从 `boot` / `boot2` / `boot3` / `recovery` 里选一个启动
-（`mt_boot.c` 里用 `mtk_detect_key(17)` 之类判断），但那两个是**音量键**，Gemini 上根本不存在
-（它的键盘挂在 I2C 的 AW9523 上，LK 读不到）。LK 唯一能看见的键是 **MT6351 的电源键**
-（`pmic_detect_powerkey()`），所以菜单只靠它：
+（`mt_boot.c` 里用 `mtk_detect_key(17)` 之类判断），但那两个是**音量键**，Gemini 上没有。
+本补丁换成两路输入：
+
+**① 键盘**（`app/mt_boot/gemini_kbd.c`）
+
+键盘整块挂在 I2C5 的 **AW9523 GPIO 扩展器（0x5b）** 后面，P0 的 8 根是矩阵行、
+P1 的 7 根是列，内核是用 `gpio-matrix-keypad` + `aw9523` pinctrl 驱动扫描的。
+LK 里没有这个驱动，所以这个文件直接走 MT6797 的 I2C 控制器复刻同一套扫描：
+
+| 步骤 | 做法 |
+| --- | --- |
+| 复用引脚 | `GPIO240/241`（SDA5/SCL5）mux 成功能 1，打开内部上拉 |
+| 释放复位 | `GPIO58` = 输出高（内核只在硬复位时把它拉低） |
+| 认芯片 | 读 `0x10` 应为 `0x23` |
+| 配置 | `0x11 GCR=0`、`0x06/0x07` 屏蔽中断、`0x02/0x03` 输出全高、`0x04=0xff`（行=输入）、`0x05=0x00`（列=输出） |
+| 扫描 | 逐列拉低 → `udelay(200)` → 读 `0x00`，某位为 0 即该行该列闭合 |
+| 键表 | 和板级 DTS 的 `linux,keymap` 一字不差，56 项（含 4 个 `KEY_ESC` 空位） |
+
+**初始化失败不会影响开机**：认不到芯片、或"所有列拉高时行不是 `0xff`"（说明行上拉缺失/短路，
+继续扫会每轮都报一个假按键）就放弃键盘，菜单上直接写 `keyboard: no answer - use the power key`。
+
+**② 电源键**（MT6351 PMIC，SoC 唯一能读到的键）：**轻按 = 换下一项，按住 ≥1.2 秒 = 立刻启动**
+（PMIC 要 11 秒才硬复位，1.2 秒安全）。
+
+菜单行为：
 
 | 操作 | 效果 |
 | --- | --- |
 | 开机后 3 秒内不碰 | 启动高亮项（默认 `boot`），正常开机只慢 3 秒 |
-| 倒计时中轻按一下 | 进入菜单（倒计时停住） |
-| 菜单里轻按 | 移到下一项 |
-| 菜单里按住 ≥1.2 秒 | 立刻启动当前项（PMIC 要 11 秒才会硬复位，1.2 秒安全） |
-| 菜单里放着不管 20 秒 | 启动高亮项（不会卡死在菜单里） |
+| 倒计时中按任意键 | 进菜单（倒计时停住）；按 `1`~`6` 则直接启动对应项 |
+| 菜单里 `↑`/`↓`（或电源键轻按） | 换项 |
+| 菜单里 `Enter` / `Esc` / 空格 | 启动当前项 |
+| 菜单里 `1`~`6` | 直接启动第 1~6 项 |
+| 菜单放着 20 秒 | 启动高亮项（不会卡死在菜单里） |
 
 菜单条目：
 
 ```
->> Linux      (boot)          ← 分区 boot   (p22)，默认
-   Linux      (boot2)         ← 分区 boot2  (p30)
-   Linux      (boot3)         ← 分区 boot3  (p31)
-   Recovery   (recovery)      ← 分区 recovery (p1)
-   Fastboot   (USB download)  ← 进 fastboot，等 USB 下载
-   Power off
+>> 1. Linux      (boot)          ← 分区 boot   (p22)，默认
+   2. Linux      (boot2)         ← 分区 boot2  (p30)
+   3. Linux      (boot3)         ← 分区 boot3  (p31)
+   4. Recovery   (recovery)      ← 分区 recovery (p1)
+   5. Fastboot   (USB download)  ← 进 fastboot，等 USB 下载
+   6. Power off
 ```
 
-实现上：`app/mt_boot/gemini_menu.c` 新增 `gemini_boot_menu()`，在 `mt_boot_init()` 里
+屏幕底部还会显示诊断信息，第一次刷完看这里就知道有没有成功：
+
+```
+keys: up/down select, enter or 1-6 boot
+power key: tap = next, hold 1.2 s = boot
+keyboard: AW9523 ok (id 0x23)        ← 或 "no answer - use the power key"
+last key: row 6 col 5 code 28        ← 最后一次按到的矩阵格子与 linux keycode
+booting Linux      (boot) in 2 s
+```
+
+同样的信息在串口/内核日志里：`[GEMINI_KBD] chip id 0x23`、`[GEMINI_MENU] keyboard available`、
+`[GEMINI_MENU] selected: Linux (boot2)`。
+
+实现上：`app/mt_boot/gemini_menu.c` 的 `gemini_boot_menu()` 在 `mt_boot_init()` 里
 （`g_boot_mode == FASTBOOT` 判断之前）调用，用 `video_printf` 在 LK 的帧缓冲控制台上画，
-`mdelay(20)` 轮询电源键。选择 `boot2`/`boot3` 时写全局 `g_gemini_boot_part`，
+`mdelay(20)` 轮询两路输入。选择 `boot2`/`boot3` 时写全局 `g_gemini_boot_part`，
 `mt_boot.c` 里那两处加载内核改成用它，于是**三系统启动**成立
 （例如 Arch 在 `boot`、Kali 在 `boot2`、救援 initramfs 在 `boot3`，
 用 `./scripts/81-spft-flash.sh -p boot2 <img>` 往对应分区刷内核）。
@@ -114,10 +151,28 @@ ssh root@<ip> 'dd if=/dev/mmcblk0p20 bs=1 count=8 | xxd'
 
 菜单看得见就说明新 LK 跑起来了；`dmesg`/串口里 `[GEMINI_MENU] selected: ...` 是它打的。
 
-## 5. 已知限制
+## 5. 改代码之后
 
-- **菜单只能用电源键**：键盘、音量、触摸在 LK 阶段都拿不到（要支持键盘得在 LK 里写
-  AW9523 的 I2C 键盘驱动，工作量远大于这次改动）。
+LK 源码本身放在独立仓库里，工程只保存补丁：
+
+```
+~/src/gemini-lk-full          # git clone --filter=blob:none，分支 gemini-x27
+   └─ 改 lk/app/mt_boot/*.c、lk/makefile ...
+tools/lk-regen-patches.sh     # 重新生成 patches/lk/*.patch
+make lk-gemini                # 用补丁在 out-gemini/lk-src 里重新构建
+```
+
+`tools/lk-regen-patches.sh` 把工作树相对上游的改动拆成两个补丁（新文件按 `/dev/null`
+diff 手工生成，因为它们在 checkout 里是未跟踪文件），改完记得 `make lk-gemini`
+跑一遍——它会先 `git checkout -f` + `git clean -qfd` 回到上游、再打补丁，
+所以补丁没生成全就会立刻报错，不会悄悄用旧代码。
+
+## 6. 已知限制
+
+- **触摸和音量键在 LK 阶段仍然没有**：触摸屏是 I2C 上的独立控制器，音量键在 keyd 里
+  （Fn+C/Fn+V），两者都不在启动菜单的支持范围内；键盘可以（见上）。
+- **键盘驱动是轮询式**：7 列 × (I2C 写 + 200 µs + 读) ≈ 每轮 4~5 ms，配合
+  `mdelay(20)` 的一轮约 25 ms，按键响应足够，但按住不会连发（要连按）。
 - 菜单文字用 LK 自带的 fbcon 字体，1080×2160 / 旋转 270（`MTK_LCM_PHYSICAL_ROTATION = 270`），
   布局按行居中，不依赖具体分辨率。
 - `logo` 分区没动，所以开机图还是原来的；`make lk-gemini` 产出的 `logo.bin` 是空的 stub。

@@ -62,7 +62,8 @@ if [ -d "$LK_DIR/.git" ]; then
 		die "could not fetch $LK_REF"
 	# -f: drop local modifications so the patch loop always starts from upstream
 	git -C "$LK_DIR" checkout -q -f FETCH_HEAD || die "could not check out $LK_REF"
-	rm -f "$LK_DIR/lk/app/mt_boot/gemini_menu.c"
+	# and drop files a previous patch run created (gemini_menu.c, gemini_kbd.*)
+	git -C "$LK_DIR" clean -qfd lk || die "could not clean $LK_DIR/lk"
 else
 	mkdir -p "$(dirname "$LK_DIR")"
 	git clone -q --filter=blob:none --no-checkout --depth=1 --branch "$LK_REF" \

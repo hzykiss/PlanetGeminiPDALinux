@@ -118,10 +118,10 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 
 ```
 
 **引导程序（LK）本身也能改**：`make lk-gemini` 从厂商 LK 源码编出
-`out-gemini/lk.bin`，里面带一个用电源键操作的启动菜单（boot / boot2 / boot3 /
-recovery / fastboot / 关机，可以三系统启动）；`./scripts/81-spft-flash.sh -p lk
-out-gemini/lk.bin --reboot 10.15.20.83` 刷入，细节和救砖方法见
-[docs/LK-CN.md](docs/LK-CN.md)。
+`out-gemini/lk.bin`，里面带启动菜单（boot / boot2 / boot3 / recovery / fastboot /
+关机，可三系统启动），**键盘方向键 + Enter / 数字键**直接选，键盘没响应时电源键
+轻按换项、按住 1.2 秒启动；`./scripts/81-spft-flash.sh -p lk out-gemini/lk.bin
+--reboot 10.15.20.83` 刷入，细节和救砖方法见 [docs/LK-CN.md](docs/LK-CN.md)。
 
 前提：`usbfs_memory_mb ≥ 32`（见 [docs/FLASHING-CN.md](docs/FLASHING-CN.md)），
 失败**不要立刻重试**（设备会停在 DA 模式，只能长按电源 10 s 冷启动）。**驱动模块（`mt6797-wifi.ko` 等）不需要刷机**：

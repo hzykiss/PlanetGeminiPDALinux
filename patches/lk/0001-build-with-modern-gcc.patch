@@ -1,3 +1,14 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH 1/2] build this 2018 LK tree with a modern GCC
+
+arm-none-eabi-gcc 16 turns the implicit declarations and implicit ints of the
+2018 sources into hard errors, and GCC 10+ defaults to -fno-common, which makes
+every global defined in a header collide at link time.  Patch the makefile to
+restore the old dialect (-fcommon, -Wno-error=...), and fix the two real type
+problems in mmc_core: mmc_set_write_protect/mmc_set_boot_wp/mmc_set_user_wp are
+declared with u32 partition ids but defined with a Region argument, and the boot
+/wp helpers have no prototype at all.
+
 diff --git a/lk/makefile b/lk/makefile
 index a975d36..7471d71 100644
 --- a/lk/makefile
