@@ -1,0 +1,20 @@
+[Unit]
+Description=Build and install NextKDE (KOS Desktop Shell) on first boot
+Documentation=file:/usr/share/doc/gemini/NEXTKDE-CN.md
+# 只有 DESKTOP=nextkde 构建出来的镜像会写这个标记文件
+ConditionPathExists=/etc/gemini/nextkde.enabled
+# 装完就不再跑
+ConditionPathExists=!/var/lib/gemini/nextkde.done
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# 一次性的长任务：克隆 + 原生编译 kos-platform/kos-data-service + 部署，
+# 在 Gemini 上大约 30-60 分钟；失败不影响本次会话（再开机会重试）。
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-nextkde install
+TimeoutStartSec=7200
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -106,6 +106,24 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 			xdg-desktop-portal-kde polkit-kde-agent \
 			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
 		;;
+	nextkde)
+		# NextKDE (KOS Desktop Shell) 是 Quickshell 写的"接管 Plasma 桌面"的 shell：
+		# KWin 仍然当合成器，plasmashell 被它替代。quickshell 在 ALARM extra 里有，
+		# 但 NextKDE 的 kos-platform（C++/Qt/KWin）和 kos-data-service（Go）没有包，
+		# 而本仓库的镜像构建跑在 qemu 里（--platform linux/arm64），编译这种工程要好
+		# 几个小时——所以镜像里只装运行环境 + 构建依赖，源码在设备首次开机时原生编译
+		# （gemini-nextkde-install.service，日志 /var/log/gemini-nextkde.log）。
+		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+			kwin plasma-workspace plasma-desktop konsole dolphin \
+			quickshell xdg-desktop-portal-kde polkit-kde-agent \
+			cmake ninja gcc go patchelf python git curl gettext \
+			extra-cmake-modules wayland wayland-protocols kwindowsystem kiconthemes \
+			kglobalaccel kio kconfig ki18n kguiaddons kcmutils kcoreaddons \
+			kdecoration libplasma vulkan-headers libxcb \
+			qt6-base qt6-declarative qt6-tools qt6-translations qt6-quick3d \
+			qt6-svg qt6-imageformats qt6-5compat qt6-wayland \
+			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
+		;;
 	niri)
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 			niri xwayland-satellite \
@@ -308,7 +326,7 @@ if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1
 fi
 PROF
 		;;
-	kde)
+	kde|nextkde)
 		cat >> "$ROOT/home/gemini/.bash_profile" <<'PROF'
 
 # Start the Plasma Wayland session on the panel console (no display manager).
@@ -390,10 +408,20 @@ PROF
 		ln -sf /usr/lib/systemd/system/keyd.service \
 			"$ROOT/etc/systemd/system/multi-user.target.wants/keyd.service"
 	fi
+	# NextKDE 镜像：放一个标记文件让首次开机的安装单元跑起来（其他桌面不装）
+	if [ "${DESKTOP:-}" = nextkde ]; then
+		mkdir -p "$ROOT/etc/gemini"
+		: > "$ROOT/etc/gemini/nextkde.enabled"
+	fi
 	# rtkit gives PipeWire/CONFIG_RT realtime priority; without the package every
 	# boot logs "mod.rt: RTKit error: ServiceUnknown".
 	ln -sf /usr/lib/systemd/system/rtkit-daemon.service \
 		"$ROOT/etc/systemd/system/multi-user.target.wants/rtkit-daemon.service"
+	# 首次开机原生编译并部署 NextKDE（镜像里只有运行环境和构建依赖）
+	if [ "${DESKTOP:-}" = nextkde ]; then
+		ln -sf /etc/systemd/system/gemini-nextkde-install.service \
+			"$ROOT/etc/systemd/system/multi-user.target.wants/gemini-nextkde-install.service"
+	fi
 	# The mt6797 wifi driver has no CQM/roam support in older kernels, so nothing
 	# made the station leave a weak AP it associated with at boot.
 	mkdir -p "$ROOT/etc/systemd/system/timers.target.wants"

@@ -13,7 +13,7 @@ SHELL := /bin/bash
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla \
-        rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce kali-image \
+        rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce rootfs-nextkde kali-image \
         netconsole netconsole-host status check test spflash clean clean-images distclean
 
 help:
@@ -28,7 +28,7 @@ help:
 	  "initramfs" "build the busybox initramfs (rootfs discovery + rescue shell)" \
 	  "bootimg"   "package Image.gz + padded DTB + initramfs into gemini-boot.img" \
 	  "rootfs"    "build the Arch Linux ARM rootfs and gemini-rootfs.img" \
-	  "rootfs-kde|rootfs-niri|rootfs-hyprland|rootfs-xfce" "rootfs with that desktop (DESKTOP=...)" \
+	  "rootfs-kde|rootfs-niri|rootfs-hyprland|rootfs-xfce|rootfs-nextkde" "rootfs with that desktop (DESKTOP=...)" \
 	  "image"     "assemble boot.img, rootfs image, SD card image and checksums" \
 	  "all"       "everything above" \
 	  "status"    "show versions, source revisions and built artifacts" \
@@ -97,6 +97,10 @@ rootfs-niri:
 	@DESKTOP=niri $(MAKE) --no-print-directory rootfs-gemini
 rootfs-hyprland:
 	@DESKTOP=hyprland $(MAKE) --no-print-directory rootfs-gemini
+# NextKDE（KOS Desktop Shell）：镜像里装 Plasma/KWin + quickshell + 构建依赖，
+# 源码由首次开机时的 gemini-nextkde-install.service 原生编译（qemu 里编太慢）。
+rootfs-nextkde:
+	@DESKTOP=nextkde $(MAKE) --no-print-directory rootfs-gemini
 rootfs-xfce:
 	@DESKTOP=xfce $(MAKE) --no-print-directory rootfs-gemini
 

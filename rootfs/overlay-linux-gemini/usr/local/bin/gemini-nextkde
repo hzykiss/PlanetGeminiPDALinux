@@ -1,0 +1,103 @@
+#!/bin/sh
+# NextKDE（KOS Desktop Shell）在 Gemini 上的安装 / 启动助手。
+#
+# 为什么不在做镜像时编译：本仓库的镜像构建跑在 qemu 的 arm64 容器里，
+# NextKDE 的 kos-platform（C++/Qt/KWin）和 kos-data-service（Go）在里面编
+# 要几个小时；镜像里只装运行环境和构建依赖，源码在设备上原生编译一次。
+# 正常由 gemini-nextkde-install.service 在首次开机时调用：
+#
+#   gemini-nextkde install [ref]   拉源码并构建安装（默认 ref=main）
+#   gemini-nextkde start           启动/重启桌面 shell
+#   gemini-nextkde status          看安装状态和日志尾部
+#
+# 环境变量：NEXTKDE_REPO / NEXTKDE_REF / NEXTKDE_SRC / NEXTKDE_USER
+
+set -u
+
+REPO=${NEXTKDE_REPO:-https://github.com/NextKde/NextKde.git}
+REF=${NEXTKDE_REF:-main}
+SRC=${NEXTKDE_SRC:-/home/gemini/.local/src/NextKde}
+USR=${NEXTKDE_USER:-gemini}
+MARK=/var/lib/gemini/nextkde.done
+LOG=/var/log/gemini-nextkde.log
+
+log() { echo "$(date -u +%T) $*"; }
+
+as_user() {
+	# kosctl 必须以桌面用户运行（它把东西装进 $HOME），所以不能 sudo
+	runuser -u "$USR" -- env HOME="/home/$USR" \
+		XDG_RUNTIME_DIR="/run/user/$(id -u "$USR")" \
+		sh -lc "$*"
+}
+
+wait_network() {
+	n=0
+	while [ "$n" -lt 60 ]; do
+		if ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then
+			return 0
+		fi
+		n=$((n + 1))
+		sleep 10
+	done
+	return 1
+}
+
+do_install() {
+	ref=${1:-$REF}
+	mkdir -p "$(dirname "$SRC")" "/var/lib/gemini"
+	log "nextkde: 等待网络"
+	wait_network || { log "nextkde: 没有网络，放弃（下次开机会重试）"; return 1; }
+
+	if [ ! -d "$SRC/.git" ]; then
+		log "nextkde: 克隆 $REPO ($ref) 到 $SRC"
+		runuser -u "$USR" -- git clone --depth 1 --branch "$ref" "$REPO" "$SRC" ||
+			{ log "nextkde: 克隆失败"; return 1; }
+	else
+		log "nextkde: 更新 $SRC 到 $ref"
+		runuser -u "$USR" -- git -C "$SRC" fetch --depth 1 origin "$ref" &&
+			runuser -u "$USR" -- git -C "$SRC" checkout -q FETCH_HEAD ||
+			{ log "nextkde: 更新失败，用现有工作区继续"; }
+	fi
+
+	chown -R "$USR:$USR" "$SRC" 2>/dev/null || true
+	log "nextkde: kosctl doctor"
+	as_user "cd '$SRC' && ./tools/kosctl doctor" || log "nextkde: doctor 报告缺项（继续尝试 install）"
+
+	log "nextkde: kosctl install（这一步很久，用原生编译）"
+	if ! as_user "cd '$SRC' && ./tools/kosctl install"; then
+		log "nextkde: kosctl install 失败"
+		return 1
+	fi
+
+	log "nextkde: 启动桌面 shell"
+	as_user "cd '$SRC' && ./tools/kosctl start" || log "nextkde: kosctl start 失败（重启或手动启动即可）"
+	date -u +%FT%TZ > "$MARK"
+	log "nextkde: 完成（标记 $MARK）"
+}
+
+do_start() {
+	if [ -d "$SRC" ]; then
+		as_user "cd '$SRC' && ./tools/kosctl start"
+	else
+		# kosctl 不在时退回直接用 quickshell 跑 shell 配置
+		as_user "quickshell -c nextkde" || true
+	fi
+}
+
+status() {
+	echo "--- 镜像是否为此桌面准备: $([ -f /etc/gemini/nextkde.enabled ] && echo 是 || echo 否)"
+	echo "--- 已安装: $([ -f "$MARK" ] && cat "$MARK" || echo 否)"
+	echo "--- 源码: $SRC $([ -d "$SRC/.git" ] && git -C "$SRC" describe --always 2>/dev/null)"
+	echo "--- 相关进程:"
+	pgrep -a quickshell | head -3 || echo "  (quickshell 未运行)"
+	pgrep -a plasmashell | head -2 || true
+	echo "--- 日志尾部 $LOG:"
+	tail -n 15 "$LOG" 2>/dev/null || echo "  (还没有日志)"
+}
+
+case "${1:-status}" in
+install) shift; do_install "${1:-$REF}" 2>&1 | tee -a "$LOG" ;;
+start) do_start ;;
+status) status ;;
+*) echo "usage: gemini-nextkde {install [ref]|start|status}" >&2; exit 2 ;;
+esac
