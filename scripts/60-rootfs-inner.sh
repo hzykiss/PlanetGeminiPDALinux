@@ -381,10 +381,69 @@ PROF
 	if [ -f /desktop-configs/gemini-xkb-symbols ]; then
 		install -Dm644 /desktop-configs/gemini-xkb-symbols \
 			"$ROOT/usr/share/X11/xkb/symbols/gemini"
+
+		# The Plasma 6 session on this image insists on the stock "us" layout:
+		# whichever name kxkbrc carries, the session comes up with LayoutList=us
+		# (and rewrites kxkbrc to it), so a separate layout name never becomes
+		# live.  The key overrides are therefore applied to symbols/us itself -
+		# same four keys as symbols/gemini, which stays installed so the layout
+		# can still be picked by name in a terminal or in System Settings.
+		US_KEYS="$ROOT/usr/share/X11/xkb/symbols/us"
+		if [ -f "$US_KEYS" ]; then
+			python3 - "$US_KEYS" <<'PYX'
+import io, re, sys
+
+path = sys.argv[1]
+text = io.open(path, encoding="utf-8").read()
+done = 0
+
+
+def keyline(name, syms):
+    return "key <%s>\t{[ %s ]};" % (name, ",\t ".join("%12s" % x for x in syms))
+
+
+# Only the FIRST occurrence of each key is rewritten: that is the "basic"
+# section, which is what a plain LayoutList=us loads (variants stay stock).
+# <BKSL> is the "\ | :" key, which keyd delivers as KEY_BACKSLASH.
+# KEY_COMMA -> <AB08>, KEY_DOT -> <AB09>.  <AC11> deliberately stays stock:
+# keyd already remaps the physical "\ | :" key to KEY_BACKSLASH, and that
+# remap must not swallow the Fn layer's apostrophe (Fn+M) / quotedbl (Fn+L).
+def setkey(text, name, syms):
+    pat = re.compile(r"key <" + name + r">[^\n]*?\[[^\]]*\][^\n]*?;")
+    hit = pat.search(text) is not None
+    return pat.sub(lambda m: keyline(name, syms), text, count=1), hit
+
+
+for name, syms in (("BKSL", ("bar", "backslash")),
+                   ("AB08", ("slash", "comma")),
+                   ("AB09", ("period", "question"))):
+    text, hit = setkey(text, name, syms)
+    done += 1 if hit else 0
+
+# Fn+5 / Fn+6 send KEY_102ND, i.e. <LSGT>: older xkeyboard-config leaves it
+# undefined, newer ones point it at backslash/bar - both are wrong for us.
+text, hit = setkey(text, "LSGT", ("less", "greater"))
+if hit:
+    done += 1
+else:
+    anchor = re.search(r"key <AB09>[^\n]*?;\n", text)
+    if anchor:
+        text = (text[:anchor.end()] +
+                keyline("LSGT", ("less", "greater")) + "\n" +
+                text[anchor.end():])
+        done += 1
+
+if done < 4:
+    sys.stderr.write("[rootfs] WARNING: symbols/us patched only %d of 4 keys\n"
+                     % done)
+io.open(path, "w", encoding="utf-8").write(text)
+PYX
+		fi
+
 		mkdir -p "$ROOT/home/gemini/.config"
 		cat > "$ROOT/home/gemini/.config/kxkbrc" <<'KX'
 [Layout]
-LayoutList=gemini
+LayoutList=us
 Model=pc105
 Options=
 ResetOldOptions=true

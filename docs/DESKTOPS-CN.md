@@ -482,17 +482,48 @@ Keyboard 里手动选 `us`）。
    `C`→vol- `V`→vol+ `B`→bright- `N`→bright+、`Tab`→CapsLock、
    方向键→Home/PgDn/PgUp/End，另外 `[fn+shift]` 的 `1`…`0` → F1…F10。
    注意 **Fn 的符号标记印在键帽的下边缘**（不是上边缘），第一版就是把这个读错了一格。
-2. **XKB 只补 3 个键**（`rootfs/desktop-configs/gemini-xkb-symbols` →
-   `/usr/share/X11/xkb/symbols/gemini`，`kxkbrc` 选 `LayoutList=gemini`）：
-   `include "us(basic)"` + `<AB08>`=`[slash, comma]`、`<AB09>`=`[period, question]`、
-   `<AC11>`=`[backslash, bar]`（keyd 关掉时的兜底），外加 `<LSGT>`=`[less, greater]`。
+2. **XKB 只补 4 个键**：`include "us(basic)"` + `<BKSL>`=`[bar, backslash]`（那个
+   `\ \| :` 键：普通 `|`、Shift `\`，Fn `:` 由 keyd 发 `S-semicolon`）、
+   `<AB08>`=`[slash, comma]`、`<AB09>`=`[period, question]`、`<LSGT>`=`[less, greater]`。
    最后这条是因为 Shift 层被 `?` `/` 占了：**`<` `>` 改由 Fn+5 / Fn+6 发 `KEY_102ND`**
    （ISO 102nd 键），再由 `<LSGT>` 映射成 `less`/`greater`。
-   控制台 kbd map 里 `keycode 51 = slash comma`、`52 = period question`、`86 = less greater`
-   已经对齐（kbd map 只在 keyd 没跑时才起作用）。
+   控制台 kbd map 里 `keycode 43 = | \`、`51 = slash comma`、`52 = period question`、
+   `86 = less greater` 已经对齐（kbd map 只在 keyd 没跑时才起作用）。
+
+   ⚠️ **`<AC11>` 千万不要覆盖**（2026-11-03 踩的坑）：那个键的 keycode 是
+   `KEY_APOSTROPHE`，改成 `[backslash, bar]` 之后 keyd 的 `[fn] m = apostrophe`
+   也跟着被映射成反斜杠——表现就是 **Fn+M 出 `\`（应 `'`）、Fn+L 出 `|`（应 `"`）**。
+   正确做法是让 keyd 的 `[main] apostrophe = backslash` 负责那个物理键，
+   `<AC11>` 保持 stock 的 `apostrophe, quotedbl`。
 
 `Del` 的取舍：**所有层都是 BackSpace**（这是全键盘唯一能擦字的键），没有 Delete；
 控制台 map 也改成 `keycode 14 = BackSpace`，两边一致。要 Delete 只能另找键。
+
+#### 为什么镜像里改的是 `symbols/us` 而不是自定义布局名（2026-11-03 实测）
+
+一开始用的是独立布局名 `gemini`（`rootfs/desktop-configs/gemini-xkb-symbols` →
+`/usr/share/X11/xkb/symbols/gemini` + `kxkbrc` 的 `LayoutList=gemini`），
+后来发现**这台机器上它永远不会生效**：
+
+- 每次会话启动后 `kxkbrc` 都被改写成 `LayoutList=us`，`getLayoutsList` 只返回 `us`；
+- 只在 `kxkbrc` 里写 gemini、`localectl set-x11-keymap gemini`、会话环境里
+  `XKB_DEFAULT_LAYOUT=gemini` 都没用；把 gemini 注册进 `rules/evdev.xml`
+  （`xkbcli list` 已能看到）也没用；
+- 唯一能让 gemini 生效的办法是 `chattr +i ~/.config/kxkbrc` 挡住回写——说明是**会话自己在
+  启动/退出时把当前布局写回 kxkbrc**，而它手里一直是 us。
+
+所以最终方案是**直接改 stock 的 `us` 布局**：`scripts/60-rootfs-inner.sh` 在构建时把上面
+4 个键的覆盖写进 `/usr/share/X11/xkb/symbols/us` 的 `basic` 段（幂等，已在构建里验证
+`xkbcli compile-keymap --layout us` 通过），`kxkbrc` 就老老实实写 `LayoutList=us`。
+`symbols/gemini` 仍然装着、`evdev.xml` 里也注册着（所以手动选 `gemini` 也能用），
+只是**实际跑的是打过补丁的 `us`**——两处符号要保持一致。
+
+副作用/注意：
+- 这是 `xkeyboard-config` 包的文件，`pacman -Syu` 升级该包会覆盖，升级后要重新跑
+  `make rootfs-kde arch-x25-spflash`（或手动重打补丁）；
+- 排查时别信 `localectl status` 的 `VC Keymap`——`localectl set-x11-keymap` 会把
+  `/etc/vconsole.conf` 的 `KEYMAP` 改坏（这台机器上变成了 `us-acentos`），
+  改完要么手工写回 `KEYMAP=gemini-us`，要么用 `loadkeys` 验证。
 
 `Fn+R` 的截图：keyd 里是 `r = command(gemini-screenshot)`，
 `/usr/local/bin/gemini-screenshot` 会找 seat0 的登录用户，用
@@ -619,7 +650,7 @@ KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷�
 | `U` | — | — | —（按了就是 `u`） | — |
 | `I` `O` `P` | — | — | `+` `-` `=` | — |
 | `J` `K` `L` | — | — | `_` `;` `"` | — |
-| `\ \| :` 键 | `\` | `\|` | `:` | — |
+| `\ \| :` 键（L 右边） | `\|` | `\` | `:` | — |
 | `M` | — | — | `'` | — |
 | `/ ,` 键（Sym） | `/` | `,` | — | — |
 | `. ? ☺` 键 | `.` | `?` | — | — |

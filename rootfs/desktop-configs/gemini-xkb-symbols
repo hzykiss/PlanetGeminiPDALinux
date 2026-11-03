@@ -1,28 +1,34 @@
 // Gemini PDA keyboard, US variant.
 //
-// Plain/shift symbols come from the standard "us" layout; only three keys need
-// an override because the matrix reports a keycode that does not sit at the US
-// position of the legend printed on the key.  Everything about the Fn layer
-// lives in keyd (/etc/keyd/default.conf), *not* here: the Fn key reports
-// KEY_LEFTMETA, so an XKB level-3 layout would deliver Fn+X as Super+X, which
-// the compositor swallows before the application sees it.
+// Plain/shift symbols come from the stock "us" layout; only four keys need an
+// override because the matrix reports keycodes that do not sit where the keycap
+// legend says.  The Fn layer is NOT here, it lives in keyd
+// (/etc/keyd/default.conf): the Fn key reports KEY_LEFTMETA, so an XKB level-3
+// layout would deliver Fn+X as Super+X and the compositor would swallow it.
 //
-// The console keymap (/usr/share/kbd/keymaps/gemini/gemini-us.map) already has
-// the same plain/shift symbols for these keys, so both worlds agree.
-// See docs/DESKTOPS-CN.md ("keyboard mapping").
+// NOTE: the Plasma 6 session on this image always comes up with the stock "us"
+// layout - whatever kxkbrc says, the session rewrites it to LayoutList=us - so
+// this file is only used when a layout is picked explicitly by name.
+// scripts/60-rootfs-inner.sh applies the same four overrides to
+// /usr/share/X11/xkb/symbols/us, which is what actually runs.  Keep both in
+// sync; the console map (gemini-us.map) carries the same symbols.
 default partial alphanumeric_keys
 xkb_symbols "us" {
     include "us(basic)"
 
-    // key printed "\ | :" -- the matrix sends KEY_APOSTROPHE for it (keyd also
-    // remaps it to KEY_BACKSLASH so this only matters with keyd disabled)
-    key <AC11> { [ backslash, bar ] };
-    // key printed "/ over ," -- KEY_COMMA: unshifted is "/", shift is "," (the
-    // stock US layout has it the other way round and puts "<" on shift)
+    // KEY_APOSTROPHE -> <AC11> deliberately stays stock (apostrophe, quotedbl):
+    // keyd already remaps the physical "\ | :" key to KEY_BACKSLASH, and
+    // overriding <AC11> would also rewrite the Fn layer's apostrophe (Fn+M) and
+    // quotedbl (Fn+L) into backslash/bar.
+
+    // key printed "\ | :" -- keyd sends KEY_BACKSLASH for it: plain |, shift \,
+    // Fn : (Fn is keyd's `apostrophe = S-semicolon`)
+    key <AC12> { [ bar, backslash ] };
+    // key printed "/ over ," -- KEY_COMMA: plain "/", shift "," (stock US has
+    // them the other way round and puts "<" on shift)
     key <AB08> { [ slash, comma ] };
-    // key printed ". ?"   -- KEY_DOT: shift must be "?" not ">"
+    // key printed ". ?" -- KEY_DOT: shift must be "?" and not ">"
     key <AB09> { [ period, question ] };
-    // the Fn layer's "<" and ">" (keyd sends KEY_102ND for Fn+5 / Fn+6, because
-    // shift on the two keys above no longer produces them)
+    // Fn+5 / Fn+6 send KEY_102ND = <LSGT>, which stock us leaves unusable
     key <LSGT> { [ less, greater ] };
 };
