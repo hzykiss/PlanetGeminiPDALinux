@@ -369,8 +369,11 @@ PROF
 	# well).  XKB keeps the stock US layout and only overrides the three keys
 	# whose matrix keycode does not match the legend printed on the key.
 	if [ -f /desktop-configs/keyd/default.conf ]; then
-		install -Dm644 /desktop-configs/keyd/default.conf \
-			"$ROOT/etc/keyd/default.conf"
+		# default.conf carries the matrix mappings; pmic.conf carries the
+		# top-left "Esc" key, which is the PMIC power key and is NOT matched by
+		# keyd's wildcard [ids] * (it needs an explicit vendor:product entry).
+		install -d "$ROOT/etc/keyd"
+		install -m644 /desktop-configs/keyd/*.conf "$ROOT/etc/keyd/"
 		mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
 		ln -sf /usr/lib/systemd/system/keyd.service \
 			"$ROOT/etc/systemd/system/multi-user.target.wants/keyd.service"

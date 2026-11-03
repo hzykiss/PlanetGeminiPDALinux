@@ -460,7 +460,7 @@ Keyboard 里手动选 `us`）。
 | `.` `?` `☺` | **`KEY_DOT`** | 普通层 `.`，Shift 层要 `?`（US 默认是 `>`） |
 | `△` `▽` `◁` `▷` | `KEY_UP/DOWN/LEFT/RIGHT` | Fn 层 = PgUp/PgDn/Home/End |
 | `Fn` | `KEY_LEFTMETA` | 因此**不能**用 XKB level3 做 Fn 层 |
-| `Esc` | **什么都不发** | 它在矩阵 row7 col3..6 四个未定义的格子里（见下） |
+| `Esc`（顶排最左，Fn 标 `On/Off`） | **`KEY_POWER`**（来自 `mtk-pmic-keys`，不是矩阵键） | tap = Esc、长按 2 s = 电源键，在 keyd 的 `pmic.conf` 里拆（2026-11-03 实机确认） |
 
 分两层实现：
 
@@ -468,9 +468,12 @@ Keyboard 里手动选 `us`）。
    `keyd.service` 已 enable）。因为 Fn 上报 `KEY_LEFTMETA`，若用 XKB 的 level3，
    Fn+X 到应用那儿就成了 Super+X，会被 KWin 的全局快捷键先吃掉；放在合成器
    下面还顺带让 Fn 层在 VT 里也能用。`[main]` 里三条：
-   `leftmeta = layer(fn)`、`apostrophe = backslash`（把那个反斜杠键修正回来）、
-   `esc = timeout(esc, 2000, power)`（单击 Esc / 长按 2 s = 电源键，**要等 DT 修好
-   那个矩阵格子后才有效**，见下面「还没做的」）。
+   `leftmeta = layer(fn)`、`apostrophe = backslash`（把那个反斜杠键修正回来）。
+   顶排最左的 `Esc` **不在矩阵里**，它是 MT6351 的电源键（`mtk-pmic-keys` 报
+   `KEY_POWER`），所以那条 `power = timeout(esc, 2000, power)` 写在另一个文件
+   `pmic.conf` 里——keyd 的通配 `[ids] *` **匹配不到这类"只有电源键"的设备**
+   （日志里是 `DEVICE: ignoring ... (mtk-pmic-keys)`），必须用显式
+   `[ids] 0001:0001` 才会 `match`。
    Fn 层按**键帽上印的字**做，不按厂商 keymap（厂商那份是欧洲版的第三/四列）：
    `1`→`~` `2`→`` ` `` `5`→`<` `6`→`>` `7`→`[` `8`→`]` `9`→`{` `0`→`}`、
    `I`→`+` `O`→`-` `P`→`=`（`U` 没有 Fn 标记，按了就是 `u`）、
@@ -534,11 +537,14 @@ python3 tools/keymap-inject.py meta+1 meta+7 meta+u apostrophe shift+dot meta+6
 
 #### 还没做的
 
-- **`Esc` 是死的，只能刷 boot.img 救**：DT 的 `linux,keymap` 只有 52 个格子
-  （`row7` 只定义了 col 0/1/2），物理 Esc 落在 row7 col3–6 中某一个上，内核没给它
-  keycode，所以按下没有任何事件。**一次刷机就够**：把 (7,3)…(7,6) 四个格子**全部**
-  映射成 `KEY_ESC`（反正没人用），不用先探哪一格；keyd 里已经写好
-  `esc = timeout(esc, 2000, power)`，刷完就是「单击 Esc、长按 2 s = 电源键」。
+- ~~`Esc` 是死的~~ **已解决（2026-11-03）**：它压根不是矩阵键——MT6351 PMIC 的
+  电源键就是它（DTS 里 `mtk-pmic-keys` 的 `power` 子节点，`power-off-time-sec = 11`
+  也是这条线的硬复位）。所以**不需要刷内核**：keyd 的 `pmic.conf` 里
+  `power = timeout(esc, 2000, power)` 就实现了「tap = Esc、长按 ≥2 s = 电源键」，
+  实机验证：0.2 s 按 → keyd 输出 `esc`（logind 无记录），2.5 s 按 → keyd 输出
+  `power`，KDE 弹出电源菜单（重启/关机/注销/取消）。
+  DT 里那条把 (7,3)…(7,6) 四个空格子映射成 `KEY_ESC` 的补丁（0032）**留着当保险**：
+  对这台机器没有作用，但万一以后某批机器真把 Esc 接进矩阵，它就能用。
 - Fn+3 / Fn+4 的 `£` `€`、`.?` 键上的 `☺`、A/D/F 上的 □▦✛ 三个窗口图标、`,/` 键的
   `Sym` 层都没做：keyd 只能发键名，这些要么走 keyd 的 UTF-8+`~/.XCompose`
   （GTK4 对超大 XCompose 有崩溃 bug），要么先不做。
@@ -604,5 +610,5 @@ KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷�
 | `Tab` | — | — | CapsLock | — |
 | `Del` | BackSpace | BackSpace | BackSpace | BackSpace |
 | `△` `▽` `◁` `▷` | 方向键 | — | PgUp PgDn Home End | — |
-| `Esc` | **无事件（要改 DT 刷 boot.img；改好后单击 Esc、长按 = 电源键）** | | | |
+| `Esc` | **Esc**（keyd 把 PMIC 电源键的 tap 拆出来；长按 2 s 仍是电源键） | | | |
 | `Fn` | 层键（keyd `layer(fn)`，不再发 Super） | | | |

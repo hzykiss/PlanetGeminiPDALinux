@@ -12,7 +12,7 @@
 > **2.4 GHz + 5 GHz WiFi**、经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；
 > 桌面已跑到 **KDE Plasma（中文 + fcitx5）/ Kali XFCE / niri / Hyprland / XFCE**，
 > 2160×1080 横屏、RDP 与截图可用；**缺 cpuidle/suspend**（故已屏蔽系统睡眠）、BLE 配对连接、
-> 蜂窝基带/GPS/摄像头，以及 **Esc 键**（DT 已改好并刷入，等实机按键确认）。
+> 蜂窝基带/GPS/摄像头。**整块键盘（含 Esc 与 Fn 层）已全部实测通过**。
 >
 > 两套可刷镜像：`make arch-x25-spflash`（Arch，KDE 桌面）、`make kali-image`（Kali
 > NetHunter + XFCE）。设备侧工具 `gemini-config` 提供 raspi-config 风格的开关界面。
@@ -207,7 +207,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
 | `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
 | `0031-dts: 保留传感器` | BMI160/STK3310 留在 DT 里，由 `gemini-config` 决定 bind 不 bind |
-| `0032-dts: Esc 的矩阵格子` | row7 col3–6 四个没用过的格子映射成 `KEY_ESC`，物理 Esc 才有 keycode |
+| `0032-dts: Esc 的矩阵格子` | row7 col3–6 四个空格子映射成 `KEY_ESC`。**留作保险**：这台机器的 Esc 实际是 PMIC 电源键（keyd 里拆 tap/hold），补丁对当前硬件无作用 |
 
 DTS 的改法变了（2026-11-03）：`patches/dts/mt6797-gemini-pda-linux-gemini.dts` 是**整份权威
 DTS**，`20-prepare-kernel-gemini.sh` 在打完补丁后把它覆盖进内核树。原因是一打补丁
@@ -256,7 +256,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **GNSS / FM / 摄像头** | 无定位、无 FM、无拍照 | 无驱动 |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
-| ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc 待实机确认**（DT 已改、已刷入） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
+| ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 2 s→电源**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | **上游化** | 32 个补丁仍是树外补丁，只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线 |
 
 ---
