@@ -28,7 +28,7 @@ diff --git a/lk/app/mt_boot/gemini_menu.c b/lk/app/mt_boot/gemini_menu.c
 new file mode 100644
 --- /dev/null
 +++ b/lk/app/mt_boot/gemini_menu.c
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,355 @@
 +/* Gemini boot menu
 + *
 + * The vendor LK already knows how to load a kernel from "boot", "boot2",
@@ -59,6 +59,11 @@ new file mode 100644
 +#include <sys/types.h>
 +#include <string.h>
 +#include <video.h>
++#ifdef GEMINI_LK_BEACON
++#include <platform/mt_pmic.h>
++extern void mtk_wdt_disable(void);
++extern void mtk_wdt_init(void);
++#endif
 +#include <linux/input.h>
 +#include <platform/boot_mode.h>
 +#include <platform/mt_pmic.h>
@@ -156,6 +161,55 @@ new file mode 100644
 +		video_printf("booting %s in %d s\n", gm_entries[sel].label,
 +		             remaining_s);
 +}
++
++/* Diagnostics for the beacon build (GEMINI_LK_BEACON): every call appends a
++ * line to the framebuffer console, so a hang leaves the last reached stage on
++ * screen until the watchdog resets the device.  Nothing here is compiled into
++ * the normal build. */
++#ifdef GEMINI_LK_BEACON
++/* Timing side channel: every stage reached adds a fixed extra delay before the
++ * watchdog fires, so the host can read the boot progress off the length of the
++ * reset cycle (it measures the interval between preloader enumerations) without
++ * needing a screen, a key or a serial port. */
++void gemini_beacon_delay(void)
++{
++	volatile unsigned int i;
++
++	/* The watchdog is an absolute deadline, so simply spinning at a stage is
++	 * invisible from outside - the reset happens at the same instant no matter
++	 * where the code got stuck.  Disabling it, holding for a while and then
++	 * re-arming it pushes the deadline out by the hold time every time a stage
++	 * is actually reached, which the host can read off the reset cycle length.
++	 * A busy loop is used because the first stages run before the LK timer. */
++	mtk_wdt_disable();
++	for (i = 0; i < 1200000000U; i++)
++		;
++	mtk_wdt_init();
++}
++
++void gemini_beacon_stage(int n, const char *msg)
++{
++	int i;
++
++	for (i = 0; i < n; i++) {
++		pmic_set_register_value(PMIC_RG_VIBR_VOSEL, 0x6);
++		pmic_set_register_value(PMIC_RG_VIBR_EN, 1);
++		mdelay(200);
++		pmic_set_register_value(PMIC_RG_VIBR_EN, 0);
++		mdelay(400);
++	}
++	dprintf(CRITICAL, "[GEMINI_BEACON] stage %d: %s\n", n, msg);
++}
++
++void gemini_beacon(const char *msg)
++{
++	static int line;
++
++	video_set_cursor(video_get_rows() - 12 + (line++ % 10), 3);
++	video_printf("%s\n", msg);
++	dprintf(CRITICAL, "[GEMINI_BEACON] %s\n", msg);
++}
++#endif
 +
 +static void gm_apply(int sel)
 +{
@@ -546,19 +600,24 @@ new file mode 100644
 +
 +#endif
 diff --git a/lk/app/mt_boot/mt_boot.c b/lk/app/mt_boot/mt_boot.c
-index c668987..f6401a8 100644
+index c668987..6a1bc75 100644
 --- a/lk/app/mt_boot/mt_boot.c
 +++ b/lk/app/mt_boot/mt_boot.c
-@@ -91,6 +91,8 @@ extern unsigned *target_atag_ptp(unsigned *ptr);
+@@ -91,6 +91,13 @@ extern unsigned *target_atag_ptp(unsigned *ptr);
  extern void platform_uninit(void);
  extern int mboot_android_load_bootimg_hdr(char *part_name, unsigned long addr);
  extern int mboot_android_load_bootimg(char *part_name, unsigned long addr);
 +extern void gemini_boot_menu(void);
++#ifdef GEMINI_LK_BEACON
++extern void gemini_beacon(const char *msg);
++extern void gemini_beacon_stage(int n, const char *msg);
++extern void gemini_beacon_delay(void);
++#endif
 +extern char g_gemini_boot_part[16];
  extern int mboot_android_load_recoveryimg_hdr(char *part_name, unsigned long addr);
  extern int mboot_android_load_recoveryimg(char *part_name, unsigned long addr);
  extern int mboot_android_load_factoryimg_hdr(char *part_name, unsigned long addr);
-@@ -1498,12 +1500,7 @@ int boot_linux_from_storage(void)
+@@ -1498,12 +1505,10 @@ int boot_linux_from_storage(void)
  			cmdline_append(cmdline_tmpbuf);
  #endif
  #ifdef MTK_GPT_SCHEME_SUPPORT
@@ -569,10 +628,13 @@ index c668987..f6401a8 100644
 -			else
 -			    ret = mboot_android_load_bootimg_hdr("boot", CFG_BOOTIMG_LOAD_ADDR);
 +			ret = mboot_android_load_bootimg_hdr(g_gemini_boot_part, CFG_BOOTIMG_LOAD_ADDR);
++#ifdef GEMINI_LK_BEACON
++			gemini_beacon("B: boot image header loaded");
++#endif
  #else
  			ret = mboot_android_load_bootimg_hdr(PART_BOOTIMG, CFG_BOOTIMG_LOAD_ADDR);
  #endif
-@@ -1518,12 +1515,7 @@ int boot_linux_from_storage(void)
+@@ -1518,12 +1523,10 @@ int boot_linux_from_storage(void)
  			}
  
  #ifdef MTK_GPT_SCHEME_SUPPORT
@@ -583,16 +645,25 @@ index c668987..f6401a8 100644
 -			else
 -			    ret = mboot_android_load_bootimg("boot", kimg_load_addr);
 +			ret = mboot_android_load_bootimg(g_gemini_boot_part, kimg_load_addr);
++#ifdef GEMINI_LK_BEACON
++			gemini_beacon("C: boot image loaded");
++#endif
  #else
  			ret = mboot_android_load_bootimg(PART_BOOTIMG, kimg_load_addr);
  #endif
-@@ -1816,6 +1808,10 @@ void mt_boot_init(const struct app_descriptor *app)
+@@ -1816,6 +1819,16 @@ void mt_boot_init(const struct app_descriptor *app)
  	sn_buf[SN_BUF_LEN] = '\0';
  	surf_udc_device.serialno = sn_buf;
  
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(11, "mt_boot_init reached");
++	gemini_beacon("A: mt_boot_init reached");
++#else
 +	/* Gemini boot menu: may switch to recovery/fastboot/poweroff or pick a
 +	 * different boot image partition (boot/boot2/boot3). */
 +	gemini_boot_menu();
++#endif
 +
  	if (g_boot_mode == FASTBOOT)
  		goto fastboot;
@@ -610,3 +681,142 @@ index ee43232..ba8ef82 100644
  	$(LOCAL_DIR)/decompressor.o\
  	$(LOCAL_DIR)/fastboot.o \
  	$(LOCAL_DIR)/sec_hrid.o \
+diff --git a/lk/kernel/main.c b/lk/kernel/main.c
+index d2f957c..08ee2ff 100644
+--- a/lk/kernel/main.c
++++ b/lk/kernel/main.c
+@@ -73,8 +73,16 @@ static void call_constructors(void)
+ 
+ /* called from crt0.S */
+ void kmain(void) __NO_RETURN __EXTERNALLY_VISIBLE;
++#ifdef GEMINI_LK_BEACON
++extern void gemini_beacon_delay(void);
++extern void gemini_beacon_stage(int n, const char *msg);
++#endif
++
+ void kmain(void)
+ {
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++#endif
+ #if !defined(MACH_FPGA) && !defined(SB_LK_BRINGUP)
+ 	boot_time = get_timer(0);
+ #endif
+@@ -84,6 +92,10 @@ void kmain(void)
+ 
+ 	// early arch stuff
+ 	arch_early_init();
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(1, "kmain + arch_early_init done");
++#endif
+ 
+ 	// do any super early platform initialization
+ 	platform_early_init();
+diff --git a/lk/platform/mt6797/platform.c b/lk/platform/mt6797/platform.c
+index 63cb676..b6cdd47 100755
+--- a/lk/platform/mt6797/platform.c
++++ b/lk/platform/mt6797/platform.c
+@@ -47,6 +47,10 @@
+ #include <platform/env.h>
+ #include <platform/mt_gpio.h>
+ #include <platform/mt_pmic.h>
++#ifdef GEMINI_LK_BEACON
++extern void gemini_beacon_stage(int n, const char *msg);
++extern void gemini_beacon_delay(void);
++#endif
+ #include <platform/mt_pmic_wrap_init.h>
+ #include <platform/mt_i2c.h>
+ #include <platform/mtk_key.h>
+@@ -443,8 +447,16 @@ void platform_early_init(void)
+ #endif
+ 
+ 	platform_init_interrupts();
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(2, "interrupts init done");
++#endif
+ 
+ 	platform_early_init_timer();
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(3, "timer init done");
++#endif
+ 
+ #ifndef MACH_FPGA
+ 	mt_gpio_set_default();
+@@ -486,6 +498,10 @@ void platform_early_init(void)
+ 
+ 	//i2c init
+ 	i2c_hw_init();
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(4, "i2c init done");
++#endif
+ 
+ #ifdef MACH_FPGA
+ 	mtk_timer_init();  // GPT4 will be initialized at PL after
+@@ -495,11 +511,19 @@ void platform_early_init(void)
+ 
+ 
+ 	pwrap_init_lk();
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(5, "pwrap init done");
++#endif
+ 
+ #ifdef LK_PROFILING
+ 	time_pmic_init = get_timer(0);
+ #endif
+ 	pmic_init();
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(6, "pmic_init done");
++#endif
+ 	/*
+ 	    // Workaround by Weiqi
+ 	    mt6331_upmu_set_rg_vgp1_en(1);
+@@ -590,6 +614,10 @@ void platform_init(void)
+ 	plinfo_get_brom_header_block_size(&pl_start_addr);
+ 
+ 	dprintf(CRITICAL, "platform_init()\n");
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(7, "platform_init entered");
++#endif
+ 
+ #ifdef DUMMY_AP
+ 	dummy_ap_entry();
+@@ -600,6 +628,10 @@ void platform_init(void)
+ #endif
+ #ifdef MTK_EMMC_SUPPORT
+ 	mmc_legacy_init(1);
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(8, "eMMC init done");
++#endif
+ #else
+ #ifndef MACH_FPGA
+ 	nand_init();
+@@ -613,6 +645,10 @@ void platform_init(void)
+ 	if (bldr_load_dtb("boot")<0)
+ 		dprintf(CRITICAL, "bldr_load_dtb fail\n");
+ #endif
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(9, "dtb loaded, before display init");
++#endif
+ #ifndef MACH_FPGA
+ #ifdef LK_PROFILING
+ 	time_led_init = get_timer(0);
+@@ -691,6 +727,10 @@ void platform_init(void)
+ #endif
+ 	drv_video_init();
+ #endif
++#ifdef GEMINI_LK_BEACON
++	gemini_beacon_delay();
++	gemini_beacon_stage(10, "display + fbcon ready");
++#endif
+ 
+ 	/*for kpd pmic mode setting*/
+ 	set_kpd_pmic_mode();

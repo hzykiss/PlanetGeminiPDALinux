@@ -178,3 +178,45 @@ diff 手工生成，因为它们在 checkout 里是未跟踪文件），改完�
 - `logo` 分区没动，所以开机图还是原来的；`make lk-gemini` 产出的 `logo.bin` 是空的 stub。
 - LK 里的 `MTK_SECURITY_SW_SUPPORT`/`MTK_VERIFIED_BOOT_SUPPORT` 沿用厂商工程配置；
   这台机器的 verified boot 本来就是关的（我们一直在刷未签名的 `boot.img`）。
+
+## 7. 当前状态：**暂停**（2026-11-03 23:50）
+
+自编译的 LK 目前**一个都没能启动**，工作暂停，等以后再继续。
+
+### 已经确认的事实
+
+- 构建链路是通的：`scripts/90-build-gemini-lk.sh` 能出 `lk.bin`（470 KB，分区 512 KB），
+  打补丁、`-fcommon`、`-Os` 都能编过，`--beacon` / `--vanilla` 产物分开命名。
+- **刷写通道没问题**：把**原厂** `lk` 镜像改一个字节（`[PWRAP] LK pwrap_init` 的 `[`→`(`）
+  刷进去，设备照常开机，且 `dd` 读回确认那一个字节就是改过的。
+  → preloader 不校验 LK 内容，SPFT 写入精确，这两条都排除了。
+- **我们编的镜像却像根本没被执行**：
+  - 屏幕黑、无震动（震动标记在 `platform_init` 之前、PMIC 已经起来之后）；
+  - 复位周期恒为 **37.3 s**，把标记点在 `kmain` 第一条语句前做"关看门狗 + 忙等 + 重新初始化"
+    也没能让周期变长。
+- **测量方法上踩过的坑**（重要）：MTK 的看门狗是**绝对到期时刻**，不是"卡住多久"，
+  所以"在某处加延时"从外部完全看不出来——周期永远一样。要让阶段变成可观测信号，
+  必须 `mtk_wdt_disable()` → 延时 → `mtk_wdt_init()`，每到达一个阶段就把到期时刻往后推一次。
+  （`mtk_wdt_restart()` 在 `app/mt_boot/aee/aee.h` 里也有声明。）
+- 镜像头已逐字节比对过：和原厂只差 size 字段（`0x69310` vs `0x7…`），1216 字节之外的
+  头部区域两边都是 0/0xFF，没有签名或附加结构；ELF 入口 0x46000000、`LK addr: 0x46000000`
+  与之一致；代码生成属性是 ARMv7-A / Thumb-2 / TrustZone，没有工具链 ABI 问题。
+- 大小不是原因：`-Os` 后 416 KB（比原厂 430 KB 还小）同样不启动。
+
+### 下次继续时的建议顺序
+
+1. 在 `arch/arm/crt0.S` 第一条指令处插"关看门狗+忙等+重新初始化"（汇编，纯 ALU 循环，
+   不碰内存），确认 preloader 到底有没有跳进我们的镜像；
+2. 若确认有跳入，按 `kmain` → `platform_early_init`（`platform_init_interrupts` /
+   `platform_early_init_timer` / `mt_gpio_set_default` / `uart_init_early` / `mtk_wdt_init` /
+   `i2c_hw_init` / `pwrap_init_lk` / `pmic_init`）逐段加标记；
+3. 换历史工具链（gcc-arm-none-eabi 4.9 / 10，或 2018 年的 ARM 工具链）复现，验证是否是
+   GCC 16 生成的代码在旧板上触发异常；
+4. 观察点：**A 机**（`192.168.88.144` / `10.15.19.82`）做实验，B 机保持原厂 LK 当参照。
+
+### 设备状态（B 机，2026-11-03 23:50）
+
+原厂 LK 已刷回并验证：开机正常（`uptime` 1 min）、`/dev/mmcblk0p20` 头部
+`88168858 08930600`（payload `0x69308` = 原厂大小）。备份仍在
+`~/p22-backup/lk-p20-b.orig`、`lk-p21-b.orig`（512 KB 整分区），`lk-p20-b.idtest` /
+`lk-p20-b.badmagic` 是一次性实验产物，可删。

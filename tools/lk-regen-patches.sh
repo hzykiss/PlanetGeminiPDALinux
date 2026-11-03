@@ -40,7 +40,8 @@ def newfile(rel):
 
 BUILD_FILES = ["lk/makefile", "lk/platform/mt6797/mmc_core.c",
                "lk/platform/mt6797/include/platform/mmc_core.h"]
-MENU_TRACKED = ["lk/app/mt_boot/mt_boot.c", "lk/app/mt_boot/rules.mk"]
+MENU_TRACKED = ["lk/app/mt_boot/mt_boot.c", "lk/app/mt_boot/rules.mk",
+                "lk/kernel/main.c", "lk/platform/mt6797/platform.c"]
 MENU_NEW = ["lk/app/mt_boot/gemini_menu.c", "lk/app/mt_boot/gemini_kbd.c",
             "lk/app/mt_boot/gemini_kbd.h"]
 

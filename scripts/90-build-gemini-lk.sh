@@ -34,12 +34,14 @@ PART_SIZE=524288
 PATCH_DIR="$PROJECT_ROOT/patches/lk"
 DO_FLASH=0
 VANILLA=0
+BEACON=0
 REBOOT_HOST=""
 
 for arg in "$@"; do
 	case "$arg" in
 	--flash) DO_FLASH=1 ;;
 	--vanilla) VANILLA=1 ;;
+	--beacon) BEACON=1 ;;
 	-h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	-*) die "unknown option $arg" ;;
 	*) REBOOT_HOST="$arg" ;;
@@ -49,6 +51,7 @@ done
 # a vanilla build keeps a distinct name so it cannot be flashed by accident
 [ -n "$LK_OUT" ] || {
 	if [ "$VANILLA" = 1 ]; then LK_OUT="$PROJECT_ROOT/out-gemini/lk-vanilla.bin"
+	elif [ "$BEACON" = 1 ]; then LK_OUT="$PROJECT_ROOT/out-gemini/lk-beacon.bin"
 	else LK_OUT="$PROJECT_ROOT/out-gemini/lk.bin"; fi
 }
 
@@ -118,10 +121,23 @@ for p in "$PATCH_DIR"/*.patch; do
 	}
 done
 
+# --beacon: compile the stage markers in (project.mk is a scratch clone file)
+proj="$LK_DIR/lk/project/aeon6797_6m_n.mk"
+if ! grep -q GEMINI_LK_BEACON "$proj"; then
+	cat >> "$proj" <<'EOF'
+
+# added by scripts/90-build-gemini-lk.sh --beacon
+ifeq ($(GEMINI_LK_BEACON),1)
+DEFINES += GEMINI_LK_BEACON
+endif
+EOF
+fi
+
 log "building with ${TOOLCHAIN_PREFIX}gcc"
 make -C "$LK_DIR/lk" aeon6797_6m_n -j"$(nproc)" \
 	TOOLCHAIN_PREFIX="$TOOLCHAIN_PREFIX" \
-	python="$LK_DIR/lk/scripts/dct/py2.sh" >"$LK_DIR/build.log" 2>&1 ||
+	python="$LK_DIR/lk/scripts/dct/py2.sh" \
+	GEMINI_LK_BEACON="$BEACON" >"$LK_DIR/build.log" 2>&1 ||
 	{ tail -30 "$LK_DIR/build.log"; die "LK build failed (full log: $LK_DIR/build.log)"; }
 
 built="$LK_DIR/lk/build-aeon6797_6m_n/lk.bin"
