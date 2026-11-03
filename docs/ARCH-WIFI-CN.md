@@ -86,6 +86,72 @@ iw dev wlan0 link
 | `RX data rejected error=-95 ... group4=0 cipher=0` | 四步握手前的明文/未装密钥帧，握手成功后不再出现 |
 | 连上后约 6 分钟空闲掉线 | 固件主动上报 link loss（厂商固件行为）；有流量时保持，属已知特性，非本工程引入 |
 
+## 漫游：驱动补 CQM（`0033`）＋ 开机自愈（2026-11-03）
+
+**现象**：家里同一个 SSID 有多个 AP（AC + 多个 AP）。开机自动连上以后，KDE 右下角
+信号一直很差；手动断开重连就正常。
+
+**根因链**（实测，B 机）：
+
+1. 开机时关联到了**远端** AP：`iw dev wlan0 link` 显示
+   `50:b3:b4:46:f7:3d ... signal: -68 dBm`，而同一 SSID 的最近 AP
+   `50:b3:b4:47:f0:a1` 在扫描里是 **-42 dBm / 99%**。
+2. 之后**永远不漫游**：驱动原来没有实现 `cfg80211_ops::set_cqm_rssi_config`，
+   wpa_supplicant 因此报 `bgscan simple: Failed to enable signal strength monitoring`
+   —— 没有 CQM 事件就没有"信号变差"的输入，bgscan 不会触发扫描，也就不会换 AP。
+3. `wpa_cli -i wlan0 roam <bssid>` 返回 **FAIL**：内核 7.2 已经没有
+   `cfg80211_ops::roam`，漫游是"用户态重新发起 CONNECT"，所以补 `roam` 这条思路不成立；
+   **要补的是 CQM**，让 wpa_supplicant 能自己决定漫游。
+
+### 驱动侧：补 CQM（`patches/kernel/0033-mt6797-wifi-cqm-roaming.patch`）
+
+驱动本来就在 RX / beacon 路径里用固件上报的 per-packet RSSI 刷新
+`connection->signal`（`iw link` 的信号值就来自它），所以：
+
+- 实现 `set_cqm_rssi_config` / `set_cqm_rssi_range_config`，把阈值存在
+  `mt6797_wifi_radio`；
+- 在刷新 `connection->signal` 的地方（都在 `radio->lock` 里）调用
+  `mt6797_radio_cqm_check()`，跨越阈值时 `schedule_work()`；
+- work 里（锁外）调用 `cfg80211_cqm_rssi_notify()` 上报 LOW/HIGH。
+
+验证（临时加打印的构建，随后已撤掉）：
+
+```
+CQMDBG check rssi=-40 low=-69 high=-61 below=0      ← wpa_supplicant 启动时自己配的
+CQMDBG threshold LOW crossed -> notify
+CQMDBG cqm_work notify event=0 level=-69            ← event=0 就是 …_EVENT_LOW
+```
+
+`low=-69 / high=-61` 说明 NM 给 supplicant 的 `bgscan simple:30:-65:300`
+（阈值 **-65 dBm**，300 s）已经生效；也就是说现在**信号低于 -65 dBm 持续 5 分钟**，
+设备会自己扫描并换到更强的同 SSID AP。这条日志里的
+`Failed to enable signal strength monitoring` 也随之消失。
+
+> 注意：`iw dev wlan0 cqm rssi …` 手动改阈值会被 wpa_supplicant 立刻覆盖回它自己的值，
+> 所以别用 iw 去"测试漫游"，要用日志或真的让信号变差。
+
+### 用户态：开机自愈 `/usr/local/bin/gemini-wifi-bestap`
+
+CQM + bgscan 要 5 分钟才动作，而且开机时**选错 AP** 这件事本身 CQM 不会纠正。
+所以另有一个小服务（`gemini-wifi-bestap.service` + `.timer`，开机 60 s 后以及每 5 分钟）：
+
+1. 当前 RSSI ≥ -60（`BESTAP_WEAK`）→ 什么都不做；
+2. 否则重新扫描，取同一 SSID 里最强 AP；
+3. 若比当前强 ≥ 10 dB（`BESTAP_MARGIN`）→ `nmcli device disconnect` + `connection up`
+   重连，最多 3 次（`BESTAP_TRIES`），直到落到好 AP。
+
+就是把手动"断开重连"自动化。日志 `journalctl -t gemini-bestap`。
+可用环境变量临时试：`BESTAP_WEAK=-30 BESTAP_TRIES=2 gemini-wifi-bestap`。
+
+### 还能怎么排查
+
+```bash
+iw dev wlan0 link                       # 当前 BSSID / 频段 / 信号
+nmcli -f BSSID,CHAN,SIGNAL dev wifi list # 同 SSID 各 AP 的信号
+journalctl -t gemini-bestap -b           # 自愈服务做过什么
+journalctl -b -o cat | grep -c "Failed to enable signal strength"   # 应为 0
+```
+
 ## 已知限制
 
 - 只支持 **WPA2-PSK + CCMP**（驱动 `ais_rsn` 的严格策略），WPA3/SAE 只有实验路径；

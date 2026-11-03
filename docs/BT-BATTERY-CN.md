@@ -1,5 +1,17 @@
 # 蓝牙与电量/充电
 
+## 开机日志里和蓝牙/音频相关的三条报错（2026-11-03 修）
+
+| 报错 | 原因 | 修法 |
+| --- | --- | --- |
+| `Failed to find module 'crypto_user'` | `bluez` 自带 `/usr/lib/modules-load.d/bluez.conf` 要求 `crypto_user`，内核没开 `CONFIG_CRYPTO_USER` | 内核 fragment 打开 `CONFIG_CRYPTO_USER(_API*)`，BlueZ 的 AF_ALG（AES-CCM/CMAC）同时可用 |
+| `RFCOMM server failed for Hands-Free unit: Protocol not supported` | 内核没开 `CONFIG_BT_RFCOMM`，但 bluetoothd 仍尝试启动 HFP 配置 | 打开 `CONFIG_BT_RFCOMM=m`（顺带让耳机/免提能用麦克风） |
+| `mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown` | 镜像里没装 `rtkit`，PipeWire 拿不到实时优先级 | 装 `rtkit` + `systemctl enable rtkit-daemon`（已进构建脚本的包列表与 wants 链接） |
+
+注意 `crypto_user.ko` 依赖内核导出的 `crypto_del_default_rng`：只换模块不换内核会报
+`Unknown symbol`，它要在**新的 boot.img** 上才工作；而 `rfcomm.ko`、`uhid.ko` 这类不依赖
+新符号的模块可以直接 scp + `depmod` 补进已刷好的镜像。
+
 ## BLE 鼠标连上了但不动（缺 CONFIG_UHID，2026-11-03 修）
 
 现象：BLE 鼠标在蓝牙设置里显示**已连接**，但指针完全不动；`bluetoothctl info` 有

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check that wlan0 is on the strongest AP
+
+[Timer]
+# give NetworkManager time to associate after boot, then keep an eye on it
+OnBootSec=60s
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

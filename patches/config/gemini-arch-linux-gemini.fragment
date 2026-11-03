@@ -87,3 +87,15 @@ CONFIG_INPUT_UINPUT=m
 # "Connected: yes" but no input device ever appears ("input-hog profile accept
 # failed").  hidp covers classic BR/EDR HID and is already =m.
 CONFIG_UHID=m
+# BlueZ loads crypto_user from /usr/lib/modules-load.d/bluez.conf and uses AF_ALG
+# for AES-CCM/CMAC in LE secure connections; without CONFIG_CRYPTO_USER every
+# boot logs "Failed to find module 'crypto_user'".
+CONFIG_CRYPTO_USER=m
+CONFIG_CRYPTO_USER_API=m
+CONFIG_CRYPTO_USER_API_HASH=m
+CONFIG_CRYPTO_USER_API_SKCIPHER=m
+CONFIG_CRYPTO_USER_API_RNG=m
+CONFIG_CRYPTO_USER_API_AEAD=m
+# Hands-Free / headset profiles need RFCOMM; stock bluetoothd logs
+# "RFCOMM server failed for Hands-Free unit: Protocol not supported" without it.
+CONFIG_BT_RFCOMM=m

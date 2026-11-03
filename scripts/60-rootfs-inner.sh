@@ -97,7 +97,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 			noto-fonts-emoji ttf-dejavu \
 			pipewire pipewire-pulse wireplumber \
 			xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
-			keyd git sassc
+			rtkit keyd git sassc
 	fi
 	case "${DESKTOP:-none}" in
 	kde)
@@ -385,6 +385,15 @@ PROF
 		ln -sf /usr/lib/systemd/system/keyd.service \
 			"$ROOT/etc/systemd/system/multi-user.target.wants/keyd.service"
 	fi
+	# rtkit gives PipeWire/CONFIG_RT realtime priority; without the package every
+	# boot logs "mod.rt: RTKit error: ServiceUnknown".
+	ln -sf /usr/lib/systemd/system/rtkit-daemon.service \
+		"$ROOT/etc/systemd/system/multi-user.target.wants/rtkit-daemon.service"
+	# The mt6797 wifi driver has no CQM/roam support in older kernels, so nothing
+	# made the station leave a weak AP it associated with at boot.
+	mkdir -p "$ROOT/etc/systemd/system/timers.target.wants"
+	ln -sf /etc/systemd/system/gemini-wifi-bestap.timer \
+		"$ROOT/etc/systemd/system/timers.target.wants/gemini-wifi-bestap.timer"
 	if [ -f /desktop-configs/gemini-xkb-symbols ]; then
 		install -Dm644 /desktop-configs/gemini-xkb-symbols \
 			"$ROOT/usr/share/X11/xkb/symbols/gemini"

@@ -1,0 +1,98 @@
+#!/bin/bash
+# Keep wlan0 on the strongest AP of its current SSID.
+#
+# The MT6797 wifi driver has no NL80211 CQM and no ROAM support, so neither
+# wpa_supplicant's bgscan ("Failed to enable signal strength monitoring") nor
+# `wpa_cli roam` works; whatever AP the device associates with at boot it keeps
+# for the whole session.  In a home with several APs on one SSID that means
+# booting onto a distant AP and staying there (the KDE applet then shows a weak
+# signal until the link is bounced by hand).
+#
+# This is the automated version of that manual workaround: if the current link is
+# weak and a much better AP for the same SSID is visible, reconnect (bounded
+# retries) until the radio lands on a decent one.
+#
+# Tunables (env): BESTAP_WEAK=-60  act only when the current RSSI is below this
+#                 BESTAP_MARGIN=10 act only if the best AP is this many dB better
+#                 BESTAP_TRIES=3   reconnect attempts
+set -u
+WEAK=${BESTAP_WEAK:--60}
+MARGIN=${BESTAP_MARGIN:-10}
+TRIES=${BESTAP_TRIES:-3}
+IF=${BESTAP_IF:-wlan0}
+log() { logger -t gemini-bestap "$*"; echo "$*"; }
+
+[ -d "/sys/class/net/$IF" ] || { log "$IF missing"; exit 0; }
+
+active_bssid() { iw dev "$IF" link 2>/dev/null | awk '/Connected to/{print $3}'; }
+active_rssi()  { iw dev "$IF" link 2>/dev/null | awk '/signal:/{print int($2)}'; }
+active_ssid()  { iw dev "$IF" link 2>/dev/null | awk '/SSID:/{print $2}'; }
+
+# best same-SSID neighbour from a fresh scan: "<rssi> <bssid>"
+best_for() {
+	# note: in iw's output SSID comes *after* signal (it sits in the
+	# information-element block), so collect all three fields per BSS and
+	# only emit them when the next BSS starts.
+	iw dev "$IF" scan 2>/dev/null | awk -v want="$1" '
+		function flush() {
+			if (bss != "" && ssid == want && sig != "") print sig, bss
+		}
+		/^BSS/ { flush(); bss = $2; sub(/\(.*/, "", bss); ssid = ""; sig = "" }
+		/^[ \t]*SSID:/ { $1 = ""; sub(/^ /, ""); ssid = $0 }
+		/^[ \t]*signal:/ { sig = int($2) }
+		END { flush() }
+	' | sort -rn | head -1
+}
+
+reconnect() {
+	local con
+	con=$(nmcli -t -f NAME,TYPE connection show --active | awk -F: '$2 ~ /wireless/ {print $1; exit}')
+	[ -n "$con" ] || con=$(nmcli -t -f NAME,TYPE connection show | awk -F: '$2 ~ /wireless/ {print $1; exit}')
+	[ -n "$con" ] || { log "no wireless profile to bring up"; return 1; }
+	nmcli device disconnect "$IF" >/dev/null 2>&1
+	sleep 2
+	nmcli connection up "$con" ifname "$IF" >/dev/null 2>&1
+	sleep 6
+	return 0
+}
+
+if [ -z "$(active_bssid)" ]; then
+	# not associated at all: one attempt to bring the link back
+	log "$IF is not connected, bringing the profile up"
+	reconnect
+	exit 0
+fi
+
+cur=$(active_rssi)
+[ -n "$cur" ] || exit 0
+if [ "$cur" -ge "$WEAK" ]; then
+	echo "signal $cur dBm on $(active_bssid) is fine (>= $WEAK)"
+	exit 0
+fi
+
+ssid=$(active_ssid)
+best=$(best_for "$ssid")
+[ -n "$best" ] || { log "no scan result for $ssid"; exit 0; }
+brssi=${best%% *}
+bbssid=${best##* }
+if [ $((brssi - cur)) -lt "$MARGIN" ]; then
+	echo "best $ssid AP is $bbssid at $brssi, only $((brssi - cur)) dB better - keep"
+	exit 0
+fi
+
+log "on $(active_bssid) at $cur dBm but $bbssid is $brssi dBm - reconnecting"
+n=0
+while [ "$n" -lt "$TRIES" ]; do
+	n=$((n + 1))
+	reconnect
+	cur=$(active_rssi)
+	now=$(active_bssid)
+	[ -n "$now" ] || continue
+	if [ "$cur" -ge "$WEAK" ] || [ $((brssi - cur)) -lt "$MARGIN" ]; then
+		log "attempt $n: now on $now at $cur dBm"
+		exit 0
+	fi
+	log "attempt $n: still on $now at $cur dBm"
+done
+log "gave up after $TRIES attempts, staying on $(active_bssid) at $(active_rssi) dBm"
+exit 0

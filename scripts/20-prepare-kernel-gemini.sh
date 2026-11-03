@@ -43,6 +43,8 @@ install_bc_if_needed
 #   0031 dts: keep the BMI160/STK3310 enabled so gemini-config can bind them
 #   0032 dts: the four unused row-7 matrix cells report KEY_ESC (the physical
 #             Esc key has no keycode otherwise)
+#   0033 mt6797-wifi: report CQM RSSI events, so wpa_supplicant's bgscan can
+#        see the link degrade and roam to another AP of the same SSID
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
 # temporary file next to the target, so the DTS directory has to be writable
@@ -89,7 +91,8 @@ for p in \
 	patches/kernel/0029-afe-do-not-advertise-s32-playback.patch \
 	patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch \
 	patches/kernel/0031-dts-keep-sensors-enabled-for-userspace.patch \
-	patches/kernel/0032-dts-give-the-unmapped-matrix-cells-key-esc.patch; do
+	patches/kernel/0032-dts-give-the-unmapped-matrix-cells-key-esc.patch \
+	patches/kernel/0033-mt6797-wifi-cqm-roaming.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

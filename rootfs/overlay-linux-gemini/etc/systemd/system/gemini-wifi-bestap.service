@@ -1,0 +1,12 @@
+[Unit]
+Description=Reconnect wlan0 to the strongest AP of its SSID
+Documentation=file:/usr/share/doc/gemini/WIFI-CN.md
+# The mt6797 wifi driver has no CQM/roam support, so wpa_supplicant cannot roam
+# and the device keeps whatever AP it picked at boot.  This bounces the link when
+# the current AP is much weaker than another one with the same SSID.
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-wifi-bestap

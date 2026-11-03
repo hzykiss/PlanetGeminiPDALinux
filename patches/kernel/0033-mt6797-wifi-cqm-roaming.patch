@@ -1,0 +1,184 @@
+From: hzy <hzy@local>
+Subject: [PATCH] mt6797-wifi: report CQM RSSI events so wpa_supplicant can roam
+
+The driver never told cfg80211 anything about link quality, so
+wpa_supplicant's bgscan could not enable signal monitoring
+("bgscan simple: Failed to enable signal strength monitoring") and the
+station stayed on whatever AP it associated with.  In a home with several
+APs on one SSID that means booting onto a distant AP and keeping a weak
+link until it is bounced by hand.
+
+The RX and beacon paths already refresh connection->signal from the
+firmware's per-packet metadata, so evaluate the configured thresholds
+there and call cfg80211_cqm_rssi_notify() from a work item (the RX path
+runs under radio->lock).  Kernel 7.2 has no cfg80211_ops::roam; roaming is
+done by user space issuing a new CONNECT, so CQM events are exactly what
+wpa_supplicant needs to start scanning and reassociating on its own.
+
+Signed-off-by: hzy <hzy@local>
+
+---
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -162,6 +162,23 @@
+ 	/* The scan runs while associated; its events arrive via the link sink. */
+ 	bool scan_on_link;
+ 	bool stopping;
++
++	/*
++	 * Connection quality monitoring.  The firmware never reports a signal
++	 * change on its own, so wpa_supplicant's bgscan cannot notice that the
++	 * link degraded and therefore never roams to a better AP of the same
++	 * SSID (the KDE applet then shows a weak signal until the link is
++	 * bounced by hand).  The RX and beacon paths already refresh
++	 * connection->signal; evaluate the configured thresholds there and tell
++	 * cfg80211 whenever one is crossed, which is all wpa_supplicant needs to
++	 * start scanning and reassociate on its own.
++	 */
++	struct work_struct cqm_work;
++	bool cqm_configured;
++	bool cqm_below;
++	s32 cqm_rssi_low;
++	s32 cqm_rssi_high;
++	s32 cqm_rssi_hyst;
+ };
+ 
+ #define MT6797_RADIO_TX_QUEUE_LIMIT 16U
+@@ -830,6 +847,10 @@
+ 	return 0;
+ }
+ 
++/* Forward declaration: the RX and beacon paths feed the CQM check, which is
++ * implemented next to the cfg80211 ops further down. */
++static void mt6797_radio_cqm_check(struct mt6797_wifi_radio *radio, s32 rssi);
++
+ static int mt6797_radio_data_frame(struct mt6797_wifi_radio *radio,
+ 	const struct mt6797_wifi_rx_view *view)
+ {
+@@ -886,6 +907,7 @@
+ 			connection->signal = metadata.signal_mbm / 100;
+ 			connection->signal_at_ns = ktime_get_boottime_ns();
+ 			connection->signal_valid = true;
++			mt6797_radio_cqm_check(radio, connection->signal);
+ 		}
+ 		if (!mt6797_wifi_rx_vector_word(view->packet, view->packet_length,
+ 						&vector)) {
+@@ -982,6 +1004,7 @@
+ 			connection->signal = metadata.signal_mbm / 100;
+ 			connection->signal_at_ns = ktime_get_boottime_ns();
+ 			connection->signal_valid = true;
++			mt6797_radio_cqm_check(radio, connection->signal);
+ 		}
+ 		if (!connection->beacon_seen) {
+ 			params.association_id = connection->join.negotiated.association_id;
+@@ -2835,6 +2858,85 @@
+ 	return ret;
+ }
+ 
++static void mt6797_radio_cqm_work(struct work_struct *work)
++{
++	struct mt6797_wifi_radio *radio =
++		container_of(work, struct mt6797_wifi_radio, cqm_work);
++	enum nl80211_cqm_rssi_threshold_event event;
++	unsigned long flags;
++	s32 level = 0;
++	bool below;
++
++	spin_lock_irqsave(&radio->lock, flags);
++	if (!radio->cqm_configured) {
++		spin_unlock_irqrestore(&radio->lock, flags);
++		return;
++	}
++	below = radio->cqm_below;
++	if (radio->connection && radio->connection->signal_valid)
++		level = radio->connection->signal;
++	spin_unlock_irqrestore(&radio->lock, flags);
++
++	event = below ? NL80211_CQM_RSSI_THRESHOLD_EVENT_LOW :
++			NL80211_CQM_RSSI_THRESHOLD_EVENT_HIGH;
++	cfg80211_cqm_rssi_notify(radio->netdev, event, level, GFP_KERNEL);
++}
++
++/* Called with radio->lock held from the RX, beacon and station paths. */
++static void mt6797_radio_cqm_check(struct mt6797_wifi_radio *radio, s32 rssi)
++{
++	if (!radio->cqm_configured)
++		return;
++	if (!radio->cqm_below && rssi <= radio->cqm_rssi_low) {
++		radio->cqm_below = true;
++		schedule_work(&radio->cqm_work);
++	} else if (radio->cqm_below && rssi >= radio->cqm_rssi_high) {
++		radio->cqm_below = false;
++		schedule_work(&radio->cqm_work);
++	}
++}
++
++static int mt6797_radio_set_cqm_rssi_range_config(struct wiphy *wiphy,
++						  struct net_device *dev,
++						  s32 rssi_low, s32 rssi_high)
++{
++	struct mt6797_wifi_radio *radio = wiphy_priv(wiphy);
++	unsigned long flags;
++
++	if (dev != radio->netdev)
++		return -ENODEV;
++	spin_lock_irqsave(&radio->lock, flags);
++	radio->cqm_rssi_low = rssi_low;
++	radio->cqm_rssi_high = rssi_high;
++	radio->cqm_below = false;
++	radio->cqm_configured = true;
++	spin_unlock_irqrestore(&radio->lock, flags);
++	return 0;
++}
++
++static int mt6797_radio_set_cqm_rssi_config(struct wiphy *wiphy,
++					    struct net_device *dev,
++					    s32 rssi_thold, u32 rssi_hyst)
++{
++	struct mt6797_wifi_radio *radio = wiphy_priv(wiphy);
++	unsigned long flags;
++
++	if (dev != radio->netdev)
++		return -ENODEV;
++	spin_lock_irqsave(&radio->lock, flags);
++	if (!rssi_thold && !rssi_hyst) {
++		radio->cqm_configured = false;
++	} else {
++		radio->cqm_rssi_low = rssi_thold - (s32)rssi_hyst;
++		radio->cqm_rssi_high = rssi_thold + (s32)rssi_hyst;
++		radio->cqm_rssi_hyst = (s32)rssi_hyst;
++		radio->cqm_below = false;
++		radio->cqm_configured = true;
++	}
++	spin_unlock_irqrestore(&radio->lock, flags);
++	return 0;
++}
++
+ static const struct cfg80211_ops mt6797_radio_ops = {
+ 	.scan = mt6797_radio_scan,
+ 	.abort_scan = mt6797_radio_abort_scan,
+@@ -2849,6 +2951,8 @@
+ 	.dump_station = mt6797_radio_dump_station,
+ 	.mgmt_tx = mt6797_radio_mgmt_tx,
+ 	.external_auth = mt6797_radio_external_auth,
++	.set_cqm_rssi_config = mt6797_radio_set_cqm_rssi_config,
++	.set_cqm_rssi_range_config = mt6797_radio_set_cqm_rssi_range_config,
+ };
+ 
+ static const struct ieee80211_txrx_stypes
+@@ -3165,6 +3269,7 @@
+ 	INIT_WORK(&radio->connection_work, mt6797_radio_connection_work);
+ 	INIT_WORK(&radio->tx_work, mt6797_radio_tx_work);
+ 	INIT_WORK(&radio->management_work, mt6797_radio_management_work);
++	INIT_WORK(&radio->cqm_work, mt6797_radio_cqm_work);
+ 	INIT_DELAYED_WORK(&radio->sa_query_work, mt6797_radio_sa_query_work);
+ 	skb_queue_head_init(&radio->tx_queue);
+ 	radio->tx_diag.lifetime_start_ns = ktime_get_ns();
+@@ -3255,6 +3360,7 @@
+ 	flush_work(&radio->connection_work);
+ 	flush_work(&radio->tx_work);
+ 	flush_work(&radio->management_work);
++	cancel_work_sync(&radio->cqm_work);
+ 	cancel_delayed_work_sync(&radio->sa_query_work);
+ 	mt6797_radio_purge_tx(radio);
+ 	unregister_netdev(radio->netdev);
