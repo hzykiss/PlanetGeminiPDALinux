@@ -42,7 +42,7 @@ if os.path.exists(_hdr):
 
 ALIASES = {
     "meta": "leftmeta", "super": "leftmeta", "win": "leftmeta",
-    "shift": "leftshift", "ctrl": "leftcontrol", "control": "leftcontrol",
+    "shift": "leftshift", "ctrl": "leftctrl", "control": "leftctrl",
     "alt": "leftalt", "escape": "esc", "del": "delete", "bs": "backspace",
     "enter": "enter", "return": "enter", "space": "space",
 }
