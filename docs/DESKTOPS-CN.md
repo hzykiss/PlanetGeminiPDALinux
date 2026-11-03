@@ -671,16 +671,33 @@ keyd monitor | grep down                # 同时开一个窗口看输出
 还在（它按固定时长录、再拿 legend 顺序对齐，一次按错就跑偏），现在只作为
 “想再生成一份带 Fn 层的 XKB 布局”的参考；当前方案不需要它。
 
-### ⚠️ 不要在 KDE 里用分数缩放（1.25/1.5）——会把 panfrost 打死
+### KDE 的分数缩放：曾经会打死 panfrost，2026-11-03 复测已可用
 
-实测：把显示缩放设成 **1.25** 后，`panfrost` 开始刷
+**2026-11-01 的旧故障**（保留记录）：把缩放设成 **1.25** 后 `panfrost` 开始刷
 `js fault, js=0, status=INSTR_INVALID_ENC` + `Gave up allocating registers`，
-KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷启动），
-而且已经被写坏的 `~/.config/kscreen/*` 会让它每次开机复发
-（这次是挪走整个 `~/.config` 才恢复）。
+KWin 空转 90% CPU、屏幕黑掉；普通 reboot 清不掉（要断电冷启动），而且写坏的
+`~/.config/kscreen/*` 会让它每次开机复发。
 
-结论：这台机器的 KDE 桌面**只用 scale=1（2160×1080）**；需要更大 UI 就调字体 DPI
-（`系统设置 → 字体`），不要碰分数缩放。`kwinrc` 里的模糊/半透明特效也建议关掉。
+**2026-11-03 在当前镜像上复测（Mesa 26.2.6 / kwin 6.8.2）：1.25、1.5、1.75、2 全部正常**。
+代码是同样的 `KWIN_DRM_DEVICES=/dev/dri/card1:/dev/dri/card0`（panfrost 渲染、
+mediatek 扫描输出），`kwinrc` 里 `blurEnabled=false` / `translucencyEnabled=false`。
+测试方法：`kscreen-doctor output.DSI-1.scale.1.25` 逐个试，每次等 5 s 后看
+`dmesg | grep -icE "js fault|Gave up allocating|INSTR_INVALID_ENC"` 是否增加、
+KWin CPU 是否正常，并截图确认画面（该轮 4 个值全部 0 报错、CPU 9–12%）。
+
+既然曾经复发过，镜像里加了一道**只对真故障反应**的护栏 `/usr/local/bin/gemini-scale-guard`
+（由 `~/.zprofile` 调用，源码在 `rootfs/overlay-linux-gemini/usr/local/bin/`）：
+
+| 模式 | 时机 | 行为 |
+| --- | --- | --- |
+| `--start` | `startplasma-wayland` 之前 | 若配置里的 scale 等于 `pending`（上次会话没确认过就死了）且有 `good` 值，就先退回 `good` |
+| `--watch` | 启动之后常驻 | 15 s 后无 panfrost 报错 → 把当前值记为 `good`；之后若出现报错且 scale 是分数 → 立刻改回整数（`kscreen-doctor` + 写配置），KWin 卡死（CPU>80% 且命令失败）就重启 |
+
+状态存在 `~/.config/gemini-scale.state`（`good=` / `pending=`），日志
+`/tmp/gemini-scale-guard.log`。因为确认后才写 `good`，**用户正常在系统设置里改缩放不会被误回退**。
+
+需要更大 UI 又不想动缩放时的老办法仍然可用：只调字体 DPI
+（`系统设置 → 字体`，或 `xfconf-query -c xsettings -p /Xft/DPI -s 144` 那种 ×1.5 的等效写法）。
 
 ### 旧方案：靠 legend 反向生成 XKB 布局（已不再用于 Fn 层）
 

@@ -321,10 +321,17 @@ PROF
 # splash is drawn and keeps the whole start-up landscape.  The autostart helper
 # (gemini-kde-rotation) stays as a fallback.
 if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    # Fractional display scales once killed panfrost's shader compiler; it
+    # works again with Mesa 26.2, but a bad value is persisted in
+    # kwinoutputconfig.json and would freeze every following boot, so a guard
+    # falls back to the last scale that survived a session and reverts live if
+    # the fault ever comes back.
+    command -v gemini-scale-guard >/dev/null 2>&1 && gemini-scale-guard --start
     export KWIN_DRM_DEVICES=/dev/dri/card1:/dev/dri/card0
     : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
     export XDG_RUNTIME_DIR
     startplasma-wayland &
+    command -v gemini-scale-guard >/dev/null 2>&1 && gemini-scale-guard --watch &
     plasma_pid=$!
     n=0
     while [ "$n" -lt 400 ]; do
