@@ -546,8 +546,13 @@ python3 tools/keymap-inject.py meta+1 meta+7 meta+u apostrophe shift+dot meta+6
 # ① 逐键测量（设备上，root）：每批 N 次按键后自己停，空闲 30 s 也停
 tools/keymap-probe.py 11 180 30          # 只看这一批该按的几个键
 #   -> idx=1 scan=0 code=2 KEY_1 …
-# ② 验证 keyd 的行不行（不需要碰真键盘）
+# ② 整排/整块原始抓取（evtest --grab + 空闲看门狗）
+tools/keymap-raw.sh /tmp/raw.log 900 50   # 有按键就继续，安静 50 s 自动放开 grab
+#   注意：grep "value 1" 会误中 MSC_SCAN=1 的行，正确过滤是
+#   grep "type 1 (EV_KEY)" | grep "value 1"
+# ③ 验证 keyd 的行不行（不需要碰真键盘）
 python3 tools/keymap-inject.py meta+7 shift+dot
+HOLD=2.6 python3 tools/keymap-inject.py esc   # 长按：测 timeout()/overload()
 keyd monitor | grep down                # 同时开一个窗口看输出
 ```
 
