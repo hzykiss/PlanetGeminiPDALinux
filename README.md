@@ -256,7 +256,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **GNSS / FM / 摄像头** | 无定位、无 FM、无拍照 | 无驱动 |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
-| ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 2 s→电源**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
+| ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | **上游化** | 32 个补丁仍是树外补丁，只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线 |
 
 ---

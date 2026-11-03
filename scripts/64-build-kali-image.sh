@@ -121,6 +121,7 @@ for b in gemini-firstboot-resize gemini-audio gemini-brightness gemini-info gemi
 	gemini-time-sync gemini-dvfsp-late-probe gemini-a72-online gemini-loglevel \
 	gemini-wifi-power gemini-config gemini-output-rotate gemini-display-scale \
 	gemini-usb-gateway gemini-touchpad-check gemini-session-type gemini-screenshot \
+	gemini-powermenu \
 	gemini-session-guard gemini-display-daemon; do
 	[ -f "$OVERLAY/usr/local/bin/$b" ] || continue
 	$SUDO install -Dm755 "$OVERLAY/usr/local/bin/$b" "$KALI_ROOT/usr/local/bin/$b"

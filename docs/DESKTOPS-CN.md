@@ -460,7 +460,7 @@ Keyboard 里手动选 `us`）。
 | `.` `?` `☺` | **`KEY_DOT`** | 普通层 `.`，Shift 层要 `?`（US 默认是 `>`） |
 | `△` `▽` `◁` `▷` | `KEY_UP/DOWN/LEFT/RIGHT` | Fn 层 = PgUp/PgDn/Home/End |
 | `Fn` | `KEY_LEFTMETA` | 因此**不能**用 XKB level3 做 Fn 层 |
-| `Esc`（顶排最左，Fn 标 `On/Off`） | **`KEY_POWER`**（来自 `mtk-pmic-keys`，不是矩阵键） | tap = Esc、长按 2 s = 电源键，在 keyd 的 `pmic.conf` 里拆（2026-11-03 实机确认） |
+| `Esc`（顶排最左，Fn 标 `On/Off`） | **`KEY_POWER`**（来自 `mtk-pmic-keys`，不是矩阵键） | tap = Esc、长按 ≥1 s = 电源菜单，在 keyd 的 `pmic.conf` 里拆（2026-11-03 实机确认） |
 
 分两层实现：
 
@@ -470,8 +470,8 @@ Keyboard 里手动选 `us`）。
    下面还顺带让 Fn 层在 VT 里也能用。`[main]` 里三条：
    `leftmeta = layer(fn)`、`apostrophe = backslash`（把那个反斜杠键修正回来）。
    顶排最左的 `Esc` **不在矩阵里**，它是 MT6351 的电源键（`mtk-pmic-keys` 报
-   `KEY_POWER`），所以那条 `power = timeout(esc, 2000, power)` 写在另一个文件
-   `pmic.conf` 里——keyd 的通配 `[ids] *` **匹配不到这类"只有电源键"的设备**
+   `KEY_POWER`），所以那条 `power = timeout(esc, 1000, command(gemini-powermenu))`
+   写在另一个文件 `pmic.conf` 里——keyd 的通配 `[ids] *` **匹配不到这类"只有电源键"的设备**
    （日志里是 `DEVICE: ignoring ... (mtk-pmic-keys)`），必须用显式
    `[ids] 0001:0001` 才会 `match`。
    Fn 层按**键帽上印的字**做，不按厂商 keymap（厂商那份是欧洲版的第三/四列）：
@@ -539,17 +539,34 @@ python3 tools/keymap-inject.py meta+1 meta+7 meta+u apostrophe shift+dot meta+6
 
 - ~~`Esc` 是死的~~ **已解决（2026-11-03）**：它压根不是矩阵键——MT6351 PMIC 的
   电源键就是它（DTS 里 `mtk-pmic-keys` 的 `power` 子节点，`power-off-time-sec = 11`
-  也是这条线的硬复位）。所以**不需要刷内核**：keyd 的 `pmic.conf` 里
-  `power = timeout(esc, 2000, power)` 就实现了「tap = Esc、长按 ≥2 s = 电源键」，
-  实机验证：0.2 s 按 → keyd 输出 `esc`（logind 无记录），2.5 s 按 → keyd 输出
-  `power`，KDE 弹出电源菜单（重启/关机/注销/取消）。
+  也是这条线的硬复位）。所以**不需要刷内核**。keyd 的 `pmic.conf` 里现在是
+  `power = timeout(esc, 1000, command(gemini-powermenu))`：tap < 1 s → Esc，
+  按住 ≥1 s → 由 `gemini-powermenu` 拉起 KDE 的"重启/关机/注销/取消"界面。
+  计时是**从按下算**的（实测：按下后 1.02 s 执行命令，此时键还按着）。
   DT 里那条把 (7,3)…(7,6) 四个空格子映射成 `KEY_ESC` 的补丁（0032）**留着当保险**：
   对这台机器没有作用，但万一以后某批机器真把 Esc 接进矩阵，它就能用。
+- **为什么长按不直接发 `KEY_POWER`**（踩过的两个坑，别再试）：
+  1. `systemd-logind` 的"短按/长按"阈值是 **5 s**，PowerDevil 又按自己的时长判断，
+     所以按住时发出的 `KEY_POWER` 只有**松手**那一刻才会被 PowerDevil 处理——
+     `timeout(esc, 1000, power)` 的观感就是"松手才弹菜单"（用户最初的抱怨）。
+  2. 想让它"按住 1 秒就动作"只能伪造一次完整短按（`macro(power)`），但那等于
+     真的按了一下电源键：这台机器 `PowerButtonAction` 默认是**关机**，
+     2026-11-03 试的时候设备直接关机重启了。
+  现在的对策：`~/.config/powerdevilrc` 里 `[AC][SuspendAndShutdown] PowerButtonAction=16`
+  （`PromptLogoutDialog`），**误碰电源键不再会关机**；长按走 `command()` 直接调
+  `/usr/bin/plasma-shutdown`。
+- ⚠️ **遗留**：Plasma 6.8 Wayland 下 `plasma-shutdown` 独立启动后**不一定画出窗口**
+  （`org.kde.Shutdown` 的 D-Bus 激活也常报 `already registered; quitting`），
+  所以长按有时只是"没有反应"。这个是 KDE 这边的问题：`org.kde.ksmserver` 在
+  Wayland 下是空壳（没有 `logout` 方法）、`PromptLogoutDialog` 也是空操作。
+  要换行为就改 `pmic.conf` 里那一行（例如 `command(systemctl poweroff)` 直接关机，
+  `command(loginctl lock-session)` 锁屏）。
 - Fn+3 / Fn+4 的 `£` `€`、`.?` 键上的 `☺`、A/D/F 上的 □▦✛ 三个窗口图标、`,/` 键的
   `Sym` 层都没做：keyd 只能发键名，这些要么走 keyd 的 UTF-8+`~/.XCompose`
   （GTK4 对超大 XCompose 有崩溃 bug），要么先不做。
-- 长按 Esc 发的是 `KEY_POWER`，具体动作由 PowerDevil（`powerdevilrc` 里
-  `PowerButtonAction`）决定，默认是弹电源菜单/关机，不是强制断电。
+- 长按 Esc 的动作由 `pmic.conf` 的 `command(gemini-powermenu)` 决定（弹 KDE 电源界面），
+  不再是 `KEY_POWER`；真实电源键（keyd 没跑的时候）由 PowerDevil 的
+  `PowerButtonAction=16` 处理（什么都不做，所以不会误关机）。
 
 ### 测量工具（以后键盘再对不上时用这个）
 
@@ -610,5 +627,5 @@ KWin 空转 90% CPU、屏幕黑掉；**普通 reboot 清不掉**（要断电冷�
 | `Tab` | — | — | CapsLock | — |
 | `Del` | BackSpace | BackSpace | BackSpace | BackSpace |
 | `△` `▽` `◁` `▷` | 方向键 | — | PgUp PgDn Home End | — |
-| `Esc` | **Esc**（keyd 把 PMIC 电源键的 tap 拆出来；长按 2 s 仍是电源键） | | | |
+| `Esc` | **Esc**（keyd 把 PMIC 电源键的 tap 拆出来；长按 ≥1 s = 电源菜单） | | | |
 | `Fn` | 层键（keyd `layer(fn)`，不再发 Super） | | | |

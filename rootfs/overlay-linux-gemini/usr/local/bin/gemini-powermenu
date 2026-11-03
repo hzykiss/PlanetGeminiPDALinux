@@ -1,0 +1,49 @@
+#!/bin/sh
+# Show the KDE session dialog (restart / power off / log out / cancel).
+#
+# Called by keyd:  power = timeout(esc, 1000, command(gemini-powermenu))
+# so holding the top-left key for >= 1 s brings the dialog up 1 s after the
+# press, while the key is still held (measured: press -> dialog 1.02 s).
+#
+# Why not just emit KEY_POWER?
+#  * systemd-logind decides "short vs long press" only on RELEASE, so a held
+#    KEY_POWER does not reach PowerDevil until the key is let go;
+#  * a synthetic complete press (macro(power)) is acted on immediately, and
+#    PowerDevil's power-button action used to be a real power off - that shut
+#    the device down on 2026-11-03.  (powerdevilrc now sets
+#    PowerButtonAction=16, PromptLogoutDialog, so a stray short press cannot
+#    kill the session either.)
+#
+# /usr/bin/plasma-shutdown is the process that draws the dialog (it also owns
+# the org.kde.Shutdown bus name); keyd runs command() as root, so we enter the
+# graphical user's session first.  su (a PAM session) is required: starting it
+# through runuser produces a process that never shows a window.
+set -eu
+
+# Plasma only; the Kali/XFCE image gets this helper too (shared overlay) but has
+# no /usr/bin/plasma-shutdown, in which case the hold action is simply inert.
+[ -x /usr/bin/plasma-shutdown ] || exit 0
+
+session=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$4=="seat0"{print $1; exit}')
+[ -n "${session:-}" ] || exit 0
+user=$(loginctl show-session "$session" -p Name --value 2>/dev/null)
+[ -n "${user:-}" ] || exit 0
+runtime="/run/user/$(id -u "$user" 2>/dev/null)"
+[ -d "$runtime" ] || exit 0
+
+display=$(cd "$runtime" && ls -d wayland-[0-9]* 2>/dev/null | head -1)
+[ -n "$display" ] || display=wayland-1
+
+# a stale instance keeps the bus name and silently blocks the new one
+for pid in $(pgrep -x plasma-shutdown 2>/dev/null); do
+    kill "$pid" 2>/dev/null || true
+done
+sleep 0.3
+
+setsid su "$user" -c "exec env \
+    XDG_RUNTIME_DIR=$runtime \
+    WAYLAND_DISPLAY=$display \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus \
+    QT_QPA_PLATFORM=wayland \
+    /usr/bin/plasma-shutdown" >/dev/null 2>&1 </dev/null &
+exit 0

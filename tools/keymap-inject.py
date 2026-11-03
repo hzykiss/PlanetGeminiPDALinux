@@ -36,7 +36,9 @@ CODES = {}
 _hdr = "/usr/include/linux/input-event-codes.h"
 if os.path.exists(_hdr):
     for _line in open(_hdr):
-        m = re.match(r"#define\s+KEY_([A-Z0-9_]+)\s+(\d+)\s*$", _line)
+        # the header puts trailing comments on some lines, e.g.
+        # "#define KEY_POWER 116 /* SC System Power Down */"
+        m = re.match(r"#define\s+KEY_([A-Z0-9_]+)\s+(\d+)", _line)
         if m:
             CODES[m.group(1).lower()] = int(m.group(2))
 
