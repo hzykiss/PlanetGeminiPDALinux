@@ -270,8 +270,13 @@ Makefile                                     rootfs-{kde,niri,hyprland,xfce} 目
 
 ## 可选增强：zsh + powerlevel10k + Meslo Nerd Font + fastfetch
 
-**状态：2026-11-01 在 KDE（Arch）镜像上实机装好并验证；尚未写进构建脚本**，
-以后做完整构建时按 `GEMINI_SHELL_EXTRAS=1` 打开即可（见下）。
+**状态：2026-11-01 在 KDE（Arch）镜像上实机装好并验证；2026-11-03 已写进构建脚本**，
+默认关闭，构建时加 `GEMINI_SHELL_EXTRAS=1` 打开：
+
+```bash
+GEMINI_SHELL_EXTRAS=1 make rootfs-kde      # Arch（60-rootfs-inner.sh 里，容器内的 chroot）
+GEMINI_SHELL_EXTRAS=1 make kali-image      # Kali（scripts/69-shell-extras.sh，arm64 容器 + apt）
+```
 
 装的是什么 / 为什么：
 
@@ -307,30 +312,30 @@ zsh -ic 'echo $POWERLEVEL9K_MODE'              # nerdfont-complete
 fastfetch --version                            # 2.70.0
 ```
 
-### 以后接进构建（计划）
+### 构建里怎么做的（2026-11-03 已实现）
 
-在 `scripts/60-rootfs-inner.sh`（Arch 容器内）和 `scripts/65-kali-packages.sh`（Kali 容器内）
-各加一段，由 `GEMINI_SHELL_EXTRAS=1` 控制：
+| 位置 | 做什么 |
+| --- | --- |
+| `scripts/60-rootfs.sh` | 把 `GEMINI_SHELL_EXTRAS` 和 `WS_THEME` 转发进 docker（**两个都没转发过**，所以 `WS_THEME=0` 以前也无效） |
+| `scripts/60-rootfs-inner.sh`（Arch） | `GEMINI_SHELL_EXTRAS=1` 时在 chroot 里 `pacman -S zsh git fastfetch ttf-meslo-nerd`、clone p10k 到 `/usr/share/zsh-theme-powerlevel10k`、写 `~/.p10k.zsh`（`config/p10k-lean.zsh`）、`usermod -s /usr/bin/zsh gemini`、**`cp .bash_profile .zprofile`** |
+| `scripts/69-shell-extras.sh`（Kali） | 同样的东西走 arm64 Kali 容器 + `apt install zsh fastfetch fonts-meslo-nerd`（没有那个包就打日志跳过），p10k 从 **宿主机** clone（Kali rootfs 里没有 git），装给用户 `kali`；`64-build-kali-image.sh` 里由 `GEMINI_SHELL_EXTRAS` 控制调用，失败只 warn |
+| `rootfs/desktop-configs/shell/zshrc` | 唯一的 `~/.zshrc` 模板（两个发行版共用）：p10k 主题 + lean 配置 + 历史设置 + 登录时 fastfetch（logo 按 `/etc/os-release` 的 ID 选 arch/kali/auto） |
 
-```sh
-if [ "${GEMINI_SHELL_EXTRAS:-0}" = 1 ]; then
-	# Arch: pacman -S --needed zsh fastfetch ttf-meslo-nerd
-	# Kali: apt install -y zsh fastfetch fonts-meslo-nerd   （没有这个包就放 4 个 MesloLGS NF ttf）
-	git clone --depth=1 https://github.com/romkatv/powerlevel10k /tmp/p10k
-	git -C /tmp/p10k checkout -q d05a1b0
-	install -d /usr/share/zsh-theme-powerlevel10k
-	cp -a /tmp/p10k/. /usr/share/zsh-theme-powerlevel10k/
-	# 桌面用户的 ~/.zshrc / ~/.p10k.zsh（模板放 desktop-configs/）
-	usermod -s /usr/bin/zsh <user>
-fi
-```
+**换登录 shell 必须同步 `.zprofile`**：这个镜像没有显示管理器，桌面是 tty1 的登录 shell
+自己启动的，配置写在 `~/.bash_profile`；zsh 永远不读 `.bash_profile`，不复制就是
+“开机只有一个空控制台”（2026-11-01 在设备上真的踩过，见下一节的坑）。
+
+顺带修掉的老 bug：`TouchpadEmulator` 那段原来写在**容器**里
+（`retry pacman` 里的 `retry` 在容器作用域根本不存在，`install ... /usr/bin/` 也装进
+了容器），现在整段 `chroot` 进 rootfs 执行，工具链用完即删。
 
 注意：
 
 - 图标只有在**终端模拟器里选了这个 Nerd Font**（KDE 是 Konsole 配置文件、XFCE 是
   `xfce4-terminal` 的字体设置）才会显示；字体只是装进 `/usr/share/fonts`。
+  设备上没配 Konsole profile，所以第一眼图标可能是方框。
 - `p10k-lean.zsh` 是免交互的现成配置，不需要跑 `p10k configure`（那个向导要 TTY）。
-- Kali 里桌面用户是 `kali`，Arch 里是 `gemini`，`usermod -s` 别写错。
+- Kali 里桌面用户是 `kali`（登录 shell 本来就是 zsh，不用复制 profile），Arch 里是 `gemini`。
 
 ## 汉化 + fcitx5 中文输入法（KDE / Arch，2026-11-01 实机验证）
 

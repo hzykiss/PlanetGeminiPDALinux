@@ -37,6 +37,8 @@ docker run --rm --privileged --platform linux/arm64 \
 	-e KDE="${KDE:-0}" \
 	-e ROOTFS_LABEL="$ROOTFS_LABEL" \
 	-e ALARM_MIRROR="${ALARM_MIRROR:-}" \
+	-e WS_THEME="${WS_THEME:-1}" \
+	-e GEMINI_SHELL_EXTRAS="${GEMINI_SHELL_EXTRAS:-0}" \
 	-e TARBALL_NAME="$(basename "$TARBALL")" \
 	-v "$PWD/$OUT_DIR:/out" \
 	-v "$PWD/$OVERLAY_DIR:/overlay:ro" \

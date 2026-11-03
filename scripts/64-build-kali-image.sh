@@ -419,6 +419,17 @@ else
 	log "skipping the TouchpadEmulator build (no docker or KALI_BUILD_TOUCHPAD=$KALI_BUILD_TOUCHPAD)"
 fi
 
+# ------------------------------------------------- optional shell extras -----
+# GEMINI_SHELL_EXTRAS=1 replaces the stock zsh prompt with powerlevel10k (+ a
+# Nerd Font and fastfetch).  Purely cosmetic, so it never fails the build.
+if [ "${GEMINI_SHELL_EXTRAS:-0}" = 1 ] && command -v docker >/dev/null 2>&1; then
+	if ! KALI_ROOT="$KALI_ROOT" "$PROJECT_ROOT/scripts/69-shell-extras.sh"; then
+		warn "shell extras failed - the image keeps the stock zsh prompt"
+	fi
+else
+	log "skipping the shell extras (set GEMINI_SHELL_EXTRAS=1 to enable)"
+fi
+
 # repair LAST: ownership/setuid of everything the graft put in place, and
 # reinstall whatever the (stripped) package database still misses
 if [ "${KALI_REPAIR:-1}" = 1 ]; then

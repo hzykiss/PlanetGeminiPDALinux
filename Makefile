@@ -80,6 +80,8 @@ bootimg-gemini: initramfs-gemini
 
 # Desktop flavours: DESKTOP=<kde|niri|hyprland|xfce> is what 60-rootfs-inner.sh
 # switches on; the image size grows to 6 GiB automatically for a GUI desktop.
+# Add GEMINI_SHELL_EXTRAS=1 for zsh + powerlevel10k + Nerd Font + fastfetch
+# (Kali: same flag, scripts/69-shell-extras.sh).  WS_THEME=0 skips WhiteSur.
 rootfs-kde:
 	@DESKTOP=kde $(MAKE) --no-print-directory rootfs-gemini
 rootfs-niri:

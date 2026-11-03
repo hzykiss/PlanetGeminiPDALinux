@@ -54,8 +54,19 @@ make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
+make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland / xfce）
 make arch-x25-spflash     # → out-gemini/gemini-archlinux-x25-wifi-spflash.zip
+make kali-image           # → out-kali/gemini-kali.img（Kali NetHunter + XFCE）
 ```
+
+`make kernel-gemini` 每次都会把 `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 整份装进
+内核树——**改 DT 只改这个文件**，不要再去动那些老的 dts 补丁。
+
+想要 zsh + powerlevel10k + Nerd Font + fastfetch（默认是 bash）就在前面加
+`GEMINI_SHELL_EXTRAS=1`：它会把登录 shell 换成 zsh，并把 `~/.bash_profile` 复制成
+`~/.zprofile`（这个镜像没有显示管理器，桌面是 tty1 的登录 shell 拉起来的，zsh 不读
+`bash_profile`）。细节见
+[docs/DESKTOPS-CN.md](docs/DESKTOPS-CN.md) 的「可选增强」一节。
 
 > 另有一条**主线 Linux 7.3-rc7** 的构建路径（`make kernel` / `rootfs` / `image`，产物在
 > `out/`），保留作为"上游化研究基线"（显示/USB/WiFi 在主线仍缺失，见

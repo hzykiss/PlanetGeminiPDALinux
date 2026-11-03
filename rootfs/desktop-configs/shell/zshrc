@@ -1,0 +1,38 @@
+# Gemini PDA shell: zsh + powerlevel10k + fastfetch
+#
+# Installed by `GEMINI_SHELL_EXTRAS=1 make rootfs-<desktop>` (or by running
+# scripts/69-shell-extras.sh into a Kali rootfs).  The Nerd Font used by the
+# powerlevel10k icons is ttf-meslo-nerd / fonts-meslo-nerd: pick "MesloLGS NF"
+# (or "Meslo LG * Nerd Font") in the terminal profile - the font cannot be set
+# here, and without it the icons render as boxes.
+#
+# Because zsh is the *login* shell and this image has no display manager, the
+# desktop is started from ~/.zprofile (a copy of ~/.bash_profile).  Keep the two
+# in sync if the launch line ever changes.
+
+if [[ -r /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme ]]; then
+  source /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme
+fi
+[[ -r ~/.p10k.zsh ]] && source ~/.p10k.zsh
+
+HISTFILE=~/.zsh_history
+HISTSIZE=20000
+SAVEHIST=20000
+setopt hist_ignore_dups share_history
+
+# A few commands that the stock image does not ship a binary for on purpose.
+alias ll='ls -l --color=auto'
+alias la='ls -la --color=auto'
+
+# fastfetch on every interactive login (the logo follows the distribution).
+if [ -t 1 ] && command -v fastfetch >/dev/null; then
+  _logo=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+  case "$_logo" in
+    arch*) _logo=arch ;;
+    kali)  _logo=kali ;;
+    *)     _logo=auto ;;
+  esac
+  fastfetch --logo "$_logo" \
+    --structure Title:OS:Kernel:Uptime:Packages:Shell:Terminal:CPU:GPU:Memory:Disk:Locale
+  unset _logo
+fi

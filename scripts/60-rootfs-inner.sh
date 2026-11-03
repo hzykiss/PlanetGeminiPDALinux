@@ -476,25 +476,72 @@ rm -f "$ROOT"/etc/pacman.d/gnupg/S.* 2>/dev/null || true
 # gemini-config's "touchpad" switch needs /usr/bin/TouchpadEmulator; it is a
 # small C program from https://github.com/CalcProgrammer1/TouchpadEmulator
 # (pinned commit) that grabs the touchscreen and feeds a virtual mouse through
-# /dev/uinput (kernel CONFIG_INPUT_UINPUT=m).  Build it here, in the arm64
-# container, so the binary matches the rootfs.
+# /dev/uinput (kernel CONFIG_INPUT_UINPUT=m).
+#
+# The whole build runs *inside* the rootfs: this script already runs in an arm64
+# container, but the compiler has to come from the image's own repositories and
+# the binary has to land in the image rather than in the throw-away container.
+# The commit is pinned here and again in scripts/66-touchpad-emulator.sh (Kali);
+# keep the two in sync.
 echo "[rootfs] building TouchpadEmulator"
-retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
-	gcc make pkgconf git dbus-glib >/dev/null
-TPE_SRC=/tmp/TouchpadEmulator
-rm -rf "$TPE_SRC"
-if git clone -q https://github.com/CalcProgrammer1/TouchpadEmulator "$TPE_SRC" &&
-	git -C "$TPE_SRC" checkout -q "${TOUCHPAD_EMULATOR_COMMIT:-aa6a4871658177880dcb7f140d15563546c1a2d6}" &&
-	make -C "$TPE_SRC" >/dev/null; then
-	install -Dm755 "$TPE_SRC/TouchpadEmulator" /usr/bin/TouchpadEmulator
+if chroot "$ROOT" /bin/bash -c '
+	set -e
+	pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+		gcc make pkgconf git dbus-glib >/dev/null
+	rm -rf /tmp/TouchpadEmulator
+	git clone -q https://github.com/CalcProgrammer1/TouchpadEmulator /tmp/TouchpadEmulator
+	cd /tmp/TouchpadEmulator
+	git checkout -q aa6a4871658177880dcb7f140d15563546c1a2d6
+	make >/dev/null
+	install -Dm755 TouchpadEmulator /usr/bin/TouchpadEmulator
+	cd /
+	rm -rf /tmp/TouchpadEmulator
+	# keep the image lean: the toolchain is only needed for the build above
+	pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
+'; then
 	echo "[rootfs] TouchpadEmulator installed"
 else
 	echo "[rootfs] WARNING: TouchpadEmulator build failed (touchpad switch will be hidden)"
 fi
-rm -rf "$TPE_SRC"
-# keep the image lean: the compiler is only needed for the build above
-if [ "${DESKTOP:-none}" != none ]; then
-	pacman -Rns --noconfirm gcc make pkgconf 2>/dev/null || true
+
+# --- Optional: zsh + powerlevel10k + Nerd Font + fastfetch -------------------
+# GEMINI_SHELL_EXTRAS=1 replaces the stock bash prompt with zsh + powerlevel10k
+# and prints fastfetch at login.  Two things make this more than a package
+# install:
+#   * the themes/fonts are not packaged in a usable way, so p10k is cloned at a
+#     pinned commit and ttf-meslo-nerd provides the Nerd Font glyphs;
+#   * zsh becomes the LOGIN shell, and this image has no display manager - the
+#     desktop is started by the login shell on tty1 (~/.bash_profile), which zsh
+#     never reads.  The profile is therefore copied to ~/.zprofile, otherwise
+#     the image boots to a bare console (that regression actually happened on
+#     the device on 2026-11-01).
+if [ "${GEMINI_SHELL_EXTRAS:-0}" = 1 ]; then
+	echo "[rootfs] shell extras: zsh + powerlevel10k + Meslo Nerd Font + fastfetch"
+	if chroot "$ROOT" /bin/bash -c '
+		set -e
+		pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+			zsh git fastfetch ttf-meslo-nerd >/dev/null
+		rm -rf /tmp/p10k
+		git clone -q https://github.com/romkatv/powerlevel10k /tmp/p10k
+		git -C /tmp/p10k checkout -q d05a1b00f9a61f9578bf9dc19b8451942dde8734
+		rm -rf /usr/share/zsh-theme-powerlevel10k
+		install -d /usr/share/zsh-theme-powerlevel10k
+		cp -a /tmp/p10k/. /usr/share/zsh-theme-powerlevel10k/
+		rm -rf /usr/share/zsh-theme-powerlevel10k/.git /tmp/p10k
+		install -m644 /usr/share/zsh-theme-powerlevel10k/config/p10k-lean.zsh \
+			/home/gemini/.p10k.zsh
+		usermod -s /usr/bin/zsh gemini
+		if [ -f /home/gemini/.bash_profile ]; then
+			cp -f /home/gemini/.bash_profile /home/gemini/.zprofile
+		fi
+	'; then
+		install -m644 /desktop-configs/shell/zshrc "$ROOT/home/gemini/.zshrc"
+		chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.zshrc \
+			/home/gemini/.p10k.zsh /home/gemini/.zprofile 2>/dev/null || true'
+		echo "[rootfs] shell extras installed (login shell: zsh)"
+	else
+		echo "[rootfs] WARNING: shell extras failed; the image keeps bash"
+	fi
 fi
 
 echo "[rootfs] unmounting pseudo filesystems"
