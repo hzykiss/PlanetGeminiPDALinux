@@ -1,3 +1,6 @@
+# 注意：本补丁只属于 kernel-mainline 那条线（scripts/20-prepare-kernel.sh 用它给
+# 主线树加 #reset-cells）。gemini 7.2.9 内核（scripts/20-prepare-kernel-gemini.sh）
+# 的上游里已经有这一行，所以不在那边的应用列表里；两边共用 0001 前缀，属历史遗留。
 diff --git a/arch/arm64/boot/dts/mediatek/mt6797.dtsi b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
 index 8ac98a378..56183425f 100644
 --- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi

@@ -146,6 +146,10 @@ spflash: bootimg
 check:
 	@bash scripts/95-check.sh
 
+# 验证 patches/ + 权威 DTS 能完整重建 sources/linux-gemini（改动是否都进了补丁）。
+check-patches:
+	@tools/check-kernel-patches.sh
+
 clean:
 	rm -rf out .toolchain/bc* 
 	@echo "removed out/ (and cached bc package)"
