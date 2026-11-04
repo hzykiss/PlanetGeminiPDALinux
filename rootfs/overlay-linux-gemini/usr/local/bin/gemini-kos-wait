@@ -1,0 +1,24 @@
+#!/bin/bash
+# 等 Plasma 的 Wayland 合成器就绪，再让 KOS 的单元启动。
+#
+# 为什么需要：kos-* 三个用户单元被塞进 default.target.wants（graphical-session.target
+# .wants 在真机上不生效），而 default.target 比 KWin 早——于是 quickshell 在
+# wayland socket 还不存在时就起来了，SIGABRT 崩掉，quickshell 自己还会记
+# "crashed within 10 seconds of launching. Not restarting to avoid a crash loop"
+# 而彻底放弃，桌面就只剩壁纸。2026-11-05 真机日志里 kos-platform 也一起 core-dump。
+#
+# 用法：单元的 ExecStartPre=/usr/local/bin/gemini-kos-wait（最多等 90 s，超时也放行，
+# 让单元自己去报错/重试）。
+set -u
+rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+for _ in $(seq 1 90); do
+	if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+		[ -S "$rt/$WAYLAND_DISPLAY" ] && exit 0
+	else
+		for s in "$rt"/wayland-0 "$rt"/wayland-1 "$rt"/wayland-2 "$rt"/wayland-3; do
+			[ -S "$s" ] && exit 0
+		done
+	fi
+	sleep 1
+done
+exit 0

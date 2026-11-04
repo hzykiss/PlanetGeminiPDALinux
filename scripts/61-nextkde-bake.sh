@@ -450,6 +450,19 @@ install -d "$default_wants"
 for u in kos-platform kos-data kos-shell; do
 	ln -sfn "../$u.service" "$default_wants/$u.service"
 done
+
+# default.target 比 KWin 早，quickshell 会在 wayland socket 出现前启动、SIGABRT 崩掉，
+# 而且它自带"10 秒内崩溃就不再重启"的保护 → 桌面只剩壁纸（真机 2026-11-05 日志里
+# kos-platform 一起 core-dump）。给要连合成器的两个单元加 ExecStartPre 等一下。
+unit_dir="$ROOT/home/$DESKTOP_USER/.config/systemd/user"
+for u in kos-platform kos-shell; do
+	install -d "$unit_dir/$u.service.d"
+	cat > "$unit_dir/$u.service.d/wait-compositor.conf" <<'CONF'
+# 等 Plasma 的 wayland socket，再启动（default.target 早于 KWin）
+[Service]
+ExecStartPre=/usr/local/bin/gemini-kos-wait
+CONF
+done
 # 失败重跑会留下 install-backups，别让它跟着进镜像
 rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 

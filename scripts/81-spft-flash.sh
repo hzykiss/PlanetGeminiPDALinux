@@ -153,6 +153,9 @@ PY
 			sleep 1
 			w=$((w + 1))
 		done
+		if grep -qa "Search usb" "$logf"; then
+			log "SPFT 已开始扫描 preloader（窗口约 ${WAIT_SECONDS}s）"
+		fi
 		if [ -n "$host" ]; then
 			log "rebooting $host so its preloader shows up"
 			# UserKnownHostsFile=/dev/null is not optional: every fresh rootfs
@@ -182,8 +185,18 @@ PY
 			if [ -n "$pct" ] && [ "$pct" != "$last_pct" ]; then
 				last_pct=$pct
 				stall=0
+				# 每 5% 报一次进度。没有这行输出的时候，用户会以为刷机卡死
+				# 而把数据线拔掉（2026-11-05 真机就这么废了一次传输）。
+				if [ $((pct % 5)) -eq 0 ] || [ "$pct" -ge 100 ]; then
+					detail=$(grep -a '% of image data' "$logf" | tail -1 | sed -n 's/.*(\(.*\))/\1/p')
+					log "下载中 ${pct}%  ${detail}  已用 ${waited}s"
+				fi
 			else
 				stall=$((stall + 2))
+				# 卡在同一个百分比超过 30 s 也给个提示，别让人干等
+				if [ $((stall % 30)) -eq 0 ] && [ -n "$last_pct" ]; then
+					log "仍停在 ${last_pct}% 已 $((stall))s 无变化（等待中）"
+				fi
 			fi
 			if grep -qa "Download Succeeded" "$logf"; then
 				rc=0

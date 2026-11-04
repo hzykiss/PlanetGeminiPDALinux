@@ -201,7 +201,8 @@ echo "[rootfs] configuring system"
 # how a chown of /home/gemini once failed with "invalid user".
 chroot "$ROOT" /bin/bash -euo pipefail -c '
 	set -e
-	ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+	# 时区：overlay 里给了 Asia/Shanghai（设备在国内用），没有才退回 UTC。
+	[ -e /etc/localtime ] || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
 	echo "gemini" > /etc/hostname
 	printf "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 gemini.localdomain gemini\n" > /etc/hosts
 	echo "LANG=C.UTF-8" > /etc/locale.conf
@@ -238,6 +239,9 @@ SSHEOF
 	fi
 	systemctl enable systemd-timesyncd.service >/dev/null
 	systemctl enable fstrim.timer >/dev/null
+	# 网卡由 NetworkManager 管，systemd-networkd-wait-online 只会白等 120 s 再 failed，
+	# 把整机标成 degraded（NextKDE 真机 2026-11-05 复现）。
+	ln -sf /dev/null /etc/systemd/system/systemd-networkd-wait-online.service
 	systemctl set-default multi-user.target >/dev/null
 	# alsa-utils: restore the AFE/DAPM routing from /var/lib/alsa/asound.state
 	# at boot.  Without this the Speaker switch stays off and every playback
