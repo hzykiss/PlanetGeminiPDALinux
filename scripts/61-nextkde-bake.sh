@@ -439,6 +439,17 @@ install -d "$wants"
 for u in kos-platform kos-data kos-shell; do
 	ln -sfn "../$u.service" "$wants/$u.service"
 done
+
+# graphical-session.target.wants 在真机上**没有**把这三个单元拉起来（systemd 明明
+# 算出了 Wants=，但启动事务里没有它们），结果 kos-shell 一直 inactive、桌面只有壁纸。
+# default.target 是用户管理器的根目标，放这里一定能被拉起；kos-shell 自带
+# After=plasma-kwin_wayland.service + Restart=on-failure，即使先于合成器起来也会
+# 自己重试到 wayland socket 可用。真机 2026-11-04 验证：三个单元开机全部 active。
+default_wants="$ROOT/home/$DESKTOP_USER/.config/systemd/user/default.target.wants"
+install -d "$default_wants"
+for u in kos-platform kos-data kos-shell; do
+	ln -sfn "../$u.service" "$default_wants/$u.service"
+done
 # 失败重跑会留下 install-backups，别让它跟着进镜像
 rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 

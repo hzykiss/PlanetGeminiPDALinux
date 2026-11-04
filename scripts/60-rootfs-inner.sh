@@ -114,9 +114,13 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		# 几个小时——所以镜像里只装运行环境：源码由 scripts/61-nextkde-bake.sh 在主机上
 		# （qemu arm64 容器里）编译好直接塞进 rootfs，镜像里不带 gcc/go/cmake
 		# 这些构建工具（省 ~1.5 GB，p29 只有 6 GB）。
+		# spectacle：gemini-screenshot（Fn+R）和真机自测都要它；KOS 的剪贴板历史
+		# 需要 wl-clipboard（wl-paste）+ cliphist，否则 kos-platform 每次启动都警告
+		# "Clipboard history disabled; optional tools missing"。
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 			kwin plasma-workspace plasma-desktop konsole dolphin \
 			quickshell xdg-desktop-portal-kde polkit-kde-agent \
+			spectacle wl-clipboard cliphist \
 			patchelf \
 			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
 		;;

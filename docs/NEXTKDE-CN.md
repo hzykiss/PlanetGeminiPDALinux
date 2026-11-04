@@ -165,56 +165,69 @@ make rootfs-repack           # scripts/71-repack-rootfs.sh
 
 ## 真机测试结论（2026-11-04，B 机 / 2160×1080 面板）
 
-镜像能刷、能启动，但**还没到可用状态**，结论如下（下次继续从这里开始）：
+第一次刷进设备时结论是"能开机但桌面不可用"：只有壁纸 + 一个大时钟，KOS 的
+bar / dock / 窗口全都不出现。**根因不是渲染或合成器问题**，而是两个镜像配置缺失：
 
-正常的部分：
+1. **镜像里没有 `kscreenlockerrc` → KDE 默认 5 分钟后自动锁屏。** 锁屏（kscreenlocker
+   的 greeter）画的就是"壁纸 + 大时钟"，它是全屏表面而且永远压在 layer-shell 之上，
+   于是 KOS 的 bar/dock 起不来、之后开的窗口也看不见，KWin 日志里满屏
+   `raiseWindow: closed window KWin::LayerShellV1Window(...) cannot be restacked`。
+   设备上手工执行 `loginctl lock-session` 能 100% 复现同一张画面。
+   修法：`rootfs/overlay-linux-gemini/etc/xdg/kscreenlockerrc`（所有 Arch 镜像都带）：
+   `Autolock=false / LockOnResume=false / LockOnStart=false / RequirePassword=true`。
+   KDE 镜像以前没这个症状是因为设备上手工装过 `kde-lock-ac.sh` 守护，镜像里没有。
+2. **`kos-*` 用户单元不自启。** `~/.config/systemd/user/graphical-session.target.wants`
+   里的符号链接是对的（`systemctl --user show graphical-session.target -p Wants` 也能
+   列出三个单元），但真机启动事务里就是没有它们，三个单元一直 `inactive`；手动
+   `systemctl --user start kos-shell` 立刻正常。改成同时放
+   `~/.config/systemd/user/default.target.wants/`（kos-shell 自带
+   `After=plasma-kwin_wayland.service` + `Restart=on-failure`，先起来也会自己重试），
+   真机重启验证三个单元全部 `active`。
 
-- 内核/initramfs 用 KDE 镜像那套 `#104`，`systemd` 15 s 起来、`systemctl is-system-running`
-  是 `running`；`kos-platform`、`kos-data`、`quickshell` 都能跑，`kos-platform` 会
-  正常接管 KWin bridge、修快捷键、读 shell 配置；
-- 桌面壁纸 + 大时钟（KOS 的 DeskCenter）确实画出来了 → 说明 quickshell 能连上 KWin、
-  能拿到输出尺寸（2160×1080，旋转正常）；
-- `~/.local/share/kos/release.json` 显示 `0.1.1 / 2ca59a1`。
+另外两个必改项：
 
-挡路的三个问题：
+3. **预编译镜像要 `systemctl disable gemini-nextkde-install.service`。** 它的
+   `ConditionPathExists=!` 只决定"执不执行"，`Wants=network-online.target` 仍然生效，
+   离线开机时 `multi-user.target` 会被吊在 `waiting`（`is-system-running` = starting）。
+   `scripts/61` 写 `nextkde.prebaked` 时会顺手删掉那条 wants 链接。
+4. **`spectacle` / `wl-clipboard` / `cliphist` 要在包列表里。** `gemini-screenshot`（Fn+R）
+   要 spectacle；KOS 的剪贴板历史要 `wl-paste` + `cliphist`，否则 kos-platform 每次启动
+   都警告 `Clipboard history disabled; optional tools missing`。
 
-1. **bar / dock 完全不显示**。控件的 layer surface 确实建了（KWin 给它预留了
-   35 px `barReservedHeight`，dock 的 `dockRect` 也在屏幕内），但屏幕上只有壁纸；
-   之后起的普通窗口（`konsole`）也**不显示**，时钟冻在启动那一刻。
-   KWin 日志里不停刷
-   `Workspace::raiseWindow: closed window KWin::LayerShellV1Window(...) cannot be restacked`，
-   看着像是 KOS 的 KWin 插件（`kos_bridge` / stage / overview）把合成器卡在某个
-   冻结的画面上。下一步该验证：卸载 KOS 的 KWin 效果 + 用 `git ls-remote`/上游 issue
-   对齐 KWin 6.8.2 的 layer-shell 行为，或者先用 `kosctl uninstall` 的路径把
-   `kwinrc` 里的 KOS 效果全关掉再试。
-2. **`kos-*` 用户单元开机不自启**。`systemctl --user show graphical-session.target -p Wants`
-   里确实有 `kos-platform/kos-data/kos-shell`，但这次会话里三个都是 `inactive`；
-   手动 `systemctl --user start kos-*` 之后才跑起来。也就是说 `graphical-session.target.wants`
-   这条启用方式在本镜像的会话启动路径下**没有生效**（本镜像的 Plasma 会话是 tty1
-   登录 shell 直接 `startplasma-wayland` 拉起来的）。修法候选：加 drop-in
-   `graphical-session.target.d/50-kos.conf` 写 `[Unit] Wants=kos-shell.service ...`，
-   或在 `gemini-nextkde` 的 prebaked 分支里 `systemctl --user start` 一次。
-3. **`gemini-nextkde-install.service` 在预编译镜像里应该直接 disable**：它带
-   `Wants=network-online.target`，而机器没网时 `systemd-networkd-wait-online` 长时间
-   不结束，`multi-user.target` 一直被挂在 `waiting`（`systemctl is-system-running`
-   卡在 `starting`，`systemctl list-jobs` 能看到 job 排队）。`ConditionPathExists` 只
-   决定"要不要执行"，不解除 ordering 等待。
-
-其它要补的：
-
-- **截图工具**：NextKDE 镜像的包列表里没有 `spectacle`（KDE 镜像有），`gemini-screenshot`
-  的 KDE 分支和 `grim` 都用不了（`grim` 要 `zwlr_screencopy_manager_v1`，KWin 不实现）。
-  真机自测截图用：`su gemini -c "XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1
-  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus spectacle --fullscreen
-  --background --nonotify --output /tmp/x.png"` —— **必须给 `DBUS_SESSION_BUS_ADDRESS`**，
-  否则 spectacle 静默不出图。
-- `quickshell` 常驻 **635 MB RSS**（2 GB 机器），启动阶段还有一堆
-  `PimWidgetService ... widget-snapshot.json failed` 的刷屏警告。
-- `kwin_wayland` 日志 `KOS: No config file found, using defaults`（KOS 的 KWin 插件配置）。
-
-回滚（本次实际做法，170 s 刷回 + 启动约 40 s）：
+验证手法（真机，全在 `/usr/local/bin/gemini-*` 之外）：
 
 ```bash
-DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 \
-    out-gemini/gemini-rootfs-kde.img
+# 状态
+systemctl --machine=gemini@.host --user is-active kos-platform kos-data kos-shell
+loginctl show-session "$(loginctl list-sessions --no-legend | awk '$2==1001 && $4=="seat0"{print $1}')" -p LockedHint
+# 截图（grim 在 KWin 上不可用；必须给 DBUS 地址，否则 spectacle 静默不出图）
+su gemini -c "XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1 \
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+  spectacle --fullscreen --background --nonotify --output /tmp/x.png"
 ```
+
+判断"画面是活着还是冻住"时别只看 md5：KWin 只在有 damage 时才重绘，静止画面连续
+截图本来就一样。要放一个每秒变化的动画窗口（或用 bar 上的时钟）当判据。
+
+还有两个坑（排查时踩到、以后别再踩）：
+
+- `systemctl --user restart plasma-kwin_wayland.service` 会把会话搞成**嵌套 Wayland**
+  （`WAYLAND_DISPLAY` 被继承，日志 `automatically choosing Wayland because
+  WAYLAND_DISPLAY is set`），屏幕上什么都不再出现；要重来就重启机器。
+- 在 ssh 里 `pkill -f quickshell` 会杀掉 ssh 自己（命令行里含该字符串），而且
+  `pkill -x quickshell` 才是对的。同理别在一条长脚本里停 plasma 单元，ssh 会断。
+
+已知仍需上游/后续处理的问题：
+
+- KOS 的 glass 效果在 Mesa/panfrost 上着色器编译失败
+  （`Failed to compile fragment shader: 0:17(1): error: #extension directive is not
+  allowed in the middle of a shader`），KWin 退化成 `KOS continuous corners: shader
+  failed; using native arcs`——功能不受影响，只是圆角不再是连续曲率。可以在
+  `kwinrc` 里 `glassEnabled=false` 省掉这条日志，但没必要。
+- `quickshell` 常驻 ~600 MB RSS（2 GB 机器），首次启动还有一堆
+  `PimWidgetService ... widget-snapshot.json failed` 刷屏。
+- `~/.config/plasmashellrc` 里 `ShellPackage=org.kos.desktop` 指向的其实是
+  **锁屏的 LookAndFeel 包**（metadata: `KPackageStructure=Plasma/LookAndFeel`），
+  plasmashell 会静默回退到 stock shell。目前无害（目标是"桌面只要壁纸"），
+  但如果以后 plasmashell 开始画锁屏样式的大时钟，第一件事就是把它改回
+  `org.kde.plasma.desktop`。

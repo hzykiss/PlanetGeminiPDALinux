@@ -1,0 +1,16 @@
+# Gemini：默认永不自动锁屏（2026-11-04 NextKDE 真机教训）。
+#
+# 缺这个文件时 KDE 的默认是 Autolock=true + Timeout=5（5 分钟），于是 NextKDE 镜像
+# 开机 5 分钟后就自己锁上了：屏幕上只剩"壁纸 + 大时钟"（kscreenlocker 的 greeter），
+# KOS 的 bar/dock 是 layer-shell 表面，永远restack不过锁屏，普通窗口也被盖住，
+# 看起来就像"合成器卡死"。KDE 镜像之所以没这个症状，是因为设备上手工装过
+# kde-lock-ac.sh 守护；镜像里没有。
+#
+# RequirePassword 保持 true：手动 Meta+L / 锁屏后仍要密码，只是不再自动锁。
+# 想恢复自动锁屏就删掉本文件（或改 Autolock=true 并设 Timeout）。
+[Daemon]
+Autolock=false
+LockOnResume=false
+LockOnStart=false
+RequirePassword=true
+Timeout=0
