@@ -11,12 +11,15 @@
 #        gemini-config list | status | info
 #   sudo gemini-config apply               re-apply stored state (boot service)
 #
+# TUI keys: space toggles a switch, Enter applies the changes (and confirms the
+# "confirm changes"/"restart needed" dialogs), Esc cancels and goes back one level.
+#
 # State lives in /etc/gemini-config/state.conf and is applied at boot by
 # gemini-config-apply.service.
 set -u
 
 CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
-FEATURES="ssh bt wifi wifips als accel a72 audioawake"
+FEATURES="ssh bt wifi wifips time als accel a72 audioawake"
 # the touchpad (relative mouse) mode needs TouchpadEmulator + its unit; that pair
 # is only installed in the Kali image, so do not offer a switch that cannot work
 [ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
@@ -49,8 +52,8 @@ known_feature() {
 
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
-	ssh|bt|wifi|a72|audioawake) echo 0 ;;
-	*)                          echo 1 ;;
+	ssh|bt|wifi|time|a72|audioawake) echo 0 ;;
+	*)                               echo 1 ;;
 	esac
 }
 
@@ -92,6 +95,7 @@ feat_name() {
 	bt)         echo "蓝牙控制器" ;;
 	wifi)       echo "WiFi 无线电" ;;
 	wifips)     echo "WiFi 省电" ;;
+	time)       echo "自动校时（HTTP/NTP）" ;;
 	als)        echo "环境光传感器 (STK3310)" ;;
 	accel)      echo "加速度计/陀螺仪 (BMI160)" ;;
 	a72)        echo "Cortex-A72 大核 (cpu8/9)" ;;
@@ -108,6 +112,7 @@ feat_short() {
 	bt)         echo "蓝牙控制器" ;;
 	wifi)       echo "WiFi 无线电" ;;
 	wifips)     echo "WiFi 省电" ;;
+	time)       echo "自动校时" ;;
 	als)        echo "环境光传感器" ;;
 	accel)      echo "加速度计/陀螺仪" ;;
 	a72)        echo "Cortex-A72 大核" ;;
@@ -123,6 +128,7 @@ feat_desc() {
 	bt)         echo "加载/卸载 CONSYS 蓝牙模块，hci0 地址由 machine-id 派生" ;;
 	wifi)       echo "WiFi 无线电总开关，不影响 USB gadget / 有线" ;;
 	wifips)     echo "mac80211 动态省电：省电但延迟略高" ;;
+	time)       echo "开机和每 15 分钟校时（节流到 6 小时一次）：NTP 被路由器拦时用 HTTP Date 头，RTC 没电时按上次时间+运行时长恢复" ;;
 	als)        echo "环境光传感器，默认关闭（亮度手动）" ;;
 	accel)      echo "BMI160 姿态传感器，开启后 KWin 会跟随姿态转屏" ;;
 	a72)        echo "两个大核，关闭可省电降温但性能下降" ;;
@@ -189,6 +195,7 @@ get_ssh()        { systemctl is-enabled --quiet "$SSH_UNIT" 2>/dev/null; }
 get_bt()         { lsmod 2>/dev/null | grep -q '^hci_mt6797'; }
 get_wifi()       { [ "$(nmcli -t -f WIFI radio 2>/dev/null | cut -d: -f2)" = enabled ]; }
 get_wifips()     { [ "$(iw dev wlan0 get power_save 2>/dev/null | sed -n 's/.*: //p')" = on ]; }
+get_time()       { systemctl is-enabled --quiet gemini-time-sync.timer 2>/dev/null; }
 get_als()        { sensor_online sensortek,stk3310; }
 get_accel()      { sensor_online bosch,bmi160; }
 get_a72()        { [ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null)" = 1 ]; }
@@ -211,6 +218,15 @@ do_bt() {
 }
 do_wifi()    { if [ "$1" = 0 ]; then nmcli radio wifi on >/dev/null 2>&1; else nmcli radio wifi off >/dev/null 2>&1; fi; }
 do_wifips()  { if [ "$1" = 0 ]; then gemini-wifi-power on >/dev/null 2>&1; else gemini-wifi-power off >/dev/null 2>&1; fi; }
+do_time() {
+	if [ "$1" = 0 ]; then
+		systemctl enable --now gemini-time-sync.timer >/dev/null 2>&1
+		# 立刻校一次（后台跑，别让 apply 等网络）
+		( gemini-time-sync --force >/dev/null 2>&1 & )
+	else
+		systemctl disable --now gemini-time-sync.timer >/dev/null 2>&1
+	fi
+}
 do_als()     { sensor_set sensortek,stk3310 "$1"; }
 do_accel()   { sensor_set bosch,bmi160 "$1"; }
 do_a72() {
@@ -292,42 +308,12 @@ rpad() {
 }
 
 MARK()    { if "get_$1"; then echo "[*]"; else echo "[ ]"; fi; }
-STATECN() { if "get_$1"; then echo 开启; else echo 关闭; fi; }
 
-do_toggle() { # <feature>
-	f=$1
-	known_feature "$f" || return 1
-	new=0
-	"get_$f" && new=1
-	if [ "$f" = ssh ] && [ "$new" = 1 ]; then
-		YesNo "SSH" "关闭 SSH 会立刻断开当前远程连接，确定继续？" || return 0
-	fi
-	if ! YesNo "$(feat_name "$f")" "$(feat_desc "$f")
-
-当前：$(STATECN "$f")   ->   切换为：$( [ "$new" = 0 ] && echo 开启 || echo 关闭 )"; then
-		return 0
-	fi
-	if ! "do_$f" "$new"; then
-		OkBox "失败" "$(feat_name "$f") 切换失败：内核/驱动不支持（旧内核？）"
-		return 1
-	fi
-	set_config_var "$f" "$new"
-	if needs_restart "$f"; then
-		ASK_TO_REBOOT=1
-		OkBox "需要重启" "$(feat_name "$f") 已$( [ "$new" = 0 ] && echo 开启 || echo 关闭 )。
-
-$(feat_restart_text "$f")。
-最后选择「完成」时可以立即重启。"
-	else
-		OkBox "已生效" "$(feat_name "$f") 已$( [ "$new" = 0 ] && echo 开启 || echo 关闭 )。"
-	fi
-}
-
+# 开关用空格切换（--checklist 的原生行为），回车才提交；只有"确认修改""需要重启"
+# 这类真的要人点头的窗口才用回车。Esc 一律是放弃。
 do_group() { # <title>
 	gt_title=$1
-	# newt gives the tag column max(tag)+2 cells and uses the rest for the item
-	# text, so pad the name to that remaining width and the mark lands flush
-	# against the right edge of the list box.
+	# newt 给标签列 max(tag)+2 格，剩下的都归说明文字，所以名字要按剩余宽度补空格
 	tagw=0
 	for f in $GROUP_IDS; do
 		[ "${#f}" -gt "$tagw" ] && tagw=${#f}
@@ -337,12 +323,55 @@ do_group() { # <title>
 	while :; do
 		set --
 		for f in $GROUP_IDS; do
-			set -- "$@" "$f" "$(rpad "$(feat_name "$f")" $(( itemw - 4 )))  $(MARK "$f")"
+			if "get_$f" >/dev/null 2>&1; then st=ON; else st=OFF; fi
+			set -- "$@" "$f" "$(rpad "$(feat_name "$f")" $(( itemw - 4 )))" "$st"
 		done
-		choice=$($TUI --title "$gt_title" --menu "选择要切换的开关（Esc 返回）" \
+		choice=$($TUI --title "$gt_title" --separate-output --checklist \
+			"空格 = 开/关    回车 = 应用改动    Esc = 返回" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" "$@" 3>&1 1>&2 2>&3) || return 0
-		[ -n "${choice:-}" ] || return 0
-		do_toggle "$choice"
+		# --separate-output 给的是每行一个 tag（没有引号），直接逐行比对就行
+		grp_hint=""
+		changed=""
+		todo=""
+		for f in $GROUP_IDS; do
+			want=1
+			printf '%s\n' "$choice" | grep -qx "$f" && want=0
+			if "get_$f" >/dev/null 2>&1; then cur=0; else cur=1; fi
+			[ "$cur" = "$want" ] && continue
+			if [ "$want" = 0 ]; then arrow="关 → 开"; else arrow="开 → 关"; fi
+			changed="$changed  $(feat_short "$f")：$arrow
+"
+			todo="$todo $f"
+			eval "new_$f=$want"
+		done
+		[ -n "$todo" ] || return 0
+		# 真正的提交（Enter）= 这里；Esc/取消就什么都没改
+		YesNo "确认修改" "将要修改：
+$changed
+确认应用？" || continue
+		failed=""
+		for f in $todo; do
+			eval "v=\$new_$f"
+			if "do_$f" "$v"; then
+				set_config_var "$f" "$v"
+				if needs_restart "$f"; then
+					ASK_TO_REBOOT=1
+					grp_hint="$grp_hint  $(feat_short "$f")：$(feat_restart_text "$f")
+"
+				fi
+			else
+				failed="$failed  $(feat_short "$f")
+"
+			fi
+		done
+		[ -n "$failed" ] && OkBox "部分失败" "以下开关没能应用（内核/驱动不支持？）：
+$failed"
+		if [ -n "$grp_hint" ]; then
+			OkBox "需要重启" "改动已保存，下列开关需要重启或重新登录才生效：
+
+$grp_hint
+最后选择「完成」时可以立即重启。"
+		fi
 	done
 }
 
@@ -382,7 +411,7 @@ USB gadget: $(ip -4 -br addr show usb0 2>/dev/null | awk '{print $3}')"
 
 do_reset() {
 	YesNo "恢复默认" "把所有开关恢复成默认值？
-SSH/蓝牙/WiFi/大核/音频唤醒 = 开；传感器/省电 = 关" || return 0
+SSH/蓝牙/WiFi/校时/大核/音频唤醒 = 开；传感器/省电 = 关" || return 0
 	for f in $FEATURES; do
 		d=$(default_state "$f")
 		"do_$f" "$d" || true
@@ -402,18 +431,18 @@ do_finish() {
 
 do_menu() {
 	while :; do
-		title="Gemini PDA 设置  SSH$(MARK ssh) BT$(MARK bt) ALS$(MARK als) ACC$(MARK accel)"
+		title="Gemini PDA 设置  SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel)"
 		choice=$($TUI --title "$title" --menu \
 			"选择项目（标题栏显示当前开关状态，[ ] 关 / [*] 开）" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" \
-			"1" "系统服务   SSH / 蓝牙 / WiFi / 音频唤醒" \
+			"1" "系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒" \
 			"2" "硬件开关   环境光 / 加速度计 / 大核" \
 			"3" "当前状态   列出全部开关与重启提示" \
 			"4" "系统信息   内核 / 电池 / 网络" \
 			"5" "恢复默认" \
 			"0" "<完成>" 3>&1 1>&2 2>&3) || do_finish
 		case "${choice:-}" in
-		1) GROUP_IDS="ssh bt wifi wifips audioawake"; do_group "系统服务" ;;
+		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
 		2) GROUP_IDS="als accel a72 touchpad"; do_group "硬件开关" ;;
 		3) do_status ;;
 		4) do_info ;;

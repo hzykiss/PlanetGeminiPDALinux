@@ -1,57 +1,304 @@
-#!/bin/sh
-# Set the clock from an HTTP "Date:" header.
+#!/bin/bash
+# gemini-time-sync -- 给 Gemini PDA 校时。
 #
-# systemd-timesyncd needs UDP/123, which many hotspots and mobile ISPs drop
-# (observed on the BM_WIFI_2.4G network).  HTTP/80 does work, so use it as a
-# fallback: the Date header is accurate to about a second.
+# 为什么要自己写：这台设备上 systemd-timesyncd 基本没好过——
+#   1. 家里的路由器（以及很多热点/移动网络）直接丢弃出网的 UDP/123，NTP 永远超时；
+#   2. PMIC 的 RTC 没有备用电池，冷启动后时间可能差好几个月，apt/pacman 会因此报
+#      "Not live until ..." 或证书不合法；
+#   3. 一块总在开机关机的板子，靠 NTP 同步本来就慢，启动早期就要有个合理的时间。
+#
+# 所以按"便宜→贵"三层兜底：
+#   ① 状态文件 + 单调时钟：记住上次校时的时间和当时的 uptime，没有网络时也能把
+#      时钟恢复成"上次时间 + 之后运行了多久"，不会停在几个月前；
+#   ② HTTP "Date:" 头：只要能上网（80 端口）就能对时，精度约 1 秒，不受 UDP 被拦影响；
+#   ③ NTP：只有 HTTP 全失败时才顺手打开 systemd-timesyncd 试一下，不等它。
+#
+# 用法：
+#   gemini-time-sync               校时（timer 每 15 分钟调一次，内部节流到 6 小时一次）
+#   gemini-time-sync --boot        开机会话：先按单调时钟恢复，再校时
+#   gemini-time-sync --force       忽略 6 小时节流，立刻校时
+#   gemini-time-sync --status      看状态（不联网、不改时间）
+#   gemini-time-sync --check       联网比一次，只报告偏差
+#   gemini-time-sync --dry-run     只打印将要做什么
+#   gemini-time-sync --quiet       不往 stdout 打日志（走 syslog / journal）
+#   gemini-time-sync --host a b    只用指定主机
+#
+# 配置：/etc/gemini/timesync.conf（可覆盖 HOSTS / INTERVAL_HOURS / MIN_DRIFT / TIMEOUT）
+# 状态：/var/lib/gemini/timesync.state
 set -u
 
-hosts="example.com www.archlinux.org"
-[ -n "${1:-}" ] && hosts=$1
+CONF=${GEMINI_TIMESYNC_CONF:-/etc/gemini/timesync.conf}
+STATE=${GEMINI_TIMESYNC_STATE:-/var/lib/gemini/timesync.state}
+LOCK=/run/gemini-time-sync.lock
+MARK=/run/gemini-time-synced          # 兼容旧脚本/安装器：校时成功就 touch 一下
 
-fetch_date() {
-	timeout 8 bash -c "
-		exec 3<>/dev/tcp/$1/80 || exit 1
-		printf 'HEAD / HTTP/1.0\r\nHost: $1\r\n\r\n' >&3
-		head -8 <&3" 2>/dev/null | sed -n 's/^[Dd]ate: //p' | tr -d '\r'
+# 默认主机：前三个在国内通常很快，后面两个是国际站点（80 端口一般不会被拦）。
+HOSTS="www.baidu.com www.taobao.com www.archlinux.org example.com time.cloudflare.com"
+INTERVAL_HOURS=6      # 两次成功校时之间至少隔这么久（timer 每 15 分钟敲一次）
+MIN_DRIFT=1           # 偏差小于这个秒数就不动时钟（HTTP Date 精度约 1 s）
+TIMEOUT=4             # 单次 HTTP 超时（秒）
+ROUTE_WAIT=20         # 开机早期等默认路由的时间（秒）
+
+MODE=sync
+FORCE=0
+DRY=0
+QUIET=0
+CLI_HOSTS=""
+
+log() { [ "$QUIET" = 1 ] || echo "gemini-time-sync: $*"; }
+dbg() { [ "$QUIET" = 1 ] || echo "gemini-time-sync: $*" >&2; }
+say() { [ "$DRY" = 1 ] && echo "[dry-run] $*" || log "$*"; }
+warn() { echo "gemini-time-sync: $*" >&2; }
+die() { warn "$*"; exit 1; }
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--boot) MODE=boot ;;
+	--sync | --now) MODE=sync ;;
+	--status) MODE=status ;;
+	--check) MODE=check ;;
+	--force) FORCE=1 ;;
+	--dry-run | -n) DRY=1 ;;
+	--quiet | -q) QUIET=1 ;;
+	--host) shift; CLI_HOSTS=$*; set -- ;;
+	-h | --help) sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	*) die "未知参数：$1（--help）" ;;
+	esac
+	[ $# -gt 0 ] && shift
+done
+
+# ---------------------------------------------------------------- 基础函数 ---
+# /etc/gemini/timesync.conf 是 KEY=VALUE，不做 shell 求值（安全、也好写）
+[ -f "$CONF" ] && while IFS='=' read -r k v; do
+	case "$k" in '' | \#*) continue ;; esac
+	v=${v%\"}; v=${v#\"}
+	case "$k" in
+	HOSTS) HOSTS=$v ;;
+	INTERVAL_HOURS) INTERVAL_HOURS=$v ;;
+	MIN_DRIFT) MIN_DRIFT=$v ;;
+	TIMEOUT) TIMEOUT=$v ;;
+	ROUTE_WAIT) ROUTE_WAIT=$v ;;
+	esac
+done <"$CONF"
+
+[ -n "$CLI_HOSTS" ] && HOSTS=$CLI_HOSTS
+
+now_epoch() { date -u '+%s'; }
+uptime_s() { awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0; }
+fmt() { date -u -d "@$1" '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || echo "$1"; }
+
+state_get() { [ -f "$STATE" ] && sed -n "s/^$1=//p" "$STATE" | tail -1; }
+
+state_save() { # <epoch> <uptime> <source> <drift>
+	mkdir -p "$(dirname "$STATE")" 2>/dev/null
+	{
+		echo "# gemini-time-sync: 上次成功校时的记录（删除即视为从未校时）"
+		echo "synced_at=$1"
+		echo "synced_uptime=$2"
+		echo "source=$3"
+		echo "drift=$4"
+	} >"$STATE" 2>/dev/null || warn "写不了状态文件 $STATE"
 }
 
-# The USB gadget is the fallback network (NetworkManager leaves usb0 alone), so
-# give it a route before waiting for one.
-command -v gemini-usb-gateway >/dev/null 2>&1 && gemini-usb-gateway >/dev/null 2>&1 || true
+need_root() { [ "$(id -u)" = 0 ] || die "改时间需要 root：sudo gemini-time-sync $*"; }
 
-# NetworkManager may still be associating when this runs: wait for a default
-# route before giving up (up to ~60 s).
-i=0
-while [ "$i" -lt 30 ]; do
-	ip route show default 2>/dev/null | grep -q . && break
-	i=$((i + 1))
-	sleep 2
-done
+# 只有拿到合理的时间才写进时钟；明显是"1970"或几十年后的值一律拒绝。
+plausible() { # <epoch>
+	[ -n "${1:-}" ] || return 1
+	[ "$1" -gt 1700000000 ] 2>/dev/null || return 1   # 2023-11 之后
+	[ "$1" -lt 4102444800 ] 2>/dev/null || return 1   # 2100 之前
+}
 
-for attempt in 1 2 3; do
-for h in $hosts; do
-	d=$(fetch_date "$h")
-	[ -n "$d" ] || continue
-	want=$(date -u -d "$d" '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || continue
-	now=$(date -u '+%s')
-	new=$(date -u -d "$want" '+%s')
-	drift=$((new - now))
-	[ "${drift#-}" -lt 2 ] && {
-		echo "clock already correct (drift ${drift}s, $h)"
-		touch /run/gemini-time-synced 2>/dev/null || true
-		exit 0
+set_clock() { # <epoch> <source>
+	local e=$1 src=$2 cur drift
+	cur=$(now_epoch)
+	drift=$((e - cur))
+	if [ "$DRY" = 1 ]; then
+		echo "[dry-run] 会把时钟从 $(fmt "$cur") 设为 $(fmt "$e")（偏差 ${drift}s，来源 $src）"
+		return 0
+	fi
+	need_root
+	if ! date -u -s "@$e" >/dev/null 2>&1; then
+		warn "date -s 失败（容器里没有 CAP_SYS_TIME？）"
+		return 1
+	fi
+	# 能写 RTC 就写，这样下次冷启动的起点至少是这次的值
+	command -v hwclock >/dev/null 2>&1 && hwclock --systohc >/dev/null 2>&1
+	state_save "$(now_epoch)" "$(uptime_s)" "$src" "$drift"
+	touch "$MARK" 2>/dev/null
+	log "时钟已从 $src 校到 $(fmt "$e")（原来差 ${drift}s）"
+	return 0
+}
+
+mark_synced() { # <source> <drift>  时钟本来就对，只记录
+	[ "$DRY" = 1 ] && { echo "[dry-run] 时钟准确（来源 $1，偏差 $2s），只更新状态"; return 0; }
+	state_save "$(now_epoch)" "$(uptime_s)" "$1" "$2"
+	touch "$MARK" 2>/dev/null
+	log "时钟准确（来源 $1，偏差 $2s）"
+}
+
+# 拿默认路由（开机早期 NetworkManager 还在关联），最多等 $1 秒
+wait_route() { # <seconds>
+	local i=0
+	ip route show default 2>/dev/null | grep -q . && return 0
+	while [ "$i" -lt "${1:-0}" ]; do
+		sleep 2
+		i=$((i + 2))
+		ip route show default 2>/dev/null | grep -q . && return 0
+	done
+	return 1
+}
+
+# ------------------------------------------------------------ HTTP 取时间 ---
+# 用 bash 的 /dev/tcp 读 "Date:" 头，不依赖 curl/wget（镜像里不一定有）。
+http_date() { # <host> -> "Wed, 04 Nov 2026 10:11:37 GMT"
+	timeout "$TIMEOUT" bash -c '
+		exec 3<>"/dev/tcp/$1/80" || exit 1
+		printf "HEAD / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" "$1" >&3
+		head -n 20 <&3
+	' bash "$1" 2>/dev/null |
+		sed -n 's/^[Dd][Aa][Tt][Ee]:[[:space:]]*//p' | tr -d '\r' | head -1
+}
+
+date_to_epoch() { date -u -d "$1" '+%s' 2>/dev/null; }
+
+# 依次问主机，拿到两个互相印证（相差 ≤3 s）的结果才放心；只有一个也认，但会嘀咕一声
+query_time() { # -> 打印 epoch，成功返回 0
+	local h d e first="" firsthost="" n=0
+	for h in $HOSTS; do
+		d=$(http_date "$h") || continue
+		[ -n "$d" ] || continue
+		e=$(date_to_epoch "$d") || continue
+		plausible "$e" || { dbg "$h 返回不可信的时间：$d"; continue; }
+		if [ -z "$first" ]; then
+			first=$e firsthost=$h n=1
+			continue
+		fi
+		if [ "$((e > first ? e - first : first - e))" -le 3 ]; then
+			dbg "$h 与 $firsthost 一致（$(fmt "$e")）"
+			echo "$e"
+			return 0
+		fi
+		dbg "$h 与 $firsthost 相差 $((e - first))s，继续找"
+		n=$((n + 1))
+	done
+	if [ -n "$first" ]; then
+		warn "只有 $firsthost 应答，按它的 $(fmt "$first") 校时"
+		echo "$first"
+		return 0
+	fi
+	return 1
+}
+
+# ----------------------------------------------------------------- 各模式 ---
+do_status() {
+	local cur st_at st_src st_drift st_up est tz rtc ntp tmr
+	cur=$(now_epoch)
+	tz=$(timedatectl show -p Timezone --value 2>/dev/null)
+	[ -n "$tz" ] || tz=$(readlink /etc/localtime 2>/dev/null | sed 's|.*zoneinfo/||')
+	[ -n "$tz" ] || tz=unknown
+	rtc=$(hwclock -r 2>/dev/null) || rtc="读不到（需要 root，或没有 /dev/rtc）"
+	ntp=$(timedatectl show -p NTP --value 2>/dev/null)
+	echo "当前时间 : $(fmt "$cur")（本地 $(date '+%Y-%m-%d %H:%M:%S %Z')）"
+	echo "时区     : $tz"
+	echo "RTC      : $rtc"
+	echo "运行时长 : $(uptime_s) s"
+	st_at=$(state_get synced_at) st_src=$(state_get source) st_drift=$(state_get drift) st_up=$(state_get synced_uptime)
+	if [ -n "${st_at:-}" ]; then
+		echo "上次校准 : $(fmt "$st_at")（来源 ${st_src:-?}，偏差 ${st_drift:-?}s，$(( (cur - st_at) / 3600 )) 小时前）"
+		est=$((st_at + $(uptime_s) - ${st_up:-0}))
+		echo "单调推算 : $(fmt "$est")（无网络时开机用它恢复）"
+	else
+		echo "上次校准 : 从未（$STATE 不存在）"
+	fi
+	ntp=${ntp:-unknown}
+	tmr="$(systemctl is-enabled gemini-time-sync.timer 2>/dev/null)"
+	tmr="${tmr:-未安装} / $(systemctl is-active gemini-time-sync.timer 2>/dev/null || true)"
+	echo "NTP      : $ntp（timesyncd $(systemctl is-active systemd-timesyncd 2>/dev/null || true)）"
+	echo "定时器   : $tmr"
+	if [ "$(date -u +%Y)" -lt 2025 ]; then
+		echo "警告     : 年份是 $(date -u +%Y)，时钟明显不对（先跑 sudo gemini-time-sync --force）"
+	fi
+}
+
+do_check() {
+	local local_e remote e
+	wait_route 10 || warn "没有默认路由，可能联不上网"
+	remote=$(query_time) || die "所有 HTTP 源都没应答（网络被挡或 DNS 坏了）"
+	local_e=$(now_epoch)
+	e=$((remote - local_e))
+	if [ "${e#-}" -le "$MIN_DRIFT" ]; then
+		log "时钟准确：本机 $(fmt "$local_e")，网络 $(fmt "$remote")，偏差 ${e}s"
+		return 0
+	fi
+	log "偏差 ${e}s：本机 $(fmt "$local_e")，网络 $(fmt "$remote")（--force 可以立即修正）"
+	return 0
+}
+
+# 开机：系统时钟明显早于"上次校时"→ RTC 丢了（差几个月很常见），先用单调时钟顶上
+monotonic_restore() {
+	local st_at st_up cur est
+	st_at=$(state_get synced_at) st_up=$(state_get synced_uptime)
+	[ -n "${st_at:-}" ] || return 1
+	cur=$(now_epoch)
+	# 系统时钟比上次校时还早 60 s 以上 → 认为 RTC 没保住时间
+	[ "$cur" -lt "$((st_at - 60))" ] || return 1
+	est=$((st_at + $(uptime_s) - ${st_up:-0}))
+	plausible "$est" || return 1
+	[ "$est" -gt "$cur" ] || return 1
+	say "系统时钟停在 $(fmt "$cur")，按上次校时+单调时钟推算应为 $(fmt "$est")"
+	set_clock "$est" "monotonic" || return 1
+	return 0
+}
+
+do_sync() {
+	local st_at cur remote drift
+	st_at=$(state_get synced_at)
+	cur=$(now_epoch)
+	# 节流：6 小时内成功过就不重复问（timer 是 15 分钟一次）
+	if [ "$FORCE" = 0 ] && [ -n "${st_at:-}" ] && plausible "$st_at" &&
+		[ "$cur" -ge "$st_at" ] && [ $((cur - st_at)) -lt $((INTERVAL_HOURS * 3600)) ]; then
+		dbg "$(( (cur - st_at) / 60 )) 分钟前刚校过，跳过（--force 强制）"
+		return 0
+	fi
+	wait_route "$ROUTE_WAIT" || warn "还没有默认路由，仍试一次"
+	remote=$(query_time) || {
+		warn "HTTP 校时失败（$HOSTS）"
+		# 最后试试 NTP：路由放行 UDP/123 时它最准，但不等结果
+		if [ "$DRY" = 0 ] && ! timedatectl show -p NTP --value 2>/dev/null | grep -q yes; then
+			timedatectl set-ntp true >/dev/null 2>&1 && log "已启用 systemd-timesyncd（NTP）作为后备"
+		fi
+		# 网络不通但有历史记录：至少别让时钟停在几个月前
+		monotonic_restore && return 0
+		return 1
 	}
-	date -u -s "$want" >/dev/null 2>&1 && {
-		echo "clock set from $h: $want UTC (drift ${drift}s)"
-		command -v hwclock >/dev/null 2>&1 && hwclock --systohc >/dev/null 2>&1 || true
-		touch /run/gemini-time-synced 2>/dev/null || true
-		exit 0
-	}
-done
-sleep 5
-done
+	drift=$((remote - cur))
+	if [ "${drift#-}" -le "$MIN_DRIFT" ]; then
+		mark_synced "http" "$drift"
+		return 0
+	fi
+	set_clock "$remote" "http"
+}
 
-# final attempt against a single host, then give up quietly for systemd
-echo "could not determine the time from any HTTP source" >&2
-exit 1
+# 同一时刻只跑一个（timer 和手动、开机和桌面钩子可能撞在一起）
+acquire_lock() {
+	command -v flock >/dev/null 2>&1 || return 0
+	# 非 root 时 /run 不可写：没有锁也能跑，只是并发保护失效
+	{ exec 9>"$LOCK"; } 2>/dev/null || return 0
+	flock -n 9 || { dbg "已有另一个实例在跑，先退出"; exit 0; }
+}
+
+case "$MODE" in
+status) do_status ;;
+check) do_check ;;
+boot)
+	acquire_lock
+	monotonic_restore || true
+	do_sync || exit 1
+	;;
+sync)
+	acquire_lock
+	do_sync || exit 1
+	;;
+esac
+exit 0

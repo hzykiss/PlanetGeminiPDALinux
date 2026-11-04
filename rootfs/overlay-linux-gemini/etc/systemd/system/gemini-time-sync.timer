@@ -1,11 +1,12 @@
 [Unit]
-Description=Retry the HTTP clock fallback until it succeeds
+Description=Periodic clock sync (HTTP Date header; survives NTP being blocked)
 
 [Timer]
-OnBootSec=90s
-# the helper exits non-zero when there is no route yet; try again a bit later
-OnUnitInactiveSec=120s
-AccuracySec=5s
+# early, but after NetworkManager had a chance to associate
+OnBootSec=20s
+# every 15 min; the helper decides whether a real sync is due (default 6 h)
+OnUnitInactiveSec=15min
+AccuracySec=1min
 Unit=gemini-time-sync.service
 
 [Install]

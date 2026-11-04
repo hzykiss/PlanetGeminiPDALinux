@@ -153,6 +153,14 @@ for t in gemini-dvfsp-late-probe cpufreq-dt-order gemini-time-sync gemini-bt-loa
 	$SUDO rm -f "$KALI_ROOT/etc/systemd/system/multi-user.target.wants/$t.service"
 	$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/$t.timer" \
 		"$KALI_ROOT/etc/systemd/system/$t.timer"
+	# The .service behind the timer has to exist too: earlier images enabled
+	# gemini-time-sync, gemini-bt-load, gemini-session-guard timers whose unit file
+	# was never copied, so systemd silently did nothing (that is why the Kali clock
+	# was still months off and apt kept rejecting repository signatures).
+	if [ -f "$OVERLAY/etc/systemd/system/$t.service" ]; then
+		$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/$t.service" \
+			"$KALI_ROOT/etc/systemd/system/$t.service"
+	fi
 	$SUDO ln -sf "../$t.timer" \
 		"$KALI_ROOT/etc/systemd/system/timers.target.wants/$t.timer"
 done

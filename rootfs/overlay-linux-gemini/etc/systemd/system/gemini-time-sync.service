@@ -1,15 +1,13 @@
 [Unit]
+Description=Set the clock (HTTP Date header, RTC/monotonic fallback)
 StartLimitIntervalSec=0
-Description=Set the clock from an HTTP Date header (NTP fallback)
-Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
 After=NetworkManager.service
-# Run again only while the clock has not been set yet: a fresh image has no
-# saved Wi-Fi profile, so the first attempts at boot are expected to fail.
-ConditionPathExists=!/run/gemini-time-synced
+# The timer fires every 15 minutes; gemini-time-sync itself throttles the actual
+# network query to INTERVAL_HOURS (6 h by default), so a run is almost free.
 
 [Service]
-# A timer starts this (gemini-time-sync.timer), not multi-user.target: the
-# helper waits up to a minute for a default route and must not hold up boot.
 Type=oneshot
-ExecStart=/usr/local/bin/gemini-time-sync
+# --boot also repairs a clock that went backwards (dead RTC) from the saved
+# "last synced time + monotonic uptime" record before touching the network.
+ExecStart=/usr/local/bin/gemini-time-sync --boot
 TimeoutStartSec=120

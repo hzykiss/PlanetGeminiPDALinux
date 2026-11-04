@@ -10,8 +10,8 @@ sudo gemini-config
 ```
 
 ```text
-┌──────────────┤ Gemini PDA 设置  SSH[*] BT[*] ALS[ ] ACC[ ] ├──────────────┐
-│                 1 系统服务   SSH / 蓝牙 / WiFi / 音频唤醒                │
+┌──────────┤ Gemini PDA 设置  SSH[*] BT[*] TIME[*] ALS[ ] ACC[ ] ├──────────┐
+│                 1 系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒         │
 │                 2 硬件开关   环境光 / 加速度计 / 大核                    │
 │                 3 当前状态   列出全部开关与重启提示                      │
 │                 4 系统信息   内核 / 电池 / 网络                          │
@@ -70,6 +70,22 @@ systemctl status gemini-touchpad     # 看是否在跑
 
 要改旋转/自定义参数：`systemctl edit gemini-touchpad` 覆盖 `ExecStart=`。
 
+## 操作方式（2026-11-04 改）
+
+按键分工跟 raspi-config 反过来一半，为的是**不会误触**：
+
+| 键 | 作用 |
+| --- | --- |
+| **空格** | 在当前开关上切换 开/关（`--checklist` 的原生行为，改完还没生效） |
+| **回车** | 提交这次改动 → 弹「确认修改」窗口，回车 = 应用，Esc = 放弃并回到列表 |
+| **↑ ↓** | 在开关之间移动 |
+| **Esc** | 取消并返回上一层：开关列表 → 主菜单，主菜单 → 退出（有需要重启的开关时会先问） |
+
+实现上把分组页从 `--menu` 换成了 `--checklist`（`--separate-output`，每行一个 tag），
+回车后先算出"改了哪几个"，只有一个「确认修改」窗口，列清楚 `SSH：开 → 关`，
+不再每切一个开关就弹一次窗。应用完若有开关需要重启，再弹一次「需要重启」；
+所有立即生效的开关则直接回到列表（标题栏状态已经变了）。
+
 ## 界面细节（2026-11-01 调整）
 
 - **开关标识右对齐**：分组菜单里 `[ ]` / `[*]` 现在贴在列表右边缘。newt 给 tag 列
@@ -90,7 +106,7 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `wifips` | `iw dev wlan0 get power_save` 有输出 | mt6797-wifi 驱动返回 `Operation not supported (-95)` 时自动隐藏 |
 | `touchpad` | `/usr/bin/TouchpadEmulator` 存在 | 只有 Kali 镜像装了它（Arch/KDE 镜像不显示） |
 
-其余 7 个（ssh / bt / wifi / als / accel / a72 / audioawake）在所有镜像里都有。
+其余 8 个（ssh / bt / wifi / time / als / accel / a72 / audioawake）在所有镜像里都有。
 
 ## 开关一览
 
@@ -100,6 +116,7 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `bt` | 蓝牙控制器 | 开 | `gemini-bt load` / `gemini-bt unload` | 立即 |
 | `wifi` | WiFi 无线电 | 开 | `nmcli radio wifi on/off` | 立即 |
 | `wifips` | WiFi 省电 | 关 | `gemini-wifi-power on/off` | 立即 |
+| `time` | 自动校时（HTTP/NTP） | 开 | `systemctl enable/disable --now gemini-time-sync.timer` + 立刻校一次 | 立即 |
 | `als` | 环境光传感器 STK3310 | 关 | i2c 驱动 `bind`/`unbind`（`stk3310`） | **重启后生效** |
 | `accel` | 加速度计/陀螺仪 BMI160 | 关 | i2c 驱动 `bind`/`unbind`（`bmi160_i2c`） | **重启后生效** |
 | `a72` | Cortex-A72 大核（cpu8/9） | 开 | `gemini-a72-online` / 写 `cpu*/online` | 立即 |
@@ -114,6 +131,30 @@ LCM 批次还各不相同）；环境光则没有消费者（亮度是手动 PWM
 在设备树里被直接 `status = "disabled"`（patch 0018/0019），那样**无法在运行时
 再打开**，所以 patch 0031 把它们留在设备树里，改由 gemini-config 在开机时
 按需 unbind。
+
+### 自动校时（`time`）
+
+这块板子的 RTC（PMIC 里的）没有备用电池，冷启动后时间可能差好几个月，而常用
+AP 又会丢弃出网 UDP/123，`systemd-timesyncd` 永远超时 —— apt/pacman 于是报
+`Not live until ...`、证书也不合法。`gemini-time-sync` 就是为这个写的：
+
+| 顺序 | 来源 | 说明 |
+| --- | --- | --- |
+| ① | 状态文件 + 单调时钟 | `/var/lib/gemini/timesync.state` 记着"上次校时的时间 + 当时的 uptime"；没网时按 `上次时间 + 之后运行时长` 恢复，不会停在几个月前 |
+| ② | HTTP `Date:` 头 | 只要能开网页就能对时（`/dev/tcp` 直连 80，不依赖 curl/wget），依次问 `www.baidu.com`、`www.taobao.com`、`www.archlinux.org`、`example.com`、`time.cloudflare.com`，两个源相差 ≤3 s 才采信 |
+| ③ | NTP | ②全失败时才顺手 `timedatectl set-ntp true`，不等结果 |
+
+驱动方式：`gemini-time-sync.timer`（`OnBootSec=20s`、`OnUnitInactiveSec=15min`）
+跑 `gemini-time-sync.service` → `/usr/local/bin/gemini-time-sync --boot`。
+脚本自己节流成 **6 小时**一次真正的网络查询，所以 15 分钟一次的 timer 几乎不花钱。
+
+```bash
+gemini-time-sync                # 校时（受 6 小时节流）
+sudo gemini-time-sync --force   # 立刻校
+gemini-time-sync --status       # 看状态：当前时间/RTC/上次校时/单调推算/定时器
+gemini-time-sync --check        # 联网比对一次，只报告偏差
+gemini-time-sync --dry-run      # 只打印将要做什么（不改时钟）
+```
 
 ## 状态持久化
 

@@ -156,10 +156,10 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `gemini-brightness` | 背光百分比（`60`、`+10`、`-10`） |
 | `gemini-a72-online` | 上线 cpu8/9（预检就绪才做；开机自动执行） |
 | `gemini-loglevel` | `quiet / verbose / status`：内核日志是否上屏 |
-| `gemini-time-sync` | HTTP `Date:` 兜底对时（本网络封了 UDP/123） |
+| `gemini-time-sync` | 校时：HTTP `Date:` 头 + 状态文件/单调时钟兜底（本网络封了 UDP/123、RTC 没电池）；`--status`/`--check`/`--force` |
 | `gemini-wifi-power` | WiFi 省电状态（驱动未实现，仅报告） |
 | `gemini-keymap` | `gb / us` 控制台键盘切换 |
-| `gemini-config` | raspi-config 风格的 whiptail 界面（ssh/bt/wifi/指纹/传感器/大核/音频唤醒/触摸板模式），`nonint do_<f> 0\|1` 可脚本化 |
+| `gemini-config` | raspi-config 风格的 whiptail 界面（ssh/bt/wifi/校时/传感器/大核/音频唤醒/触摸板模式）：**空格**切换、回车应用、Esc 返回；`nonint do_<f> 0\|1` 可脚本化 |
 | `gemini-output-rotate` / `gemini-display-scale` | 面板转 90°（labwc/XFCE 用）与缩放（`1.5` 等），存 `~/.config/gemini-display.conf` |
 | `gemini-screenshot` | 截图（Fn+R 调它）：找 seat0 用户 → Spectacle D-Bus，非 KDE 回落 `grim` |
 | `gemini-touchpad-check` | 触摸屏绝对/相对模式判定（`gemini-touchpad.service` 的 `ExecCondition`） |
@@ -281,7 +281,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/BT-BATTERY-CN.md](docs/BT-BATTERY-CN.md) | 蓝牙（含 BD 地址坑）、电池/充电/限压、音频、cpufreq、A72、5 GHz 现状 |
 | [docs/DESKTOPS-CN.md](docs/DESKTOPS-CN.md) | 桌面环境构建：KDE / niri / Hyprland / XFCE（macOS 风格），`make rootfs-<桌面>` |
 | [docs/NEXTKDE-CN.md](docs/NEXTKDE-CN.md) | **NextKDE（Quickshell shell）**：在主机上交叉编译再装进镜像（clang + lld + rootfs 当 sysroot，约 5 分钟）、`make nextkde-bake`、kosctl 补丁与四个坑、复现清单 |
-| [docs/GEMINI-CONFIG-CN.md](docs/GEMINI-CONFIG-CN.md) | `gemini-config`：raspi-config 风格的 whiptail TUI，开关 SSH/蓝牙/WiFi/传感器/大核/音频唤醒/触摸板模式，需要重启的开关会提示 |
+| [docs/GEMINI-CONFIG-CN.md](docs/GEMINI-CONFIG-CN.md) | `gemini-config`：raspi-config 风格的 whiptail TUI（空格切换/回车应用/Esc 返回），开关 SSH/蓝牙/WiFi/自动校时/传感器/大核/音频唤醒/触摸板模式；含 `gemini-time-sync` 的三层校时方案 |
 | [docs/TOUCHPAD-CN.md](docs/TOUCHPAD-CN.md) | **触摸屏当触摸板**（`TouchpadEmulator`）：开关、手势、systemd 单元、arm64 构建、uinput 内核选项、排错 |
 | [docs/FLASHING-CN.md](docs/FLASHING-CN.md) | **刷机总纲**：usbfs 限额（长传输掉线的真因）、SPFT 时序、刷后 `authorized 0→1` 启动、失败后的冷启动 |
 | [docs/DEVICES-CN.md](docs/DEVICES-CN.md) | 两台开发机 A/B：WiFi/USB 地址、免按键刷机（preloader + SPFT console）、分区写保护、音频验收 |
