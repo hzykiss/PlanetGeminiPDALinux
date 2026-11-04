@@ -24,13 +24,14 @@ sudo gemini-config
 ### touchpad：触摸屏当相对指针（触摸板模式）
 
 ```
-关（默认）= 绝对模式：点哪指哪
-开        = 相对模式：用上游 TouchpadEmulator
-            单指拖动        = 移动光标
-            单指轻点        = 左键单击
-            单指按住 1 s    = 开始拖拽（左键保持按下）
+开（默认）= 相对模式：用上游 TouchpadEmulator，触摸屏当触摸板
+            单指拖动           = 移动光标
+            单指轻点           = 左键单击
+            单指按住 1 s       = 开始拖拽（左键保持按下）
             按住一指再点第二指 = 右键单击
-            双指滑动        = 滚轮
+            双指滑动           = 滚轮
+
+关        = 绝对模式：点哪指哪（普通触摸屏）
 ```
 
 实现用的是开源项目 [CalcProgrammer1/TouchpadEmulator](https://github.com/CalcProgrammer1/TouchpadEmulator)
@@ -104,9 +105,10 @@ systemctl status gemini-touchpad     # 看是否在跑
 | 开关 | 条件 | 说明 |
 | --- | --- | --- |
 | `wifips` | `iw dev wlan0 get power_save` 有输出 | mt6797-wifi 驱动返回 `Operation not supported (-95)` 时自动隐藏 |
-| `touchpad` | `/usr/bin/TouchpadEmulator` 存在 | 只有 Kali 镜像装了它（Arch/KDE 镜像不显示） |
+| `touchpad` | `/usr/bin/TouchpadEmulator` 存在 | 所有镜像都装（`scripts/66` 编 Kali、`60-rootfs-inner.sh` 编 Arch），缺了才隐藏；**默认开** |
 
-其余 8 个（ssh / bt / wifi / time / als / accel / a72 / audioawake）在所有镜像里都有。
+其余 8 个（ssh / bt / wifi / time / als / accel / a72 / audioawake）在所有镜像里都有；
+装了 TouchpadEmulator 的镜像再加一个 `touchpad`（默认开）。
 
 ## 开关一览
 
@@ -121,6 +123,7 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `accel` | 加速度计/陀螺仪 BMI160 | 关 | i2c 驱动 `bind`/`unbind`（`bmi160_i2c`） | **重启后生效** |
 | `a72` | Cortex-A72 大核（cpu8/9） | 开 | `gemini-a72-online` / 写 `cpu*/online` | 立即 |
 | `audioawake` | 音频保持唤醒 | 开 | 装/删 WirePlumber `51-gemini-no-suspend.conf` | **重新登录桌面（或重启）** |
+| `touchpad` | 触摸屏当相对指针（触摸板模式） | 开 | 写 `/etc/gemini/touch-mode`（`rel`/`abs`）+ 重启 `gemini-touchpad.service` | 立即 |
 
 **需要重启的开关**：切换后弹窗会写「需要重启」，并在选择「完成」时询问
 是否立刻重启（和 raspi-config 一样）。命令行方式会在 stderr 打印同样的提示。

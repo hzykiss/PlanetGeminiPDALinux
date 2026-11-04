@@ -52,7 +52,7 @@ known_feature() {
 
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
-	ssh|bt|wifi|time|a72|audioawake) echo 0 ;;
+	ssh|bt|wifi|time|a72|audioawake|touchpad) echo 0 ;;
 	*)                               echo 1 ;;
 	esac
 }
@@ -133,7 +133,7 @@ feat_desc() {
 	accel)      echo "BMI160 姿态传感器，开启后 KWin 会跟随姿态转屏" ;;
 	a72)        echo "两个大核，关闭可省电降温但性能下降" ;;
 	audioawake) echo "PipeWire 不挂起空闲 sink：起播快、少一次爆音，功放常开" ;;
-	touchpad)   echo "关=绝对模式（点哪指哪）；开=相对模式（像触摸板：单指滑动移光标、单指轻点=左键、按住拖动=拖拽、双指轻点=右键）" ;;
+	touchpad)   echo "开（默认）=相对模式（像触摸板：单指滑动移光标、单指轻点=左键、按住拖动=拖拽、双指轻点=右键）；关=绝对模式（点哪指哪）" ;;
 	*)          echo "" ;;
 	esac
 }
@@ -200,7 +200,11 @@ get_als()        { sensor_online sensortek,stk3310; }
 get_accel()      { sensor_online bosch,bmi160; }
 get_a72()        { [ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null)" = 1 ]; }
 get_audioawake() { [ -e "$WP_CONF" ]; }
-get_touchpad()   { [ "$(cat /etc/gemini/touch-mode 2>/dev/null)" = rel ]; }
+get_touchpad()   {
+	# 默认开（相对/触摸板模式）：没有模式文件时也当 rel，否则 default_state=0
+	# 会跟真实状态打架，apply_all 每次开机都要多跑一次 do_touchpad。
+	[ "$(cat /etc/gemini/touch-mode 2>/dev/null || echo rel)" = rel ]
+}
 
 # --- do_<feature>: 0 = enable, 1 = disable --------------------------------
 do_ssh() {

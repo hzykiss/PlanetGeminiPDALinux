@@ -3,5 +3,9 @@
 # user chose the relative ("touchpad") mode in gemini-config.
 #
 #   echo rel > /etc/gemini/touch-mode   -> touchpad emulation
-#   echo abs > /etc/gemini/touch-mode   -> absolute touchscreen (default)
-[ "$(cat /etc/gemini/touch-mode 2>/dev/null)" = rel ]
+#   echo abs > /etc/gemini/touch-mode   -> absolute touchscreen
+# Missing file = relative mode: the touchpad is the default (gemini-config
+# ships touchpad=0, i.e. on), and gemini-config-apply writes the real value at
+# boot anyway.  Defaulting to "abs" here made the unit never start on images
+# whose state.conf predates the switch.
+[ "$(cat /etc/gemini/touch-mode 2>/dev/null || echo rel)" = rel ]
