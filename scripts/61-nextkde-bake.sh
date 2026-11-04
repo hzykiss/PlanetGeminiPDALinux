@@ -450,6 +450,13 @@ printf '%s\n' "$(date -u +%FT%TZ) $REF ($SRC_REV)" \
 	| sudo_ tee "$ROOT/var/lib/gemini/nextkde.prebaked" >/dev/null
 sudo_ chmod 644 "$ROOT/var/lib/gemini/nextkde.prebaked"
 
+# Disable the first-boot installer on prebaked images.  ConditionPathExists only
+# decides whether the job *runs*; the unit still carries
+# Wants=network-online.target, so on an offline device it keeps multi-user.target
+# in "waiting" (systemctl is-system-running stays "starting") until
+# systemd-networkd-wait-online gives up - measured on the first device test.
+sudo_ rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/gemini-nextkde-install.service"
+
 log "产物"
 ls -l "$ROOT/home/$DESKTOP_USER/.local/libexec/" "$ROOT/home/$DESKTOP_USER/.local/bin/"
 ls -l "$ROOT/usr/lib/qt6/plugins/kwin/effects/plugins/"
