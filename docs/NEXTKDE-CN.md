@@ -231,3 +231,64 @@ su gemini -c "XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1 \
   plasmashell 会静默回退到 stock shell。目前无害（目标是"桌面只要壁纸"），
   但如果以后 plasmashell 开始画锁屏样式的大时钟，第一件事就是把它改回
   `org.kde.plasma.desktop`。
+
+## 性能实测与优化（2026-11-05，A 机 / 2160×1080）
+
+用 Quickshell 写了一个全屏动画客户端（`swap`/`sync`/`render` 分项计时）+ 一个
+uinput 虚拟鼠标（60 Hz 连续相对运动）+ 逐项停掉图层做对照，结论如下。
+
+### 合成器能做到多少
+
+| 场景 | p50 | p95 | max | 超 25 ms 帧 |
+| --- | --- | --- | --- | --- |
+| KOS shell 全开 + 全屏动画 + 指针 60 Hz | 17 ms（58 fps） | 34 ms | 103 ms | 15–23 / 200 |
+| 停掉 kos-shell（只剩壁纸 + kwin） | 17 ms | 18 ms | 20 ms | **0 / 250** |
+| 再停 plasmashell（纯 kwin） | 17 ms | 18 ms | 21 ms | 0 / 250 |
+
+慢帧分解一律是 `sync=0 render=0 swap=33..84 ms` → **瓶颈在合成器/GPU，不在客户端**；
+且卡顿成串出现（4–5 帧 ×34 ms，约每 42 帧一次），是 GPU 周期性的背压，不是客户端掉帧。
+把 DeskCenter 的小组件全隐藏后卡顿从 7.6% 降到 4%；`barVisibilityMode=autoHide`、
+停 `kos-data`、卸载 `kos_bridge`、停 plasmashell 都没有改善。
+
+### 指针移动才是真正的重活
+
+```
+空闲           kwin 8%
+指针 60 Hz     kwin 52%
+指针 30 Hz     kwin 37%
+```
+
+原因：mtk-drm 只注册了 6 个 OVERLAY plane（`/sys/kernel/debug/dri/0/state` 里的
+plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——每次指针移动都要重新合成
+整块 2160×1080（2.3 MP）。这是“移动鼠标卡顿”的直接来源。
+
+### GPU 被锁在 238 MHz（无法靠调频解决）
+
+- `panfrost: GPU DVFS table type 9, supported-hw 0x200` → 本机是 hw bin 9；
+  DTS 里只有一条 `opp-supported-hw = <0x737>`（含 bit 9）的 238 MHz 点，
+  所以 `available_frequencies` 只有一个频点。
+- 实际供电轨 `VGPU` 固定 **1.219 V**（`vgpu` 那路 862 mV 是关的），
+  即 238 MHz 跑在厂商 ~780 MHz 档的电压上，电气上有余量。
+- 试过给 bin 9 加 365 / 442.5 / 520 MHz 三个 OPP → **GPU 直接起不来**：
+  `dmesg` 里 `platform 13040000.gpu: deferred probe pending: supplier
+  10006000.power-controller not ready`，屏幕只剩背光。原因是
+  `drivers/pmdomain/mediatek/mtk-scpsys.c:741` 的准入表**只认那一条 238 MHz OPP**，
+  MFG 电源域拒绝上电。已回滚（`git checkout` DTS + 重刷 boot）。
+
+### 结论：往 60 fps 走的可选路线
+
+1. **减少被合成的层/面积（推荐）**：DeskCenter 现在是整屏透明 ARGB 面板，
+   每帧都要和壁纸、bar、dock 一起 blend；把它改成只覆盖小组件网格（或让 bar/dock 不透明），
+   实测等价于“停掉 kos-shell”那一档 → 0 掉帧。这属于上游 KOS 的改动，需要在 QML 侧做。
+2. **改 GPU DVFS 设计**：VGPU 已经 1.219 V，若把 scpsys 准入表按 bin 9 扩到 365–520 MHz
+   并做热稳定性验证，swap 时间可从 25 ms 降到 ~16 ms，指针 60 Hz 才可能真正顺。
+   这会动到内核里那段实验性 gpuldo 逻辑，风险与工作量都大，需要单独决策。
+3. 用 CPU 合成**不可行**：KWin 6 只有 OpenGL 合成后端（QPainter 后端已删除），
+   llvmpipe 要在这块板上达到 60 fps 需要 ~140 MP/s 的混合吞吐，4×A53/A72 做不到。
+
+### 内存构成（A 机实测）
+
+`quickshell 594–648 MB`、`kwin_wayland 220 MB`、`plasmashell 197 MB`、`fcitx5 97 MB`、
+`kded6 87 MB`、`kos-platform 69 MB`；`MemAvailable ≈ 1.9 GB / 3.7 GB`，zram 交换区**一次没用过**
+（即没有真正内存压力，占用来自 2160×1080 多图层 shell 的纹理）。想省 ~200 MB 可以让 KOS
+接管壁纸（`takeoverEnabled=true` + 静态图）后停掉 plasmashell，代价是要处理壁纸来源。

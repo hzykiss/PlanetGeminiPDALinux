@@ -7,8 +7,13 @@
 #
 # Both units advertise the same gadget MAC (42:00:15:19:82:00), so the profiles
 # are keyed on the *interface name* instead: NetworkManager derives
-# enp0s20f0u<port> from the USB port, and the documented cabling puts
-#   port 5 -> A (10.15.19.1/24)   port 1 -> B (10.15.20.1/24).
+# enp0s20f0u<port> from the USB port.
+#
+# 2026-11-05: every gadget port now gets BOTH host addresses (10.15.19.1/24 for
+# A, 10.15.20.1/24 for B) instead of mapping port 5 -> A and port 1 -> B.  The
+# two devices are frequently plugged into whichever port is free, and a wrong
+# guess silently breaks ssh/flashing (the host keeps 10.15.20.1 while A answers
+# only on 10.15.19.82, and the flash script then cannot reboot it).
 # Nothing else is touched: the profiles get never-default=yes, so they never
 # compete with WiFi for the default route (netconsole/rpmsg only need the link).
 set -eu
@@ -22,12 +27,8 @@ nmcli -t -f NAME,DEVICE connection show | while IFS=: read -r name dev; do
 	enp0s20f0u*) ;;
 	*) continue ;;
 	esac
-	port=$(printf '%s\n' "$dev" | sed -n 's/.*u\([0-9][0-9]*\)$/\1/p')
-	case "$port" in
-	5) addr=10.15.19.1/24 ;;
-	1) addr=10.15.20.1/24 ;;
-	*) printf 'skip %s: unknown USB port\n' "$dev"; continue ;;
-	esac
+	# Both addresses on every gadget port, so A or B can live in any port.
+	addr="10.15.19.1/24,10.15.20.1/24"
 	printf '%s (%s) -> %s\n' "$name" "$dev" "$addr"
 	nmcli connection modify "$name" \
 		ipv4.method manual \
