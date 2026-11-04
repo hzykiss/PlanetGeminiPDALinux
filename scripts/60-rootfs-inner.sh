@@ -111,17 +111,13 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		# KWin 仍然当合成器，plasmashell 被它替代。quickshell 在 ALARM extra 里有，
 		# 但 NextKDE 的 kos-platform（C++/Qt/KWin）和 kos-data-service（Go）没有包，
 		# 而本仓库的镜像构建跑在 qemu 里（--platform linux/arm64），编译这种工程要好
-		# 几个小时——所以镜像里只装运行环境 + 构建依赖，源码在设备首次开机时原生编译
-		# （gemini-nextkde-install.service，日志 /var/log/gemini-nextkde.log）。
+		# 几个小时——所以镜像里只装运行环境：源码由 scripts/61-nextkde-bake.sh 在主机上
+		# （qemu arm64 容器里）编译好直接塞进 rootfs，镜像里不带 gcc/go/cmake
+		# 这些构建工具（省 ~1.5 GB，p29 只有 6 GB）。
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 			kwin plasma-workspace plasma-desktop konsole dolphin \
 			quickshell xdg-desktop-portal-kde polkit-kde-agent \
-			cmake ninja gcc go patchelf python git curl gettext \
-			extra-cmake-modules wayland wayland-protocols kwindowsystem kiconthemes \
-			kglobalaccel kio kconfig ki18n kguiaddons kcmutils kcoreaddons \
-			kdecoration libplasma vulkan-headers libxcb \
-			qt6-base qt6-declarative qt6-tools qt6-translations qt6-quick3d \
-			qt6-svg qt6-imageformats qt6-5compat qt6-wayland \
+			patchelf \
 			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
 		;;
 	niri)

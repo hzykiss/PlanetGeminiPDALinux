@@ -13,7 +13,8 @@ SHELL := /bin/bash
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla \
-        rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce rootfs-nextkde kali-image \
+        rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce rootfs-nextkde \
+        nextkde-bake arch-x25-spflash-nextkde kali-image \
         netconsole netconsole-host status check test spflash clean clean-images distclean
 
 help:
@@ -97,10 +98,18 @@ rootfs-niri:
 	@DESKTOP=niri $(MAKE) --no-print-directory rootfs-gemini
 rootfs-hyprland:
 	@DESKTOP=hyprland $(MAKE) --no-print-directory rootfs-gemini
-# NextKDE（KOS Desktop Shell）：镜像里装 Plasma/KWin + quickshell + 构建依赖，
-# 源码由首次开机时的 gemini-nextkde-install.service 原生编译（qemu 里编太慢）。
+# NextKDE（KOS Desktop Shell）：镜像里只装 Plasma/KWin + quickshell 运行环境，
+# 源码在主机上用 qemu 的 arm64 容器编译好后直接进 rootfs（不在设备上编译）。
 rootfs-nextkde:
 	@DESKTOP=nextkde $(MAKE) --no-print-directory rootfs-gemini
+
+# 把 NextKDE 预编译进已有的 nextkde rootfs（约 30–60 分钟，一次性）
+nextkde-bake:
+	@$(GEMINI_ARCH_ENV) bash scripts/61-nextkde-bake.sh
+
+# 完整流程：rootfs + 预编译 + 打包成刷机 zip
+arch-x25-spflash-nextkde: rootfs-nextkde nextkde-bake
+	@$(GEMINI_ARCH_ENV) DESKTOP=nextkde bash scripts/79-make-arch-x25-spflash.sh
 rootfs-xfce:
 	@DESKTOP=xfce $(MAKE) --no-print-directory rootfs-gemini
 

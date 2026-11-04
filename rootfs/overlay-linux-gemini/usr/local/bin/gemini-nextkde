@@ -44,6 +44,15 @@ wait_network() {
 
 do_install() {
 	ref=${1:-$REF}
+	# 镜像里已经预编译好（scripts/61-nextkde-bake.sh），只把 shell 拉起来
+	if [ -f /var/lib/gemini/nextkde.prebaked ]; then
+		log "nextkde: 镜像内已预编译（$(cat /var/lib/gemini/nextkde.prebaked)），跳过源码构建"
+		as_user "systemctl --user daemon-reload" || true
+		as_user "systemctl --user enable --now kos-platform.service kos-data.service kos-shell.service" ||
+			log "nextkde: 启动用户单元失败，稍后手动 gemini-nextkde start"
+		date -u +%FT%TZ > "$MARK"
+		return 0
+	fi
 	mkdir -p "$(dirname "$SRC")" "/var/lib/gemini"
 	avail=$(df -Pm /home | awk 'NR==2{print $4}')
 	log "nextkde: /home 剩余 ${avail:-?} MB"

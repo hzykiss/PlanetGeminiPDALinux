@@ -1,10 +1,11 @@
 [Unit]
-Description=Build and install NextKDE (KOS Desktop Shell) on first boot
+Description=Install NextKDE (KOS Desktop Shell) if the image is not prebaked
 Documentation=file:/usr/share/doc/gemini/NEXTKDE-CN.md
 # 只有 DESKTOP=nextkde 构建出来的镜像会写这个标记文件
 ConditionPathExists=/etc/gemini/nextkde.enabled
-# 装完就不再跑
+# 装完就不再跑；镜像是预编译版（scripts/61-nextkde-bake.sh）时更不需要
 ConditionPathExists=!/var/lib/gemini/nextkde.done
+ConditionPathExists=!/var/lib/gemini/nextkde.prebaked
 Wants=network-online.target
 After=network-online.target
 
