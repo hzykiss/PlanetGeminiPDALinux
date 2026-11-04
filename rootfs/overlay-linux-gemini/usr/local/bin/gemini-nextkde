@@ -45,6 +45,11 @@ wait_network() {
 do_install() {
 	ref=${1:-$REF}
 	mkdir -p "$(dirname "$SRC")" "/var/lib/gemini"
+	avail=$(df -Pm /home | awk 'NR==2{print $4}')
+	log "nextkde: /home 剩余 ${avail:-?} MB"
+	if [ -n "$avail" ] && [ "$avail" -lt 900 ]; then
+		log "nextkde: 空间偏少，继续尝试（失败就清理后重跑）"
+	fi
 	log "nextkde: 等待网络"
 	wait_network || { log "nextkde: 没有网络，放弃（下次开机会重试）"; return 1; }
 
@@ -67,6 +72,16 @@ do_install() {
 	if ! as_user "cd '$SRC' && ./tools/kosctl install"; then
 		log "nextkde: kosctl install 失败"
 		return 1
+	fi
+
+	# 编译用的工具链和头文件只在这一次用到；Gemini 的 p29 只有 6 GB，
+	# 装完就把只在构建期需要的包撤掉（NEXTKDE_KEEP_DEPS=1 可保留）。
+	if [ "${NEXTKDE_KEEP_DEPS:-0}" != 1 ]; then
+		log "nextkde: 清理构建期依赖，腾出空间"
+		pacman -Rns --noconfirm --noprogressbar \
+			cmake ninja gcc go patchelf extra-cmake-modules gettext \
+			vulkan-headers wayland-protocols >/dev/null 2>&1 ||
+			log "nextkde: 清理时有包被其他依赖占用，已跳过（不影响使用）"
 	fi
 
 	log "nextkde: 启动桌面 shell"

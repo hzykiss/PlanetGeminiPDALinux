@@ -427,9 +427,19 @@ PROF
 	mkdir -p "$ROOT/etc/systemd/system/timers.target.wants"
 	ln -sf /etc/systemd/system/gemini-wifi-bestap.timer \
 		"$ROOT/etc/systemd/system/timers.target.wants/gemini-wifi-bestap.timer"
+	# xkeyboard-config ships /usr/share/X11/xkb as a SYMLINK to
+	# /usr/share/xkeyboard-config-2, and `install -D` then dies with
+	# "cannot create directory ...: File exists" (and, worse, a relative
+	# resolution would write onto the build host).  Resolve the link inside
+	# the image and create the real directory there.
+	XKBROOT="$ROOT/usr/share/X11/xkb"
+	if [ -L "$XKBROOT" ]; then
+		XKBROOT="$ROOT$(readlink "$XKBROOT")"
+	fi
 	if [ -f /desktop-configs/gemini-xkb-symbols ]; then
-		install -Dm644 /desktop-configs/gemini-xkb-symbols \
-			"$ROOT/usr/share/X11/xkb/symbols/gemini"
+		mkdir -p "$XKBROOT/symbols"
+		install -m644 /desktop-configs/gemini-xkb-symbols \
+			"$XKBROOT/symbols/gemini"
 
 		# The Plasma 6 session on this image insists on the stock "us" layout:
 		# whichever name kxkbrc carries, the session comes up with LayoutList=us
@@ -437,7 +447,7 @@ PROF
 		# live.  The key overrides are therefore applied to symbols/us itself -
 		# same four keys as symbols/gemini, which stays installed so the layout
 		# can still be picked by name in a terminal or in System Settings.
-		US_KEYS="$ROOT/usr/share/X11/xkb/symbols/us"
+		US_KEYS="$XKBROOT/symbols/us"
 		if [ -f "$US_KEYS" ]; then
 			python3 - "$US_KEYS" <<'PYX'
 import io, re, sys
