@@ -1,21 +1,22 @@
 #!/bin/bash
-# 61-nextkde-bake.sh — 在主机上把 NextKDE 编译好，直接装进 rootfs。
+# 61-nextkde-bake.sh — 在主机上交叉编译 NextKDE（aarch64），产物直接装进 rootfs。
 #
-# 为什么在这里编：镜像构建/打包都在 x86_64 主机上，用
-# `docker --platform linux/arm64`（qemu 用户态模拟）跑 arm64 容器。内核走的是
-# clang 原生交叉编译，但 NextKDE 是 Qt6/KF6 的 C++ 工程，交叉编译需要一整套
-# aarch64 的 Qt/KF6 sysroot，所以只能在 arm64 环境里编——也就是这个 qemu
-# 容器。一次约 30–60 分钟，一次性成本，换来：
-#   * 设备首次开机不用编译（不用等、不用联网、不用在设备上装 gcc/go/cmake）；
-#   * 镜像里可以完全不带工具链（省下约 1.5 GB，p29 只有 6 GB）。
+# 为什么在主机编：rootfs 本身就是完整的 aarch64 用户态，Qt6/KF6/KWin 的头文件和
+# 库都在里面，所以 clang 可以 `--target=aarch64-linux-gnu --sysroot=<rootfs>`
+# 直接交叉编译，链接用 lld（主机的 GNU ld 不支持 aarch64）。实测 8 核主机上整份
+# NextKDE（kos-platform + KWin 效果 + glass 效果 + kos-settings + Go 服务）约
+# 5 分钟编完；同样的活儿在 qemu arm64 容器里要 30–60 分钟。设备侧因此零编译、
+# 不需要联网、镜像里也不带 gcc/go/cmake（p29 只有 6 GB）。
 #
 # 用法（先做好 DESKTOP=nextkde 的 rootfs）：
-#   make rootfs-nextkde
-#   ./scripts/61-nextkde-bake.sh            # 编译并装进 out-gemini/rootfs
-#   make arch-x25-spflash-nextkde           # 打包成刷机 zip
+#   make rootfs-nextkde       # 装运行环境（kwin/plasma/quickshell/…）
+#   make nextkde-bake         # 交叉编译 + 装进 out-gemini/rootfs + 重打镜像
+#   make spflash-arch-x25     # 打包成刷机 zip
 #
 # 环境变量：NEXTKDE_REF（默认 main）、NEXTKDE_REPO、NEXTKDE_CACHE、
-#           OUT_DIR、ROOT、NEXTKDE_BUILD_TYPE（默认 Release）
+#           NEXTKDE_BUILD_TYPE（默认 MinSizeRel）、NEXTKDE_JOBS（默认 nproc）、
+#           NEXTKDE_REPACK=0（只装进 rootfs，不重打 ext4 镜像/tar）、
+#           ALARM_MIRROR（缓存里缺包时从哪里下载）
 set -euo pipefail
 
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -24,107 +25,400 @@ ROOT=${ROOT:-$OUT_DIR/rootfs}
 REF=${NEXTKDE_REF:-main}
 REPO=${NEXTKDE_REPO:-https://github.com/NextKde/NextKde.git}
 CACHE=${NEXTKDE_CACHE:-$OUT_DIR/cache/NextKde}
-BUILD_TYPE=${NEXTKDE_BUILD_TYPE:-Release}
-IMAGE=${NEXTKDE_BAKE_IMAGE:-menci/archlinuxarm:latest}
+BUILD_TYPE=${NEXTKDE_BUILD_TYPE:-MinSizeRel}
+JOBS=${NEXTKDE_JOBS:-$(nproc)}
+BUILD="$CACHE/.build/kosctl"
+SHIM="$OUT_DIR/nextkde-shim"
+TOOLCHAIN="$OUT_DIR/aarch64-toolchain.cmake"
+# 只在编译期需要、镜像里故意不装的东西（gcc 的 crt/libgcc/头文件、ECM、Vulkan 头）
+STASH="$OUT_DIR/cache/aarch64-build-stash"
+PKG_CACHE="$OUT_DIR/cache/pacman-pkg"
+DESKTOP_USER=${NEXTKDE_USER:-gemini}
+ALARM_MIRROR=${ALARM_MIRROR:-https://ca.us.mirror.archlinuxarm.org}
+
+abspath() {
+	case "$1" in
+	/*) printf '%s\n' "$1" ;;
+	*) printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd)" "$(basename "$1")" ;;
+	esac
+}
+OUT_DIR=$(abspath "$OUT_DIR")
+ROOT=$(abspath "$ROOT")
+CACHE=$(abspath "$CACHE")
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!!\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31m!!!\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ -d "$ROOT/etc" ] || die "$ROOT 不存在；先跑 make rootfs-nextkde"
 [ -x "$ROOT/usr/bin/quickshell" ] || die "rootfs 里没有 quickshell；DESKTOP 是不是没设成 nextkde？"
 
-# --- 1. 在主机上取源码（主机有网，clone 比在 chroot 里做更可控）---------------
+# 目标用户的 uid/gid 从 rootfs 自己的 /etc/passwd 里取（Arch 的 gemini 是 1001）
+read -r TARGET_UID TARGET_GID < <(awk -F: -v u="$DESKTOP_USER" '$1 == u {print $3, $4; exit}' "$ROOT/etc/passwd")
+[ -n "${TARGET_UID:-}" ] || die "$ROOT/etc/passwd 里没有用户 $DESKTOP_USER"
+
+# --- 1. 主机工具 ---------------------------------------------------------------
+log "检查主机工具链"
+missing=()
+for t in git clang clang++ ld.lld cmake ninja go patchelf python3 mke2fs zstd sha256sum; do
+	command -v "$t" >/dev/null 2>&1 || missing+=("$t")
+done
+if [ ${#missing[@]} -gt 0 ]; then
+	die "缺主机工具：${missing[*]}
+  sudo pacman -S --needed clang lld cmake ninja go patchelf python e2fsprogs zstd"
+fi
+
+# 装 KWin 插件要写 rootfs 的 /usr（root 属主），先拿到 sudo 凭证，
+# 后面 shim 里的 sudo 就不会在编译中途停下来问密码。
+log "需要 sudo 权限：把 KWin 插件/装饰写进 $ROOT/usr"
+# 交互运行时让 sudo 自己问；非交互时（口令从 stdin 管道进来）把它记下来，
+# 后面 shim 里的 sudo 用 askpass 取 —— 这台机器的 sudo 时间戳是按父进程算的，
+# 换了进程就得重新认证，不能让编译在中途停下来问密码。
+if [ -t 0 ]; then
+	sudo -v || die "拿不到 sudo 权限"
+else
+	IFS= read -r KOS_SUDO_PASSWORD || true
+	[ -n "${KOS_SUDO_PASSWORD:-}" ] || die "从 stdin 没读到 sudo 口令"
+	export KOS_SUDO_PASSWORD
+	printf '%s\n' "$KOS_SUDO_PASSWORD" | sudo -S -v || die "拿不到 sudo 权限"
+fi
+
+# sudo 的时间戳默认 15 分钟就过期，而这次编译可能更久；编译中途弹密码提示会把
+# 非交互运行卡死。用后台任务每 4 分钟续一次（-n 不会提示，过期了它就自己退出）。
+( while sleep 240; do sudo -n -v 2>/dev/null || exit 0; done ) &
+SUDO_KEEPER=$!
+trap 'kill "$SUDO_KEEPER" 2>/dev/null || true' EXIT
+
+# rootfs 里 /home/$DESKTOP_USER 在镜像里属目标用户，这里临时改成当前用户以便写入
+if [ "$(stat -c %u "$ROOT/home/$DESKTOP_USER")" != "$(id -u)" ]; then
+	log "把 $ROOT/home/$DESKTOP_USER 临时改成 $(id -un) 以便写入"
+	sudo chown -R "$(id -u):$(id -g)" "$ROOT/home/$DESKTOP_USER"
+fi
+
+# --- 2. 编译期专用依赖（不进镜像）----------------------------------------------
+# 镜像里没有 gcc / extra-cmake-modules / vulkan-headers（省 ~1.5 GB），但交叉编译
+# 需要它们提供的三样东西：
+#   usr/include/c++/<ver>  + crt*.o + libgcc*.a   gcc 包：libstdc++ 头文件、启动代码、
+#                                                 编译器内置函数（clang 也要 crt*.o）
+#   usr/share/ECM/cmake                           extra-cmake-modules（纯 CMake 模块）
+#   usr/include/vulkan                            vulkan-headers（KWin 插件的可选后端）
+# 这些包构建容器都下载过，就在 out-gemini/cache/pacman-pkg 里；这里把它们解到
+# $STASH，通过工具链文件里的 CMAKE_PREFIX_PATH / -isystem 暴露给编译器。
+find_cached_pkg() {  # $1: 包名前缀（例如 gcc / extra-cmake-modules）
+	ls -1 "$PKG_CACHE/$1"-[0-9]*.pkg.tar.* 2>/dev/null | head -1 || true
+}
+
+download_pkg() {  # $1: 包名前缀 → 打印下载到的路径
+	local name=$1 listing url
+	listing=$(curl -fsSL "$ALARM_MIRROR/extra/os/aarch64/" || true)
+	url=$(printf '%s' "$listing" \
+		| grep -oE "$name-[0-9][^\"<>]*\\.pkg\\.tar\\.[a-z]+" | sort -u | tail -1)
+	[ -n "$url" ] || die "缓存里没有 $name，从 $ALARM_MIRROR 也没找到"
+	log "下载 $url"
+	mkdir -p "$OUT_DIR/cache"
+	curl -fL --retry 3 -o "$OUT_DIR/cache/$url" "$ALARM_MIRROR/extra/os/aarch64/$url"
+	printf '%s\n' "$OUT_DIR/cache/$url"
+}
+
+stash_pkg() {  # $1: 包名前缀  $2...: 要留的路径（bsdtar 模式）
+	local name=$1
+	shift
+	local pkg tmp
+	pkg=$(find_cached_pkg "$name")
+	[ -n "$pkg" ] || pkg=$(download_pkg "$name")
+	tmp=$(mktemp -d)
+	bsdtar -xf "$pkg" -C "$tmp" "$@"
+	printf '%s\n' "$tmp"
+}
+
+prepare_stash() {
+	local want=(
+		"usr/include/c++"
+		"usr/lib/gcc"
+		"usr/share/ECM"
+		"usr/include/vulkan"
+		"usr/include/vk_video"
+	)
+	local have=1 p
+	for p in "${want[@]}"; do
+		[ -e "$STASH/$p" ] || have=0
+	done
+	if [ "$have" = 1 ]; then
+		GCC_VER=$(ls "$STASH/usr/include/c++" | head -1)
+		return 0
+	fi
+
+	log "准备编译期依赖到 $STASH（gcc 运行时 / ECM / Vulkan 头）"
+	rm -rf "$STASH"
+	mkdir -p "$STASH"
+	local tmp
+	tmp=$(stash_pkg gcc 'usr/include/c++*' 'usr/lib/gcc/*')
+	cp -a "$tmp/usr/include/c++" "$STASH/usr/include/" 2>/dev/null || {
+		mkdir -p "$STASH/usr/include"
+		cp -a "$tmp/usr/include/c++" "$STASH/usr/include/"
+	}
+	install -d "$STASH/usr/lib"
+	find "$tmp/usr/lib/gcc" -type f \( -name 'crt*.o' -o -name 'libgcc*.a' \) \
+		-exec cp -t "$STASH/usr/lib" {} +
+	rm -rf "$tmp"
+
+	tmp=$(stash_pkg extra-cmake-modules 'usr/share/ECM/*')
+	install -d "$STASH/usr/share"
+	cp -a "$tmp/usr/share/ECM" "$STASH/usr/share/"
+	rm -rf "$tmp"
+
+	tmp=$(stash_pkg vulkan-headers 'usr/include/vulkan*' 'usr/include/vk_video*' 'usr/share/vulkan/*')
+	install -d "$STASH/usr/include"
+	cp -a "$tmp/usr/include/." "$STASH/usr/include/" 2>/dev/null || true
+	[ -d "$tmp/usr/share/vulkan" ] && {
+		install -d "$STASH/usr/share"
+		cp -a "$tmp/usr/share/vulkan" "$STASH/usr/share/"
+	}
+	rm -rf "$tmp"
+
+	GCC_VER=$(ls "$STASH/usr/include/c++" | head -1)
+	[ -f "$STASH/usr/lib/libgcc.a" ] && [ -f "$STASH/usr/share/ECM/cmake/ECMConfig.cmake" ] \
+		|| die "编译期依赖准备失败（$STASH）"
+}
+prepare_stash
+log "gcc 运行时版本：$GCC_VER；ECM：$STASH/usr/share/ECM/cmake"
+
+# --- 3. 源码 -------------------------------------------------------------------
 mkdir -p "$(dirname "$CACHE")"
 if [ ! -d "$CACHE/.git" ]; then
 	log "克隆 $REPO ($REF) 到 $CACHE"
 	for i in 1 2 3; do
 		rm -rf "$CACHE"
 		git clone --depth 1 --branch "$REF" "$REPO" "$CACHE" && break
-		log "clone 失败（第 $i 次），重试…"
+		warn "clone 失败（第 $i 次），重试…"
 		sleep 5
 	done
 	[ -d "$CACHE/.git" ] || die "克隆 NextKDE 源码失败"
 else
 	log "更新 $CACHE 到 $REF"
 	git -C "$CACHE" fetch --depth 1 -q origin "$REF" && git -C "$CACHE" checkout -q FETCH_HEAD \
-		|| log "更新失败，沿用现有工作区"
+		|| warn "更新失败，沿用现有工作区"
 fi
 log "源码版本：$(git -C "$CACHE" describe --always --dirty 2>/dev/null || echo unknown)"
 
-# --- 2. 在 arm64 容器里 chroot 进 rootfs 编译并安装 ----------------------------
-log "在 qemu arm64 容器里编译（Qt/KF6 工程，预计 30–60 分钟）"
-cat > "$OUT_DIR/nextkde-bake-inner.sh" <<'INNER'
-set -euo pipefail
+# kosctl 的 cmake 调用不带 CMAKE_TOOLCHAIN_FILE，交叉编译必须补上；另外它安装完会
+# 用 kos-settings 同步 GTK 窗口按钮并写默认装饰，那一步在 aarch64 二进制里会
+# QProcess::start（qemu-user 下 fork 直接 EINVAL），所以这里跳过、交给设备首次开机。
+log "给 kosctl 打交叉编译补丁"
+# 每次都以 git 里的上游原文为准重新打补丁（先丢掉上一次的改动），
+# 这样不依赖任何"打过没有"的标记，也不会叠两层。
+git -C "$CACHE" checkout -- tools/kosctl 2>/dev/null || true
+python3 - "$CACHE/tools/kosctl" <<'PY'
+import io, sys
 
-# 构建期依赖：装进镜像临时用，最后会被撤掉
-DEPS=(cmake ninja gcc go patchelf extra-cmake-modules gettext qt6-tools)
+path = sys.argv[1]
+src = io.open(path, encoding="utf-8").read()
 
-echo "[bake] 安装构建依赖"
-pacman -Sy --noconfirm --needed --disable-download-timeout \
-	--disable-sandbox "${DEPS[@]}" >/dev/null
+TOOLCHAIN_ARGS = (
+    '        ${KOS_TOOLCHAIN_FILE:+-DCMAKE_TOOLCHAIN_FILE="$KOS_TOOLCHAIN_FILE"} \\\n'
+    '        ${KOS_TOOLCHAIN_FILE:+-DQT_HOST_PATH="${KOS_HOST_QT_PATH:-/usr}"} \\\n'
+)
 
-echo "[bake] 拷贝源码"
-install -d -o gemini -g gemini /home/gemini/.local/src
-rm -rf /home/gemini/.local/src/NextKde
-cp -a /nk /home/gemini/.local/src/NextKde
-rm -rf /home/gemini/.local/src/NextKde/.git
-chown -R gemini:gemini /home/gemini/.local/src
 
-echo "[bake] kosctl install（KOS_SKIP_SYSTEMD=1，单元稍后由镜像启用）"
-su -s /bin/bash gemini -c "cd \$HOME/.local/src/NextKde && \
-	KOS_SKIP_SYSTEMD=1 KOS_BUILD_TYPE=${NEXTKDE_BUILD_TYPE:-Release} \
-	./tools/kosctl install" 2>&1 | tail -40
+def sub(old, new):
+    """把 old 换成 new；上下文对不上就报错（说明上游改了结构）。"""
+    global src
+    if old not in src:
+        sys.exit("kosctl 的补丁上下文对不上（%r）；上游是不是改了？看 scripts/61-nextkde-bake.sh"
+                 % old.splitlines()[0][:60])
+    src = src.replace(old, new, 1)
 
-echo "[bake] 校验产物"
-test -x /home/gemini/.local/libexec/kos-platform || { echo "[bake] 缺 kos-platform"; exit 1; }
-ls -1 /home/gemini/.local/share/ 2>/dev/null | head
-test -f /home/gemini/.config/systemd/user/kos-shell.service || { echo "[bake] 缺 kos-shell.service"; exit 1; }
 
-echo "[bake] 启用用户单元（会话起来就自动跑 shell）"
-install -d -o gemini -g gemini /home/gemini/.config/systemd/user/default.target.wants
-for u in kos-platform kos-data kos-shell; do
-	ln -sf "../$u.service" "/home/gemini/.config/systemd/user/default.target.wants/$u.service"
+# 1. 主工程的 configure
+sub(
+    '        -DBUILD_TESTING=OFF\n',
+    '        -DBUILD_TESTING=OFF \\\n' + TOOLCHAIN_ARGS +
+    '        # KOS-TOOLCHAIN-PATCH-MAIN\n',
+)
+
+# 2. glass-effect 子工程是另一个 configure 调用点，同样要带工具链
+sub(
+    '        -DGLASS_X11=OFF\n',
+    '        -DGLASS_X11=OFF \\\n' + TOOLCHAIN_ARGS +
+    '        # KOS-TOOLCHAIN-PATCH-GLASS\n',
+)
+
+# 3. 安装收尾跳过 kos-settings：它用 QProcess 拉 python 同步 GTK 按钮，
+#    aarch64 二进制在 qemu-user 下 fork 直接 EINVAL。放到设备首次开机做。
+sub(
+    '    if [[ -x "$prefix/bin/kos-settings" ]]; then\n'
+    '        "$prefix/bin/kos-settings" --install-window-defaults\n'
+    '    else',
+    '    if [[ "${KOS_SKIP_WINDOW_DEFAULTS:-0}" == 1 ]]; then\n'
+    '        printf \'Install window defaults is deferred: run kos-settings --install-window-defaults on the target.\\n\'\n'
+    '    elif [[ -x "$prefix/bin/kos-settings" ]]; then\n'
+    '        "$prefix/bin/kos-settings" --install-window-defaults\n'
+    '    else',
+)
+
+io.open(path, "w", encoding="utf-8").write(src)
+print("已打补丁")
+PY
+
+# --- 4. 交叉编译工具链文件 ------------------------------------------------------
+log "写工具链文件 $TOOLCHAIN"
+INCLUDES="-isystem $STASH/usr/include/c++/$GCC_VER -isystem $STASH/usr/include/c++/$GCC_VER/aarch64-unknown-linux-gnu -isystem $STASH/usr/include/c++/$GCC_VER/backward -isystem $STASH/usr/include"
+cat > "$TOOLCHAIN" <<EOF
+# 由 scripts/61-nextkde-bake.sh 生成，不要手改（每次 bake 都会重写）。
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_C_COMPILER clang)
+set(CMAKE_CXX_COMPILER clang++)
+set(CMAKE_C_COMPILER_TARGET aarch64-linux-gnu)
+set(CMAKE_CXX_COMPILER_TARGET aarch64-linux-gnu)
+set(CMAKE_SYSROOT $ROOT)
+set(CMAKE_FIND_ROOT_PATH \${CMAKE_SYSROOT})
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+# 主机的 GNU ld 只支持 x86，交叉链接必须用 lld；crt*.o / libgcc.a 在 stash 里
+set(KOS_LINK_FLAGS "-fuse-ld=lld -B$STASH/usr/lib -L$STASH/usr/lib")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "\${KOS_LINK_FLAGS}")
+set(CMAKE_SHARED_LINKER_FLAGS_INIT "\${KOS_LINK_FLAGS}")
+set(CMAKE_MODULE_LINKER_FLAGS_INIT "\${KOS_LINK_FLAGS}")
+# 镜像里没有 gcc：libstdc++ 头文件、Vulkan 头文件都从 stash 里取
+set(CMAKE_C_FLAGS_INIT "$INCLUDES")
+set(CMAKE_CXX_FLAGS_INIT "$INCLUDES")
+# ECM / Vulkan 的 CMake 包在 stash 里（镜像里没有 extra-cmake-modules / vulkan-headers）
+list(APPEND CMAKE_PREFIX_PATH "$STASH/usr")
+set(ECM_DIR "$STASH/usr/share/ECM/cmake" CACHE PATH "")
+# Vulkan 头在 stash、加载器库在 sysroot：直接告诉 FindVulkan，不然它只会在
+# sysroot 里找头文件（FIND_ROOT_PATH_MODE_INCLUDE=ONLY），找不到就硬报错。
+set(Vulkan_INCLUDE_DIR "$STASH/usr/include" CACHE PATH "")
+set(Vulkan_LIBRARY "$ROOT/usr/lib/libvulkan.so" CACHE FILEPATH "")
+set(ENV{PKG_CONFIG_SYSROOT_DIR} \${CMAKE_SYSROOT})
+set(ENV{PKG_CONFIG_LIBDIR} "\${CMAKE_SYSROOT}/usr/lib/pkgconfig:\${CMAKE_SYSROOT}/usr/share/pkgconfig:$STASH/usr/lib/pkgconfig")
+EOF
+
+# 工具链一改（换 rootfs、换 flag），CMakeCache 里的 flag 不会跟着更新，
+# 只能从头编（约 5 分钟）；用内容哈希记住上次用的是哪份工具链。
+new=$(sha256sum "$TOOLCHAIN" | cut -d' ' -f1)
+if [ -f "$BUILD/CMakeCache.txt" ] && [ "$(cat "$BUILD/.toolchain.sha256" 2>/dev/null)" != "$new" ]; then
+	log "工具链变了，清掉旧的构建目录"
+	rm -rf "$BUILD"
+fi
+mkdir -p "$BUILD"
+printf '%s\n' "$new" > "$BUILD/.toolchain.sha256"
+
+# --- 5. 交叉编译时的 shim -------------------------------------------------------
+# kosctl 假定自己跑在目标机上：它要 sudo 装 /usr、用 pacman 查依赖、在 PATH 里
+# 找 quickshell / qdbus6。这里用最小的替身把它们导到正确的地方。
+log "准备交叉编译 shim：$SHIM"
+rm -rf "$SHIM"
+mkdir -p "$SHIM"
+
+# sudo：把 /usr 的参数重定向进 rootfs，再走真 sudo（rootfs 的 /usr 是 root 属主）
+cat > "$SHIM/sudo" <<EOF
+#!/bin/bash
+# 交叉编译专用 sudo：把目标是 /usr 的安装命令重定向进镜像 rootfs。
+# 必须用绝对路径 /usr/bin/sudo，否则 PATH 里的本脚本会递归调用自己。
+ROOT=$ROOT
+out=()
+for a in "\$@"; do
+	case "\$a" in
+	/usr | /usr/*) out+=("\$ROOT\$a") ;;
+	*) out+=("\$a") ;;
+	esac
 done
+if [ -n "\${KOS_SUDO_PASSWORD:-}" ]; then
+	export SUDO_ASKPASS=$SHIM/askpass
+	exec /usr/bin/sudo -A "\${out[@]}"
+fi
+exec /usr/bin/sudo "\${out[@]}"
+EOF
 
-echo "[bake] 撤掉构建依赖、清理缓存"
-pacman -Rns --noconfirm --noprogressbar "${DEPS[@]}" >/dev/null 2>&1 || \
-	echo "[bake] 有些包被其他依赖占用，保留"
-rm -rf /home/gemini/.local/src/NextKde \
-	/home/gemini/.cache/go-build /home/gemini/.cache/pip \
-	/root/.cache/go-build /tmp/go-build* 2>/dev/null || true
-pacman -Scc --noconfirm >/dev/null 2>&1 || true
+# 非交互时给 shim 的 sudo 提供口令（SUDO_ASKPASS 指向这个脚本）
+cat > "$SHIM/askpass" <<'EOF'
+#!/bin/sh
+printf '%s\n' "${KOS_SUDO_PASSWORD:?no password in environment}"
+EOF
 
-echo "[bake] 完成"
-INNER
+# pacman -Q：镜像里的包主机上没有，一律报"已安装"（不然 kosctl 会去装东西）
+cat > "$SHIM/pacman" <<'EOF'
+#!/bin/bash
+if [ "${1:-}" = "-Q" ] || [ "${1:-}" = "-Qq" ]; then
+	for p in "$@"; do
+		case "$p" in -*) ;; *) echo "$p 1.0-1" ;; esac
+	done
+	exit 0
+fi
+exec /usr/bin/pacman "$@"
+EOF
 
-docker run --rm --privileged --platform linux/arm64 \
-	-v "$OUT_DIR:/out" \
-	-v "$CACHE:/nk:ro" \
-	-v "$OUT_DIR/nextkde-bake-inner.sh:/bake-inner.sh:ro" \
-	-e NEXTKDE_BUILD_TYPE="$BUILD_TYPE" \
-	"$IMAGE" /bin/bash -c '
-		set -euo pipefail
-		ROOT=/out/rootfs
-		# chroot 里要能联网（pacman / Go 模块），沿用容器的 resolv.conf
-		cp /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null || true
-		mount -t proc proc "$ROOT/proc" 2>/dev/null || true
-		mount --rbind /dev "$ROOT/dev" 2>/dev/null || true
-		mount --rbind /sys "$ROOT/sys" 2>/dev/null || true
-		mkdir -p "$ROOT/out"
-		cp /bake-inner.sh "$ROOT/bake-inner.sh"
-		chroot "$ROOT" /bin/bash /bake-inner.sh
-		rc=$?
-		umount -Rf "$ROOT/dev" 2>/dev/null || true
-		umount -Rf "$ROOT/sys" 2>/dev/null || true
-		umount -f "$ROOT/proc" 2>/dev/null || true
-		rm -f "$ROOT/bake-inner.sh"
-		exit $rc
-	'
+# quickshell 只在设备上跑：依赖检查过了就行
+printf '#!/bin/sh\nexit 0\n' > "$SHIM/quickshell"
+# 别让 qdbus6 连到主机自己的会话总线（那样会把宿主 KWin 的状态当成镜像的）
+printf '#!/bin/sh\nexit 1\n' > "$SHIM/qdbus6"
+chmod +x "$SHIM"/*
 
-# --- 3. 标记 + 收尾 -----------------------------------------------------------
+# --- 6. 编译 + 安装 -------------------------------------------------------------
+log "交叉编译 NextKDE（$BUILD_TYPE，-j$JOBS）"
+# QEMU_LD_PREFIX：kosctl 会执行 sysroot 里的 aarch64 工具（kconfig_compiler_kf6 等），
+# 走 binfmt 的 qemu-aarch64-static 时靠它找动态链接器；PATH 最前面是 shim。
+env -u WAYLAND_DISPLAY -u DISPLAY -u XDG_SESSION_TYPE \
+	HOME="$ROOT/home/$DESKTOP_USER" \
+	XDG_CONFIG_HOME="$ROOT/home/$DESKTOP_USER/.config" \
+	XDG_DATA_HOME="$ROOT/home/$DESKTOP_USER/.local/share" \
+	XDG_STATE_HOME="$ROOT/home/$DESKTOP_USER/.local/state" \
+	XDG_CACHE_HOME="$ROOT/home/$DESKTOP_USER/.cache" \
+	KOS_PREFIX="$ROOT/home/$DESKTOP_USER/.local" \
+	KOS_SKIP_SYSTEMD=1 \
+	KOS_SKIP_WINDOW_DEFAULTS=1 \
+	KOS_BUILD_SPATIAL=OFF \
+	KOS_BUILD_TYPE="$BUILD_TYPE" \
+	KOS_TOOLCHAIN_FILE="$TOOLCHAIN" \
+	CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" \
+	PATH="$SHIM:$PATH" \
+	QEMU_LD_PREFIX="$ROOT" \
+	GOARCH=arm64 GOOS=linux CGO_ENABLED=0 \
+	GOCACHE="${NEXTKDE_GOCACHE:-$OUT_DIR/cache/go-build}" \
+	GOMODCACHE="${NEXTKDE_GOMODCACHE:-$OUT_DIR/cache/go-mod}" \
+	"$CACHE/tools/kosctl" install
+
+# --- 7. 收尾：路径修正 / 用户单元 / 属主 ----------------------------------------
+log "修正装出来的配置里的绝对路径（宿主路径 → 设备路径）"
+# kosctl 把 $KOS_PREFIX 写进了单元和 .desktop，交叉编译时它是 <rootfs>/home/...，
+# 设备上没有这一段；quickshell 也是从 shim 的 PATH 里解析出来的。
+while IFS= read -r -d '' f; do
+	sed -i "s|$ROOT||g" "$f"
+done < <(grep -rlZ --include='*.service' --include='*.desktop' -- "$ROOT" "$ROOT/home/$DESKTOP_USER" 2>/dev/null)
+while IFS= read -r -d '' f; do
+	sed -i "s|$SHIM/quickshell|/usr/bin/quickshell|g" "$f"
+done < <(grep -rlZ --include='*.service' --include='*.desktop' -- "$SHIM" "$ROOT/home/$DESKTOP_USER" 2>/dev/null)
+
+log "启用用户单元（graphical-session.target，与 systemctl --user enable 一致）"
+wants="$ROOT/home/$DESKTOP_USER/.config/systemd/user/graphical-session.target.wants"
+install -d "$wants"
+for u in kos-platform kos-data kos-shell; do
+	ln -sfn "../$u.service" "$wants/$u.service"
+done
+# 失败重跑会留下 install-backups，别让它跟着进镜像
+rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
+
+log "把 $ROOT/home/$DESKTOP_USER 交还目标用户 $DESKTOP_USER ($TARGET_UID:$TARGET_GID)"
+sudo chown -R "$TARGET_UID:$TARGET_GID" "$ROOT/home/$DESKTOP_USER"
+
 install -d "$ROOT/var/lib/gemini"
-date -u +%FT%TZ > "$ROOT/var/lib/gemini/nextkde.prebaked"
-chmod 644 "$ROOT/var/lib/gemini/nextkde.prebaked"
-rm -f "$OUT_DIR/nextkde-bake-inner.sh"
-log "NextKDE 已预编译进 $ROOT（标记 var/lib/gemini/nextkde.prebaked）"
-log "下一步：make arch-x25-spflash-nextkde"
+printf '%s\n' "$(date -u +%FT%TZ) $(git -C "$CACHE" describe --always 2>/dev/null || echo unknown)" \
+	| sudo tee "$ROOT/var/lib/gemini/nextkde.prebaked" >/dev/null
+sudo chmod 644 "$ROOT/var/lib/gemini/nextkde.prebaked"
+
+log "产物"
+ls -l "$ROOT/home/$DESKTOP_USER/.local/libexec/" "$ROOT/home/$DESKTOP_USER/.local/bin/"
+ls -l "$ROOT/usr/lib/qt6/plugins/kwin/effects/plugins/"
+
+# --- 8. 重打 ext4 镜像 / tar（不然刷机包里还是旧的）-----------------------------
+if [ "${NEXTKDE_REPACK:-1}" = 1 ]; then
+	log "重打 rootfs 镜像"
+	DESKTOP=nextkde ROOTFS_DIR="$ROOT" OUT_DIR="$OUT_DIR" bash "$PROJECT_ROOT/scripts/71-repack-rootfs.sh"
+else
+	warn "跳过重打镜像（NEXTKDE_REPACK=0）：刷机前记得 make rootfs-repack"
+fi
+
+log "完成。下一步：make spflash-arch-x25"

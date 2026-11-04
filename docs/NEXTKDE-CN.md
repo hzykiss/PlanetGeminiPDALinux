@@ -24,34 +24,69 @@
 | 项目 | 结论 |
 | --- | --- |
 | `quickshell` 有没有 aarch64 包 | **有**，ALARM `extra/quickshell 0.3.2-1` |
-| 构建依赖 | 全部可装：cmake 4.4.5、ninja、gcc 16.1、go 1.27、patchelf、extra-cmake-modules 6.31、qt6-* 6.12、kwin 6.8.2、kdecoration、libplasma、kglobalaccel、kio、kcmutils、kiconthemes、kwindowsystem、vulkan-headers、wayland-protocols |
-| KWin 版本满足 6.6+ | 满足（6.8.2） |
-| 能不能在**做镜像时**就编好 | **不能**：本仓库的镜像构建跑在 `docker --platform linux/arm64`（qemu 用户态模拟），编译 Qt/KWin C++ + Go 会要几个小时 |
-| 设备上原生编译 | 可行，预计 **30–60 分钟**（4×A72/A53，2 GB 内存，Go 和 C++ 都会慢，`-j2` 更稳） |
+| 构建依赖 | 全部可从 ALARM 装（cmake 4.4.5、ninja、gcc 16.1、go 1.27、patchelf、extra-cmake-modules 6.31、qt6-* 6.12、kwin 6.8.2、kdecoration、libplasma、kglobalaccel、kio、kcmutils、kiconthemes、kwindowsystem、vulkan-headers、wayland-protocols） |
+| 能不能在**做镜像时**就编好 | **能**：在 x86_64 主机上交叉编译（见下） |
+| qemu arm64 容器里编 | 能，但要 **30–60 分钟**（纯用户态模拟），已弃用 |
+| 设备上原生编译 | 可行但慢（4×A72/A53 + 2 GB 内存，30–60 分钟），现在只在开发调试时用 |
 
-## 本工程的做法：镜像装环境，首次开机编源码
+## 本工程的做法：主机交叉编译，镜像里只带产物
 
-1. `make rootfs-nextkde` → `DESKTOP=nextkde` 分支：
-   - 装 Plasma/KWin 运行环境（`kwin plasma-workspace plasma-desktop konsole dolphin`）
-     + `quickshell` + 全部构建依赖 + fcitx5 中文输入；
-   - 写 `/etc/gemini/nextkde.enabled`；
-   - enable `gemini-nextkde-install.service`（`WantedBy=multi-user.target`）；
-   - `.zprofile` 和 KDE 分支完全一样（`startplasma-wayland`，含转屏/缩放守护）。
-2. 首次开机，`gemini-nextkde-install.service`（`ConditionPathExists` 双保险）跑
-   `/usr/local/bin/gemini-nextkde install`：
-   - 等网络（`ping 1.1.1.1`，最多 10 分钟）；
-   - `git clone --depth 1 --branch main https://github.com/NextKde/NextKde.git
-     /home/gemini/.local/src/NextKde`（`NEXTKDE_REPO` / `NEXTKDE_REF` 可覆盖）；
-   - 以 `gemini` 用户 `./tools/kosctl doctor` → `./tools/kosctl install` → `./tools/kosctl start`；
-   - 成功写 `/var/lib/gemini/nextkde.done`，日志 `/var/log/gemini-nextkde.log`。
-   - `TimeoutStartSec=7200`；失败只影响这一次开机，下次开机会重试。
-3. 手动操作：
+**原则**：能在主机编的绝不在设备上编（2026-11-04 定）。设备只有 4×A72/A53 + 2 GB
+内存、p29 只有 6 GB，原生编译既慢又占空间。
+
+关键在于 **rootfs 本身就是一套完整的 aarch64 用户态**：Qt6/KF6/KWin 的头文件和库
+都在里面，所以 clang 可以把它当 sysroot 直接交叉编译，链接用 lld（主机的 GNU ld
+没有 aarch64 后端）。这样整份 NextKDE 在 8 核主机上 **约 5 分钟**编完。
+
+1. `make rootfs-nextkde` 只装**运行环境**：`kwin plasma-workspace plasma-desktop
+   konsole dolphin quickshell xdg-desktop-portal-kde polkit-kde-agent patchelf` +
+   fcitx5；会话仍是 `startplasma-wayland`（KDE 分支的 `.zprofile`）。
+2. `make nextkde-bake`（`scripts/61-nextkde-bake.sh`，约 5 分钟）：
+   - 主机 `git clone --depth 1` 源码到 `out-gemini/cache/NextKde`
+     （`NEXTKDE_REF` 可钉版本）；
+   - 从 `out-gemini/cache/pacman-pkg` 里把**只在编译期需要**的三样东西解到
+     `out-gemini/cache/aarch64-build-stash`（镜像里故意不带，省 ~1.5 GB）：
+     gcc 包的 `crt*.o` / `libgcc.a` / `libstdc++` 头文件、`extra-cmake-modules`、
+     `vulkan-headers`；缓存被清过就从 `ALARM_MIRROR` 下载；
+   - 生成 `out-gemini/aarch64-toolchain.cmake`
+     （`--target=aarch64-linux-gnu`、`CMAKE_SYSROOT=out-gemini/rootfs`、
+     `-fuse-ld=lld`、`QT_HOST_PATH=/usr`）并把两处 `cmake -S -B`
+     （主工程 + `kwin/glass-effect` 子工程）都补上工具链；
+   - 以 `gemini` 身份跑 `KOS_SKIP_SYSTEMD=1 KOS_SKIP_WINDOW_DEFAULTS=1
+     KOS_BUILD_SPATIAL=OFF ./tools/kosctl install`；`/usr` 的安装（KWin 效果、
+     KOS 装饰、`Kos.SurfaceShape` QML 模块、翻译）由 shim 的 `sudo` 重定向进
+     rootfs；
+   - 修正 `kosctl` 写进单元/`.desktop` 的宿主绝对路径，启用
+     `graphical-session.target.wants/{kos-platform,kos-data,kos-shell}.service`，
+     把 `/home/gemini` 交还 uid 1001，写 `/var/lib/gemini/nextkde.prebaked`；
+   - 最后调 `scripts/71-repack-rootfs.sh` 重打 `gemini-rootfs.img` + `tar.zst`
+     （`NEXTKDE_REPACK=0` 可跳过）。
+3. `make arch-x25-spflash-nextkde`：以上 + `scripts/79-…` 打包成刷机 zip
+   （`out-gemini/gemini-archlinux-x25-wifi-spflash-nextkde.zip`）。
+
+设备侧因为存在 `/var/lib/gemini/nextkde.prebaked`：
+`gemini-nextkde-install.service` 被 `ConditionPathExists=!/var/lib/gemini/nextkde.prebaked`
+挡住，**不会编译**；`gemini-nextkde install` 只做两件事：跑一次
+`kos-settings --install-window-defaults`（写默认装饰/动画，见下），然后
+`systemctl --user enable --now kos-platform kos-data kos-shell`。
+开机零等待、不需要联网。
 
 ```bash
-gemini-nextkde status            # 装没装、quickshell 有没有跑、日志尾部
-gemini-nextkde install main      # 手动编译部署（默认 main，也可给 tag）
-gemini-nextkde start             # 让 NextKDE 接管桌面
+gemini-nextkde status    # 预编译标记 / kos-* 单元 / shell 进程
+gemini-nextkde start     # 重新拉起 shell
+make rootfs-repack       # rootfs 树改过之后只重打镜像（不重建 rootfs）
 ```
+
+## 交叉编译时踩到的两个坑（都会在脚本里处理）
+
+- **`kos-settings` 不能在交叉环境里跑**：它安装完会用 `QProcess` 拉起
+  `python3 tools/gtk-window-buttons.py` 同步 GTK 窗口按钮，aarch64 二进制在
+  qemu-user（binfmt）下 `fork()` 直接返回 `EINVAL`，整个 `kosctl install`
+  就在这里失败。所以交叉编译时用 `KOS_SKIP_WINDOW_DEFAULTS=1` 跳过，
+  由设备首次开机原生跑一次（`gemini-nextkde install`）。
+- **sudo 时间戳是按父进程算的**：`kosctl` 装 `/usr` 时会调 `sudo`，而那是另一个
+  进程树，之前的 `sudo -v` 不算数。脚本在非交互模式下从 stdin 读一次口令，
+  通过 `SUDO_ASKPASS` 提供给 shim，并在后台每 4 分钟续一次时间戳。
 
 ## 验证清单（首次开机之后）
 
@@ -59,8 +94,20 @@ gemini-nextkde start             # 让 NextKDE 接管桌面
 systemctl status gemini-nextkde-install.service   # 应该 Done 过
 cat /var/lib/gemini/nextkde.done                  # 时间戳
 pgrep -a quickshell                               # shell 在跑
-pgrep -a plasmashell                              # 应该是空（被接管）
+pgrep -a plasmashell                              # 仍在跑，但只画壁纸
 tail -50 /var/log/gemini-nextkde.log
+cat ~/.local/share/kos/release.json               # 装的是哪个 commit
+```
+
+镜像里（不用开机也能查）：
+
+```bash
+# 三个用户单元应该已挂到 graphical-session.target 下
+ls out-gemini/rootfs/home/gemini/.config/systemd/user/graphical-session.target.wants/
+# KWin 插件是 aarch64 的
+file out-gemini/rootfs/usr/lib/qt6/plugins/kwin/effects/plugins/kos_bridge.so
+# 单元里的路径必须是设备路径，不能出现宿主路径
+grep ExecStart out-gemini/rootfs/home/gemini/.config/systemd/user/kos-*.service
 ```
 
 界面看：顶部面板 + 底部浮动 Dock；`kosctl status` 里能看到服务状态。
@@ -73,7 +120,8 @@ tail -50 /var/log/gemini-nextkde.log
 - **内存**：Quickshell + KWin + 浏览器在 2 GB 上很紧，建议开 zram（镜像默认有）并少开标签页。
 - **显示缩放**：本机必须 `scale=1`（2160×1080），分数缩放虽然 2026-11-03 复测可用，
   但 NextKDE 自己的缩放设置和 KWin 是两套，先别动。
-- **qemu 里不要尝试编 NextKDE**：`make rootfs-nextkde` 只装依赖，源码编译交给设备。
 - **回退**：本镜像里 plasmashell 仍然装着，`kosctl stop`/停掉 quickshell 后
   `systemctl --user restart plasma-plasmashell.service` 就能回到原生 Plasma。
 - 上游只维护最新正式版；`NEXTKDE_REF` 固定 tag 更适合可复现的镜像。
+- 交叉编译的版本和产物记在 `/var/lib/gemini/nextkde.prebaked`
+  （时间戳 + commit）；升级 NextKDE 就重跑 `make nextkde-bake`。

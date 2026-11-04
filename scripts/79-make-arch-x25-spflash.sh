@@ -11,7 +11,12 @@ P32="$OUT_DIR/gemini-archlinux-p32-hostkey.img"
 P32ROOT="$OUT_DIR/p32root"
 SCATTER="$PROJECT_ROOT/patches/scatter/MT6797_Android_scatter_x25_x27_LinuxOnly.txt"
 PKG="$OUT_DIR/archlinux-x25-spflash-package"
-ZIP="$PROJECT_ROOT/$OUT_DIR/gemini-archlinux-x25-wifi-spflash.zip"
+# 按桌面口味给 zip 加后缀，免得 nextkde/niri/... 互相覆盖（kde/无桌面沿用原名）
+case "${DESKTOP:-none}" in
+nextkde | niri | hyprland | xfce) ZIP_SUFFIX="-$DESKTOP" ;;
+*) ZIP_SUFFIX="" ;;
+esac
+ZIP="$PROJECT_ROOT/$OUT_DIR/gemini-archlinux-x25-wifi-spflash$ZIP_SUFFIX.zip"
 
 [ -f "$BOOT" ]   || die "missing $BOOT (run 'make bootimg')"
 [ -f "$ROOTFS" ] || die "missing $ROOTFS (run 'make rootfs')"

@@ -1,10 +1,12 @@
 #!/bin/sh
 # NextKDE（KOS Desktop Shell）在 Gemini 上的安装 / 启动助手。
 #
-# 为什么不在做镜像时编译：本仓库的镜像构建跑在 qemu 的 arm64 容器里，
-# NextKDE 的 kos-platform（C++/Qt/KWin）和 kos-data-service（Go）在里面编
-# 要几个小时；镜像里只装运行环境和构建依赖，源码在设备上原生编译一次。
-# 正常由 gemini-nextkde-install.service 在首次开机时调用：
+# 为什么不在做镜像时编译：设备只有 4×A72/A53 + 2 GB 内存，p29 只有 6 GB，
+# 原生编译既慢又占空间。镜像里已经由 scripts/61-nextkde-bake.sh 在主机上交叉
+# 编译好（kos-platform / KWin 效果 / glass / kos-data-service / kos-settings），
+# 所以正常情况下 gemini-nextkde-install.service 只会把用户单元拉起来，不编译。
+# 只有镜像里没有 /var/lib/gemini/nextkde.prebaked（比如开发调试）才会走下面的
+# 源码构建路径：
 #
 #   gemini-nextkde install [ref]   拉源码并构建安装（默认 ref=main）
 #   gemini-nextkde start           启动/重启桌面 shell
@@ -47,6 +49,13 @@ do_install() {
 	# 镜像里已经预编译好（scripts/61-nextkde-bake.sh），只把 shell 拉起来
 	if [ -f /var/lib/gemini/nextkde.prebaked ]; then
 		log "nextkde: 镜像内已预编译（$(cat /var/lib/gemini/nextkde.prebaked)），跳过源码构建"
+		# 交叉编译是在主机上做的，装 KWin 插件之后那一步（同步 GTK 窗口按钮 +
+		# 写默认装饰/动画）要在设备本机跑一次：它在主机上会 qemu fork 失败。
+		if [ -x "/home/$USR/.local/bin/kos-settings" ]; then
+			log "nextkde: 写入窗口默认值（kos-settings --install-window-defaults）"
+			as_user "/home/$USR/.local/bin/kos-settings --install-window-defaults" \
+				|| log "nextkde: 写窗口默认值失败（不影响 shell 启动）"
+		fi
 		as_user "systemctl --user daemon-reload" || true
 		as_user "systemctl --user enable --now kos-platform.service kos-data.service kos-shell.service" ||
 			log "nextkde: 启动用户单元失败，稍后手动 gemini-nextkde start"
