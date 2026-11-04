@@ -42,8 +42,10 @@
    konsole dolphin quickshell xdg-desktop-portal-kde polkit-kde-agent patchelf` +
    fcitx5；会话仍是 `startplasma-wayland`（KDE 分支的 `.zprofile`）。
 2. `make nextkde-bake`（`scripts/61-nextkde-bake.sh`，约 5 分钟）：
-   - 主机 `git clone --depth 1` 源码到 `out-gemini/cache/NextKde`
-     （`NEXTKDE_REF` 可钉版本）；
+   - **每次编上游最新的发布版本**：脚本自己解析 GitHub 上最新的 release tag
+     （先问 `releases/latest`，被限流就取 `git ls-remote` 里版本号最大的 tag，
+     再不行才用默认分支），clone/更新到 `out-gemini/cache/NextKde`，
+     不钉具体提交。要临时固定版本就 `NEXTKDE_REF=v0.1.1 make nextkde-bake`；
    - 从 `out-gemini/cache/pacman-pkg` 里把**只在编译期需要**的三样东西解到
      `out-gemini/cache/aarch64-build-stash`（镜像里故意不带，省 ~1.5 GB）：
      gcc 包的 `crt*.o` / `libgcc.a` / `libstdc++` 头文件、`extra-cmake-modules`、
@@ -125,13 +127,13 @@ make arch-x25-spflash-nextkde  # 打包刷机 zip，约 3 分钟
 
 | 输入 | 这一版用的值 |
 | --- | --- |
-| NextKDE 源码 | `main` @ `3631ffc778078a7a8f29b35513e567641ec3384e`（`NEXTKDE_REF` 可钉 tag/commit） |
+| NextKDE 源码 | 最新 release tag，这一版是 **`v0.1.1`**（`2ca59a1fbe7cd8c4b9c0b9fd960edca6788425c5`）；默认自动解析，`NEXTKDE_REF` 可覆盖 |
 | 内核 | `gemini-7.2.9` @ `26d6aadf1023ffb227dceb8d507b99bd164156d1`（`config.env`） |
 | rootfs | Arch Linux ARM aarch64，`quickshell 0.3.2-1` / `kwin 6.8.2-2` / `plasma-workspace 6.8.2-1` |
 | 宿主工具 | clang 23.1.4 + lld、cmake 4.4.4、ninja 1.13.2、go 1.27.3、patchelf 0.19.2、zstd 1.5.7 |
 | 宿主 Qt6 | `qt6-base 6.12.0-3`（必须和 rootfs 的 qt6-base 同版本，`make deps` 会比对） |
 | 镜像 | 6 GiB ext4，label `GEMINIROOT`，`ROOTFS_SIZE_MB=6144`；p29 收成 `P29_SIZE=6G` |
-| 刷机包 | `out-gemini/gemini-archlinux-x25-wifi-spflash-nextkde.zip`，1 849 707 049 B，sha256 `303fd7f87d829934348846a749409f387c20993431ce2c6c9c68b3002127323a` |
+| 刷机包 | `out-gemini/gemini-archlinux-x25-wifi-spflash-nextkde.zip`，1 847 898 030 B，sha256 `c15b00fb1b77a44b604fbd49015acb2c5d7039d6e29e1d71dfac431bf33a3190` |
 
 不想重编 30 分钟的 rootfs 时，改完树只重打镜像：
 
@@ -139,9 +141,12 @@ make arch-x25-spflash-nextkde  # 打包刷机 zip，约 3 分钟
 make rootfs-repack           # scripts/71-repack-rootfs.sh
 ```
 
-**为什么上游代码和镜像不逐字节可复现**：`kosctl` 的构建产物带时间戳/绝对路径，
-且 `release.json` 会被标记 `"dirty": true`（因为脚本改了 `tools/kosctl` 的两个
-`cmake` 调用）；要严格可复现就钉 `NEXTKDE_REF` 到 tag，并接受 zip 的 sha256 会变。
+**关于"可复现"**：这里刻意**不钉提交**——每次 bake 都取上游最新的发布版本
+（当前 `v0.1.1`），所以上游发新版后 zip 的 sha256 自然会变。上游目前只发源码 tag，
+没有 aarch64 二进制发布包（核对过 releases 页面，只有 `v0.1.0`/`v0.1.1` 两个 tag，
+没有 asset），所以只能从源码编；万一以后发了预编译包，直接把它解进 rootfs 就能跳过
+第 2 步的编译。`release.json` 里的 `"dirty": true` 是因为脚本改了 `tools/kosctl`
+的两个 `cmake` 调用，属正常。
 
 ## 风险 / 需要注意
 
@@ -153,6 +158,7 @@ make rootfs-repack           # scripts/71-repack-rootfs.sh
   但 NextKDE 自己的缩放设置和 KWin 是两套，先别动。
 - **回退**：本镜像里 plasmashell 仍然装着，`kosctl stop`/停掉 quickshell 后
   `systemctl --user restart plasma-plasmashell.service` 就能回到原生 Plasma。
-- 上游只维护最新正式版；`NEXTKDE_REF` 固定 tag 更适合可复现的镜像。
-- 交叉编译的版本和产物记在 `/var/lib/gemini/nextkde.prebaked`
-  （时间戳 + commit）；升级 NextKDE 就重跑 `make nextkde-bake`。
+- 上游只维护最新正式版，本工程也**跟着取最新 release**（不钉提交）。想复刻某一次
+  的镜像才需要 `NEXTKDE_REF=<tag>`。
+- 交叉编译的版本记在 `/var/lib/gemini/nextkde.prebaked`（`时间戳 tag (commit)`）；
+  升级 NextKDE 就是重跑 `make nextkde-bake`。

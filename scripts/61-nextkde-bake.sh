@@ -13,7 +13,10 @@
 #   make nextkde-bake         # 交叉编译 + 装进 out-gemini/rootfs + 重打镜像
 #   make spflash-arch-x25     # 打包成刷机 zip
 #
-# 环境变量：NEXTKDE_REF（默认 main）、NEXTKDE_REPO、NEXTKDE_CACHE、
+# 每次编的都是**最新的发布版本**：默认用 GitHub 上最新的 release tag（拿不到就退到
+# 版本号最大的 tag，再不行用默认分支），不钉具体提交。要临时固定就设 NEXTKDE_REF。
+#
+# 环境变量：NEXTKDE_REF（默认 latest = 最新 release tag）、NEXTKDE_REPO、NEXTKDE_CACHE、
 #           NEXTKDE_BUILD_TYPE（默认 MinSizeRel）、NEXTKDE_JOBS（默认 nproc）、
 #           NEXTKDE_REPACK=0（只装进 rootfs，不重打 ext4 镜像/tar）、
 #           ALARM_MIRROR（缓存里缺包时从哪里下载）
@@ -22,7 +25,7 @@ set -euo pipefail
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OUT_DIR=${OUT_DIR:-$PROJECT_ROOT/out-gemini}
 ROOT=${ROOT:-$OUT_DIR/rootfs}
-REF=${NEXTKDE_REF:-main}
+REF=${NEXTKDE_REF:-latest}   # latest = 自动解析成最新 release tag
 REPO=${NEXTKDE_REPO:-https://github.com/NextKde/NextKde.git}
 CACHE=${NEXTKDE_CACHE:-$OUT_DIR/cache/NextKde}
 BUILD_TYPE=${NEXTKDE_BUILD_TYPE:-MinSizeRel}
@@ -49,6 +52,11 @@ CACHE=$(abspath "$CACHE")
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!!\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31m!!!\033[0m %s\n' "$*" >&2; exit 1; }
+# 这台机器的 sudo 时间戳是按父进程记的，换个进程树就要重新认证；所以非交互
+# 运行开始时把口令放环境里，用 SUDO_ASKPASS 提供（交互运行时就让 sudo 自己问）。
+sudo_() {
+	if [ -n "${SUDO_ASKPASS:-}" ]; then sudo -A "$@"; else sudo "$@"; fi
+}
 
 [ -d "$ROOT/etc" ] || die "$ROOT 不存在；先跑 make rootfs-nextkde"
 [ -x "$ROOT/usr/bin/quickshell" ] || die "rootfs 里没有 quickshell；DESKTOP 是不是没设成 nextkde？"
@@ -81,18 +89,24 @@ else
 	[ -n "${KOS_SUDO_PASSWORD:-}" ] || die "从 stdin 没读到 sudo 口令"
 	export KOS_SUDO_PASSWORD
 	printf '%s\n' "$KOS_SUDO_PASSWORD" | sudo -S -v || die "拿不到 sudo 权限"
+	askpass=$(mktemp)
+	printf '#!/bin/sh\nprintf "%%s\\n" "$KOS_SUDO_PASSWORD"\n' > "$askpass"
+	chmod +x "$askpass"
+	export SUDO_ASKPASS="$askpass"
 fi
 
-# sudo 的时间戳默认 15 分钟就过期，而这次编译可能更久；编译中途弹密码提示会把
-# 非交互运行卡死。用后台任务每 4 分钟续一次（-n 不会提示，过期了它就自己退出）。
-( while sleep 240; do sudo -n -v 2>/dev/null || exit 0; done ) &
-SUDO_KEEPER=$!
-trap 'kill "$SUDO_KEEPER" 2>/dev/null || true' EXIT
+# sudo 的时间戳默认 15 分钟就过期，而编译可能更久；后台每 4 分钟续一次。
+# 非交互时用 askpass 续（票按父进程算，-n 在这里永远拿不到），续不上就退出。
+if [ -n "${SUDO_ASKPASS:-}" ]; then
+	( while sleep 240; do sudo -A -v >/dev/null 2>&1 || exit 0; done ) &
+	SUDO_KEEPER=$!
+	trap 'kill "$SUDO_KEEPER" 2>/dev/null || true; rm -f "$SUDO_ASKPASS"' EXIT
+fi
 
 # rootfs 里 /home/$DESKTOP_USER 在镜像里属目标用户，这里临时改成当前用户以便写入
 if [ "$(stat -c %u "$ROOT/home/$DESKTOP_USER")" != "$(id -u)" ]; then
 	log "把 $ROOT/home/$DESKTOP_USER 临时改成 $(id -un) 以便写入"
-	sudo chown -R "$(id -u):$(id -g)" "$ROOT/home/$DESKTOP_USER"
+	sudo_ chown -R "$(id -u):$(id -g)" "$ROOT/home/$DESKTOP_USER"
 fi
 
 # --- 2. 编译期专用依赖（不进镜像）----------------------------------------------
@@ -185,21 +199,48 @@ log "gcc 运行时版本：$GCC_VER；ECM：$STASH/usr/share/ECM/cmake"
 
 # --- 3. 源码 -------------------------------------------------------------------
 mkdir -p "$(dirname "$CACHE")"
+
+# 上游只发源码 tag（没有 aarch64 二进制发布包），所以"最新发布版本"= 最新 release tag。
+slug=$(printf '%s' "$REPO" | sed -E 's|.*github\.com[:/]||; s|\.git$||')
+if [ "$REF" = latest ] || [ "$REF" = release ]; then
+	# 先问 GitHub API（最准），被限流/断网就退到 ls-remote 里版本号最大的 tag
+	# 注意 set -o pipefail：API 限流/断网时 curl 会返回非 0，必须 || true，
+	# 否则整个脚本会在这里退出
+	REF=$(timeout 25 curl -fsSL "https://api.github.com/repos/$slug/releases/latest" 2>/dev/null \
+		| sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1 || true)
+	if [ -z "$REF" ]; then
+		REF=$(timeout 60 git ls-remote --tags --refs "$REPO" 2>/dev/null \
+			| sed 's|.*refs/tags/||' | grep -E '^v?[0-9]' | sort -V | tail -1 || true)
+	fi
+	[ -n "$REF" ] || { REF=HEAD; warn "查不到最新 release tag，改用默认分支 HEAD"; }
+fi
+log "NextKDE 源码：$REPO @ $REF"
+
 if [ ! -d "$CACHE/.git" ]; then
-	log "克隆 $REPO ($REF) 到 $CACHE"
+	log "克隆 $CACHE"
 	for i in 1 2 3; do
 		rm -rf "$CACHE"
-		git clone --depth 1 --branch "$REF" "$REPO" "$CACHE" && break
+		if [ "$REF" = HEAD ]; then
+			git clone --depth 1 -q "$REPO" "$CACHE" && break
+		else
+			git clone --depth 1 -q --branch "$REF" "$REPO" "$CACHE" && break
+		fi
 		warn "clone 失败（第 $i 次），重试…"
 		sleep 5
 	done
 	[ -d "$CACHE/.git" ] || die "克隆 NextKDE 源码失败"
 else
-	log "更新 $CACHE 到 $REF"
-	git -C "$CACHE" fetch --depth 1 -q origin "$REF" && git -C "$CACHE" checkout -q FETCH_HEAD \
-		|| warn "更新失败，沿用现有工作区"
+	# 换版本时连同上次打的 kosctl 补丁一起丢掉（reset --hard），.build 等未跟踪文件保留
+	for i in 1 2 3; do
+		git -C "$CACHE" fetch --depth 1 -q origin "$REF" \
+			&& git -C "$CACHE" reset --hard -q FETCH_HEAD && break
+		warn "更新到 $REF 失败（第 $i 次），重试…"
+		sleep 5
+	done
+	git -C "$CACHE" rev-parse --verify -q FETCH_HEAD >/dev/null || warn "更新失败，沿用现有工作区"
 fi
-log "源码版本：$(git -C "$CACHE" describe --always --dirty 2>/dev/null || echo unknown)"
+SRC_REV=$(git -C "$CACHE" rev-parse --short HEAD 2>/dev/null || echo unknown)
+log "源码版本：$REF ($SRC_REV)"
 
 # kosctl 的 cmake 调用不带 CMAKE_TOOLCHAIN_FILE，交叉编译必须补上；另外它安装完会
 # 用 kos-settings 同步 GTK 窗口按钮并写默认装饰，那一步在 aarch64 二进制里会
@@ -402,12 +443,12 @@ done
 rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 
 log "把 $ROOT/home/$DESKTOP_USER 交还目标用户 $DESKTOP_USER ($TARGET_UID:$TARGET_GID)"
-sudo chown -R "$TARGET_UID:$TARGET_GID" "$ROOT/home/$DESKTOP_USER"
+sudo_ chown -R "$TARGET_UID:$TARGET_GID" "$ROOT/home/$DESKTOP_USER"
 
 install -d "$ROOT/var/lib/gemini"
-printf '%s\n' "$(date -u +%FT%TZ) $(git -C "$CACHE" describe --always 2>/dev/null || echo unknown)" \
-	| sudo tee "$ROOT/var/lib/gemini/nextkde.prebaked" >/dev/null
-sudo chmod 644 "$ROOT/var/lib/gemini/nextkde.prebaked"
+printf '%s\n' "$(date -u +%FT%TZ) $REF ($SRC_REV)" \
+	| sudo_ tee "$ROOT/var/lib/gemini/nextkde.prebaked" >/dev/null
+sudo_ chmod 644 "$ROOT/var/lib/gemini/nextkde.prebaked"
 
 log "产物"
 ls -l "$ROOT/home/$DESKTOP_USER/.local/libexec/" "$ROOT/home/$DESKTOP_USER/.local/bin/"
