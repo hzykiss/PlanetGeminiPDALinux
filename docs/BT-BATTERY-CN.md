@@ -227,7 +227,8 @@ gemini-cpufreq max 1000000     # 限制最大频率（kHz）
 出站 UDP/123）。`gemini-time-sync` 三层兜底：**状态文件+单调时钟**（没网时按
 "上次校时+运行时长"恢复，冷启动不会停在几个月前）→ **HTTP `Date:` 头**（能吃网页
 就能对时，用 `hwclock --systohc` 写 RTC）→ **NTP**（前两步都失败时才 `set-ntp`）。
-`gemini-time-sync.timer` 开机 20 s 起、之后每 15 min 触发，脚本内部节流成 6 h 一次；
+`gemini-time-sync.timer` 开机 20 s 起、之后每 5 min 触发（刚刷完机的第一次通常还没默认路由，
+失败只告警、不判 failed，5 分钟后自己重试），脚本内部节流成 6 h 一次；
 `gemini-config` 里的「自动校时」开关控制这个 timer。`timesyncd` 配置里仍保留
 `ntp.aliyun.com` 等服务器，换到允许 NTP 的网络时会用到。详见
 [docs/GEMINI-CONFIG-CN.md](GEMINI-CONFIG-CN.md) 的「自动校时」。

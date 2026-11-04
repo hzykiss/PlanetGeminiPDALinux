@@ -86,7 +86,7 @@ Kali 的 rootfs 里没有这些单元，`scripts/64-build-kali-image.sh` 会把 
 | `cpufreq-dt-order.timer` | boot+50 s | 等 A72 preflight 绑上后 `modprobe cpufreq_dt`，并把 governor 切成 `schedutil` |
 | `gemini-a72-online.service` | 开机（轮询） | cpu8/9 上线（`maxcpus=8` 启动） |
 | `gemini-bt-load.timer` | boot+180 s | 载入 CONSYS 蓝牙模块并写 BD 地址（见下文为什么要等 3 分钟） |
-| `gemini-time-sync.timer` | boot+20 s，之后每 15 min 敲一次（脚本内部节流成 6 h） | RTC 没有电池备份、路由器又拦 UDP/123，所以用 HTTP `Date:` 头对时；没网时按「上次校时+单调时钟」恢复。⚠️ 2026-11-04 前的镜像只装了 `.timer` 没装 `.service`，这条从来没跑过（已修 `scripts/64-build-kali-image.sh`） |
+| `gemini-time-sync.timer` | boot+20 s，之后每 5 min 敲一次（脚本内部节流成 6 h；开机那一次没网只告警） | RTC 没有电池备份、路由器又拦 UDP/123，所以用 HTTP `Date:` 头对时；没网时按「上次校时+单调时钟」恢复。⚠️ 2026-11-04 前的镜像只装了 `.timer` 没装 `.service`，这条从来没跑过（已修 `scripts/64-build-kali-image.sh`） |
 | `gemini-audio-route.service` | 登录之前 | 套 DAPM 路由（否则 PipeWire 只剩 Dummy Output） |
 | `gemini-quiet-console` / `gemini-verbose-on-shutdown` | 开机 / 关机 | 控制台日志噪音 |
 | `gemini-config-apply.service` | 开机 | 应用 `gemini-config` 存的开关状态 |

@@ -4,8 +4,10 @@ Description=Periodic clock sync (HTTP Date header; survives NTP being blocked)
 [Timer]
 # early, but after NetworkManager had a chance to associate
 OnBootSec=20s
-# every 15 min; the helper decides whether a real sync is due (default 6 h)
-OnUnitInactiveSec=15min
+# 5 min: a fresh flash boots months behind and the first attempt usually runs
+# before USB/WiFi has a default route, so retry early.  The helper itself only
+# does a real sync every INTERVAL_HOURS (6 h), so the extra runs are no-ops.
+OnUnitInactiveSec=5min
 AccuracySec=1min
 Unit=gemini-time-sync.service
 

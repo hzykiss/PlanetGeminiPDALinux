@@ -294,7 +294,10 @@ check) do_check ;;
 boot)
 	acquire_lock
 	monotonic_restore || true
-	do_sync || exit 1
+	# 开机这一次失败很正常（usb0/WiFi 还没起来、没有默认路由），不该让
+	# systemd 把 gemini-time-sync.service 记成 failed、把系统显示成 degraded——
+	# 定时器 5 分钟后会再来。手动的 --sync / --force 仍然如实返回非零。
+	do_sync || warn "这次没校上（多半是还没网），定时器会继续重试"
 	;;
 sync)
 	acquire_lock

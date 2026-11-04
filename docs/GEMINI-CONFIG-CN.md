@@ -144,7 +144,8 @@ AP 又会丢弃出网 UDP/123，`systemd-timesyncd` 永远超时 —— apt/pacm
 | ② | HTTP `Date:` 头 | 只要能开网页就能对时（`/dev/tcp` 直连 80，不依赖 curl/wget），依次问 `www.baidu.com`、`www.taobao.com`、`www.archlinux.org`、`example.com`、`time.cloudflare.com`，两个源相差 ≤3 s 才采信 |
 | ③ | NTP | ②全失败时才顺手 `timedatectl set-ntp true`，不等结果 |
 
-驱动方式：`gemini-time-sync.timer`（`OnBootSec=20s`、`OnUnitInactiveSec=15min`）
+驱动方式：`gemini-time-sync.timer`（`OnBootSec=20s`、`OnUnitInactiveSec=5min`；开机那次没网
+只告警不算失败，避免系统显示 degraded）
 跑 `gemini-time-sync.service` → `/usr/local/bin/gemini-time-sync --boot`。
 脚本自己节流成 **6 小时**一次真正的网络查询，所以 15 分钟一次的 timer 几乎不花钱。
 
