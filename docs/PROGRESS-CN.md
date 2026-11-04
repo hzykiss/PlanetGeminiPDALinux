@@ -992,3 +992,34 @@ error: restricting filesystem access failed because Landlock is not supported by
 **落点**：`patches/kernel/0030-mtk-jpeg-finish-m2m-drain.patch`、
 `patches/config/gemini-arch-linux-gemini.fragment`（landlock）、
 `tools/gemini-media-check.sh`。
+
+## 2026-11-05：电量突降 0 %、换电池后的 Qmax、面板电池/亮度图标消失
+
+三件事碰在一起，都落在 B 机上：
+
+1. **电量偶尔突然 0 % 并弹"电量不足"**。UPower 历史里容量每 5 s 在真实值和 0
+   之间跳（`83.000` / `0.000` 交替），根因是 MT6351 FGADC 的电流采样会给出
+   `-5.3 A`、`+2.8 A` 这种物理上不可能的值，模型对每个采样做 IR 补偿
+   （R≈120 mΩ）后 OCV 被挪 0.6 V；采样不可用时驱动返回 `-ENODATA`，
+   **UPower 把"读不到"画成 0 %**。已在 `patches/kernel/0036` 里改成
+   5 采样中位数 + 端电压兜底 + 连续两次才判空 + 断点重锚每采样 ≤20 % +
+   采样失败不再丢弃已发布估算，详见 `docs/BT-BATTERY-CN.md`。
+2. **新电池是 4000 mAh**（原厂 4268）。板级 DTS 覆盖 `mediatek,capacity-model`
+   与 `charge-full-design-microamp-hours`，否则满放停在 6 %、健康度 107 %。
+3. **面板上的电池/亮度图标消失** = PowerDevil 根本没起来：
+   `gemini-libs-preload.service` 同时 `After=plasma-workspace.target` 和
+   `WantedBy=default.target` 造成 ordering cycle，systemd 拆环时把
+   `plasma-powerdevil.service` 的 job 删掉了（`Found ordering cycle: … Job
+   plasma-powerdevil.service/start deleted`）。去掉那条 `After=` 后本机 0 个
+   ordering cycle、PowerDevil active、BrightnessControl 可读。
+
+**落点**：`patches/kernel/0036-power-fgadc-robust-samples.patch`、
+`patches/dts/mt6797-gemini-pda-linux-gemini.dts`（`&mt6351fgadc`）、
+`rootfs/overlay-linux-gemini/home/gemini/.config/systemd/user/gemini-libs-preload.service`、
+`docs/BT-BATTERY-CN.md`。B 已刷 `#105`/#107 验证：容量稳定、无 0 %/−ENODATA。
+
+**设备识别提醒**（差点刷错机器）：两台 USB gadget 的 MAC 和 `usb0` 地址都可能相同，
+网络侧看不出是谁。**eMMC 序列号唯一**：A = `0x22da8f3a`，B = `0x5b3ff93b`
+（`cat /sys/block/mmcblk0/device/serial`）。本次 A 挂在宿主 `enp0s20f0u1`（10.15.19.82）、
+B 挂在 `enp0s20f0u5`（10.15.20.83，需要 `ip route replace 10.15.20.83/32 dev
+enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。

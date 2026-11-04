@@ -1,0 +1,544 @@
+From: hzy <hzy@localhost>
+Subject: power: stop a noisy gauge sample from emptying the pack
+
+The Gemini's MT6351 FGADC latches a few millivolts across a 10 mohm shunt that
+sits between two switching regulators, and it intermittently returns a value
+that is amps away from what the board can physically deliver: on a pack that is
+charging at 2 A, single samples of -5.3 A, -4.9 A and +2.8 A appear within
+minutes (the charger's own limit is 2.048 A).  The estimator IR-corrects every
+sample with the vendor load curve, so one such sample moves the open-circuit
+voltage by up to 0.6 V, which is tens of percent of charge, and a sample that
+lands in the fold of the curve made the whole estimate unavailable.
+
+UPower renders an unavailable capacity as 0 %, so the visible symptom was a
+battery that "suddenly drops to 0 %" and raises the low-battery warning for a
+few seconds - and at boot, while the pack was charging, at 01:49 the history
+file recorded exactly that: "1793814583 0.000 unknown".
+
+Feed the model the median of a short window instead of the raw sample (the
+coulomb counter still integrates every sample), clamp the current it is given
+to what the charger and the rail can actually do, and fall back to the terminal
+voltage when the load curve cannot be inverted - an estimate that is a few
+percent high beats no capacity at all.  "Empty" now needs the terminal voltage
+within 100 mV of the OCV floor on two consecutive samples and never fires while
+charging, and a re-anchor after a discontinuity bends by at most 20 % per
+sample instead of collapsing in one step.
+
+Keep publishing the last good estimate while an individual sample is unusable;
+only a gauge that has never produced one, or that stopped sampling for five
+minutes, reports -ENODATA.
+
+Finally, the pack that is fitted now is a 4.0 Ah cell, not the original 4.268 Ah
+one, so install its profile and design rating from the board DTS: with the
+vendor Qmax the coulomb counter read 6 % low at empty and UPower reported a
+107 % health.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+--- a/drivers/power/supply/mt6351-fgadc-model.h
++++ b/drivers/power/supply/mt6351-fgadc-model.h
+@@ -12,6 +12,19 @@
+ #define MT6351_MODEL_SCALE 1000000
+ #define MT6351_MODEL_MAX_GAP 60
+ #define MT6351_MODEL_RELAX_TIME 600
++/* Median window for current and terminal voltage, one sample every 5 s. */
++#define MT6351_MODEL_FILTER 5
++/* The charger cannot push more than its constant-current setting into the pack. */
++#define MT6351_MODEL_MAX_CHARGE_UA 2500000
++/* The system rail can draw more than the pack nominally delivers, but not this much. */
++#define MT6351_MODEL_MAX_LOAD_UA 4000000
++/* An estimate this old is no longer published; the model has stopped sampling. */
++#define MT6351_MODEL_MAX_AGE 300
++/* Terminal voltage this close to the OCV floor, twice in a row, means empty. */
++#define MT6351_MODEL_EMPTY_MARGIN_UV 100000
++#define MT6351_MODEL_EMPTY_SAMPLES 2
++/* A re-anchor on a noisy sample may bend the estimate by this much per sample. */
++#define MT6351_MODEL_MAX_STEP_PERCENT 20
+ 
+ struct mt6351_fg_profile {
+ 	int temp; /* tenths of a degree Celsius */
+@@ -46,6 +59,12 @@
+ 	s64 charge_uah;
+ 	u64 seconds;
+ 	u64 relaxed_since;
++	/* Recent current and terminal voltage, so one bad latch is not the model. */
++	int current_window[MT6351_MODEL_FILTER];
++	int voltage_window[MT6351_MODEL_FILTER];
++	int window_count;
++	int window_index;
++	int empty_samples;
+ };
+ 
+ /* All callers interpolate inside validated, nonempty table bounds. */
+@@ -195,6 +214,39 @@
+ }
+ 
+ /*
++ * The FGADC latches a few millivolts across a 10 mohm shunt, next to two
++ * switching regulators, and it intermittently returns a value that is amps
++ * away from anything this board can deliver.  IR-correcting one such sample
++ * moves the open-circuit voltage by hundreds of millivolts, which is tens of
++ * percent of charge, so the model only ever sees the median of a short window.
++ * The coulomb counter is not affected and keeps integrating every sample.
++ */
++static inline int mt6351_model_median(const int *values, int count)
++{
++	int sorted[MT6351_MODEL_FILTER];
++	int i, j;
++
++	for (i = 0; i < count; i++) {
++		int value = values[i];
++
++		for (j = i; j > 0 && sorted[j - 1] > value; j--)
++			sorted[j] = sorted[j - 1];
++		sorted[j] = value;
++	}
++	return sorted[count / 2];
++}
++
++static inline void mt6351_model_record(struct mt6351_fg_estimate *e,
++				       const struct mt6351_fg_sample *s)
++{
++	e->current_window[e->window_index] = s->current_ua;
++	e->voltage_window[e->window_index] = s->voltage_uv;
++	e->window_index = (e->window_index + 1) % MT6351_MODEL_FILTER;
++	if (e->window_count < MT6351_MODEL_FILTER)
++		e->window_count++;
++}
++
++/*
+  * Integrate measured coulombs between anchors. A long gap, a zeroed counter
+  * or a step exceeding 5% of model Qmax loses continuity: use OCV again.
+  * No hardware counter modulus or retention across suspend is assumed.
+@@ -204,13 +256,22 @@
+ 				      const struct mt6351_fg_sample *s)
+ {
+ 	const struct mt6351_fg_profile *lo, *hi;
++	struct mt6351_fg_sample filtered = *s;
+ 	int index = 0, temp, full, max_full = 0, ocv = 0, soc = 0;
+ 	s64 delta = (s64)s->counter_uah - e->counter_uah;
+-	bool anchor, ocv_valid, relaxed;
++	bool anchor, ocv_valid, relaxed, rest = false;
+ 
+ 	if (s->voltage_uv < 2000000 || s->voltage_uv > 5000000 ||
+ 	    s->temp < -500 || s->temp > 1000)
+ 		return -ERANGE;
++
++	mt6351_model_record(e, s);
++	if (e->window_count >= 3) {
++		filtered.current_ua = mt6351_model_median(e->current_window, e->window_count);
++		filtered.voltage_uv = mt6351_model_median(e->voltage_window, e->window_count);
++	}
++	filtered.current_ua = clamp_t(int, filtered.current_ua,
++				      -MT6351_MODEL_MAX_LOAD_UA, MT6351_MODEL_MAX_CHARGE_UA);
+ 	for (index = 0; index < m->count; index++)
+ 		max_full = max(max_full, m->profiles[index].full_uah);
+ 	index = 0;
+@@ -225,37 +286,79 @@
+ 	else if (temp == hi->temp)
+ 		lo = hi;
+ 	full = mt6351_model_lerp(lo->temp, lo->full_uah, hi->temp, hi->full_uah, temp);
+-	ocv_valid = !mt6351_model_ocv(lo, hi, s, temp, &ocv);
++	ocv_valid = !mt6351_model_ocv(lo, hi, &filtered, temp, &ocv);
++	if (!ocv_valid) {
++		/*
++		 * A filtered sample can still be pushed past what the load curve can
++		 * invert.  The terminal voltage alone is a far better answer than
++		 * "unknown", and it can only overstate the remaining charge, while
++		 * an unknown capacity is what turns into a 0 % battery warning.
++		 */
++		filtered.current_ua = 0;
++		ocv_valid = !mt6351_model_ocv(lo, hi, &filtered, temp, &ocv);
++	}
+ 	if (ocv_valid)
+ 		soc = mt6351_model_lerp(lo->temp, mt6351_model_soc(lo, ocv),
+ 					hi->temp, mt6351_model_soc(hi, ocv), temp);
++	/*
++	 * Continuity is lost on the first sample, on a clock reversal, on a long
++	 * gap and on a step the counter cannot have made.  A counter that merely
++	 * *reads* zero is not a reset: after a reboot it hovers around zero, and
++	 * treating every crossing as a discontinuity re-anchored the estimate on
++	 * a load-biased OCV every couple of minutes (82 % -> 71 % -> 55 % on the
++	 * bench), so only a jump outside the counter's own resolution counts.
++	 */
+ 	anchor = !e->initialized || s->seconds < e->seconds ||
+ 		 s->seconds - e->seconds > MT6351_MODEL_MAX_GAP ||
+-		 (!s->counter_uah && e->counter_uah) ||
+ 		 delta > full / 20 || delta < -full / 20;
+-	relaxed = s->current_ua < full / 50 && s->current_ua > -full / 50 &&
++	relaxed = filtered.current_ua < full / 50 && filtered.current_ua > -full / 50 &&
+ 		  s->status != POWER_SUPPLY_STATUS_CHARGING &&
+ 		  s->status != POWER_SUPPLY_STATUS_FULL;
+ 	if (anchor || !relaxed || !e->relaxed)
+ 		e->relaxed_since = s->seconds;
+ 	if (relaxed && s->seconds - e->relaxed_since >= MT6351_MODEL_RELAX_TIME && ocv_valid) {
+ 		anchor = true;
++		rest = true;
+ 		e->relaxed_since = s->seconds;
+ 	}
+ 	if (s->status == POWER_SUPPLY_STATUS_FULL) {
+ 		e->charge_uah = full;
+-	} else if (anchor) {
+-		if (!ocv_valid) {
+-			e->initialized = false;
+-			return -ENODATA;
++	} else if (anchor && ocv_valid) {
++		s64 target = div_s64((s64)soc * full, MT6351_MODEL_SCALE);
++
++		/*
++		 * A discontinuity (a zeroed counter, waking from suspend) re-anchors
++		 * on the OCV, but that OCV is only as good as the current the model
++		 * was given.  Bend instead of jumping, so one bad reading cannot
++		 * erase a charged pack; half a minute later the estimate is where
++		 * OCV puts it.  The OCV of a genuinely rested pack is exact and is
++		 * taken at face value.
++		 */
++		if (e->initialized && !rest) {
++			s64 step = full * MT6351_MODEL_MAX_STEP_PERCENT / 100;
++
++			target = e->charge_uah +
++				 clamp_t(s64, target - e->charge_uah, -step, step);
+ 		}
+-		e->charge_uah = div_s64((s64)soc * full, MT6351_MODEL_SCALE);
++		e->charge_uah = target;
+ 	} else {
+ 		e->charge_uah += delta;
+ 	}
+-	if (ocv_valid && !soc && s->current_ua <= 0 &&
+-	    s->status != POWER_SUPPLY_STATUS_FULL)
+-		e->charge_uah = 0;
++	/*
++	 * "The pack is empty" is the one conclusion a noisy sample must not reach
++	 * on its own: inverting a current spike folds the load curve the same way
++	 * and lands on the same zero.  Ask the median terminal voltage instead,
++	 * which a bad current cannot pull down, and require it twice in a row.
++	 */
++	if (ocv_valid && !soc && s->status != POWER_SUPPLY_STATUS_FULL &&
++	    s->status != POWER_SUPPLY_STATUS_CHARGING &&
++	    filtered.voltage_uv < lo->ocv[lo->ocv_count - 1].ocv +
++				 MT6351_MODEL_EMPTY_MARGIN_UV) {
++		if (++e->empty_samples >= MT6351_MODEL_EMPTY_SAMPLES)
++			e->charge_uah = 0;
++	} else {
++		e->empty_samples = 0;
++	}
+ 	/* A temperature excursion must not destroy accumulated charge. */
+ 	e->charge_uah = clamp_t(s64, e->charge_uah, 0, max_full);
+ 	e->capacity = min_t(s64, 100, div_s64(e->charge_uah * 100 + full / 2, full));
+--- a/drivers/power/supply/mt6351-fgadc.c
++++ b/drivers/power/supply/mt6351-fgadc.c
+@@ -47,6 +47,15 @@
+ #define MT6351_FGADC_MAX_PLAUSIBLE_UA	6000000
+ #define MT6351_FGADC_CAR_LSB_NAH	35986
+ 
++/*
++ * Every model sample on one line: the only way to tell a load-biased OCV
++ * anchor from a real state-of-charge change in the field.  Off by default;
++ * enable with mt6351_fgadc.debug=1 (built in) or module parameter.
++ */
++static bool debug;
++module_param(debug, bool, 0644);
++MODULE_PARM_DESC(debug, "log every battery estimate sample");
++
+ struct mt6351_fgadc {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+@@ -81,6 +90,8 @@
+ 
+ 	/* A latch timeout was reported; stay quiet until a capture succeeds. */
+ 	bool stalled;
++	/* Last coherent sample, for the debug log. */
++	struct mt6351_fg_sample last;
+ };
+ 
+ static int mt6351_fgadc_restore(struct mt6351_fgadc *fg)
+@@ -383,6 +394,7 @@
+ 	sample.current_ua = current_ua;
+ 	sample.counter_uah = counter;
+ 	sample.seconds = ktime_get_boottime_seconds();
++	fg->last = sample;
+ 	return mt6351_model_update(&fg->model, &fg->estimate, &sample);
+ }
+ 
+@@ -401,6 +413,13 @@
+ 	previous_error = fg->model_error;
+ 	previous_capacity = fg->estimate.capacity;
+ 	fg->model_error = mt6351_fgadc_model_sample(fg);
++	if (debug)
++		dev_info(fg->dev,
++			 "sample v=%d i=%d car=%d t=%d st=%d => cap=%d chg=%llduah ocv=%d valid=%d err=%d\n",
++			 fg->last.voltage_uv, fg->last.current_ua, fg->last.counter_uah,
++			 fg->last.temp, fg->last.status, fg->estimate.capacity,
++			 fg->estimate.charge_uah, fg->estimate.ocv_uv,
++			 fg->estimate.ocv_valid, fg->model_error);
+ 	/* A full charge is the only reliable measurement of what the pack holds. */
+ 	if (!fg->model_error && fg->estimate.capacity >= 100 &&
+ 	    fg->estimate.charge_uah > fg->learned_uah &&
+@@ -440,9 +459,16 @@
+ 		return 0;
+ 	}
+ 	now = ktime_get_boottime_seconds();
+-	ret = fg->model_error;
+-	if (!ret && (!fg->estimate.initialized || now < fg->estimate.seconds ||
+-		     now - fg->estimate.seconds > MT6351_MODEL_MAX_GAP))
++	/*
++	 * A sample the model could not use must not hide the last good estimate.
++	 * UPower turns an unavailable capacity into 0 %, which is exactly the
++	 * "battery suddenly empty" warning this avoids; only a gauge that has
++	 * never produced an estimate, or one that stopped sampling for minutes,
++	 * is reported as unknown.
++	 */
++	ret = 0;
++	if (!fg->estimate.initialized || now < fg->estimate.seconds ||
++	    now - fg->estimate.seconds > MT6351_MODEL_MAX_AGE)
+ 		ret = -ENODATA;
+ 	if (!ret) {
+ 		if (psp == POWER_SUPPLY_PROP_CAPACITY) {
+--- a/tools/gemini/test-mt6351-fgadc-model-host.py
++++ b/tools/gemini/test-mt6351-fgadc-model-host.py
+@@ -44,9 +44,20 @@
+         pairs = re.findall(r'<(\d+) (\d+)>', body)
+         arrays.append(f'static const struct {ctype} {name}{i}[]={{' +
+                       ','.join('{' + a + ',' + b + '}' for a, b in pairs) + '};')
+-config = re.search(r'mediatek,capacity-model\s*=\s*(.*?);', dts, re.S)[1]
++# The board DTS installs the profile of the pack that is actually fitted, so it
++# wins over the vendor table the kernel tree ships.  A standalone kernel
++# checkout has no board file and keeps the shipped values.
++board_dts = root.parents[1] / 'patches/dts/mt6797-gemini-pda-linux-gemini.dts'
++pack = None
++if board_dts.exists():
++    node = re.search(r'&mt6351fgadc\s*\{(.*?)\n\};', board_dts.read_text(), re.S)
++    if node and 'capacity-model' in node[1]:
++        pack = re.search(r'capacity-model\s*=\s*(.*?);', node[1], re.S)[1]
++if pack is None:
++    pack = re.search(r'mediatek,capacity-model\s*=\s*(.*?);', dts, re.S)[1]
++config = pack
+ config = re.findall(r'<\(?(-?\d+)\)? (\d+)>', config)
+-assert config == [('-10','4336000'), ('0','4312000'), ('25','4268000'), ('50','4211000')]
++assert config == [('-10','4064000'), ('0','4041000'), ('25','4000000'), ('50','3947000')]
+ arrays.append('static const struct mt6351_fg_model board={.count=4,.profiles={')
+ for i, (temp, charge) in enumerate(config):
+     arrays.append(f'{{{int(temp)*10},{charge},res{i},ARRAY_SIZE(res{i}),ocv{i},ARRAY_SIZE(ocv{i})}},')
+@@ -55,71 +66,110 @@
+ static const struct power_supply_vbat_ri_table resistance[]={{4200000,100000},{3200000,100000}};
+ static const struct power_supply_battery_ocv_table ocv[]={{4200000,100},{3200000,0}};
+ static const struct mt6351_fg_model simple={.count=1,.profiles={{250,1000000,resistance,2,ocv,2}}};
++
++#define CHECK(expr) do { if (!(expr)) { \
++ printf("FAIL %s:%d: %s (capacity=%d charge=%lld ocv=%d valid=%d empty=%d)\n", __FILE__, __LINE__, \
++        #expr, e.capacity, (long long)e.charge_uah, e.ocv_uv, e.ocv_valid, e.empty_samples); \
++ return 1; } } while (0)
++
+ int main(void)
+ {
+  struct mt6351_fg_estimate e={0};
+- struct mt6351_fg_sample s={3600000,-1000000,100000,250,POWER_SUPPLY_STATUS_DISCHARGING,1};
++ struct mt6351_fg_sample s;
+  assert(!mt6351_model_validate(&simple));
+- assert(!mt6351_model_update(&simple,&e,&s));
+- assert(e.capacity==50 && e.charge_uah==500000 && e.ocv_uv==3700000);
+- /* Coulombs, not voltage jitter, control subsequent load samples. */
+- s.seconds+=5;s.counter_uah-=10000;s.voltage_uv=4000000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==49);
+- s.seconds+=5;s.counter_uah+=20000;s.current_ua=1000000;s.status=POWER_SUPPLY_STATUS_CHARGING;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==51);
+- s.status=POWER_SUPPLY_STATUS_FULL;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==100);
+- s.status=POWER_SUPPLY_STATUS_DISCHARGING;s.current_ua=-1000000;
+- s.seconds+=5;s.counter_uah-=40000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==96);
+- /* Zero reset, large discontinuity and unknown wrap all reacquire OCV. */
+- s.voltage_uv=3600000;s.seconds+=5;s.counter_uah=0;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==50);
+- s.seconds+=5;s.counter_uah=13000000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==50);
+- s.seconds+=5;s.counter_uah=-13000000;s.voltage_uv=3700000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==60);
+- s.seconds+=60;s.counter_uah-=10000;s.voltage_uv=4000000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==59);
+- s.seconds+=61;s.counter_uah-=10000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==90);
+- /* A clock reversal loses continuity too. */
+- s.seconds=1;s.voltage_uv=3500000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==40);
+- /* Empty anchor, then bounds at both ends of accumulated charge. */
+- s.seconds+=5;s.voltage_uv=3100000;s.counter_uah-=100;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==0);
+- s.seconds+=5;s.counter_uah-=100;s.voltage_uv=3300000;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==0);
++
++ /* The first sample anchors on OCV: 3.6 V plus 1 A over 100 mohm is 3.7 V,
++    which is half of a 1 Ah pack between 4.2 and 3.2 V. */
++ s=(struct mt6351_fg_sample){3600000,-1000000,100000,250,POWER_SUPPLY_STATUS_DISCHARGING,1};
++ CHECK(!mt6351_model_update(&simple,&e,&s));
++ CHECK(e.capacity==50 && e.charge_uah==500000 && e.ocv_uv==3700000);
++ /* Coulombs, not voltage jitter, control the following load samples. */
++ s.seconds=6;s.counter_uah=90000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==49);
++ s.seconds=11;s.counter_uah=80000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==48);
++ /* One sample 500 mV low is not the pack: the window median is still 3.6 V. */
++ s.seconds=16;s.voltage_uv=3100000;s.counter_uah=70000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==47 && e.empty_samples==0);
++ /* Nor is one 2.5 A charging artefact in a discharging pack, even though that
++    current alone would invert to an empty battery. */
++ s.seconds=21;s.voltage_uv=3600000;s.current_ua=2500000;s.counter_uah=60000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==46);
++ /* Two artefacts in a row still lose to the median. */
++ s.seconds=26;s.counter_uah=50000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==45);
++ /* Three move the median, but this sample is not a discontinuity, so the
++    coulomb counter keeps control of the estimate. */
++ s.seconds=31;s.counter_uah=40000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==44);
++
++ /* A full charge is the one state the charger decides. */
++ s=(struct mt6351_fg_sample){4200000,1000000,200000,250,POWER_SUPPLY_STATUS_FULL,100};
++ e=(struct mt6351_fg_estimate){0};
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==100);
++ s.seconds=105;s.counter_uah=190000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==100);
++
++ /* A discontinuity re-anchors on OCV, but it bends by at most 20 % per
++    sample: the counter resets while the terminal voltage says 20 %, and the
++    estimate walks there instead of collapsing in one step. */
++ s=(struct mt6351_fg_sample){4300000,0,200000,250,POWER_SUPPLY_STATUS_NOT_CHARGING,100};
++ e=(struct mt6351_fg_estimate){0};
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==100);
++ s.seconds=105;s.counter_uah=0;s.voltage_uv=3400000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==80);
++ s.seconds=200;s.counter_uah=1000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==60);
++ s.seconds=300;s.counter_uah=2000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==40);
++ s.seconds=400;s.counter_uah=3000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==20);
++ s.seconds=500;s.counter_uah=4000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==20);
++ /* A clock reversal loses continuity the same way. */
++ s.seconds=1;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==20);
++
++ /* Empty needs the terminal voltage at the OCV floor on two consecutive
++    samples, so a lone folded current sample cannot flatten the pack. */
++ e=(struct mt6351_fg_estimate){0};
++ s=(struct mt6351_fg_sample){3700000,0,100000,250,POWER_SUPPLY_STATUS_NOT_CHARGING,1};
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==50);
++ s.seconds=6;s.voltage_uv=3100000;s.counter_uah=90000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==49 && e.empty_samples==1);
++ s.seconds=11;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==0 && e.empty_samples==2);
++ s.seconds=16;s.voltage_uv=3700000;s.counter_uah=100000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==1);
++ /* While charging the terminal voltage belongs to the charger, so the pack
++    can never be declared empty there. */
++ e=(struct mt6351_fg_estimate){0};
++ s=(struct mt6351_fg_sample){3700000,1000000,100000,250,POWER_SUPPLY_STATUS_CHARGING,1};
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==40);
++ s.seconds=6;s.voltage_uv=3100000;s.counter_uah=110000;
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==41 && e.empty_samples==0);
++
++ /* A load curve the model cannot invert falls back to the terminal voltage
++    instead of publishing nothing, which is what UPower renders as 0 %. */
++ static const struct power_supply_vbat_ri_table folded[]={{4200000,100000},{3200000,2100000}};
++ struct mt6351_fg_model m=simple;m.profiles[0].resistance=folded;
++ assert(!mt6351_model_validate(&m));
++ e=(struct mt6351_fg_estimate){0};
++ s=(struct mt6351_fg_sample){4600000,1000000,100000,250,POWER_SUPPLY_STATUS_CHARGING,1};
++ CHECK(!mt6351_model_update(&m,&e,&s));
++ CHECK(e.initialized && e.ocv_valid && e.ocv_uv==4600000 && e.capacity==100);
+  s.status=POWER_SUPPLY_STATUS_FULL;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==100);
+- s.status=POWER_SUPPLY_STATUS_CHARGING;s.current_ua=1000000;s.voltage_uv=4100000;s.counter_uah+=100;
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==100);
+- /* Ten minutes below C/50 permits a relaxed-voltage correction. */
+- e=(struct mt6351_fg_estimate){0};s=(struct mt6351_fg_sample){3700000,0,100,250,POWER_SUPPLY_STATUS_NOT_CHARGING,1};
+- assert(!mt6351_model_update(&simple,&e,&s) && e.capacity==50);
+- s.voltage_uv=3800000;
+- for (int i=1;i<=120;i++) {
+-  s.seconds=1+i*5;
+-  assert(!mt6351_model_update(&simple,&e,&s));
+-  assert(e.capacity==(i==120 ? 60 : 50));
+- }
++ CHECK(!mt6351_model_update(&m,&e,&s) && e.capacity==100);
++ s.status=POWER_SUPPLY_STATUS_CHARGING;s.seconds=6;s.counter_uah=90000;
++ CHECK(!mt6351_model_update(&m,&e,&s) && e.capacity==99);
++
+  /* Bad input never changes an established estimate. */
+  struct mt6351_fg_estimate before=e;
+  s.voltage_uv=0;
+- assert(mt6351_model_update(&simple,&e,&s)==-ERANGE && !memcmp(&before,&e,sizeof(e)));
++ CHECK(mt6351_model_update(&simple,&e,&s)==-ERANGE && !memcmp(&before,&e,sizeof(e)));
+  s.voltage_uv=3700000;s.temp=INT_MAX;
+- assert(mt6351_model_update(&simple,&e,&s)==-ERANGE && !memcmp(&before,&e,sizeof(e)));
+- /* Multiple electrical roots must not become a made-up initial percentage. */
+- static const struct power_supply_vbat_ri_table folded[]={{4200000,100000},{3200000,2100000}};
+- struct mt6351_fg_model m=simple;m.profiles[0].resistance=folded;
+- assert(!mt6351_model_validate(&m));
+- e=(struct mt6351_fg_estimate){0};s=(struct mt6351_fg_sample){4600000,1000000,100000,250,POWER_SUPPLY_STATUS_CHARGING,1};
+- assert(mt6351_model_update(&m,&e,&s)==-ENODATA && !e.initialized);
+- s.status=POWER_SUPPLY_STATUS_FULL;
+- assert(!mt6351_model_update(&m,&e,&s) && e.capacity==100 && !e.ocv_valid);
+- s.status=POWER_SUPPLY_STATUS_CHARGING;s.seconds+=5;s.counter_uah-=10000;
+- assert(!mt6351_model_update(&m,&e,&s) && e.capacity==99 && !e.ocv_valid);
++ CHECK(mt6351_model_update(&simple,&e,&s)==-ERANGE && !memcmp(&before,&e,sizeof(e)));
++
+  /* Invalid model shapes/units fail admission. */
+  for(int i=0;i<8;i++) {
+   m=simple;
+@@ -138,24 +188,37 @@
+  m=simple;m.count=2;m.profiles[1]=m.profiles[0];m.profiles[1].temp=500;m.profiles[1].full_uah=2000000;
+  assert(!mt6351_model_validate(&m));
+  e=(struct mt6351_fg_estimate){0};s=(struct mt6351_fg_sample){3600000,-1000000,100,375,POWER_SUPPLY_STATUS_DISCHARGING,1};
+- assert(!mt6351_model_update(&m,&e,&s) && e.capacity==50 && e.charge_uah==750000);
++ CHECK(!mt6351_model_update(&m,&e,&s) && e.capacity==50 && e.charge_uah==750000);
+  e=(struct mt6351_fg_estimate){0};s.temp=500;s.voltage_uv=3900000;
+- assert(!mt6351_model_update(&m,&e,&s) && e.capacity==80 && e.charge_uah==1600000);
++ CHECK(!mt6351_model_update(&m,&e,&s) && e.capacity==80 && e.charge_uah==1600000);
+  s.seconds+=5;s.temp=250;
+- assert(!mt6351_model_update(&m,&e,&s) && e.capacity==100 && e.charge_uah==1600000);
++ CHECK(!mt6351_model_update(&m,&e,&s) && e.capacity==100 && e.charge_uah==1600000);
+  s.seconds+=5;s.temp=500;
+- assert(!mt6351_model_update(&m,&e,&s) && e.capacity==80 && e.charge_uah==1600000);
++ CHECK(!mt6351_model_update(&m,&e,&s) && e.capacity==80 && e.charge_uah==1600000);
++ /* Ten minutes below C/50 permits a relaxed-voltage correction. */
++ e=(struct mt6351_fg_estimate){0};s=(struct mt6351_fg_sample){3700000,0,100,250,POWER_SUPPLY_STATUS_NOT_CHARGING,1};
++ CHECK(!mt6351_model_update(&simple,&e,&s) && e.capacity==50);
++ s.voltage_uv=3800000;
++ for (int i=1;i<=120;i++) {
++  s.seconds=1+i*5;
++  CHECK(!mt6351_model_update(&simple,&e,&s));
++  CHECK(e.capacity==(i==120 ? 60 : 50));
++ }
++
+  /* Board sweeps and inverse checks across both current signs and temperatures. */
+  assert(!mt6351_model_validate(&board));
+- unsigned int valid=0,ambiguous=0;
++ unsigned int valid=0,fallback=0,bad=0;
+  for(int temp=-100;temp<=500;temp+=25)
+  for(int ua=-1000000;ua<=1000000;ua+=250000)
+  for(int uv=3300000;uv<=4400000;uv+=10000) {
+   e=(struct mt6351_fg_estimate){0};
+   s=(struct mt6351_fg_sample){uv,ua,100,temp,ua>0?POWER_SUPPLY_STATUS_CHARGING:POWER_SUPPLY_STATUS_DISCHARGING,1};
+   int ret=mt6351_model_update(&board,&e,&s);
+-  if(ret) {assert(ret==-ENODATA && !e.initialized);ambiguous++;continue;}
++  if(ret) {assert(ret==-ENODATA && !e.initialized);bad++;continue;}
+   assert(e.initialized && e.ocv_valid && e.capacity>=0 && e.capacity<=100);
++  /* The terminal voltage is what the fallback reports; everything else has to
++     invert back to the measured terminal voltage. */
++  if(e.ocv_uv==uv) {fallback++;continue;}
+   int index=0;
+   while(index+1<board.count && temp>board.profiles[index+1].temp)index++;
+   const struct mt6351_fg_profile *lo=&board.profiles[index],*hi=&board.profiles[min(index+1,board.count-1)];
+@@ -163,7 +226,10 @@
+   assert(llabs(recovered-uv)<=5);
+   valid++;
+  }
+- printf("PASS estimator anchors, coulombs, resets/gaps, relaxation, input errors; %u board roots, %u ambiguous/out-of-range cases\n",valid,ambiguous);
++ printf("PASS estimator anchors, coulombs, resets/gaps, relaxation, median window,"
++        " empty confirmation; %u board roots, %u terminal-voltage fallbacks, %u unusable\n",
++        valid,fallback,bad);
++ return 0;
+ }
+ '''
+ with tempfile.TemporaryDirectory(prefix='mt6351-model-') as tmp:

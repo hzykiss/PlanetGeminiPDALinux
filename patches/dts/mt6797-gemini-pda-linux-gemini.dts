@@ -2816,6 +2816,22 @@
 	/* Active vendor MT6351 header default; its generic DTS is not used. */
 	mediatek,car-tune = <115>;
 	mediatek,fg-trim-permille = <1000>;
+	/*
+	 * The pack fitted to this board is 4.0 Ah; the vendor header Qmax in
+	 * mt6797-gemini-battery.dtsi describes the original 4.268 Ah cell.  The
+	 * estimator divides the coulomb counter by Qmax and UPower derives the
+	 * health percentage from the same pair of numbers, so both the model and
+	 * the design rating have to describe the pack that is installed or a full
+	 * discharge stops short of 0 % and the health reads 107 %.  The OCV and
+	 * resistance tables stay the vendor's: they map terminal voltage to a
+	 * percentage, which a cell of the same chemistry shares.
+	 */
+	mediatek,capacity-model =
+		<(-10) 4064000>,
+		<0 4041000>,
+		<25 4000000>,
+		<50 3947000>;
+	mediatek,charge-full-design-microamp-hours = <4000000>;
 };
 
 &mmc1 {

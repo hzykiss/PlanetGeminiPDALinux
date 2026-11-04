@@ -1,6 +1,12 @@
 [Unit]
 Description=Warm the page cache with the Qt/KDE libraries
-After=plasma-workspace.target
+# Do NOT order this after plasma-workspace.target: default.target pulls this
+# unit in, plasma-workspace.target is itself reached through default.target,
+# and systemd then finds a cycle (default -> libs-preload -> workspace ->
+# plasma-core -> drkonqi-coredump-cleanup -> default) and deletes jobs to
+# break it -- in the observed case plasma-powerdevil.service, which removes the
+# brightness control from the panel and leaves the machine without power
+# management.  Nice/IOSchedulingClass below keep the warming out of the way.
 
 [Service]
 Type=oneshot

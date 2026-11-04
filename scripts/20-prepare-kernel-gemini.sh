@@ -47,6 +47,9 @@ install_bc_if_needed
 #        see the link degrade and roam to another AP of the same SSID
 #   0034 pstore: the Gemini post-ramoops checkpoint is a notice, not an emergency
 #   0035 ASoC: an unrouted frontend probe (PipeWire probing DL2/DL3) is not an error
+#   0036 fgadc: median-filter the gauge, never publish a sample as "empty", keep
+#             the last estimate when one sample is unusable (UPower shows 0 %)
+#             and describe the 4.0 Ah pack that is fitted
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
 # temporary file next to the target, so the DTS directory has to be writable
@@ -96,7 +99,8 @@ for p in \
 	patches/kernel/0032-dts-give-the-unmapped-matrix-cells-key-esc.patch \
 	patches/kernel/0033-mt6797-wifi-cqm-roaming.patch \
 	patches/kernel/0034-pstore-checkpoint-at-notice-level.patch \
-	patches/kernel/0035-asoc-unrouted-fe-probe-is-not-an-error.patch; do
+	patches/kernel/0035-asoc-unrouted-fe-probe-is-not-an-error.patch \
+	patches/kernel/0036-power-fgadc-robust-samples.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
