@@ -1,0 +1,321 @@
+power: correct the fuel-gauge current scale and coulomb counter decode
+
+The gauge reported currents an order of magnitude too large and integrated a
+fragment of the coulomb counter, so the state of charge crawled, the charger
+looked like it was draining the pack, and every IR-corrected OCV anchor was
+wrong by hundreds of millivolts.
+
+MT6351_FGADC_CURRENT_LSB_NA is documented as the vendor UNIT_FGCURRENT of
+158122, and its own comment says so, but the constant carried an extra zero.
+With the value as shipped the signed 16-bit register spans +-52 A.  Measured
+on device B with the charger's constant current held at 448 mA the gauge
+reported 4.75 A, and at the 2048 mA setting it ran past the 6 A plausibility
+limit and the property started returning -ENODATA; the pack voltage rose by
+what a few hundred milliamps explain, not by amps.  With 158122 the same
+settings read 0.47 A and 0.78 A, the second being input limited, and the
+readings became quiet instead of swinging by amps between samples.
+
+FG_CAR is one 35-bit signed accumulator: CON1 holds bits 34:19, CON2 bits
+18:3 and CON3 bits 2:0 (upmu_hw.h MT6351_PMIC_FG_CAR_34_19/_18_03/_02_00).
+The old decode took a 17-bit slice out of the middle of that value, which is
+why charge_counter crept by tens of microamp-hours per sample and never
+matched the current channel.  Decode the whole accumulator, sign included.
+
+That makes the counter's own LSB visible: the vendor figure of 359.86 uAh per
+count cannot apply to a 35-bit accumulator (it would span hundreds of
+thousands of amp-hours), and with the corrected current the counter moves at
+about 2.5 nAh per count.  Calibrated on device B against a fixed charger
+current, the two channels now agree within 7 %.  The value is a module
+parameter so it can be rechecked on a board without rebuilding.
+
+The estimator's capacity-model assertion goes back to the vendor profile now
+that the fitted pack is described there again.
+---
+--- a/drivers/power/supply/mt6351-fgadc.c
++++ b/drivers/power/supply/mt6351-fgadc.c
+@@ -40,12 +40,33 @@
+ 					 MT6351_FGADC_LATCHDATA_ST | \
+ 					 MT6351_FGADC_SW_CLEAR)
+ 
+-/* Vendor UNIT_FGCURRENT (158122) expressed as nanoamps per raw count. */
+-#define MT6351_FGADC_CURRENT_LSB_NA	1581220
+-/* Vendor FG_CAR [28:14] LSB, expressed as 359.86 microamp-hours. */
++/*
++ * Vendor UNIT_FGCURRENT (158122) expressed as nanoamps per raw count, i.e.
++ * 158 uA per count and about +-5.2 A over the signed 16-bit register.  The
++ * value used to carry an extra zero (1.58 mA/count, +-52 A full scale), which
++ * made every reading ten times too large: with the charger's constant current
++ * set to 448 mA the gauge reported 4.75 A, and at the 2048 mA setting it ran
++ * past the plausibility limit, while the pack voltage only rose by the amount
++ * a few hundred milliamps explain.
++ */
++#define MT6351_FGADC_CURRENT_LSB_NA	158122
++/*
++ * FG_CAR LSB, in nanoampere-hours per count scaled by 100, i.e. 2.51 nAh at
++ * the default.  Calibrated on device B by holding the charger at a fixed
++ * constant current and comparing the counter's slope with the current the
++ * gauge publishes: 448 mA and 2048 mA settings both agree within 7 %.  The accumulator is 35 bits wide (see the decode below), so the
++ * LSB has to be fine enough to span several pack cycles.  The value is
++ * calibrated on the board against the current channel with the charger held at
++ * a fixed constant current; kept tunable so it can be rechecked without
++ * rebuilding, and so a wrong guess shows up as a drifting estimate rather than
++ * as a hidden constant.
++ */
++static int car_lsb_nah_x100 = 251;
++module_param(car_lsb_nah_x100, int, 0644);
++MODULE_PARM_DESC(car_lsb_nah_x100, "FG_CAR LSB in 0.01 nAh per count");
++
+ /* Twice the modelled capacity per hour; anything above is not a real load. */
+ #define MT6351_FGADC_MAX_PLAUSIBLE_UA	6000000
+-#define MT6351_FGADC_CAR_LSB_NAH	35986
+ 
+ /*
+  * Every model sample on one line: the only way to tell a load-biased OCV
+@@ -92,6 +113,8 @@
+ 	bool stalled;
+ 	/* Last coherent sample, for the debug log. */
+ 	struct mt6351_fg_sample last;
++	/* Raw 35-bit coulomb counter, for field calibration. */
++	s64 car_raw;
+ };
+ 
+ static int mt6351_fgadc_restore(struct mt6351_fgadc *fg)
+@@ -225,7 +248,8 @@
+  */
+ static int mt6351_fgadc_capture(struct mt6351_fgadc *fg,
+ 				unsigned int *current_raw,
+-				unsigned int *car_hi, unsigned int *car_lo)
++				unsigned int *car_hi, unsigned int *car_lo,
++				unsigned int *car_bits)
+ {
+ 	unsigned int con0, saved_con0;
+ 	int ret, clear_ret, restore_ret;
+@@ -255,6 +279,9 @@
+ 	if (ret)
+ 		goto out_clear;
+ 	ret = regmap_read(fg->regmap, MT6351_FGADC_CON2, car_lo);
++	if (ret)
++		goto out_clear;
++	ret = regmap_read(fg->regmap, MT6351_FGADC_CON3, car_bits);
+ 
+ out_clear:
+ 	/* Clear the latch even if one of the data reads failed. */
+@@ -308,12 +335,11 @@
+ static int mt6351_fgadc_read(struct mt6351_fgadc *fg, s64 *current_ua,
+ 			     s64 *charge_counter_uah)
+ {
+-	unsigned int raw_current, car_hi, car_lo;
+-	s64 fg_current, counter, calibrated;
+-	u32 raw_car;
++	unsigned int raw_current, car_hi, car_lo, car_bits;
++	s64 fg_current, counter, calibrated, car;
+ 	int ret;
+ 
+-	ret = mt6351_fgadc_capture(fg, &raw_current, &car_hi, &car_lo);
++	ret = mt6351_fgadc_capture(fg, &raw_current, &car_hi, &car_lo, &car_bits);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -329,24 +355,29 @@
+ 	calibrated = mt6351_fgadc_apply_current_calibration(fg, calibrated);
+ 	fg_current = fg_current < 0 ? -calibrated : calibrated;
+ 
+-	raw_car = (car_lo >> 11) | ((car_hi & 0x0fff) << 5);
+-	if (!raw_car || raw_car == 0x1ffff)
+-		counter = 0;
+-	else if (car_hi & BIT(15))
+-		counter = (s64)raw_car - 0x1ffff;
+-	else
+-		counter = raw_car;
++	/*
++	 * FG_CAR is one 35-bit signed accumulator split over three registers
++	 * (upmu_hw.h: MT6351_PMIC_FG_CAR_34_19 in CON1, _18_03 in CON2,
++	 * _02_00 in CON3).  Reading only a slice out of the middle integrates a
++	 * fragment of the counter, which is why the state of charge used to
++	 * creep instead of following the current.
++	 */
++	car = ((s64)car_hi << 19) | ((s64)car_lo << 3) | (car_bits & 0x7);
++	if (car & BIT_ULL(34))
++		car -= 1LL << 35;
++	counter = car;
++	fg->car_raw = car;
+ 
+-	/* Match the vendor's two-step 359.86 uAh/count rounding before OSR. */
++	/*
++	 * nAh -> uAh.  The board factor and the CAR tune are applied afterwards,
++	 * exactly as they are for the current channel, so that integrating this
++	 * counter reproduces the current the gauge publishes.
++	 */
+ 	if (counter < 0) {
+-		counter = div_s64(-counter * MT6351_FGADC_CAR_LSB_NAH, 10);
+-		counter = div_s64(counter + 5, 10);
+-		counter = div_s64(counter, fg->osr);
++		counter = div_s64(-counter * car_lsb_nah_x100, 100000);
+ 		counter = -mt6351_fgadc_apply_counter_calibration(fg, counter);
+ 	} else {
+-		counter = div_s64(counter * MT6351_FGADC_CAR_LSB_NAH, 10);
+-		counter = div_s64(counter + 5, 10);
+-		counter = div_s64(counter, fg->osr);
++		counter = div_s64(counter * car_lsb_nah_x100, 100000);
+ 		counter = mt6351_fgadc_apply_counter_calibration(fg, counter);
+ 	}
+ 
+@@ -415,9 +446,9 @@
+ 	fg->model_error = mt6351_fgadc_model_sample(fg);
+ 	if (debug)
+ 		dev_info(fg->dev,
+-			 "sample v=%d i=%d car=%d t=%d st=%d => cap=%d chg=%llduah ocv=%d valid=%d err=%d\n",
++			 "sample v=%d i=%d car=%d raw=%lld t=%d st=%d => cap=%d chg=%llduah ocv=%d valid=%d err=%d\n",
+ 			 fg->last.voltage_uv, fg->last.current_ua, fg->last.counter_uah,
+-			 fg->last.temp, fg->last.status, fg->estimate.capacity,
++			 fg->car_raw, fg->last.temp, fg->last.status, fg->estimate.capacity,
+ 			 fg->estimate.charge_uah, fg->estimate.ocv_uv,
+ 			 fg->estimate.ocv_valid, fg->model_error);
+ 	/* A full charge is the only reliable measurement of what the pack holds. */
+--- a/include/linux/mfd/mt6351/registers.h
++++ b/include/linux/mfd/mt6351/registers.h
+@@ -31,6 +31,7 @@
+ #define MT6351_FGADC_CON0		0x0ca4
+ #define MT6351_FGADC_CON1		0x0ca6
+ #define MT6351_FGADC_CON2		0x0ca8
++#define MT6351_FGADC_CON3		0x0caa
+ #define MT6351_FGADC_CON11		0x0cba
+ #define MT6351_FGADC_CON15		0x0cc2
+ #define MT6351_FGADC_CON25		0x0cd6
+--- a/tools/gemini/test-mt6351-fgadc-conversion-host.py
++++ b/tools/gemini/test-mt6351-fgadc-conversion-host.py
+@@ -2,8 +2,10 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ """Check production FGADC raw decode, signed units, calibration and failures.
+ 
+-Vectors use the documented current step and rounded 359.86 uAh CAR step.
+-This checks numerical conversion, not installed-battery calibration.
++Vectors use the documented 158.122 uA current step and the 35-bit FG_CAR
++accumulator (CON1 bits 34:19, CON2 bits 18:3, CON3 bits 2:0, sign in bit 34).
++This checks numerical conversion and the register layout, not the installed
++battery's calibration.
+ """
+ import os
+ from pathlib import Path
+@@ -21,7 +23,8 @@
+     'static s64 mt6351_fgadc_apply_counter_calibration(',
+     'static int mt6351_fgadc_read(',
+ ))
+-constants = '\n'.join(re.findall(r'^#define MT6351_FGADC_(?:CURRENT_LSB_NA|CAR_LSB_NAH).*$', source, re.M))
++constants = '\n'.join(re.findall(r'^#define MT6351_FGADC_(?:CURRENT_LSB_NA|MAX_PLAUSIBLE_UA).*$', source, re.M))
++constants += '\n' + re.search(r'^static int car_lsb_nah_x100.*$', source, re.M).group(0)
+ model = r'''
+ #include <assert.h>
+ #include <errno.h>
+@@ -30,26 +33,31 @@
+ typedef int64_t s64;
+ typedef uint32_t u32;
+ #define BIT(n) (1U<<(n))
++#define BIT_ULL(n) (1ULL<<(n))
++#define module_param(a,b,c)
++#define MODULE_PARM_DESC(a,b)
+ #define div_s64(n,d) ((n)/(d))
+ struct mt6351_fgadc {
+  u32 resistance_mohm, board_base, board_slope, car_tune_percent, trim_permille, osr;
++ s64 car_raw;
+ };
+-static unsigned int current_raw, car_hi_raw, car_lo_raw, captures;
++static unsigned int current_raw, car_hi_raw, car_lo_raw, car_bits_raw, captures;
+ static int capture_error;
+ static int mt6351_fgadc_capture(struct mt6351_fgadc *fg,unsigned int *current,
+- unsigned int *hi,unsigned int *lo)
++ unsigned int *hi,unsigned int *lo,unsigned int *bits)
+ {
+  (void)fg; captures++; *current=current_raw; *hi=car_hi_raw; *lo=car_lo_raw;
++ *bits=car_bits_raw;
+  return capture_error;
+ }
+ '''
+ main = r'''
+ int main(void)
+ {
+- struct mt6351_fgadc fg={10,1000,1000,115,1000,8};
++ struct mt6351_fgadc fg={10,1000,1000,115,1000,8,0};
+  struct {unsigned int raw; s64 ua;} current_vectors[]={
+-  {0,0},{1,2300},{2,6900},{100,363400},{1000,3636300},
+-  {0xffff,0},{0xfffe,-2300},{0xfffd,-6900},{0xff9b,-363400},
++  {0,0},{1,0},{2,0},{7,2300},{100,34500},{1000,363400},{10000,3636300},
++  {0xffff,0},{0xfffe,0},{0xfff9,0},{0xff9b,-34500},
+  };
+  s64 current, counter;
+  for (unsigned int i=0;i<sizeof(current_vectors)/sizeof(current_vectors[0]);i++) {
+@@ -57,32 +65,43 @@
+   assert(!mt6351_fgadc_read(&fg,&current,&counter));
+   assert(current==current_vectors[i].ua && counter==0);
+  }
+- /* CAR is one's complement with a separate sign bit and two zero codes. */
+- struct {unsigned int raw; int negative; s64 uah;} car_vectors[]={
+-  {0,0,0},{0,1,0},{0x1ffff,0,0},{0x1ffff,1,0},
+-  {1,0,103},{2,0,207},{100,0,10345},{1000,0,103458},
+-  {0x1fffe,1,-103},{0x1fffd,1,-207},{0x1ff9b,1,-10345},
++ /*
++  * FG_CAR is a 35-bit signed accumulator spread over CON1[15:0] (bits 34:19),
++  * CON2[15:0] (bits 18:3) and CON3[2:0] (bits 2:0); upper CON1 bits are
++  * control fields, so the decode must take the sign from bit 34 of the value.
++  */
++ struct {s64 car; s64 uah;} car_vectors[]={
++  {0,0}, {1000,4}, {10000,48}, {100000,483},
++  {-1000,-4}, {-10000,-48}, {-100000,-483},
++  {123456789,596295}, /* spans all three registers */
+  };
+  current_raw=0;
+- for (unsigned int i=0;i<sizeof(car_vectors)/sizeof(car_vectors[0]);i++)
+- for (unsigned int reserved=0;reserved<2;reserved++) {
+-  unsigned int raw=car_vectors[i].raw;
+-  car_hi_raw=(raw>>5) | (car_vectors[i].negative ? BIT(15) : 0) |
+-   (reserved ? 0x7000 : 0);
+-  car_lo_raw=((raw&31)<<11) | (reserved ? 0x7ff : 0);
++ for (unsigned int i=0;i<sizeof(car_vectors)/sizeof(car_vectors[0]);i++) {
++  unsigned long long v=(unsigned long long)car_vectors[i].car & ((1ULL<<35)-1);
++  car_hi_raw=(unsigned int)((v>>19)&0xffff);
++  car_lo_raw=(unsigned int)((v>>3)&0xffff);
++  car_bits_raw=(unsigned int)(v&0x7);
+   assert(!mt6351_fgadc_read(&fg,&current,&counter));
+-  assert(current==0 && counter==car_vectors[i].uah);
++  assert(counter==car_vectors[i].uah);
+  }
++ /* Full-scale corners: 34 magnitude bits plus the sign in bit 34. */
++ car_hi_raw=0xffff; car_lo_raw=0xffff; car_bits_raw=7;
++ assert(!mt6351_fgadc_read(&fg,&current,&counter) && fg.car_raw==-1 && counter==0);
++ car_hi_raw=0x7fff; car_lo_raw=0xffff; car_bits_raw=7;
++ assert(!mt6351_fgadc_read(&fg,&current,&counter) && fg.car_raw==(1LL<<34)-1);
++ car_bits_raw=0;
++ assert(!mt6351_fgadc_read(&fg,&current,&counter) && fg.car_raw==(1LL<<34)-8);
+  /* The board-factor correction must scale both quantities, not their signs. */
+- car_hi_raw=0; car_lo_raw=1<<11; current_raw=1; fg.car_tune_percent=118;
+- assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==2360 && counter==106);
++ car_hi_raw=0; car_lo_raw=(unsigned int)((100000ULL>>3)&0xffff); car_bits_raw=0;
++ current_raw=1000; fg.car_tune_percent=118;
++ assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==372880 && counter==495);
+  fg.car_tune_percent=100; fg.resistance_mohm=20;
+- assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==1000 && counter==45);
++ assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==158000 && counter==210);
+  /* Board slope belongs to instantaneous current, not accumulated charge. */
+  fg.board_slope=2000;
+- assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==500 && counter==45);
++ assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==79000 && counter==210);
+  fg.trim_permille=1010;
+- assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==505 && counter==45);
++ assert(!mt6351_fgadc_read(&fg,&current,&counter) && current==79790 && counter==212);
+  int errors[]={-EIO,-ETIMEDOUT};
+  for (unsigned int i=0;i<sizeof(errors)/sizeof(errors[0]);i++) {
+   capture_error=errors[i]; current=123456; counter=-654321;
+--- a/tools/gemini/test-mt6351-fgadc-model-host.py
++++ b/tools/gemini/test-mt6351-fgadc-model-host.py
+@@ -57,7 +57,10 @@
+     pack = re.search(r'mediatek,capacity-model\s*=\s*(.*?);', dts, re.S)[1]
+ config = pack
+ config = re.findall(r'<\(?(-?\d+)\)? (\d+)>', config)
+-assert config == [('-10','4064000'), ('0','4041000'), ('25','4000000'), ('50','3947000')]
++# Vendor profile: the 4.268 Ah Qmax the OCV tables were drawn against.  If a
++# pack of a different size is fitted, the board DTS carries the override and
++# this assertion has to be updated with it.
++assert config == [('-10','4336000'), ('0','4312000'), ('25','4268000'), ('50','4211000')]
+ arrays.append('static const struct mt6351_fg_model board={.count=4,.profiles={')
+ for i, (temp, charge) in enumerate(config):
+     arrays.append(f'{{{int(temp)*10},{charge},res{i},ARRAY_SIZE(res{i}),ocv{i},ARRAY_SIZE(ocv{i})}},')

@@ -498,19 +498,22 @@ masked
   旧逻辑因此每两分钟重新锚定一次，把 82 % 一路拉到 55 %）；
 - 单个采样不可用**不再丢弃已发布的估算**（只有从未成功过、或 5 分钟没新采样才报未知）。
 
-**换的是 4000 mAh 的电池，不是原厂 4268 mAh**：模型的 Qmax 和 UPower 的健康度都按
-这个数算，所以板级 DTS 里覆盖了机组参数（`patches/dts/mt6797-gemini-pda-linux-gemini.dts`
-的 `&mt6351fgadc`）：
+**换的是 4000 mAh 的电池，不是原厂 4268 mAh**：模型 Qmax 仍用厂商的 4268 mAh
+（板级 DTS 不再覆盖 `mediatek,capacity-model`，让 CHARGE_FULL / CHARGE_FULL_DESIGN /
+健康度与上游一致）。代价很小：库仑积分按 4268 折算，一整次放电会高估约 6 %，
+快放完时还会先显示 ~6 % 再由 OCV 锚点拉到 0。真要改，就在
+`patches/dts/mt6797-gemini-pda-linux-gemini.dts` 的 `&mt6351fgadc` 里加：
 
 ```dts
 mediatek,capacity-model = <(-10) 4064000>, <0 4041000>, <25 4000000>, <50 3947000>;
 mediatek,charge-full-design-microamp-hours = <4000000>;
 ```
 
-OCV/内阻曲线仍用厂商原表的（同化学体系、同形状，只是容量小 6 %），
-不覆盖的话满放会停在 6 %、健康度报 107 %。**换别的电池时改这两行**。
+（同时要把 `tools/gemini/test-mt6351-fgadc-model-host.py` 里那条 capacity-model
+断言改成同样的数字。）OCV/内阻曲线一律用厂商原表，它们映射的是电压→百分比，
+同化学体系的电芯通用。
 
-**现场诊断**（刷了 #105 之后的内核都带这个开关，默认关）：
+**现场诊断**（这个调试开关随 0036 一起进来，默认关）：
 
 ```sh
 echo 1 > /sys/module/mt6351_fgadc/parameters/debug
@@ -520,10 +523,36 @@ dmesg | grep 'sample v='        # 每个 5 s 采样的输入与模型输出
 
 `i` 与 `car` 的比例、`ocv` 与端电压的差就是判断"电流标定是否可信"的依据。
 
-**尚未定论（需要一次标定）**：FGADC 电流的绝对标度。实测 `current_now` 常在 −2 A
-上下，而库仑计（`charge_counter`）只按 −76 mA 的量级走、充电器输入侧 ICHGR 只有
-150–250 mA。三者不可能同时对：`MT6351_FGADC_CURRENT_LSB_NA`（驱动里 1581220 nA/计数）
-与厂商 `UNIT_FGCURRENT 158122` 正好差 10 倍，`MT6351_FGADC_CAR_LSB_NAH` 同理
-可能是同一处 10 倍笔误。确认办法：静置半小时读 OCV → 用固定负载放一段时间 →
-再静置读 OCV，两点的容量差（按 4 Ah 折算）与 `charge_counter` 的变化量、
-`∫current_now dt` 三者比较，差多少就是哪个常数错了。
+**电流标度和库仑计解码都是错的（2026-11-05 已修，`patches/kernel/0037`）**
+
+现场怎么确认的：把充电器的 `constant_charge_current` 设成固定值，再读电量计——
+这是唯一不依赖别处猜测的绝对参考（系统负载被抵消掉）：
+
+```sh
+D=/sys/class/power_supply/bq25890-charger-0
+echo 448000 > $D/constant_charge_current   # 充电器 CC 设 448 mA
+cat /sys/class/power_supply/mt6351-fgadc/current_now   # 旧驱动报 4750000（4.75 A！）
+echo 2048000 > $D/constant_charge_current  # 设 2048 mA → 旧驱动超 6 A 上限、返回 ENODATA
+```
+
+448 mA 被报成 4.75 A，正好 10 倍：驱动里 `MT6351_FGADC_CURRENT_LSB_NA` 写的是
+1581220，而它自己的注释和厂商 LK 里的 `UNIT_FGCURRENT` 都是 **158122**（158 µA/计数，
+16 位有符号寄存器满量程 ±5.2 A）。多一个 0 让每个读数放大 10 倍，IR 补偿也就被放大
+10 倍（0.27 V 而不是 0.027 V），OCV 锚点因此全错，UI 里还会显示 −12 W 这种放电速率。
+
+第二个错误是库仑计：`FG_CAR` 是**一个 35 位累加器**，按厂商寄存器表
+（`upmu_hw.h` 的 `MT6351_PMIC_FG_CAR_34_19/18_03/02_00`）分布在 CON1 的 16 位
+（位 34:19）、CON2 的 16 位（位 18:3）、CON3 的 3 位（位 2:0），符号在位 34。
+旧驱动只取了中间 17 位的一小片（`(con2 >> 11) | ((con1 & 0xfff) << 5)`），
+所以 `charge_counter` 每 5 秒只走几十 µAh、"永远对不上电流"，电量只能靠 OCV 锚点跳。
+
+修完之后：同样 CC 设 448 mA 时电流读 0.47 A、设 2048 mA 时读 0.78 A（受输入限流），
+库仑计斜率与电流通道在两种电流下都吻合到 7 % 以内（`car_lsb_nah_x100 = 251`，
+即 2.51 nAh/计数，台架标定值，不是手册值）。电量现在按库仑计平滑走，不再满屏乱跳。
+
+**留了两个可调参数，方便以后重新标定**：
+
+```sh
+cat /sys/module/mt6351_fgadc/parameters/car_lsb_nah_x100   # 库仑计 LSB（0.01 nAh 单位）
+echo 1 > /sys/module/mt6351_fgadc/parameters/debug         # 每 5 s 采样日志（dmesg）
+```

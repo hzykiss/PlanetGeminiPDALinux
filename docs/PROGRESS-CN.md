@@ -1023,3 +1023,24 @@ error: restricting filesystem access failed because Landlock is not supported by
 （`cat /sys/block/mmcblk0/device/serial`）。本次 A 挂在宿主 `enp0s20f0u1`（10.15.19.82）、
 B 挂在 `enp0s20f0u5`（10.15.20.83，需要 `ip route replace 10.15.20.83/32 dev
 enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
+
+### 2026-11-05 续：电量计电流标度、库仑计解码、充电状态显示
+
+上一节修的是"采样怎么用"，这一节是"采样本身是错的"：
+
+- **电流放大 10 倍**：`MT6351_FGADC_CURRENT_LSB_NA` 写 1581220，注释和厂商 LK 的
+  `UNIT_FGCURRENT` 都是 158122。把充电器 CC 固定成 448 mA 时旧驱动报 4.75 A，
+  设 2048 mA 时直接超 6 A 上限返回 ENODATA。改成 158122 后同样设置读 0.47 A /
+  0.78 A，读数也从"±3 A 乱跳"变成 ±10 % 的安静波形。
+- **库仑计只解了一半**：`FG_CAR` 是 35 位累加器（CON1 位 34:19、CON2 位 18:3、
+  CON3 位 2:0，符号在位 34），旧解码取的是中间 17 位的一小片，所以
+  `charge_counter` 每 5 s 只走几十 µAh、永远对不上电流。修好后它的斜率与电流通道
+  在两种充电电流下都吻合到 7 % 以内（LSB 标定为 2.51 nAh/计数，
+  `car_lsb_nah_x100` 模块参数可在线调）。
+- 结果：`charge_now` 按库仑计平滑走（15 s 内 +2290 µAh，正好 0.55 A），容量稳定，
+  UPower 显示 charging、rate 正常，不再有 0 %/−ENODATA。
+- **容量模型保持厂商 4268 mAh**（用户要求不覆盖）：代价是整次放电高估约 6 %。
+
+**落点**：`patches/kernel/0037-power-fgadc-current-scale.patch`
+（`mt6351-fgadc.c`、`mt6351/registers.h` 的 CON3、两个 host 测试）。
+`make check-patches` 通过（54 个文件一致）。
