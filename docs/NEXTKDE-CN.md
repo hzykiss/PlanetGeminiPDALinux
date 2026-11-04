@@ -162,3 +162,59 @@ make rootfs-repack           # scripts/71-repack-rootfs.sh
   的镜像才需要 `NEXTKDE_REF=<tag>`。
 - 交叉编译的版本记在 `/var/lib/gemini/nextkde.prebaked`（`时间戳 tag (commit)`）；
   升级 NextKDE 就是重跑 `make nextkde-bake`。
+
+## 真机测试结论（2026-11-04，B 机 / 2160×1080 面板）
+
+镜像能刷、能启动，但**还没到可用状态**，结论如下（下次继续从这里开始）：
+
+正常的部分：
+
+- 内核/initramfs 用 KDE 镜像那套 `#104`，`systemd` 15 s 起来、`systemctl is-system-running`
+  是 `running`；`kos-platform`、`kos-data`、`quickshell` 都能跑，`kos-platform` 会
+  正常接管 KWin bridge、修快捷键、读 shell 配置；
+- 桌面壁纸 + 大时钟（KOS 的 DeskCenter）确实画出来了 → 说明 quickshell 能连上 KWin、
+  能拿到输出尺寸（2160×1080，旋转正常）；
+- `~/.local/share/kos/release.json` 显示 `0.1.1 / 2ca59a1`。
+
+挡路的三个问题：
+
+1. **bar / dock 完全不显示**。控件的 layer surface 确实建了（KWin 给它预留了
+   35 px `barReservedHeight`，dock 的 `dockRect` 也在屏幕内），但屏幕上只有壁纸；
+   之后起的普通窗口（`konsole`）也**不显示**，时钟冻在启动那一刻。
+   KWin 日志里不停刷
+   `Workspace::raiseWindow: closed window KWin::LayerShellV1Window(...) cannot be restacked`，
+   看着像是 KOS 的 KWin 插件（`kos_bridge` / stage / overview）把合成器卡在某个
+   冻结的画面上。下一步该验证：卸载 KOS 的 KWin 效果 + 用 `git ls-remote`/上游 issue
+   对齐 KWin 6.8.2 的 layer-shell 行为，或者先用 `kosctl uninstall` 的路径把
+   `kwinrc` 里的 KOS 效果全关掉再试。
+2. **`kos-*` 用户单元开机不自启**。`systemctl --user show graphical-session.target -p Wants`
+   里确实有 `kos-platform/kos-data/kos-shell`，但这次会话里三个都是 `inactive`；
+   手动 `systemctl --user start kos-*` 之后才跑起来。也就是说 `graphical-session.target.wants`
+   这条启用方式在本镜像的会话启动路径下**没有生效**（本镜像的 Plasma 会话是 tty1
+   登录 shell 直接 `startplasma-wayland` 拉起来的）。修法候选：加 drop-in
+   `graphical-session.target.d/50-kos.conf` 写 `[Unit] Wants=kos-shell.service ...`，
+   或在 `gemini-nextkde` 的 prebaked 分支里 `systemctl --user start` 一次。
+3. **`gemini-nextkde-install.service` 在预编译镜像里应该直接 disable**：它带
+   `Wants=network-online.target`，而机器没网时 `systemd-networkd-wait-online` 长时间
+   不结束，`multi-user.target` 一直被挂在 `waiting`（`systemctl is-system-running`
+   卡在 `starting`，`systemctl list-jobs` 能看到 job 排队）。`ConditionPathExists` 只
+   决定"要不要执行"，不解除 ordering 等待。
+
+其它要补的：
+
+- **截图工具**：NextKDE 镜像的包列表里没有 `spectacle`（KDE 镜像有），`gemini-screenshot`
+  的 KDE 分支和 `grim` 都用不了（`grim` 要 `zwlr_screencopy_manager_v1`，KWin 不实现）。
+  真机自测截图用：`su gemini -c "XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus spectacle --fullscreen
+  --background --nonotify --output /tmp/x.png"` —— **必须给 `DBUS_SESSION_BUS_ADDRESS`**，
+  否则 spectacle 静默不出图。
+- `quickshell` 常驻 **635 MB RSS**（2 GB 机器），启动阶段还有一堆
+  `PimWidgetService ... widget-snapshot.json failed` 的刷屏警告。
+- `kwin_wayland` 日志 `KOS: No config file found, using defaults`（KOS 的 KWin 插件配置）。
+
+回滚（本次实际做法，170 s 刷回 + 启动约 40 s）：
+
+```bash
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 \
+    out-gemini/gemini-rootfs-kde.img
+```

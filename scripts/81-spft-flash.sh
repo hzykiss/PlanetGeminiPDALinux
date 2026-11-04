@@ -155,7 +155,13 @@ PY
 		done
 		if [ -n "$host" ]; then
 			log "rebooting $host so its preloader shows up"
+			# UserKnownHostsFile=/dev/null is not optional: every fresh rootfs
+			# image gets new sshd host keys, and a stale entry in ~/.ssh/known_hosts
+			# makes ssh refuse password auth ("Offending ED25519 key"), so the
+			# reboot silently fails and SPFT sits out its 120 s scan doing nothing.
+			# StrictHostKeyChecking=no alone does NOT bypass a conflicting key.
 			if sshpass -p "${DEVICE_PASSWORD:-gemini}" ssh -o StrictHostKeyChecking=no \
+				-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
 				-o ConnectTimeout=5 "root@$host" \
 				'sync; nohup sh -c "sleep 1; reboot" >/dev/null 2>&1 &' \
 				>>"$work/reboot.log" 2>&1; then

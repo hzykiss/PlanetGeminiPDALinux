@@ -219,6 +219,33 @@ sudo -S -p '' sh -c 'echo 0 > /sys/bus/usb/devices/1-1/authorized; sleep 4; \
 
 ---
 
+## 7.5 两个会让刷机"莫名超时"的坑（2026-11-04 踩到）
+
+**① `~/.ssh/known_hosts` 里有旧指纹 → 设备不会重启 → SPFT 空等 120 s。**
+每次刷全新的 rootfs，设备会生成新的 sshd host key；`--reboot <ip>` 用的
+`ssh -o StrictHostKeyChecking=no` 对**已存在但不一样**的指纹依然会拒绝密码认证
+（客户端提示 `Offending ED25519 key`，并把 password/keyboard-interactive 全关掉），
+于是重启命令失败、SPFT 扫不到 preloader，日志只有
+`SearchUSBPortPool failed / Connect BROM failed: S_TIMEOUT`。
+`scripts/81-spft-flash.sh` 现在给这条 ssh 加了 `-o UserKnownHostsFile=/dev/null`；
+手工操作时先 `ssh-keygen -R <ip>`。
+
+**② 把「旧 rootfs 的 /etc」整个恢复到「新 rootfs」上，会连登录 shell 一起改掉。**
+本次为了保住 Wi-Fi 配置，把 `/etc` + `/home/gemini` 打包恢复，结果 `/etc/passwd`
+里 gemini 的 shell 是 `/usr/bin/zsh`（设备上那版镜像带 `GEMINI_SHELL_EXTRAS=1`），
+而回滚用的 `gemini-rootfs-kde.img` 里**没有 zsh**、shell 是 `/bin/bash` →
+`/bin/login -f` 每次立刻退出，`getty@tty1` 反复重启（`restart counter is at 63`），
+桌面永远起不来。判据与修法：
+
+```sh
+getent passwd gemini          # 看登录 shell
+su - gemini -c true           # "failed to execute /usr/bin/zsh" 就是这个问题
+usermod -s /bin/bash gemini && systemctl restart getty@tty1
+```
+
+只恢复真正需要的文件（`/etc/NetworkManager/system-connections/`、
+`/etc/gemini-config/state.conf`、`/home/gemini/.config`）比整个 `/etc` 安全得多。
+
 ## 8. 相关脚本一览
 
 | 脚本 | 作用 |
