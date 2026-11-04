@@ -384,17 +384,22 @@ PROF
 	esac
 	chroot "$ROOT" /bin/sh -c 'chown gemini:gemini /home/gemini/.bash_profile' 2>/dev/null || true
 
-	# --- KDE image: Chinese locale --------------------------------------------
+	# --- KDE / NextKDE image: Chinese locale ----------------------------------
 	# The KDE image is handed out in Chinese.  This has to be done from outside
 	# the chroot block above (it is a single-quoted string, so a shell test in
 	# there would evaluate in the build container, not in the image).
-	if [ "${DESKTOP}" = kde ]; then
+	# nextkde 也要：它是 Plasma 内核 + KOS 外壳，界面同样以中文交付（KOS 的
+	# desktop-configs/nextkde/plasma-localerc 里 LANGUAGE=zh_CN，但没有
+	# zh_CN.UTF-8 locale 时什么都翻译不了，bar 会退回英文）。
+	case "${DESKTOP}" in
+	kde|nextkde)
 		sed -i 's/^#zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' "$ROOT/etc/locale.gen"
 		grep -q '^zh_CN.UTF-8 UTF-8' "$ROOT/etc/locale.gen" || \
 			echo "zh_CN.UTF-8 UTF-8" >> "$ROOT/etc/locale.gen"
 		echo "LANG=zh_CN.UTF-8" > "$ROOT/etc/locale.conf"
 		chroot "$ROOT" locale-gen >/dev/null 2>&1 || true
-	fi
+		;;
+	esac
 
 	# --- Gemini keyboard: Fn layer in keyd, plain/shift fixes in XKB -----------
 	# The Fn key reports KEY_LEFTMETA, so an XKB level-3 layout would hand Fn+X to
