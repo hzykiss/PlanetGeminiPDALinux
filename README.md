@@ -10,7 +10,8 @@
 > **一句话状态（2026-11-03）**：内核、显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、
 > 扬声器+麦克风（PipeWire）、电池/充电、SD 卡、8×A53 + 2×A72、cpufreq、热节流、
 > **2.4 GHz + 5 GHz WiFi**、经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；
-> 桌面已跑到 **KDE Plasma（中文 + fcitx5）/ Kali XFCE / niri / Hyprland / XFCE**，
+> 桌面已跑到 **KDE Plasma（中文 + fcitx5）/ Kali XFCE / niri / Hyprland / XFCE /
+> NextKDE（Quickshell shell，主机交叉编译预装）**，
 > 2160×1080 横屏、RDP 与截图可用；**缺 cpuidle/suspend**（故已屏蔽系统睡眠）、BLE 配对连接、
 > 蜂窝基带/GPS/摄像头。**整块键盘（含 Esc 与 Fn 层）已全部实测通过**。
 >
@@ -54,8 +55,10 @@ make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
-make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland / xfce）
+make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland / xfce / nextkde）
 make arch-x25-spflash     # → out-gemini/gemini-archlinux-x25-wifi-spflash.zip
+make arch-x25-spflash-nextkde  # NextKDE 版本：rootfs + 主机交叉编译 + 打包
+make rootfs-repack        # 只把改过的 rootfs 树重新打成 ext4 镜像（不重建 rootfs）
 make kali-image           # → out-kali/gemini-kali.img（Kali NetHunter + XFCE）
 ```
 
@@ -237,8 +240,7 @@ patches/kernel/               # 32 个内核补丁（见上一节）
 patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
 patches/config/               # 内核 config fragment（cmdline 也在这里）
 rootfs/overlay-linux-gemini/  # Arch rootfs 的 /etc、/usr/local/bin、固件、asound.state
-rootfs/desktop-configs/       # 桌面模板：kde / niri / hyprland / xfce / kali，
-                              #   以及 keyd 的键盘映射和 symbols/gemini
+rootfs/desktop-configs/       # 桌面模板：kde / niri / hyprland / xfce / kali，                              #   以及 keyd 的键盘映射和 symbols/gemini
 rootfs/overlay/               # 主线 7.3-rc7 路径的 overlay
 tools/                        # 键盘测量/注入、mkbootimg、netconsole、usbfs、qemu-test
 nixos-adaptation/             # NixOS 侧已验证配置的参考副本
@@ -260,7 +262,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | **GNSS / FM / 摄像头** | 无定位、无 FM、无拍照 | 无驱动 |
-| ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md` |
+| ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
 | ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | **上游化** | 32 个补丁仍是树外补丁，只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线 |
@@ -278,6 +280,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/BOOT-TIME-CN.md](docs/BOOT-TIME-CN.md) | 46 s → 1.9 s 的完整分析、VT 日志开销、logo/console 细节 |
 | [docs/BT-BATTERY-CN.md](docs/BT-BATTERY-CN.md) | 蓝牙（含 BD 地址坑）、电池/充电/限压、音频、cpufreq、A72、5 GHz 现状 |
 | [docs/DESKTOPS-CN.md](docs/DESKTOPS-CN.md) | 桌面环境构建：KDE / niri / Hyprland / XFCE（macOS 风格），`make rootfs-<桌面>` |
+| [docs/NEXTKDE-CN.md](docs/NEXTKDE-CN.md) | **NextKDE（Quickshell shell）**：在主机上交叉编译再装进镜像（clang + lld + rootfs 当 sysroot，约 5 分钟）、`make nextkde-bake`、kosctl 补丁与四个坑、复现清单 |
 | [docs/GEMINI-CONFIG-CN.md](docs/GEMINI-CONFIG-CN.md) | `gemini-config`：raspi-config 风格的 whiptail TUI，开关 SSH/蓝牙/WiFi/传感器/大核/音频唤醒/触摸板模式，需要重启的开关会提示 |
 | [docs/TOUCHPAD-CN.md](docs/TOUCHPAD-CN.md) | **触摸屏当触摸板**（`TouchpadEmulator`）：开关、手势、systemd 单元、arm64 构建、uinput 内核选项、排错 |
 | [docs/FLASHING-CN.md](docs/FLASHING-CN.md) | **刷机总纲**：usbfs 限额（长传输掉线的真因）、SPFT 时序、刷后 `authorized 0→1` 启动、失败后的冷启动 |

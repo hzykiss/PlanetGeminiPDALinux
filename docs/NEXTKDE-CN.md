@@ -112,6 +112,37 @@ grep ExecStart out-gemini/rootfs/home/gemini/.config/systemd/user/kos-*.service
 
 界面看：顶部面板 + 底部浮动 Dock；`kosctl status` 里能看到服务状态。
 
+## 复现这一版镜像（2026-11-04 晚的产物）
+
+整条链路都是脚本，钉住下面这些版本就能复现（`out-gemini/` 里除了 `cache/` 都可删）：
+
+```bash
+make deps                    # 会检查 clang/lld/cmake/ninja/go/patchelf 和宿主 Qt6 版本
+make rootfs-nextkde          # 只装运行环境，30–40 分钟（qemu 容器里做）
+make nextkde-bake            # 交叉编译 + 装进 rootfs + 重打镜像，约 5 分钟
+make arch-x25-spflash-nextkde  # 打包刷机 zip，约 3 分钟
+```
+
+| 输入 | 这一版用的值 |
+| --- | --- |
+| NextKDE 源码 | `main` @ `3631ffc778078a7a8f29b35513e567641ec3384e`（`NEXTKDE_REF` 可钉 tag/commit） |
+| 内核 | `gemini-7.2.9` @ `26d6aadf1023ffb227dceb8d507b99bd164156d1`（`config.env`） |
+| rootfs | Arch Linux ARM aarch64，`quickshell 0.3.2-1` / `kwin 6.8.2-2` / `plasma-workspace 6.8.2-1` |
+| 宿主工具 | clang 23.1.4 + lld、cmake 4.4.4、ninja 1.13.2、go 1.27.3、patchelf 0.19.2、zstd 1.5.7 |
+| 宿主 Qt6 | `qt6-base 6.12.0-3`（必须和 rootfs 的 qt6-base 同版本，`make deps` 会比对） |
+| 镜像 | 6 GiB ext4，label `GEMINIROOT`，`ROOTFS_SIZE_MB=6144`；p29 收成 `P29_SIZE=6G` |
+| 刷机包 | `out-gemini/gemini-archlinux-x25-wifi-spflash-nextkde.zip`，1 849 707 049 B，sha256 `303fd7f87d829934348846a749409f387c20993431ce2c6c9c68b3002127323a` |
+
+不想重编 30 分钟的 rootfs 时，改完树只重打镜像：
+
+```bash
+make rootfs-repack           # scripts/71-repack-rootfs.sh
+```
+
+**为什么上游代码和镜像不逐字节可复现**：`kosctl` 的构建产物带时间戳/绝对路径，
+且 `release.json` 会被标记 `"dirty": true`（因为脚本改了 `tools/kosctl` 的两个
+`cmake` 调用）；要严格可复现就钉 `NEXTKDE_REF` 到 tag，并接受 zip 的 sha256 会变。
+
 ## 风险 / 需要注意
 
 - **Mali-T880（panfrost）+ 液态玻璃**：NextKDE 的模糊/玻璃效果靠 shader，T880 是
