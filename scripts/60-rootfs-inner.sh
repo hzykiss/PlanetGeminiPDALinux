@@ -449,54 +449,41 @@ PROF
 		# can still be picked by name in a terminal or in System Settings.
 		US_KEYS="$XKBROOT/symbols/us"
 		if [ -f "$US_KEYS" ]; then
-			python3 - "$US_KEYS" <<'PYX'
-import io, re, sys
-
-path = sys.argv[1]
-text = io.open(path, encoding="utf-8").read()
-done = 0
-
-
-def keyline(name, syms):
-    return "key <%s>\t{[ %s ]};" % (name, ",\t ".join("%12s" % x for x in syms))
-
-
-# Only the FIRST occurrence of each key is rewritten: that is the "basic"
-# section, which is what a plain LayoutList=us loads (variants stay stock).
-# <BKSL> is the "\ | :" key, which keyd delivers as KEY_BACKSLASH.
-# KEY_COMMA -> <AB08>, KEY_DOT -> <AB09>.  <AC11> deliberately stays stock:
-# keyd already remaps the physical "\ | :" key to KEY_BACKSLASH, and that
-# remap must not swallow the Fn layer's apostrophe (Fn+M) / quotedbl (Fn+L).
-def setkey(text, name, syms):
-    pat = re.compile(r"key <" + name + r">[^\n]*?\[[^\]]*\][^\n]*?;")
-    hit = pat.search(text) is not None
-    return pat.sub(lambda m: keyline(name, syms), text, count=1), hit
-
-
-for name, syms in (("BKSL", ("bar", "backslash")),
-                   ("AB08", ("slash", "comma")),
-                   ("AB09", ("period", "question"))):
-    text, hit = setkey(text, name, syms)
-    done += 1 if hit else 0
-
-# Fn+5 / Fn+6 send KEY_102ND, i.e. <LSGT>: older xkeyboard-config leaves it
-# undefined, newer ones point it at backslash/bar - both are wrong for us.
-text, hit = setkey(text, "LSGT", ("less", "greater"))
-if hit:
-    done += 1
-else:
-    anchor = re.search(r"key <AB09>[^\n]*?;\n", text)
-    if anchor:
-        text = (text[:anchor.end()] +
-                keyline("LSGT", ("less", "greater")) + "\n" +
-                text[anchor.end():])
-        done += 1
-
-if done < 4:
-    sys.stderr.write("[rootfs] WARNING: symbols/us patched only %d of 4 keys\n"
-                     % done)
-io.open(path, "w", encoding="utf-8").write(text)
-PYX
+			# 只用 awk：构建容器 menci/archlinuxarm 里没有 python3（而且早先
+			# `install -D` 因为 xkb 是符号链接而失败时，这段其实一次都没执行过）。
+			# 规则与 symbols/gemini 相同，只改 basic 段里的第一次出现：
+			#   <BKSL> "\ | :" 键 -> [bar, backslash]（keyd 送 KEY_BACKSLASH）
+			#   <AB08> Sym 键    -> [slash, comma]
+			#   <AB09> ?/. 键    -> [period, question]
+			#   <LSGT> 102nd     -> [less, greater]（Fn+5/Fn+6），缺了插在 <AB09> 后
+			# <AC11> 故意保持原样：keyd 已把物理 "\ | :" 键改成 KEY_BACKSLASH，
+			# 再改 <AC11> 会把 Fn+M 的 ' 和 Fn+L 的 " 打断。
+			awk '
+BEGIN {
+	want["BKSL"] = "key <BKSL> { [ bar, backslash ] };"
+	want["AB08"] = "key <AB08> { [ slash, comma ] };"
+	want["AB09"] = "key <AB09> { [ period, question ] };"
+	want["LSGT"] = "key <LSGT> { [ less, greater ] };"
+}
+{
+	line = $0
+	if (!done["BKSL"] && line ~ /^[ \t]*key <BKSL>/) { line = want["BKSL"]; done["BKSL"] = 1 }
+	if (!done["AB08"] && line ~ /^[ \t]*key <AB08>/) { line = want["AB08"]; done["AB08"] = 1 }
+	if (!done["AB09"] && line ~ /^[ \t]*key <AB09>/) { line = want["AB09"]; done["AB09"] = 1 }
+	if (!done["AB09"] && !done["LSGT"] && line ~ /^[ \t]*key <LSGT>/) {
+		line = want["LSGT"]; done["LSGT"] = 1
+	}
+	print line
+	if (done["AB09"] && !lsgt_added && !done["LSGT"]) {
+		print want["LSGT"]; done["LSGT"] = 1; lsgt_added = 1
+	}
+}
+END {
+	n = 0
+	for (k in done) n++
+	if (n < 4) printf("[rootfs] WARNING: symbols/us patched only %d of 4 keys\n", n) > "/dev/stderr"
+}
+' "$US_KEYS" > "$US_KEYS.new" && mv "$US_KEYS.new" "$US_KEYS"
 		fi
 
 		mkdir -p "$ROOT/home/gemini/.config"
