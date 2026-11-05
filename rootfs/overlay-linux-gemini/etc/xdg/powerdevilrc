@@ -1,0 +1,28 @@
+# Gemini：这台机器当桌面/手持终端用，屏幕不应该因为"闲置"而变得不可用。
+#
+# 缺这个文件时 PowerDevil 用 KDE 默认值：约 5 分钟把背光压到 26/1023（几乎全黑），
+# 约 10 分钟关 DPMS。mtk-drm 的 DSI 面板**不响应 DPMS 关**（背光也不灭），于是屏幕
+# 停在最后一帧：时钟、电池、任务栏全部冻住，看起来像"桌面卡死"，而且要先点亮屏幕
+# 才能操作。2026-11-05 在设备 B（纯 stock Plasma）上确认。
+#
+# 这里：不调暗、不关屏、不挂起。自动锁屏仍由 kscreenlockerrc 决定（已设永不自动锁）。
+[AC][Display]
+DimDisplayWhenIdle=false
+DimDisplayIdleTimeoutSec=-1
+TurnOffDisplayWhenIdle=false
+TurnOffDisplayIdleTimeoutSec=-1
+LockBeforeTurnOffDisplay=false
+[AC][SuspendAndShutdown]
+AutoSuspendIdleTimeoutSec=-1
+LidAction=0
+PowerButtonAction=16
+[BAT][Display]
+DimDisplayWhenIdle=false
+DimDisplayIdleTimeoutSec=-1
+TurnOffDisplayWhenIdle=false
+TurnOffDisplayIdleTimeoutSec=-1
+LockBeforeTurnOffDisplay=false
+[BAT][SuspendAndShutdown]
+AutoSuspendIdleTimeoutSec=-1
+LidAction=0
+PowerButtonAction=16

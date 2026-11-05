@@ -1067,6 +1067,24 @@ enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
 （`mt6351-fgadc-model.h` + `test-mt6351-fgadc-model-host.py`，板级扫描
 22131 roots / 2844 fallbacks / 0 unusable）。`make check-patches` 55 个文件一致。
 
+### 2026-11-05 续三：面板"冻住"的真因是闲置关屏（PowerDevil 默认值）
+
+追了一轮，之前"面板冻住、重启 plasmashell 无效、reboot 才好"的现象，根因不是合成器
+也不是 KOS（这台 B 跑的是**纯 stock Plasma**，没有任何 kos 包/单元）：
+
+- 症状时间点非常整齐：**登录后约 10 分钟**冻一次（09:44 登录→09:55 冻；10:31 登录→
+  10:41 冻），而 KDE 的 PowerDevil 默认值就是 ~5 分钟调暗、~10 分钟关 DPMS。
+- 现场取证：`/sys/class/drm/card0-DSI-1/dpms` 已经是 **Off**，
+  `/sys/class/backlight/backlight/brightness` 被压到 **26/1023**（几乎全黑）。
+- mtk-drm 的 DSI 面板**不响应 DPMS 关**、背光也不会灭，所以屏幕停在最后一帧：
+  时钟/电池/任务栏全是那一刻的画面，此时用 SSH 截图（screencopy 走合成器）看到的东西
+  与实际屏幕不一定一致，排查时极容易误判成"合成器卡死"或"面板 applet 不刷新"。
+- 修法：给镜像加 `rootfs/overlay-linux-gemini/etc/xdg/powerdevilrc`（AC/BAT 都不调暗、
+  不关屏、不挂起、`PowerButtonAction=16`），和 `kscreenlockerrc`（永不自动锁）配套。
+  设备上直接写 `/etc/xdg/powerdevilrc` + `~/.config/powerdevilrc` 并重启
+  `plasma-powerdevil.service` 即可，不用刷机。
+- 判据：开机后放置 >12 分钟，`dpms` 仍为 `On`、`brightness` 不变、面板时钟与 `date` 一致。
+
 **面板会用"最后一次渲染的画面"骗你（判据：对时钟）**：上一轮开机 09:45 面板正常，
 09:55 之后整条面板停止更新（时钟停在 09:55，而 `date` 是 10:28）；期间新开窗口能正常
 显示、任务栏不加按钮、把充电状态从 Charging 改成 Not charging 也不变。**重启
