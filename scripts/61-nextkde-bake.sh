@@ -248,6 +248,23 @@ log "源码版本：$REF ($SRC_REV)"
 log "给 kosctl 打交叉编译补丁"
 # 每次都以 git 里的上游原文为准重新打补丁（先丢掉上一次的改动），
 # 这样不依赖任何"打过没有"的标记，也不会叠两层。
+# 上游补丁：patches/nextkde/*.patch 打在工作区上（reset --hard 之后所以每次都要重打）。
+# 目前只有一个——把 KWin 侧 window-bridge 的 50 ms 空轮询改成"入队时唤醒"，
+# 实测 kos-platform 空闲 CPU 3.9% -> 2.3%、TakeCommand 20/s -> 2/s，命令延迟仍 ~50 ms。
+if [ -d "$PROJECT_ROOT/patches/nextkde" ]; then
+	for _p in "$PROJECT_ROOT"/patches/nextkde/*.patch; do
+		[ -f "$_p" ] || continue
+		if git -C "$CACHE" apply --check "$_p" 2>/dev/null; then
+			git -C "$CACHE" apply "$_p"
+			log "已打上游补丁：$(basename "$_p")"
+		elif git -C "$CACHE" apply --reverse --check "$_p" 2>/dev/null; then
+			log "上游补丁已存在，跳过：$(basename "$_p")"
+		else
+			die "上游补丁打不上：$(basename "$_p")（上游改了 window-bridge.js / KWinBridge.cpp？）"
+		fi
+	done
+fi
+
 git -C "$CACHE" checkout -- tools/kosctl 2>/dev/null || true
 python3 - "$CACHE/tools/kosctl" <<'PY'
 import io, sys

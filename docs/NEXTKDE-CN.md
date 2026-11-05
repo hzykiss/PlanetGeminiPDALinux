@@ -338,6 +338,33 @@ containment —— 实测它**连 `plasma-org.kde.plasma.desktop-appletsrc` 都�
 即少一个合成图层并没有让指针更便宜。净收益主要是少一个进程和一段确定性
 （壁纸不再依赖 plasmashell 的隐藏默认 containment）。
 
+### 上游补丁：KWin bridge 的 50 ms 空轮询改成"入队唤醒"（2026-11-05）
+
+`kos-platform` 和 KWin 之间的命令是**拉模型**：KWin 里的 `window-bridge.js` 每 50 ms 调一次
+`org.kos.Platform.TakeCommand` 抽队列。队列 99% 时间是空的，于是整个会话期间每秒白跑 20 次
+D-Bus 往返——A 机实测这部分值 **1.9% 单核**（daemon 的 `QDBusConnection` 线程每次都醒），
+把轮询间隔改成 100 s 后 `kos-platform` 从 3.9–4.0% 掉到 2.1%，很干净地归因。
+
+KWin 的脚本 API 只能往外调（`callDBus`），daemon 没法直接插进脚本，所以用它的
+`registerShortcut` 当反向通道：
+
+- `kwin/window-bridge.js`：注册一个**没有键位**的快捷键 `kos-drain-commands`（不会占用户按键），
+  被调用时立刻抽一次队列；平时的定时器只当兜底，放慢到 500 ms，收到命令后 600 ms 内仍保持
+  50 ms 的急停档。
+- `platform/src/kwin/KWinBridge.cpp`：`Enqueue()` 之后调
+  `org.kde.kglobalaccel /component/kwin invokeShortcut "kos-drain-commands"`（平台本来就
+  这样触发 Plasma 的 Overview），并按 20 ms 限流，避免连点时刷爆 kglobalaccel。
+
+实测（A 机）：空闲 `TakeCommand` **120 次/6 s → 12 次/6 s**（20/s → 2/s），
+`kos-platform` 空闲 **3.9–4.0% → 2.3%**，命令从入队到桥接取到 **37–52 ms**
+（慢轮询档是 500 ms，说明走的是唤醒键；这个数字还含 journald 落盘延迟）。
+
+补丁位置 `patches/nextkde/0001-window-bridge-drain-on-demand.patch`，`scripts/61-nextkde-bake.sh`
+在 `git reset --hard` 之后自动 `git apply`（已应用则跳过，上下文漂移则报错退出）。
+两个已试过但不可行的唤醒通道，别再试：`workspace.cursorPosChanged` 能连上但在这台机器上
+从不触发（`workspace.cursorPos` 恒为屏幕中心 1080,540，Wayland 下脚本侧没维护），
+`workspace.desktop*` 之类的信号只在动作**完成之后**才发，帮不上"命令还没执行"的忙。
+
 ### QuickSearch 不需要预热，空闲 CPU 也不是面板/小组件/壁纸（2026-11-05 量完）
 
 控制中心那套 unmap→重映射的 1.9 s 罪名**不适用于 QuickSearch**。同一台机上量到：

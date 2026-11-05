@@ -1,0 +1,132 @@
+diff --git a/kwin/window-bridge.js b/kwin/window-bridge.js
+index 90285c1..cf1a53f 100644
+--- a/kwin/window-bridge.js
++++ b/kwin/window-bridge.js
+@@ -1060,14 +1060,42 @@ function connectDesktopSignals() {
+ }
+ connectDesktopSignals();
+ 
++// Commands are UI actions, and the queue is empty >99% of the time, so an empty
++// poll every 50 ms is pure waste: 20 D-Bus round trips per second forever, which
++// measured 1.9% of one core on the Gemini (the daemon's QDBusConnection thread
++// wakes for every one of them). The daemon instead invokes the registered
++// "kos-drain-commands" shortcut when it queues something, which drains instantly
++// with a single D-Bus call; the timer below is only a slow safety net for the
++// case where that wake cannot be delivered (kglobalaccel restarting, a foreign
++// client that does not know about it).
++const FAST_POLL_MS = 50;       // burst cadence while commands keep arriving
++const SLOW_POLL_MS = 500;      // safety net when nothing is happening
++const FAST_HOLD_MS = 600;      // stay fast this long after the last command
+ const commandTimer = new QTimer();
+-// Commands are UI actions, so 50 ms keeps the Dock responsive while still
+-// cutting idle D-Bus traffic in half versus the old 25 ms interval.
+-commandTimer.interval = 50;
++commandTimer.interval = SLOW_POLL_MS;
+ commandTimer.singleShot = false;
+ let commandPollInFlight = false;
+ let commandPollWatchdog = 0;
+-commandTimer.timeout.connect(function() {
++let fastUntilMs = 0;
++
++function nowMs() {
++    return typeof Date.now === "function" ? Date.now() : 0;
++}
++
++function noteActivity() {
++    const now = nowMs();
++    if (now)
++        fastUntilMs = now + FAST_HOLD_MS;
++}
++
++function applyPollCadence() {
++    const now = nowMs();
++    const want = (!now || now < fastUntilMs) ? FAST_POLL_MS : SLOW_POLL_MS;
++    if (commandTimer.interval !== want)
++        commandTimer.interval = want;
++}
++
++function drainCommands() {
+     if (commandPollInFlight) {
+         // If the daemon vanished (restart) the D-Bus callback may never
+         // fire; reset the flag so polling resumes instead of wedging.
+@@ -1084,12 +1112,30 @@ commandTimer.timeout.connect(function() {
+         if (command)
+             print("[QuickshellWindowBridge] polling callback received command");
+         handleCommand(command);
+-        // Restart the 50 ms repeating timer so the next poll starts a fresh
+-        // interval (commands still process one per tick; see commandTimer).
+-        if (command)
+-            commandTimer.restart();
++        applyPollCadence();
+     });
++}
++
++commandTimer.timeout.connect(function() {
++    drainCommands();
++    applyPollCadence();
+ });
++
++// The daemon wakes us through kglobalaccel instead of us polling it. A shortcut
++// with no key sequence is never in the user's way; it only exists to be invoked
++// programmatically (the daemon already triggers Plasma's "Overview" this way).
++try {
++    registerShortcut("kos-drain-commands",
++        "KOS: deliver queued window-bridge commands", "",
++        function() {
++            noteActivity();
++            applyPollCadence();
++            drainCommands();
++        });
++} catch (error) {
++    print("[QuickshellWindowBridge] drain shortcut unavailable: " + error);
++}
++
+ commandTimer.start();
+ 
+ snapshot();
+diff --git a/platform/src/kwin/KWinBridge.cpp b/platform/src/kwin/KWinBridge.cpp
+index 947c476..5a849b5 100644
+--- a/platform/src/kwin/KWinBridge.cpp
++++ b/platform/src/kwin/KWinBridge.cpp
+@@ -132,6 +132,25 @@ public slots:
+         publishEvent(event);
+     }
+ 
++    // Empty TakeCommand polls cost a D-Bus round trip each, so the script does not
++    // poll tightly any more. Project a "wake" onto the shortcut it registers so a
++    // queued command is drained immediately instead. Rate limited: a burst of
++    // commands only needs one wake and kglobalaccel dispatch is not free.
++    void wakeScript()
++    {
++        const qint64 now = QDateTime::currentMSecsSinceEpoch();
++        if (m_lastWakeMs != 0 && now - m_lastWakeMs < 20)
++            return;
++        m_lastWakeMs = now;
++        QDBusMessage msg = QDBusMessage::createMethodCall(
++            QStringLiteral("org.kde.kglobalaccel"),
++            QStringLiteral("/component/kwin"),
++            QStringLiteral("org.kde.kglobalaccel.Component"),
++            QStringLiteral("invokeShortcut"));
++        msg << QStringLiteral("kos-drain-commands");
++        QDBusConnection::sessionBus().send(msg);
++    }
++
+     Q_SCRIPTABLE QString TakeCommand()
+     {
+         return m_commands.isEmpty() ? QString{} : m_commands.dequeue();
+@@ -222,6 +241,7 @@ public slots:
+         // without bound. Drop the oldest intents so the newest still apply.
+         while (m_commands.size() > 256)
+             m_commands.dequeue();
++        wakeScript();
+     }
+ 
+     QString Ping() const
+@@ -769,6 +789,7 @@ private:
+     }
+ 
+     QQueue<QString> m_commands;
++    qint64 m_lastWakeMs = 0;
+     QHash<QString, QString> m_desktopIcons;
+     QHash<QString, QString> m_appIconName;
+     QHash<QString, QString> m_iconCache;
