@@ -238,6 +238,9 @@ else
 		sleep 5
 	done
 	git -C "$CACHE" rev-parse --verify -q FETCH_HEAD >/dev/null || warn "更新失败，沿用现有工作区"
+	# reset --hard FETCH_HEAD 会留下 detached HEAD，tools/source-release.py 这类脚本
+	# 会往日志里刷“致命错误：HEAD 没有指向一个分支”；指到本地分支上就没这噪音
+	git -C "$CACHE" checkout -q -B nextkde-build 2>/dev/null || true
 fi
 SRC_REV=$(git -C "$CACHE" rev-parse --short HEAD 2>/dev/null || echo unknown)
 log "源码版本：$REF ($SRC_REV)"
