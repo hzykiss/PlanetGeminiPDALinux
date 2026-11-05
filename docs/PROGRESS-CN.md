@@ -1155,6 +1155,47 @@ cd /tmp/plan-kernel && git sparse-checkout init --cone && \
 `connectivity` 目录里 `wmt_func.c`、`wmt_ic_soc.c`、`mtk_wcn_consys_hw.c` 把引脚、AFE
 偏移、WMT 命令序列全写明了，本轮所有"vendor 对齐"结论都出自这三个文件。
 
+#### 续八：原厂 Android 包到手，EMI 假设被否，DSP 被证实"活着但不出数据"
+
+**下载**：Planet 支持 wiki（`support.planetcom.co.uk/index.php/Gemini_Firmware`）的固件链接全部可用。
+本机用 8 段并发 `curl -r` 重下 `Gemini_x25_x27_FOTA6_06052019.zip`（1,345,500,393 B）约 2 分钟；
+注意 aria2 那次报"下载完成"其实只有 30 MB（残缺），单连接限速 ~180 KiB/s，多连接能跑满。
+
+**原厂包里没有 MNL.bin**（`system.img` → sparse 2.35 GB → `simg2img` → `debugfs`）：
+`/vendor/firmware/` 只有 `ROMv3_patch_1_0/1_1_hdr.bin`、`WIFI_RAM_CODE_6797`、`WMT_SOC.cfg`、
+modem 镜像和 `pcm_*.bin`。再查原厂内核 defconfig（`lineage-geminipda/android_kernel_planet_mt6797`）：
+
+```
+CONFIG_MTK_GPS=y    CONFIG_MTK_COMBO_GPS=y
+# CONFIG_MTK_GPS_EMI is not set            ← EMI/MNL.bin 那条路原厂根本没编
+# CONFIG_MTK_GPS_REGISTER_SETTING is not set  ← 原厂连 AFE 0x14 的 GPS 位都不设
+```
+
+结论：**原厂 GPS 只要 `func_ctrl(GPS,on)` + 拉 LNA 引脚**，EMI 镜像和 AFE 位都不是必需。
+（0041 的 EMI 加载器和 0040 的 AFE 位因此是"余量"，无害但用不上。）
+
+**原始传输层抓包（决定性）**：在 `mt6797-consys-stp-session.c` 的
+`mt6797_consys_stp_session_receive_locked()` 顶部临时加 raw rx dump（由 GNSS 上电时 arm 400 条），
+WiFi/BT 关掉后开 `/dev/gnss0` 读 12 s，14 秒内**只有两帧**，两次 open 完全一致：
+
+```
+consys-rx: len=4  82000082
+consys-rx: len=11 824005c702060100002888
+```
+
+即：① STP 控制帧；② STP 头 `82 40 05 c7` + WMT 事件 `02 06 01 00 00`（func 0x06 = GPS on，回 0x00 成功）
++ CRC `28 88`。**之后 12 秒一个字节都没有** —— 所以不是分帧/通道/CRC 解析问题（那些都在
+`receive_locked` 之后），而是 **CONSYS 侧确实没有产生任何 GPS 数据**。
+（调试代码验证完已从工作树移除，`tools/check-kernel-patches.sh` 恢复 59 文件全一致。）
+
+**由此剩下的唯一解释**：DSP 在等 `mnld`/`libmnl` 那一侧的 MNL 启动/配置帧（我们目前一个都没发）。
+libmnl.so 静态逆向已定位到：`read/write` 薄封装（`0xf370`/`0xf386`）、DSP 发包器 `0x8cd4`（2 项 fd 表，
+`+0x440` fd、`+0x444` 类型）、按消息类型分派的大 switch（`0xa48c`，case 0x0a/0x0b/0x22/0x24/0x30/0x32/
+0x34/0x35/0x36/0x40/0x47/0x49…），以及 mnld 自己那层 4 字节头 + LE16 长度（case 0x32 校验 `len+4==总长`）。
+下一步建议：**用 qemu-arm + 原厂 `system.img` 里的 Android linker 直接跑 libmnl，把写往
+`/dev/stpgps` 的字节抓下来**（比纯静态逆向快得多，材料都在 `~/Downloads/gemfw` 和
+`sources/vendor-gps-android/`）。
+
 #### 续七：按 vendor 的 EMI 思路补齐了（0041），并从官方 Android 仓库里挖了 GPS 全家桶
 
 **新发现（vendor `gps/gps_emi.c`）**：GPS 引擎的运行内存是
