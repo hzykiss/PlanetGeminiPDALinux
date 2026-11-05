@@ -1629,6 +1629,22 @@ PLT0 在 `0x5d2c`、桩从 **`0x5d40` 起、步长 12 字节**。
 （`dev_dsp`、`gps_tcxo_hz/ppb/type`）与 `mnl.prop`/NVRAM 字段，可从 `0x20724`
 开头那两段 `memcpy` 的目标偏移反推布局。
 
+**已经把 `0x20724` 的 memcpy/memset 序列抓出来了**（按名字 hook 打印参数）：
+
+```
+memset(ctx=0x2cf2e8, 0, 744)       ← MNL 主上下文，744 字节，.bss
+memcpy(dst=?, src=<arg0>, 80)      ← 配置结构 **正好 80 字节 = 0x50**
+memcpy(dst=?, src=<cfg 里的指针>, 644)  ← 0x284 块，指针来自配置
+memcpy(dst=?, src=<cfg+5>, 30)     ← 字符串 1，在配置 +5，30 字节
+memcpy(dst=?, src=<cfg+0x23>, 30)  ← 字符串 2，在配置 +0x23，30 字节
+memset(0x3eff54, 0, 128)           ← 栈上 128 字节缓冲
+```
+
+结论：**主上下文 `0x2cf2e8`（744 B）+ 配置 80 B 里有 1 个指针 + 2 个内联字符串（+5 / +0x23，各 30 B）**。
+dst 读出来是 0，是因为配置全零导致那些指针为 NULL —— 这再次说明必须先造有效配置。
+（`mnld` 的 `mnl_config` 里 `dev_dsp`、`gps_tcxo_hz/ppb/type` 与这 80 字节字段正好对得上，
+下一步是把它 1:1 填进去。）
+
 **最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
 （DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
 ④ 若 DSP 支持 NMEA 模式就最省事，否则再决定要不要自己算位置。
