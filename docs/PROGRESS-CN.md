@@ -1316,6 +1316,34 @@ frame = AA F0 + stuff(head+payload+check) + AA 0F  # send_acked() 带重试
 ② 从 `mtk_gps_mnl_run` 真身 `0x20724` 往下走初始化链；③ 拿 LineageOS 版 libmnl（2.4 MB）
 做对照 dump，两版差异能暴露 boot 相关函数。
 
+**突破：boot 帧模板在 `mnld` 里，不在 libmnl；而且已经解出第一帧**
+
+`strings`/字节搜索 stock `mnld`（241072 B，`/vendor/bin/mnld`）只有 2 处 `AA F0`、
+1 处 `AA 0F`，其中 `0x365f8..0x3666d` 是一段**真帧**（不是代码巧合）：
+
+```
+0365f8  aa f0 6e 00 08 fe 1a 00 … de df 8b 6d … 7a 16 aa 0f
+```
+
+按 minihost 的格式解出来，并且**校验和逐字节吻合**：
+
+| 字段 | 值 |
+|---|---|
+| 长度头 | `0x006e` → payload = 110-4 = **106 字节**，seq = 0 |
+| ident | **0xFE08** |
+| 载荷 | `1a 00 00 00 00 00 c3 01 a5 02 … 02 00 fb 00 01 00 00 00 48 49 4a 4b 4c 4d 4e 4f` |
+| 转义 | 载荷里含一个 `aa`，在文件里是 `de df`（113 原始字节 → 112） |
+| 校验 | `sum(head)+sum(payload) & 0xffff == 0x167a` ✔ |
+
+两点结论：① ident 是 **0xFE0x 家族**（和 minihost 提到的 `0xFE02/0xFE04/0xFE05/0xFE07/0xFE09/0xFE0A`
+完全对得上）；② 载荷尾部是 ASCII `HIJKLMNO`，像是 mnld 运行时要打补丁的占位/自检串。
+
+`mnld` 里没有 `.bin/.img` 固件名（只有 `/data/misc/gps/*.DAT` 的 EPO/AGPS 文件），
+所以**DSP 镜像确实在 libmnl 里，帧模板在 mnld 里**——两条线现在分开了。
+
+**下一步**：在 mnld 里 xref `0x365f8` 找发送函数，它附近就是其余静态模板和镜像分片发送点；
+再顺着 libmnl 的镜像常量走。这条路比在 2.9 MB 的 libmnl 里盲搜小一个数量级（mnld 只有 241 KB）。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
