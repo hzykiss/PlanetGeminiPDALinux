@@ -27,7 +27,9 @@ KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || kernel_version)"
 mkdir -p "$ROOTFS_DIR"
 OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 
-log "building rootfs in arm64 container"
+log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
+stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
+beat_start "rootfs 构建中"
 docker run --rm --privileged --platform linux/arm64 \
 	-e KVER="$KVER" \
 	-e HOST_UID="$(id -u)" \
@@ -38,14 +40,20 @@ docker run --rm --privileged --platform linux/arm64 \
 	-e ROOTFS_LABEL="$ROOTFS_LABEL" \
 	-e ALARM_MIRROR="${ALARM_MIRROR:-}" \
 	-e WS_THEME="${WS_THEME:-1}" \
-	-e GEMINI_SHELL_EXTRAS="${GEMINI_SHELL_EXTRAS:-0}" \
+	-e GEMINI_SHELL_EXTRAS="${GEMINI_SHELL_EXTRAS:-1}" \
+	-e PI_API_KEY_ENV="${PI_API_KEY_ENV:-DEEPSEEK_API_KEY}" \
 	-e TARBALL_NAME="$(basename "$TARBALL")" \
 	-v "$PWD/$OUT_DIR:/out" \
 	-v "$PWD/$OVERLAY_DIR:/overlay:ro" \
 	-v "$PWD/rootfs/desktop-configs:/desktop-configs:ro" \
 	-v "$PWD/docs:/docs:ro" \
 	-v "$PWD/scripts/60-rootfs-inner.sh:/inner.sh:ro" \
+	-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
+	-v "$HOME/.pi/agent/.secrets/pi:/secrets/pi:ro" \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
+_rc=$?
+beat_stop
+[ "$_rc" = 0 ] || die "rootfs 构建失败（退出码 $_rc）"
 
 # Keep one image per desktop flavour: every build overwrites the generic
 # gemini-rootfs.img, and rebuilding a flavour takes ~30 min (qemu + mke2fs), so
@@ -53,6 +61,7 @@ docker run --rm --privileged --platform linux/arm64 \
 if [ "${DESKTOP:-none}" != none ] && [ -f "$OUT_DIR/gemini-rootfs.img" ]; then
 	cp -f "$OUT_DIR/gemini-rootfs.img" "$OUT_DIR/gemini-rootfs-$DESKTOP.img"
 	log "archived $OUT_DIR/gemini-rootfs-$DESKTOP.img"
+	progress_summary
 fi
 
 log "rootfs built: $ROOTFS_DIR"

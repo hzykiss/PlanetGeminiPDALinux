@@ -10,10 +10,33 @@
 # desktop is started from ~/.zprofile (a copy of ~/.bash_profile).  Keep the two
 # in sync if the launch line ever changes.
 
+# --- completion ---------------------------------------------------------
+# zsh-completions brings the extra _-functions (pacman, systemctl, git, ...);
+# without compinit nothing completes at all.  Keep the compiled dump outside the
+# home directory so a read-only /home still works.
+fpath=(/usr/share/zsh/functions/Completion/*(N/) $fpath)
+[[ -d /usr/share/zsh/plugins/zsh-completions/src ]] && \
+  fpath=(/usr/share/zsh/plugins/zsh-completions/src $fpath)
+autoload -Uz compinit
+if [[ -w $HOME ]]; then
+  compinit -d "$HOME/.zcompdump-gemini"
+else
+  compinit -D
+fi
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
+
+# --- prompt -------------------------------------------------------------
 if [[ -r /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme ]]; then
   source /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme
 fi
 [[ -r ~/.p10k.zsh ]] && source ~/.p10k.zsh
+
+# --- interactive helpers (must stay after the prompt setup) -------------
+[[ -r /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh ]] && \
+  source /usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh
+[[ -r /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]] && \
+  source /usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
 
 HISTFILE=~/.zsh_history
 HISTSIZE=20000

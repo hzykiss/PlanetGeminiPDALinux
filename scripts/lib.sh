@@ -10,7 +10,12 @@ source "$PROJECT_ROOT/config.env"
 
 export PATH="$TOOLCHAIN_DIR/bin:$PATH"
 
-log()  { printf '\033[1;34m==>\033[0m %s\n' "$*" >&2; }
+# 进度输出（stage/beat_*/with_beat）：所有构建脚本共用
+if [ -r "$(dirname "${BASH_SOURCE[0]}")/lib-progress.sh" ]; then
+	. "$(dirname "${BASH_SOURCE[0]}")/lib-progress.sh"
+fi
+# log 带累计耗时，方便事后看"哪一步慢"
+log()  { printf '\033[1;34m==> [%ss]\033[0m %s\n' "${PROGRESS_T0:+$((SECONDS - PROGRESS_T0))}" "$*" >&2; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 

@@ -11,6 +11,22 @@ ROOT=/out/rootfs
 TARBALL="/out/cache/$TARBALL_NAME"
 [ -s "$TARBALL" ] || { echo "missing tarball $TARBALL" >&2; exit 1; }
 
+# --- progress output -------------------------------------------------------
+# /lib-progress.sh is mounted by scripts/60-rootfs.sh; the fallbacks keep the
+# script usable when it is run by hand.
+if [ -r /lib-progress.sh ]; then
+	. /lib-progress.sh
+else
+	stage() { printf '\n[ %s ] %s\n' "${2:-stage}" "$1" >&2; }
+	stage_total() { :; }
+	beat_start() { :; }
+	beat_stop() { :; }
+	with_beat() { shift; "$@"; }
+	progress_summary() { :; }
+fi
+stage_total 11
+
+stage "解包 rootfs 骨架" 1
 echo "[rootfs] extracting $TARBALL_NAME"
 rm -rf "$ROOT"
 mkdir -p "$ROOT"
@@ -61,7 +77,9 @@ if [ ! -f "$ROOT/etc/pacman.d/gnupg/pubring.gpg" ]; then
 	fi
 fi
 
-echo "[rootfs] upgrading base system and installing packages"
+stage "pacman：基础系统 + 图形栈 + 桌面（qemu，最慢的一段）" 2
+beat_start "装包阶段"
+
 chroot "$ROOT" /bin/bash -euo pipefail -c '
 	# Drop the stock kernel and the (currently useless) firmware blobs
 	# before upgrading: this avoids mkinitcpio running under qemu and
@@ -84,6 +102,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	# The filesystem upgrade may replace /etc/resolv.conf with a dangling
 	# systemd-resolved symlink; restore it before downloading more.
 	cp /etc/resolv.conf.gemini /etc/resolv.conf 2>/dev/null || true
+	echo "[rootfs]   · 基础包（sudo/ssh/网络/蓝牙/alsa…）"
 	retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 		sudo openssh vim nano htop less kbd terminus-font which \
 		i2c-tools usbutils pciutils evtest \
@@ -92,9 +111,11 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		bluez bluez-utils alsa-utils
 	# Shared graphical stack for every desktop.
 	if [ "${DESKTOP:-none}" != none ]; then
+		echo "[rootfs]   · 图形栈（mesa/pipewire/字体/portal…）"
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 			mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk \
 			noto-fonts-emoji ttf-dejavu \
+			ttf-nerd-fonts-symbols ttf-nerd-fonts-symbols-mono \
 			pipewire pipewire-pulse wireplumber \
 			xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
 			rtkit keyd git sassc
@@ -119,6 +140,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 	fi
 	case "${DESKTOP:-none}" in
 	kde)
+		echo "[rootfs]   · 桌面包：kde（plasma-meta + fcitx5）"
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 			plasma-meta konsole dolphin \
 			xdg-desktop-portal-kde polkit-kde-agent \
@@ -191,15 +213,46 @@ rm -f "$ROOT/etc/resolv.conf"
 printf 'nameserver 223.5.5.5\nnameserver 1.1.1.1\n' > "$ROOT/etc/resolv.conf"
 chmod 0644 "$ROOT/etc/resolv.conf"
 
-echo "[rootfs] copying overlay, docs and kernel modules"
+beat_stop
+stage "overlay / 文档 / 内核模块" 3
+
 cp -a /overlay/. "$ROOT/"
 mkdir -p "$ROOT/usr/share/doc/gemini"
 cp -a /docs/. "$ROOT/usr/share/doc/gemini/"
 install -d "$ROOT/usr/lib/modules"
 rm -rf "$ROOT/usr/lib/modules/$KVER"
 cp -a "/out/modules/lib/modules/$KVER" "$ROOT/usr/lib/modules/"
+# `make modules_install` leaves build/source pointing at the *build host's*
+# kernel tree, which dangles inside the image (the flashed 2026-11-04 KDE image
+# shipped a link to /home/hzy/plant-gemini-pda-linux/out-gemini/kernel).  Drop
+# them here and re-create them below, after the real headers tree is installed.
+rm -f "$ROOT/usr/lib/modules/$KVER/build" "$ROOT/usr/lib/modules/$KVER/source"
 # Regenerate modules.dep for the actual rootfs path (/usr/lib/modules).
 chroot "$ROOT" depmod -a "$KVER" >/dev/null 2>&1 || true
+
+# --- kernel headers -------------------------------------------------------
+# Every image carries a usable /usr/lib/modules/$KVER/build so out-of-tree
+# modules (dkms, vendor drivers, the TouchpadEmulator of the world) can be
+# built on the device itself.  The object files are pruned: kbuild only needs
+# the sources, Kbuild scripts, the arm64 arch tree and Module.symvers.
+if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
+	stage "安装内核头（$KVER）" 4
+	echo "[rootfs] installing kernel headers ($KVER)"
+	HDR="$ROOT/usr/src/linux-gemini-headers-$KVER"
+	rm -rf "$HDR"
+	install -d "$HDR"
+	for item in Makefile Kbuild .config Module.symvers include scripts arch/arm64; do
+		[ -e "/out/kernel/$item" ] || continue
+		cp -a "/out/kernel/$item" "$HDR/"
+	done
+	find "$HDR/arch" -name '*.o' -o -name '*.ko' -o -name '*.a' -o \
+		-name '.*.cmd' -o -name '.tmp_*' 2>/dev/null | xargs -r rm -f
+	ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/build"
+	ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/source"
+	echo "[rootfs] kernel headers: $(du -sh "$HDR" | cut -f1) at /usr/src/linux-gemini-headers-$KVER"
+else
+	echo "[rootfs] WARNING: /out/kernel has no include/ or Module.symvers; headers not installed"
+fi
 
 # Keep a copy of the current boot image and kernel inside the rootfs so the
 # kernel can be updated from the device with gemini-flash-boot.
@@ -211,7 +264,8 @@ fi
 [ -f "/out/boot/mt6797-gemini-pda.dtb" ] && \
 	install -m 644 /out/boot/mt6797-gemini-pda.dtb "$ROOT/boot/mt6797-gemini-pda.dtb"
 
-echo "[rootfs] configuring system"
+stage "系统配置（用户、getty、policy、时区…）" 5
+
 # NOTE: this block is a single-quoted shell string.  Never put an apostrophe in
 # it (not even in a comment): the quote closes the string and the remaining
 # lines silently run in the *container* instead of the target rootfs.  That is
@@ -547,7 +601,8 @@ KX
 	fi
 
 	# --- desktop configuration (from rootfs/desktop-configs/<desktop>) ---
-	echo "[rootfs] installing $DESKTOP configuration"
+	stage "$DESKTOP 桌面配置" 6
+
 	install -d "$ROOT/home/gemini/.config" "$ROOT/home/gemini/Pictures/wallpapers"
 	if [ -d /desktop-configs/wallpapers ]; then
 		cp -a /desktop-configs/wallpapers/. "$ROOT/home/gemini/Pictures/wallpapers/"
@@ -639,7 +694,9 @@ rm -f "$ROOT"/etc/pacman.d/gnupg/S.* 2>/dev/null || true
 # the binary has to land in the image rather than in the throw-away container.
 # The commit is pinned here and again in scripts/66-touchpad-emulator.sh (Kali);
 # keep the two in sync.
-echo "[rootfs] building TouchpadEmulator"
+stage "编译并安装 TouchpadEmulator" 7
+beat_start "TouchpadEmulator（chroot 里 make）"
+
 if chroot "$ROOT" /bin/bash -c '
 	set -e
 	pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
@@ -660,6 +717,52 @@ else
 	echo "[rootfs] WARNING: TouchpadEmulator build failed (touchpad switch will be hidden)"
 fi
 
+# --- yay + pi coding agent (default in every Arch image) --------------------
+# yay is here so the AUR is usable without bootstrapping base-devel by hand on
+# a 4x A72; yay-bin is the prebuilt package, so no go toolchain is needed at
+# build time.  pi is the agent this project is developed with, and the device is
+# expected to run it out of the box.  The API key is injected from the build
+# host's secrets directory (mounted read-only at /secrets) and never lands in
+# the repository.
+beat_stop
+stage "安装 yay-bin + pi（npm，qemu 下较慢）" 8
+beat_start "yay + pi"
+
+if chroot "$ROOT" /bin/bash -c '
+	set -e
+	pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+		nodejs npm git base-devel >/dev/null
+	rm -rf /tmp/yay-bin
+	git clone -q https://aur.archlinux.org/yay-bin.git /tmp/yay-bin
+	chown -R nobody /tmp/yay-bin
+	su nobody -s /bin/sh -c "export HOME=/tmp; cd /tmp/yay-bin && makepkg -f --noconfirm --nodeps" >/dev/null
+	pacman -U --noconfirm /tmp/yay-bin/*.pkg.tar.* >/dev/null
+	rm -rf /tmp/yay-bin
+	npm install -g --unsafe-perm @earendil-works/pi-coding-agent >/dev/null 2>&1 || \
+		npm install -g @earendil-works/pi-coding-agent >/dev/null
+'; then
+	install -d "$ROOT/home/gemini/.pi/agent"
+	for f in settings.json models.json models-store.json; do
+		[ -f "/secrets/pi/$f" ] && install -m600 "/secrets/pi/$f" \
+			"$ROOT/home/gemini/.pi/agent/$f"
+	done
+	if [ -n "${PI_API_KEY_ENV:-}" ] && [ -f "/secrets/pi/${PI_API_KEY_ENV}.key" ]; then
+		KEY="$(cat "/secrets/pi/${PI_API_KEY_ENV}.key")"
+		install -d "$ROOT/home/gemini/.config/environment.d"
+		printf 'export %s=%s\n' "$PI_API_KEY_ENV" "$KEY" \
+			> "$ROOT/home/gemini/.config/environment.d/50-pi.conf"
+		chmod 0600 "$ROOT/home/gemini/.config/environment.d/50-pi.conf"
+		echo "[rootfs] pi API key installed as $PI_API_KEY_ENV"
+	else
+		echo "[rootfs] NOTE: no pi API key found; pi will ask on first run"
+	fi
+	chroot "$ROOT" /bin/sh -c 'chown -R gemini:gemini /home/gemini/.pi \
+		/home/gemini/.config/environment.d 2>/dev/null || true'
+	echo "[rootfs] yay + pi installed"
+else
+	echo "[rootfs] WARNING: yay/pi install failed (image ships without them)"
+fi
+
 # --- Optional: zsh + powerlevel10k + Nerd Font + fastfetch -------------------
 # GEMINI_SHELL_EXTRAS=1 replaces the stock bash prompt with zsh + powerlevel10k
 # and prints fastfetch at login.  Two things make this more than a package
@@ -671,12 +774,20 @@ fi
 #     never reads.  The profile is therefore copied to ~/.zprofile, otherwise
 #     the image boots to a bare console (that regression actually happened on
 #     the device on 2026-11-01).
-if [ "${GEMINI_SHELL_EXTRAS:-0}" = 1 ]; then
-	echo "[rootfs] shell extras: zsh + powerlevel10k + Meslo Nerd Font + fastfetch"
+if [ "${GEMINI_SHELL_EXTRAS:-1}" = 1 ]; then
+	beat_stop
+	stage "shell extras：zsh + p10k + 补全/高亮 + fastfetch + Nerd 字体" 9
+
 	if chroot "$ROOT" /bin/bash -c '
 		set -e
 		pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
-			zsh git fastfetch ttf-meslo-nerd >/dev/null
+			zsh git fastfetch ttf-meslo-nerd \
+			zsh-completions zsh-autosuggestions zsh-syntax-highlighting \
+			bash-completion >/dev/null
+		# ttf-nerd-fonts-symbols(-mono) is the complete Nerd Font icon set
+		# (2.5 MiB); Meslo ships the glyphs p10k actually asks for, Symbols is
+		# the last-resort fallback for anything Meslo lacks.
+		fc-cache -f >/dev/null 2>&1 || true
 		rm -rf /tmp/p10k
 		git clone -q https://github.com/romkatv/powerlevel10k /tmp/p10k
 		git -C /tmp/p10k checkout -q d05a1b00f9a61f9578bf9dc19b8451942dde8734
@@ -686,6 +797,33 @@ if [ "${GEMINI_SHELL_EXTRAS:-0}" = 1 ]; then
 		rm -rf /usr/share/zsh-theme-powerlevel10k/.git /tmp/p10k
 		install -m644 /usr/share/zsh-theme-powerlevel10k/config/p10k-lean.zsh \
 			/home/gemini/.p10k.zsh
+		install -d /etc/fonts/conf.d
+		cat > /etc/fonts/conf.d/60-gemini-nerd-fonts.conf <<'FONTCONF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <!-- powerlevel10k asks for "MesloLGS NF"; the Arch package exposes the same
+       family under the name "MesloLGS Nerd Font". -->
+  <alias binding="same">
+    <family>MesloLGS NF</family>
+    <prefer><family>MesloLGS Nerd Font</family></prefer>
+  </alias>
+  <!-- Anything Meslo lacks (devicons, font-awesome, weather, ...) comes from
+       the complete Nerd Fonts symbol set as a weak fallback. -->
+  <match target="pattern">
+    <test name="family"><string>monospace</string></test>
+    <edit name="family" mode="append" binding="weak">
+      <string>Symbols Nerd Font</string>
+    </edit>
+  </match>
+  <match target="pattern">
+    <test name="family"><string>sans-serif</string></test>
+    <edit name="family" mode="append" binding="weak">
+      <string>Symbols Nerd Font</string>
+    </edit>
+  </match>
+</fontconfig>
+FONTCONF
 		usermod -s /usr/bin/zsh gemini
 		if [ -f /home/gemini/.bash_profile ]; then
 			cp -f /home/gemini/.bash_profile /home/gemini/.zprofile
@@ -700,7 +838,9 @@ if [ "${GEMINI_SHELL_EXTRAS:-0}" = 1 ]; then
 	fi
 fi
 
-echo "[rootfs] unmounting pseudo filesystems"
+beat_stop
+stage "清理 setuid / 伪文件系统" 10
+
 umount "$ROOT/proc" 2>/dev/null || true
 umount "$ROOT/sys" 2>/dev/null || true
 umount "$ROOT/dev" 2>/dev/null || true
@@ -725,7 +865,9 @@ if [ -s "$SETID_LIST" ]; then
 	echo "[rootfs] restored $(wc -l < "$SETID_LIST") setuid/setgid files"
 fi
 
-echo "[rootfs] creating ext4 image and tarball"
+stage "生成 ext4 镜像 + tar.zst（mke2fs，6 GiB）" 11
+beat_start "mke2fs / zstd"
+
 ROOTFS_IMG="/out/gemini-rootfs.img"
 rm -f "$ROOTFS_IMG"
 mke2fs -q -t ext4 -F -L "$ROOTFS_LABEL" \
@@ -741,5 +883,7 @@ chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOT" 2>/dev/null || true
 chown "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst 2>/dev/null || true
 chown -R "${HOST_UID:-0}:${HOST_GID:-0}" /out/cache/pacman-pkg /out/cache/gnupg 2>/dev/null || true
 
-echo "[rootfs] done"
+beat_stop
+progress_summary
+
 ls -lh "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst

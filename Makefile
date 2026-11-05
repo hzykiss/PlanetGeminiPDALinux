@@ -92,8 +92,10 @@ lk-vanilla:
 
 # Desktop flavours: DESKTOP=<kde|niri|hyprland|xfce> is what 60-rootfs-inner.sh
 # switches on; the image size grows to 6 GiB automatically for a GUI desktop.
-# Add GEMINI_SHELL_EXTRAS=1 for zsh + powerlevel10k + Nerd Font + fastfetch
-# (Kali: same flag, scripts/69-shell-extras.sh).  WS_THEME=0 skips WhiteSur.
+# Arch images ship zsh + powerlevel10k + Nerd Font icons + fastfetch by default
+# (GEMINI_SHELL_EXTRAS=0 opts out; Kali: scripts/69-shell-extras.sh).  WS_THEME=0
+# skips WhiteSur.  Every image also ships kernel headers, yay and pi -- see
+# docs/BUILD-MANIFEST-CN.md and `make manifest-check`.
 rootfs-kde:
 	@DESKTOP=kde $(MAKE) --no-print-directory rootfs-gemini
 rootfs-niri:
@@ -109,6 +111,15 @@ rootfs-nextkde:
 # 把 NextKDE 交叉编译进已有的 nextkde rootfs 并重打镜像（约 5–10 分钟）
 nextkde-bake:
 	@$(GEMINI_ARCH_ENV) bash scripts/61-nextkde-bake.sh
+
+# 核对构建清单（docs/BUILD-MANIFEST-CN.md）与仓库/镜像是否一致
+# 加脚本、加单元、加补丁、加软件后先更新清单再跑这个。
+manifest-check:
+	@bash tools/check-manifest.sh
+
+# 连已构建的 rootfs 树一起核对（内核头、字体、yay、pi、zsh、配置）
+manifest-check-rootfs:
+	@bash tools/check-manifest.sh --rootfs out-gemini/rootfs
 
 # 只把 out-gemini/rootfs 重打成 ext4 镜像 + tar（rootfs 里改过东西之后用）
 rootfs-repack:

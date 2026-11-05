@@ -1,0 +1,287 @@
+# 构建清单（BUILD MANIFEST）
+
+> **规矩：往构建里加任何东西（脚本、单元、软件包、字体、桌面配置、内核补丁），
+> 必须同时更新本文件，然后跑 `tools/check-manifest.sh` 核对。**
+> 这份表是"镜像里到底应该有什么"的唯一权威，专门对付 2026-11-05 那种
+> "改了源码但镜像没重建 / 默认值没打开"的静默缺失。
+
+## 1. 内核（`patches/kernel/` + 权威 DTS）
+| 类别 | 内容 |
+| --- | --- |
+| 补丁 | 41 个文件，`scripts/20-prepare-kernel-gemini.sh` 按序套用（实际用的是 `0001-netconsole-*`；未挂载的旧文件 `0001-clk-*` 待清理） |
+| 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
+| **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0027 bq25890 → 改了必须重跑 `make bootimg-gemini` |
+| **内建**补丁 | 0035 ASoC、0038 mtk-scpsys、0040 mtk-wmt → 随 Image 走 |
+
+## 2. 命令（`rootfs/overlay-linux-gemini/usr/local/bin/`，38 个）
+| 命令 | 作用 |
+| --- | --- |
+| `gemini-config` | 主设置工具（whiptail TUI + `nonint` 接口） |
+| `gemini-info` / `gemini-health` / `gemini-audit` / `gemini-battery` | 状态/体检 |
+| `gemini-cpufreq` / `gemini-gpu-freq` / `gemini-a72-online` / `gemini-dvfsp-late-probe` / `gemini-fg-log` | 频率、A72 上电、电池采样 |
+| `gemini-output-rotate` / `gemini-display-scale` / `gemini-display-daemon` / `gemini-kde-rotation` / `gemini-brightness` / `gemini-scale-guard` / `gemini-screenshot` | 显示与截图 |
+| `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-bt` / `gemini-usb-gateway` | 网络 |
+| `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
+| `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
+| `gemini-gnss` / `gemini-nextkde` / `gemini-kos-wait` | 实验性 GNSS、KOS 桌面 |
+
+## 3. systemd 单元（overlay `etc/systemd/system/`，28 个）
+- `cpufreq-dt-order.timer`
+- `gemini-a72-online.service`
+- `gemini-audio-route.service`
+- `gemini-bt-load.service`
+- `gemini-bt-load.timer`
+- `gemini-config-apply.service`
+- `gemini-cpufreq.service`
+- `gemini-cpufreq.timer`
+- `gemini-devfreq-tune.service`
+- `gemini-dvfsp-late-probe.service`
+- `gemini-dvfsp-late-probe.timer`
+- `gemini-early-log-forward.service`
+- `gemini-fg-log.service`
+- `gemini-firstboot-resize.service`
+- `gemini-gnss.service`
+- `gemini-gpu-freq.service`
+- `gemini-nextkde-install.service`
+- `gemini-pstore-forward.service`
+- `gemini-quiet-console.service`
+- `gemini-session-guard.service`
+- `gemini-session-guard.timer`
+- `gemini-time-sync.service`
+- `gemini-time-sync.timer`
+- `gemini-touchpad.service`
+- `gemini-verbose-on-shutdown.service`
+- `gemini-wifi-bestap.service`
+- `gemini-wifi-bestap.timer`
+- `gemini-wifi.service`
+
+## 4. 软件包
+| 层 | 包 |
+| --- | --- |
+| 基础 | `sudo openssh vim nano htop less kbd terminus-font which i2c-tools usbutils pciutils evtest networkmanager dhcpcd zram-generator bash-completion wpa_supplicant iw iproute2 wireless-regdb dialog libnewt bluez bluez-utils alsa-utils` |
+| 图形栈 | `mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk noto-fonts-emoji ttf-dejavu ttf-nerd-fonts-symbols ttf-nerd-fonts-symbols-mono pipewire pipewire-pulse wireplumber xdg-desktop-portal xdg-user-dirs polkit udisks2 upower rtkit keyd git sassc` |
+| KDE | `plasma-meta konsole dolphin xdg-desktop-portal-kde polkit-kde-agent fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool` |
+| 内核头 | `/usr/src/linux-gemini-headers-$KVER`（`/usr/lib/modules/$KVER/` 的 `build`/`source` 指向它） |
+| 包管理/开发 | `nodejs npm git base-devel` + `yay-bin`（AUR 预编译）+ 全局 `@earendil-works/pi-coding-agent` |
+| Shell extras（**默认开**，`GEMINI_SHELL_EXTRAS=1`） | `zsh fastfetch ttf-meslo-nerd zsh-completions zsh-autosuggestions zsh-syntax-highlighting bash-completion` |
+| 字体（图标完整性） | `ttf-meslo-nerd`（p10k 要的 MesloLGS）+ `ttf-nerd-fonts-symbols`（**全量 Nerd 图标集**，2.5 MiB）+ `ttf-nerd-fonts-symbols-mono` + `noto-fonts-emoji`；`/etc/fonts/conf.d/60-gemini-nerd-fonts.conf` 把 `MesloLGS NF` 别名到 `MesloLGS Nerd Font`，并给 `monospace`/`sans-serif` 追加 `Symbols Nerd Font` 兜底 |
+
+## 5. 桌面/会话配置（`rootfs/desktop-configs/`）
+- `gemini-xkb-symbols`
+- `hyprland/environment.d/90-hyprland.conf`
+- `hyprland/fuzzel/fuzzel.ini`
+- `hyprland/hypr/hypridle.conf`
+- `hyprland/hypr/hyprland.conf`
+- `hyprland/hypr/hyprland.lua`
+- `hyprland/hypr/hyprlock.conf`
+- `hyprland/mako/config`
+- `hyprland/waybar/config.jsonc`
+- `hyprland/waybar/power-menu.sh`
+- `hyprland/waybar/style.css`
+- `kali/bin/gemini-kali-desktop-setup`
+- `kali/bin/gemini-kali-gui`
+- `kali/gemini-kali-desktop.service`
+- `kali/gemini-kali-desktop.timer`
+- `kali/panel-default.xml`
+- `kali/x11-xinitrc`
+- `kali/xfce4/labwc/autostart`
+- `kali/xfce4/labwc/environment`
+- `kali/xfce4/labwc/lock`
+- `kali/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml`
+- `kali/xorg.conf.d/20-gemini.conf`
+- `kde/autostart/org.kde.discover.notifier.desktop`
+- `kde/environment.d/50-fcitx5.conf`
+- `kde/fcitx5/profile`
+- `kde/kded5rc`
+- `kde/kwinrc`
+- `kde/plasma-localerc`
+- `keyd/default.conf`
+- `keyd/pmic.conf`
+- `nextkde/environment.d/50-fcitx5.conf`
+- `nextkde/fcitx5/profile`
+- `nextkde/kwinrc`
+- `nextkde/plasma-localerc`
+- `niri/environment.d/90-niri.conf`
+- `niri/environment.d/fcitx5.conf`
+- `niri/environment.d/locale.conf`
+- `niri/fuzzel/fuzzel.ini`
+- `niri/mako/config`
+- `niri/niri/config.kdl`
+- `niri/waybar/config.jsonc`
+- `niri/waybar/power-menu.sh`
+- `niri/waybar/style.css`
+- `shell/zshrc`
+- `wallpapers/bigsur.png`
+- `wallpapers/catppuccin-mocha.png`
+- `xfce/autostart/xfce4-macos.desktop`
+- `xfce/bin/gemini-xfce-mac`
+- `xfce/environment.d/90-xfce.conf`
+- `xfce/udev/70-gemini-touch-labwc.rules`
+- `xfce/xfce4/labwc/autostart`
+- `xfce/xfce4/labwc/environment`
+- `xfce/xfce4/labwc/lock`
+- `xfce/xfce4/labwc/rc.xml`
+- `xfce/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml`
+- `xfce/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml`
+- `xfce/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml`
+- `xfce/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml`
+- `xfce/xinitrc`
+
+## 6. 可选开关（默认值已定）
+| 开关 | 默认 | 说明 |
+| --- | --- | --- |
+| `GEMINI_SHELL_EXTRAS` | `1` | zsh + p10k + 补全/高亮/自动建议 + fastfetch + Nerd 字体；设 0 退回 bash |
+| `WS_THEME` | `1` | XFCE 的 WhiteSur 主题（KDE/NextKDE 不用） |
+| `DESKTOP` | `kde` | `kde` / `nextkde` / `xfce` / `niri` / `hyprland` |
+| `PI_API_KEY_ENV` | `DEEPSEEK_API_KEY` | 密钥从 `~/.pi/agent/.secrets/pi/`（只读挂载）注入，不进仓库 |
+
+## 7. 构建脚本（`scripts/`）
+- `00-deps.sh`
+- `10-sources-gemini.sh`
+- `10-sources.sh`
+- `20-prepare-kernel-gemini.sh`
+- `20-prepare-kernel.sh`
+- `30-build-kernel.sh`
+- `32-build-modules.sh`
+- `40-initramfs.sh`
+- `50-bootimg.sh`
+- `60-rootfs-inner.sh`
+- `60-rootfs.sh`
+- `61-nextkde-bake.sh`
+- `64-build-kali-image.sh`
+- `65-kali-packages.sh`
+- `66-touchpad-emulator.sh`
+- `67-archive-images.sh`
+- `68-fix-kali-rootfs.sh`
+- `69-shell-extras.sh`
+- `70-assemble.sh`
+- `71-repack-rootfs.sh`
+- `75-plan-internal.sh`
+- `78-make-spflash.sh`
+- `79-make-arch-x25-spflash.sh`
+- `80-flash.sh`
+- `81-spft-flash.sh`
+- `85-backup.sh`
+- `90-build-gemini-lk.sh`
+- `90-qemu-test.sh`
+- `95-check.sh`
+- `99-status.sh`
+- `flash-toggle.sh`
+- `lib-progress.sh`（stage/beat 进度输出，`lib.sh` 与 60-rootfs-inner 共用）
+- `lib.sh`
+
+## 8. 机器可读清单
+`tools/check-manifest.sh`（`make manifest-check` / `make manifest-check-rootfs`）解析下面这段：`cmd` = overlay 里的命令，`unit` = 单元文件，
+`patch` = `patches/kernel/` 里的补丁。
+
+<!-- MANIFEST-BEGIN (machine readable; tools/check-manifest.sh parses this) -->
+
+cmd gemini-a72-online
+cmd gemini-audio
+cmd gemini-audit
+cmd gemini-battery
+cmd gemini-brightness
+cmd gemini-bt
+cmd gemini-config
+cmd gemini-cpufreq
+cmd gemini-display-daemon
+cmd gemini-display-scale
+cmd gemini-dvfsp-late-probe
+cmd gemini-fg-log
+cmd gemini-firstboot-resize
+cmd gemini-flash-boot
+cmd gemini-forward-early-log
+cmd gemini-gnss
+cmd gemini-gpu-freq
+cmd gemini-health
+cmd gemini-info
+cmd gemini-kde-rotation
+cmd gemini-keymap
+cmd gemini-kos-wait
+cmd gemini-libs-preload
+cmd gemini-loglevel
+cmd gemini-nextkde
+cmd gemini-output-rotate
+cmd gemini-powermenu
+cmd gemini-pstore-forward
+cmd gemini-scale-guard
+cmd gemini-screenshot
+cmd gemini-session-guard
+cmd gemini-session-type
+cmd gemini-time-sync
+cmd gemini-touchpad-check
+cmd gemini-usb-gateway
+cmd gemini-wifi-bestap
+cmd gemini-wifi-power
+cmd gemini-wifi-start
+unit cpufreq-dt-order.timer
+unit gemini-a72-online.service
+unit gemini-audio-route.service
+unit gemini-bt-load.service
+unit gemini-bt-load.timer
+unit gemini-config-apply.service
+unit gemini-cpufreq.service
+unit gemini-cpufreq.timer
+unit gemini-devfreq-tune.service
+unit gemini-dvfsp-late-probe.service
+unit gemini-dvfsp-late-probe.timer
+unit gemini-early-log-forward.service
+unit gemini-fg-log.service
+unit gemini-firstboot-resize.service
+unit gemini-gnss.service
+unit gemini-gpu-freq.service
+unit gemini-nextkde-install.service
+unit gemini-pstore-forward.service
+unit gemini-quiet-console.service
+unit gemini-session-guard.service
+unit gemini-session-guard.timer
+unit gemini-time-sync.service
+unit gemini-time-sync.timer
+unit gemini-touchpad.service
+unit gemini-verbose-on-shutdown.service
+unit gemini-wifi-bestap.service
+unit gemini-wifi-bestap.timer
+unit gemini-wifi.service
+patch 0001-clk-mediatek-mt6797-infracfg-reset.patch
+patch 0001-netconsole-move-outside-net-core.patch
+patch 0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch
+patch 0003-mt6797-wifi-wpa-supplicant-2.12-assoc-ies.patch
+patch 0004-mt6797-dvfsp-do-not-block-probe-on-late-sample.patch
+patch 0005-i2c6-defer-until-dvfsp-ready.patch
+patch 0006-gemini-dts-register-drm-at-boot-for-the-logo.patch
+patch 0007-defer-cpu-clock-and-sram-probe-until-handoff-ready.patch
+patch 0008-mt6797-wifi-report-signal-from-data-frames.patch
+patch 0009-afe-register-one-component-with-dais.patch
+patch 0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params.patch
+patch 0011-mt6797-wifi-rx-continuation.patch
+patch 0012-mt6797-wifi-wmm-ht-aggregation.patch
+patch 0013-panel-add-the-gemini-ssd2092-lcm-variant.patch
+patch 0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch
+patch 0015-console-add-terminus-12x24-as-a-built-in-font.patch
+patch 0017-touch-add-solomon-ssd20xx-for-the-ssd2092-lcm.patch
+patch 0018-dts-disable-the-accelerometer-keep-a-fixed-landscape.patch
+patch 0019-dts-disable-the-ambient-light-sensor.patch
+patch 0020-dts-emmc-use-ddr52-hs200-instead-of-high-speed.patch
+patch 0021-dts-give-the-cpu-clusters-their-real-capacity.patch
+patch 0022-touch-skip-the-absent-touch-controller.patch
+patch 0023-dts-microsd-run-at-sd-high-speed.patch
+patch 0024-mmc-mtk-sd-board-sampling-setup-and-tuning-knob.patch
+patch 0025-dts-emmc-run-in-hs400-with-the-data-strobe-pin.patch
+patch 0026-dts-complete-the-microsd-pad-setup.patch
+patch 0027-power-battery-health-and-charger-restart.patch
+patch 0028-afe-do-not-advertise-s32-capture.patch
+patch 0029-afe-do-not-advertise-s32-playback.patch
+patch 0030-mtk-jpeg-finish-m2m-drain.patch
+patch 0031-dts-keep-sensors-enabled-for-userspace.patch
+patch 0032-dts-give-the-unmapped-matrix-cells-key-esc.patch
+patch 0033-mt6797-wifi-cqm-roaming.patch
+patch 0034-pstore-checkpoint-at-notice-level.patch
+patch 0035-asoc-unrouted-fe-probe-is-not-an-error.patch
+patch 0036-power-fgadc-robust-samples.patch
+patch 0037-power-fgadc-current-scale.patch
+patch 0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch
+patch 0039-power-fgadc-bound-ir-correction.patch
+patch 0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch
+patch 0041-gnss-give-the-receiver-its-shared-emi-window.patch
+
+<!-- MANIFEST-END -->
