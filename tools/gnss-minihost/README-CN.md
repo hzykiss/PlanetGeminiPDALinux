@@ -47,3 +47,24 @@ $ ./emu.py            # PASS stuff(): 107 字节, 与预期一致
 下一步（`emu.py run`）：`0xb1800`（填结构体）和 `0xb170c`（组帧发送）会经 `.plt`
 调 libc，需要在 `0x5d2c..0x63e8` 注册假实现（memcpy/memset/printf），之后就能
 "给任意 ident，让它自己生成字节"，等于把 ident 枚举变成纯主机实验。
+
+## `dsp-sender.c` —— 同步等 ACK 的发送器（下一步的执行体）
+
+真机已验证：`frame(0xfe08, 106字节原厂模板)` 会得到 `0xFE31`，
+单个 `frame(0xfe0c, seq+1400B)` 会得到 `0xFE32(seq)`；
+但**批量或定时灌分片会被丢**（STP 窗口有限），必须一片一确认 ——
+这正是本程序的 `send_acked()`。
+
+```
+dsp-sender /dev/gnss0 <libmnl.so> <image_off> <image_len> [seconds]
+# MT6797: image_off 2525408, image_len 45064（到下一个版本串为止）
+```
+
+交叉编译（B 上没有 python3/编译器）：
+
+```
+clang --target=aarch64-linux-gnu --sysroot=out-gemini/rootfs -static -O2 \
+      -o dsp-sender tools/gnss-minihost/dsp-sender.c
+```
+
+状态：**已写、语法检查通过，尚未在真机跑过**。
