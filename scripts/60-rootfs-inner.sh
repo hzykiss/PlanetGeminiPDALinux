@@ -238,17 +238,34 @@ chroot "$ROOT" depmod -a "$KVER" >/dev/null 2>&1 || true
 if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
 	stage "安装内核头（$KVER）" 4
 	echo "[rootfs] installing kernel headers ($KVER)"
+	# The kernel is built out-of-tree (O=out-gemini/kernel): that directory has
+	# only generated files plus a Makefile stub, so a headers tree needs BOTH
+	# halves -- source files (Makefile/Kbuild/include/scripts/arch) from /src and
+	# the generated configuration from /out/kernel.  Copying /out/kernel alone
+	# gives a tree kbuild cannot use ("No rule to make target arch/arm64/Makefile").
 	HDR="$ROOT/usr/src/linux-gemini-headers-$KVER"
 	rm -rf "$HDR"
 	install -d "$HDR"
-	for item in Makefile Kbuild .config Module.symvers include scripts arch/arm64; do
-		[ -e "/out/kernel/$item" ] || continue
-		cp -a "/out/kernel/$item" "$HDR/"
+	for item in Makefile Kbuild include scripts arch/arm64; do
+		[ -e "/src/$item" ] || continue
+		install -d "$HDR/$(dirname "$item")"
+		cp -a "/src/$item" "$HDR/$item" ||
+			echo "[rootfs] WARNING: copying /src/$item into the headers tree failed"
 	done
-	find "$HDR/arch" -name '*.o' -o -name '*.ko' -o -name '*.a' -o \
-		-name '.*.cmd' -o -name '.tmp_*' 2>/dev/null | xargs -r rm -f
-	ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/build"
-	ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/source"
+	cp -a /out/kernel/.config /out/kernel/Module.symvers "$HDR/" 2>/dev/null || true
+	for sub in include/generated include/config arch/arm64/include/generated; do
+		[ -d "/out/kernel/$sub" ] || continue
+		install -d "$HDR/$sub"
+		cp -a "/out/kernel/$sub/." "$HDR/$sub/" 2>/dev/null || true
+	done
+	# No host tools: scripts/* built on the build host are x86-64 and cannot run
+	# on the device.  kbuild rebuilds them (needs clang/lld/llvm + flex/bison).
+	if [ -d "$HDR/arch" ]; then
+		find "$HDR" \( -name '*.o' -o -name '*.ko' -o -name '.*.cmd' \
+			-o -name '.tmp_*' \) -delete 2>/dev/null || true
+	fi
+	[ -f "$HDR/arch/arm64/Makefile" ] ||
+		echo "[rootfs] WARNING: headers tree lacks arch/arm64/Makefile"
 	echo "[rootfs] kernel headers: $(du -sh "$HDR" | cut -f1) at /usr/src/linux-gemini-headers-$KVER"
 else
 	echo "[rootfs] WARNING: /out/kernel has no include/ or Module.symvers; headers not installed"

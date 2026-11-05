@@ -23,6 +23,7 @@
 | `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-bt` / `gemini-usb-gateway` | 网络 |
 | `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
+| `gemini-build-module` | 用镜像自带的内核头编译树外模块（自动 modules_prepare，LLVM=1） |
 | `gemini-gnss` / `gemini-nextkde` / `gemini-kos-wait` | 实验性 GNSS、KOS 桌面 |
 
 ## 3. systemd 单元（overlay `etc/systemd/system/`，28 个）
@@ -181,6 +182,7 @@ cmd gemini-audio
 cmd gemini-audit
 cmd gemini-battery
 cmd gemini-brightness
+cmd gemini-build-module
 cmd gemini-bt
 cmd gemini-config
 cmd gemini-cpufreq
