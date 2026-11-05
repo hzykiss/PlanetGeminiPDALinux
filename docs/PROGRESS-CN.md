@@ -1297,6 +1297,25 @@ frame = AA F0 + stuff(head+payload+check) + AA 0F  # send_acked() 带重试
 `start`/`stop` 供单元调用，minihost 落地后把 daemon 挂在这里）。开关只在镜像里带了
 那个单元时才出现在 `gemini-config` 里；已在 B 上验证 `list`/`nonint get_gnss`/`do_gnss`/`gemini-gnss status`。
 
+**第一轮镜像定位的结果（负结果，但范围收窄了）**
+
+- 修正后的 Thumb `add rX,pc` 判定是 `(h & 0xff00) == 0x4400 && ((h >> 3) & 0xf) == 0xf`，
+  目标 = 字面量 + (指令地址 + 4)（之前用 `& 0x0087` 是错的，所以上一轮扫出空结果）。
+- 熵扫描：`.rodata`（1.9 MB）里 32 KB 窗口熵 > 7.5 的只有两处，都落在同一段连续区间
+  `0x2b3000..0x2c9000`（90112 字节）。但它是**数据不是代码**：`bx lr` 0%、`push{..,lr}` 0.4%、
+  `bl/bl32` 2.6%（`.text` 是 9.9%），尾部是浮点系数；`.rel.dyn` 没有任何 addend 指向它，也没有
+  单一指针，反而有 56 处分散的 add-pc 引用 → 系数/查找表。**DSP 镜像不在这里。**
+- `AA F0` / `AA 0F` 全文件只命中 14 / 20 处，逐一看全是 Thumb 代码里的偶然字节；`movs #0xaa`
+  只有 8 处、`movs #0xf0` 39 处，**±512 字节内没有任何一对** → boot 帧不是用立即数拼的，
+  所以**按字节特征找 boot 帧走不通**。
+- 之前「写重试循环的两个调用者 `0x1d044`/`0x1d15e` 是镜像分片发送点」**撤回**：它们落在
+  NMEA/输出区（字符串在 `0x1d9xxx`），不是加载器。
+
+**下一轮抓手（按可行性排序）**：① 从线程名串 `MNL_THREAD_DSP_INPUT`/`MNL_THREAD_MNL`/
+`MNL_THREAD_PMTK_INPUT` 反查引用者（线程体就是 boot 序列，镜像的 offset/size 常量在旁边）；
+② 从 `mtk_gps_mnl_run` 真身 `0x20724` 往下走初始化链；③ 拿 LineageOS 版 libmnl（2.4 MB）
+做对照 dump，两版差异能暴露 boot 相关函数。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
