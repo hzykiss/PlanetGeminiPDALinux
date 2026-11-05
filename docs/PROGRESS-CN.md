@@ -1112,6 +1112,49 @@ co-clock 配置；这三样没有本地 vendor 源码可对照，属下一阶段
 - `pr_info_ratelimited` 用的是**全局** ratelimit 预算，日志"没打出来"不等于代码没执行，
   关键诊断点要用普通 `pr_info`。
 
+#### 续六：拿到 vendor 全套 connectivity 源码后，GPS 使能序列已与 vendor 对齐，但接收机仍然不出数据
+
+**重要收获：本地现在有 vendor 的完整连接子系统源码**（gitignored，不占仓库）：
+`sources/vendor-connsys-mt6797/` = `lineage-geminipda/android_kernel_planet_mt6797`
+（分支 cm-14.1）的 `drivers/misc/mediatek/connectivity/` 全量 + 该板 vendor DTS
+`aeon6797_6m_n.dts`。以后任何 BT/WiFi/FM/GPS 相关问题都以它为权威参照。
+克隆方式（很轻，blobless + sparse）：
+
+```bash
+git clone --filter=blob:none --no-checkout --depth 1 \
+    https://github.com/lineage-geminipda/android_kernel_planet_mt6797 /tmp/plan-kernel
+cd /tmp/plan-kernel && git sparse-checkout init --cone && \
+    git sparse-checkout set drivers/misc/mediatek/connectivity arch/arm64/boot/dts && git checkout
+```
+
+**vendor 的 GPS 打开流程（`wmt_func.c` / `wmt_ic_soc.c` / `mtk_wcn_consys_hw.c`）**：
+
+| 步骤 | vendor 位置 | 我们现在的状态 |
+| --- | --- | --- |
+| GPS_LNA 引脚拉高（GPIO69） | `wmt_func.c:400-515`（`wmt_func_gps_pre_on`）+ 板级 DTS `gpslna_pins_oh` | ✅ `gnss_lna` regulator-fixed @ `&pio 69`，`mt6797_gnss_set_power()` 先开它再开 CONSYS |
+| GPS_SYNC 引脚/寄存器 | `wmt_ic_soc.c:1503-1521`：`0x0279`(=MT6797) **不需要**，直接 return 0 | ✅ 无需做（mainline 注释一致） |
+| PALDO 上电 | `wmt_func.c:539-548`，仅当 `co_clock_type != 0` | ✅ Gemini 的 `WMT_SOC.cfg` 是 0，不走这条 |
+| WMT FUNCTION_CTRL(type=2, on) | `wmt_func.c:395-402` → `wmt_core_func_ctrl_cmd` | ✅ 已实测有回包（`0206010000`） |
+| AFE GPS 位 + WBG_GPS 寄存器 | `mtk_wcn_consys_hw.c:454-470`（`CONFIG_MTK_GPS_REGISTER_SETTING`） | ✅ 0040 补的 0x14 bit12；0x50/0x54 本来就在 11 条 AFE 表里 |
+
+结论：**vendor 文档化的 GPS 使能路径我们已经逐条对齐**（引脚、寄存器、WMT 命令、顺序），
+板级 DTS 也证明 Gemini 只有 GPIO69 这一根 GPS 相关脚（没有 GPS_SYNC 脚）。
+
+**但仍然没有数据**：`/dev/gnss0` 打开后连读 120 秒 0 字节，`rx_delivery` 一直是
+`admitted=0 inactive=0 rejected=0`，向 STP task 2 写 `$PMTK000*32` 等探针也没有任何回包。
+也就是说 CONSYS 的 GPS 引擎收下了"打开"命令却没有开始输出。
+
+**剩下的可能（下一步）**：
+1. **固件侧**：`ROMv3_patch_1_1_hdr.bin` 这套 patch 是否包含 GPS DSP 支持存疑；vendor 的
+   `wmt_ic_soc.c` 里 GPS 相关只有 `ic_pin_ctrl`，patch 名字与 BT/WiFi 共用，没有单独的 GPS 镜像。
+2. **modem/CCCI**：GPS 的时钟/coex 可能来自调制解调器子系统（本项目 CCCI 完全没通）。
+   这是目前最像"卡住 GPS"的一环，但工程量远大于本轮。
+3. 需要抓 vendor 真机的 STP 流量做对比（有 Android 机时可 `stp_dbg` 打开 task 2 的 hexdump）。
+
+**教训**：先花 10 分钟去 GitHub 找 vendor 源码树，比在 mainline 里猜寄存器快得多——
+`connectivity` 目录里 `wmt_func.c`、`wmt_ic_soc.c`、`mtk_wcn_consys_hw.c` 把引脚、AFE
+偏移、WMT 命令序列全写明了，本轮所有"vendor 对齐"结论都出自这三个文件。
+
 ### 2026-11-05 续四：空闲 / 内存体检与优化（实测数据）
 
 面板冻住的真因（上一节）修完后，按"收益/成本"做了一轮体检。基线（设备 B，kernel #113，
