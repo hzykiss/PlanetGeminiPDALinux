@@ -1565,6 +1565,21 @@ aa f0  44 00  1f 00  00 10 32 00  eb 04  aa 0f
 的最小语义、以及按 `mnl.prop` 填配置结构；之后引擎才会自己走 boot 序列。
 工作量估计 1–2 个会话，仍然**不需要任何硬件**。
 
+**给 harness 补 libc 的第一步：符号名可恢复，但 PLT 桩布局要重新推**
+
+- `.dynsym` 里有 **134 个 `R_ARM_JUMP_SLOT`** 重定位 —— 也就是每一个外部函数
+  （`pthread_create`/`memcpy`/`socket`/`epoll_wait`/`write`…）的名字都能拿到，
+  按 `GOT 地址 → 符号名` 建表即可；
+- 但按「`ldr r12,[pc,#imm]` + `add r12,pc` + `ldr pc,[r12,#imm]` 三条指令、
+  步长 4」去切 `0x5d2c..0x63e8` 的 PLT 桩，**一处都没匹配上**：这份库的 PLT0
+  在 `0x5d2c`（`04 e0 2d e5` = `str lr,[sp,#-4]!`），桩的排布/步长和标准 12 字节版不同，
+  需要按实际字节重新推（8 或 16 字节步长都试过不够，得先看清楚 PLT0 的 3 条指令）。
+
+**接手点**：`emu.py` 里加一个 PLT 解析函数（`JMP_SLOT` 表已有，只差桩→GOT 的映射），
+然后实现 5 个假函数就能让引擎跑起来：`pthread_create`（同线程内调 start routine）、
+`memcpy`/`memset`、`malloc`（bump 分配）、`write`/`sendto`（**抓字节**）、
+`epoll_wait`/`read`（返回 0 让循环空转）。
+
 **换了个更聪明的入口：直接看 `R_ARM_RELATIVE` 填的函数指针槽**
 
 `.rel.dyn` 有 810 条重定位，其中 **40 条的 addend 落在 `.text`** —— 这些就是运行时才
