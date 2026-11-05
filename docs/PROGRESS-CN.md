@@ -1155,6 +1155,45 @@ cd /tmp/plan-kernel && git sparse-checkout init --cone && \
 `connectivity` 目录里 `wmt_func.c`、`wmt_ic_soc.c`、`mtk_wcn_consys_hw.c` 把引脚、AFE
 偏移、WMT 命令序列全写明了，本轮所有"vendor 对齐"结论都出自这三个文件。
 
+#### 续十一：NVRAM 里的 GPS 项、以及"文本协议"假设被排除
+
+**1) `nvram` 分区是空的，但真正的 NVRAM 数据在 `nvdata`（ext4）里，完好**
+B 的分区实况（`/dev/disk/by-partlabel/*`）：`nvram`(5M)、`proinfo`(3M)
+**整块全零**（被某次 Format All 抹过），而 `nvdata`(32M) 是 ext4、1.08 MB 非零数据；
+`nvcfg`(8M)、`protect1`(8M)、`protect2`(12.5M) 也都是 ext4 且有数据。
+只读挂上 `nvdata` 后整棵 `APCFG` 可读，其中就是 GPS 的 NV 项：
+
+`/nvdata/APCFG/APRDEB/GPS`，**54 字节**：`"/dev/stpgps"` + `01 00 00 00`
++ `80 ba 8c 01`(=`0x018CBA80`=**26 MHz**，GPS TCXO) + `ff 00 00 00` + …全 0…
++ 尾部 `aa 59`。同目录还有 `BT_Addr`/`WIFI`/`WIFI_CUSTOM`/`OMADM_USB`，
+`APRDCL/` 有 `AUXADC`/`HWMON_*`/`MD_SBP`/`FILE_VER`，另有 `md/NVRAM`、`md3/NVRAM`
+（modem 的 `NVD_DATA`/`CALIBRAT` 校准块）。
+结论：**GPS 的 NV 只有这份几十字节配置，没有任何校准/镜像大块** —— 所以
+"主机要先喂一大坨 NV 才能启动 DSP"这条路被排除；整分区已备份到
+`sources/vendor-nvdata/nvdata.img`（32 MB，md5 `a4e66b15…`）。
+另外原厂 Android 包里 20 个文件**没有** nvram/nvdata 镜像（MTK 从不发这个）。
+
+**2) 单向探测都失败，而且"文本协议"假设也被排除**
+- 裸 payload（不带 A5 头）首字节扫 0x00–0xFF、49 字节长度：0 回应；
+- 行式命令探测：`\r\n`、`\n`、`\0`、`MNL\r\n`、`MNL\n`、`MNL\0`、`mnl\r\n`、
+  `MNL\r`、`AT\r\n`、`MNLINIT\r\n`、`MNL INIT\r\n`、`GET VER\r\n`、`1\r\n`、
+  `MNLop\r\n` —— 全部 0 回应。
+
+**3) 但接收路径确认了 DSP→host 是"文本/行式"**
+`0x9268` 是每个字节进入 ring 前的累积器：它把入参字节和 `.data` VA `0x2CC20C`
+起的三个字节比较，命中就走 `0x9118`→`0x9226` 把缓冲区当一条完整消息处理，
+否则追加进 `[ctx+0x300]` 缓冲区并补 `\0`。那三个字节是 **`00 0D 0A`
+（NUL / CR / LF）**。配合 epoll 读循环里先 `printf` 再解析，说明**DSP 回来的
+内容是 NMEA 之类的文本行**（这解释了为什么我们要找的"结束符"是行尾）。
+反过来 `.rodata` 0x1db560 那簇（`UInitCfg`、`%d,%d,...,%f,%f,%d,%d`、
+`GNSSOPMode,%d, _u1MTKChipID,%d,_fgGNSSOPMode,%d,_u1GNSSUsed,%d`、`MNLop`、`MNLVer`）
+是**带 C 变量名的日志格式串**，不是线上命令 —— 别当成报文去发。
+
+**4) 现状**：host→DSP 必须是二进制 MNL，而 DSP 对任何探测都完全沉默；
+剩下只能把真正的 init 握手（版本/NV/时间/start 的 payload 逐字段）从代码里抠出来，
+这是按天计的工作量。所有已完成的地基（A5 排队格式、wire=裸 payload、
+dispatcher/router 地址、消息 id 目录、NV 项、rx 终止符）都记在上面，可随时续做。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
