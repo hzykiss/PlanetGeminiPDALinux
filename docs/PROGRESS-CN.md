@@ -1066,3 +1066,11 @@ enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
 **落点**：`patches/kernel/0039-power-fgadc-bound-ir-correction.patch`
 （`mt6351-fgadc-model.h` + `test-mt6351-fgadc-model-host.py`，板级扫描
 22131 roots / 2844 fallbacks / 0 unusable）。`make check-patches` 55 个文件一致。
+
+**面板会用"最后一次渲染的画面"骗你（判据：对时钟）**：上一轮开机 09:45 面板正常，
+09:55 之后整条面板停止更新（时钟停在 09:55，而 `date` 是 10:28）；期间新开窗口能正常
+显示、任务栏不加按钮、把充电状态从 Charging 改成 Not charging 也不变。**重启
+`plasma-plasmashell.service` 无效**（面板画面还在、桌面反而变黑），`systemctl reboot`
+才恢复（下次开机约 10 分钟又冻）。注意 `panelById(2).widgets.length` 从开机起就是 0，
+说明屏幕上的面板不是 Plasma containment 画的（NextKDE/KOS 自己的 QML 层表面），
+所以冻住时 Plasma 侧也没有状态可查。查电源/网络前先对一眼时钟。
