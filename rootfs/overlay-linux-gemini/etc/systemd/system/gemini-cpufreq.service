@@ -9,6 +9,8 @@ ConditionPathExists=/sys/devices/system/cpu/cpufreq
 Type=oneshot
 RemainAfterExit=yes
 # leading dash: a missing A72 policy must not mark the boot degraded
+# the helper waits up to 120 s for policy8, which is longer than the 90 s oneshot default
+TimeoutStartSec=180
 ExecStart=-/usr/local/bin/gemini-cpufreq apply
 
 [Install]
