@@ -448,6 +448,15 @@ PROF
 	if [ "${DESKTOP:-}" = nextkde ]; then
 		ln -sf /etc/systemd/system/gemini-nextkde-install.service \
 			"$ROOT/etc/systemd/system/multi-user.target.wants/gemini-nextkde-install.service"
+		# 壁纸由 KOS shell 画（scripts/61 写 wallpaper.ini），plasmashell 在 NextKDE 镜像里既画
+		# 不出桌面（ShellPackage 指向 LookAndFeel 包，它连 appletsrc 都不建）又白占 188 MB，
+		# 直接跳过。用 ConditionPathExists 而不是 mask：KDE 镜像没有 /etc/gemini/nextkde.enabled，
+		# 完全不受影响。
+		install -Dm644 /dev/stdin \
+			"$ROOT/usr/lib/systemd/user/plasma-plasmashell.service.d/gemini-nextkde.conf" <<'CONF'
+[Unit]
+ConditionPathExists=!/etc/gemini/nextkde.enabled
+CONF
 	fi
 	# The mt6797 wifi driver has no CQM/roam support in older kernels, so nothing
 	# made the station leave a weak AP it associated with at boot.

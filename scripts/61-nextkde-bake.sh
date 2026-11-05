@@ -466,6 +466,23 @@ done
 # 失败重跑会留下 install-backups，别让它跟着进镜像
 rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 
+# 壁纸：plasmashellrc 的 ShellPackage=org.kos.desktop 是个 LookAndFeel 包，plasmashell 因此
+# 拿不到桌面 containment —— 实测它连 appletsrc 都不建、一像素壁纸都不画（改成 stock 包名它
+# 立刻画壁纸，但同时冒出 Plasma 自己的面板）。所以壁纸交给 KOS 自己画，plasmashell 直接跳过
+# （见 60-rootfs-inner.sh 的 nextkde 分支），省掉一个 188 MB 的空转进程。
+# 壁纸用构建时缩好的 2160x1080（8.9 MB 纹理）；直接用 Breeze 的 7680x2160 原图是 66 MB。
+wini="$ROOT/home/$DESKTOP_USER/.local/state/quickshell/kos/wallpaper.ini"
+mkdir -p "$(dirname "$wini")"
+cat > "$wini" <<'INI'
+[Wallpaper]
+mode=image
+fitMode=crop
+image=/usr/share/wallpapers/gemini/gemini-2160x1080.png
+takeoverEnabled=true
+transition=fade
+INI
+chown "$TARGET_UID:$TARGET_GID" "$(dirname "$wini")" "$wini"
+
 # 控制中心卡顿（2026-11-05 修，两处）：① 面板一关就 unmap，下次打开整棵卡片子树
 # 重新 polish，实测每次烧 ~2 s 单核 CPU（GUI 线程 polish 单帧 287 ms）；改成常驻映射、
 # 用已有的 opacity/mask 隐藏后，后续每次开关只剩 0.2-0.4 s。② 每次 shell 启动后的第一次

@@ -301,6 +301,32 @@ plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——�
 `gemini-gpu-freq.service` 按 `/etc/gemini-config/state.conf` 应用；老 boot 镜像只暴露一档时
 helper 会明确提示要更新 boot 镜像。
 
+### 壁纸：plasmashell 其实画不出来，改由 KOS 接管（2026-11-05）
+
+镜像里 `~/.config/plasmashellrc` 是 `ShellPackage=org.kos.desktop`，而 `org.kos.desktop` 是个
+**LookAndFeel 包**（KOS 的锁屏/桌面皮肤），plasmashell 把它当 shell 包加载时拿不到桌面
+containment —— 实测它**连 `plasma-org.kde.plasma.desktop-appletsrc` 都不建，一像素壁纸都不画**。
+（把 ShellPackage 改回 `org.kde.plasma.desktop` 它立刻画壁纸，但同时冒出一条 Plasma 自己的
+底部面板，等于两套 UI 叠加。）
+
+所以壁纸必须由 KOS 自己画，plasmashell 在 NextKDE 镜像里是纯占 188 MB 的空转进程：
+
+- `scripts/61-nextkde-bake.sh` 写 `~/.local/state/quickshell/kos/wallpaper.ini`：
+  `mode=image` / `fitMode=crop` / `image=/usr/share/wallpapers/gemini/gemini-2160x1080.png` /
+  `takeoverEnabled=true`；
+- `rootfs/overlay-linux-gemini/usr/share/wallpapers/gemini/gemini-2160x1080.png` 是构建前用
+  ImageMagick 从 Breeze `Next` 的 7680×2160 原图中心裁 2:1 再缩到面板原生的 **2160×1080**
+  （纹理 8.9 MB；直接用原图是 66 MB）；
+- `scripts/60-rootfs-inner.sh` 的 nextkde 分支写
+  `/usr/lib/systemd/user/plasma-plasmashell.service.d/gemini-nextkde.conf`，内容是
+  `ConditionPathExists=!/etc/gemini/nextkde.enabled` —— 只在 NextKDE 镜像里跳过 plasmashell，
+  KDE 镜像没有那个标记文件，行为不变（用条件而不是 `mask`，免得记成 failed）。
+
+实测：plasmashell 188 MB 消失，quickshell 从 624 涨到 667-683 MB（壁纸层自己的缓冲），
+指针 60 Hz 时 kwin 占用 45.2/46.7%（plasma 画壁纸）vs 46.5/46.0%（KOS 画壁纸）——**完全一样**，
+即少一个合成图层并没有让指针更便宜。净收益主要是少一个进程和一段确定性
+（壁纸不再依赖 plasmashell 的隐藏默认 containment）。
+
 ### 内存构成：不是泄漏，是 CJK 字体（2026-11-05 量完并裁掉）
 
 先定性：**没有泄漏**。重启 kos-shell 后 RSS 就是 811 MB，稳定在 784 MB，之后连做 60 次弹窗
