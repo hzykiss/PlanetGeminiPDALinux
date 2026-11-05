@@ -4,6 +4,19 @@
 #   gemini-cpufreq                 # show policies, governors and frequencies
 #   gemini-cpufreq set schedutil   # set a governor (ondemand|powersave|performance|schedutil)
 #   gemini-cpufreq max KHZ         # cap scaling_max_freq on every policy
+#   gemini-cpufreq full            # every cluster back to its full OPP ladder
+#   gemini-cpufreq eco             # cap each cluster at its median OPP
+#   gemini-cpufreq perf            # governor=performance (pinned at the top OPP)
+#   gemini-cpufreq apply           # follow /etc/gemini-config/state.conf (cpu=0 -> full)
+#   gemini-cpufreq status          # one line per cluster: gov/cur/min/max/median
+#
+# Nothing is locked down by the hardware here: all three clusters expose their
+# whole ladder (A53 small 221-1547 MHz, A53 big 325-2002 MHz, A72 338-2587 MHz)
+# and soc-thermal only starts throttling at 85 C, which the device never reaches
+# (full load on cpu8/9 holds 2587 MHz at ~46 C).  So eco/full is purely a
+# heat/power trade: eco caps A72 at 1.68 GHz, the big A53s at 1.35 GHz and the
+# small ones at 1.01 GHz, while the governor stays schedutil.  The gemini-config
+# "cpu" switch (default on = full) drives "apply".
 set -u
 
 BASE=/sys/devices/system/cpu
@@ -35,6 +48,29 @@ policies() {
 	done | awk -F/ '!seen[$4]++'
 }
 
+CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
+
+# policy8 (the A72 pair) only appears once gemini-a72-online committed the PSCI
+# CPU_ON, i.e. ~46 s into the boot, so "apply"/"status" wait for it.
+wait_policies() {
+	i=0
+	while [ "$(policies | wc -l)" -lt 3 ] && [ "$i" -lt "${GEMINI_CPU_WAIT:-120}" ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+}
+
+median_opp() { # $1 = policy dir -> the middle OPP of its ladder
+	tr ' ' '\n' < "$1/scaling_available_frequencies" 2>/dev/null |
+		grep -E '^[0-9]+$' | sort -n |
+		awk '{a[NR] = $1} END {if (NR) print a[int((NR - 1) / 2) + 1]}'
+}
+
+set_range() { # $1 = policy, $2 = min, $3 = max  (max first: min > max is rejected)
+	echo "$3" > "$1/scaling_max_freq" 2>/dev/null
+	echo "$2" > "$1/scaling_min_freq" 2>/dev/null
+}
+
 case "${1:-show}" in
 show|"") show ;;
 set)
@@ -51,8 +87,62 @@ max)
 	done
 	show
 	;;
+full|boost)
+	for p in $(policies); do
+		set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$(cat "$p/cpuinfo_max_freq")"
+		echo schedutil > "$p/scaling_governor" 2>/dev/null
+	done
+	show
+	;;
+eco|stock)
+	for p in $(policies); do
+		mid=$(median_opp "$p")
+		[ -n "$mid" ] || continue
+		set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$mid"
+		echo schedutil > "$p/scaling_governor" 2>/dev/null
+	done
+	show
+	;;
+perf)
+	for p in $(policies); do
+		echo "$(cat "$p/cpuinfo_max_freq")" > "$p/scaling_max_freq" 2>/dev/null
+		echo performance > "$p/scaling_governor" 2>/dev/null
+	done
+	show
+	;;
+apply)
+	wait_policies
+	state=0
+	[ -r "$CONF" ] && state=$(sed -n 's/^cpu=//p' "$CONF" | tail -1)
+	[ -n "$state" ] || state=0
+	want=full
+	[ "$state" = 0 ] || want=eco
+	for p in $(policies); do
+		if [ "$want" = full ]; then
+			set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$(cat "$p/cpuinfo_max_freq")"
+		else
+			mid=$(median_opp "$p")
+			[ -n "$mid" ] || continue
+			set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$mid"
+		fi
+		echo schedutil > "$p/scaling_governor" 2>/dev/null
+	done
+	show
+	;;
+status)
+	wait_policies
+	for p in $(policies); do
+		printf 'cpus %-10s gov=%-12s cur=%-8s min=%-8s max=%-8s median=%s\n' \
+			"$(cat "$p/affected_cpus" 2>/dev/null | tr ' ' ',' | cut -c1-10)" \
+			"$(cat "$p/scaling_governor" 2>/dev/null)" \
+			"$(cat "$p/scaling_cur_freq" 2>/dev/null)" \
+			"$(cat "$p/scaling_min_freq" 2>/dev/null)" \
+			"$(cat "$p/scaling_max_freq" 2>/dev/null)" \
+			"$(median_opp "$p")"
+	done
+	;;
 *)
-	echo "usage: gemini-cpufreq [show|set GOVERNOR|max KHZ]" >&2
+	echo "usage: gemini-cpufreq [show|set GOVERNOR|max KHZ|full|eco|perf|apply|status]" >&2
 	exit 2
 	;;
 esac

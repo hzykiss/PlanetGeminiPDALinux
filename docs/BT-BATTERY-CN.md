@@ -219,6 +219,9 @@ cpus 4 5 6 7    gov=schedutil  cur=1703000  min=325000  max=2002000
 gemini-cpufreq                 # 查看各策略的 governor / 当前频率 / 上下限
 gemini-cpufreq set powersave   # ondemand|powersave|performance|schedutil
 gemini-cpufreq max 1000000     # 限制最大频率（kHz）
+gemini-cpufreq status          # 每簇一行：调速器 / 当前 / 下限 / 上限 / 中位档
+gemini-cpufreq full | eco      # 恢复完整频段 / 上限压到各簇中位档（gemini-config 的 cpu 开关）
+gemini-cpufreq perf            # performance 调速器：钉最高频，很热，只适合短测
 ```
 
 ## 时间同步

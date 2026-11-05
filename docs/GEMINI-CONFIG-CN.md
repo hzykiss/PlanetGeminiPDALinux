@@ -12,7 +12,7 @@ sudo gemini-config
 ```text
 ┌──────────┤ Gemini PDA 设置  SSH[*] BT[*] TIME[*] ALS[ ] ACC[ ] ├──────────┐
 │                 1 系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒         │
-│                 2 硬件开关   环境光 / 加速度计 / 大核 / GPU              │
+│                 2 硬件开关   环境光 / 加速度计 / 大核 / CPU / GPU        │
 │                 3 当前状态   列出全部开关与重启提示                      │
 │                 4 系统信息   内核 / 电池 / 网络                          │
 │                 5 恢复默认                                               │
@@ -107,7 +107,7 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `wifips` | `iw dev wlan0 get power_save` 有输出 | mt6797-wifi 驱动返回 `Operation not supported (-95)` 时自动隐藏 |
 | `touchpad` | `/usr/bin/TouchpadEmulator` 存在 | 所有镜像都装（`scripts/66` 编 Kali、`60-rootfs-inner.sh` 编 Arch），缺了才隐藏；**默认开** |
 
-其余 9 个（ssh / bt / wifi / time / als / accel / a72 / gpu / audioawake）在所有镜像里都有；
+其余 10 个（ssh / bt / wifi / time / als / accel / a72 / cpu / gpu / audioawake）在所有镜像里都有；
 装了 TouchpadEmulator 的镜像再加一个 `touchpad`（默认开）。
 
 ## 开关一览
@@ -122,9 +122,24 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `als` | 环境光传感器 STK3310 | 关 | i2c 驱动 `bind`/`unbind`（`stk3310`） | **重启后生效** |
 | `accel` | 加速度计/陀螺仪 BMI160 | 关 | i2c 驱动 `bind`/`unbind`（`bmi160_i2c`） | **重启后生效** |
 | `a72` | Cortex-A72 大核（cpu8/9） | 开 | `gemini-a72-online` / 写 `cpu*/online` | 立即 |
+| `cpu` | CPU 全频段（A72 到 2.587 GHz） | 开 | `gemini-cpufreq full/eco`（写各 policy 的 `scaling_max_freq`） | 立即 |
 | `gpu` | GPU 高频（238–442.5 MHz） | 开 | `gemini-gpu-freq boost/stock`（写 devfreq `min_freq`/`max_freq`） | 立即 |
 | `audioawake` | 音频保持唤醒 | 开 | 装/删 WirePlumber `51-gemini-no-suspend.conf` | **重新登录桌面（或重启）** |
 | `touchpad` | 触摸屏当相对指针（触摸板模式） | 开 | 写 `/etc/gemini/touch-mode`（`rel`/`abs`）+ 重启 `gemini-touchpad.service` | 立即 |
+
+### cpu：CPU 全频段（默认开）
+
+CPU 这边**没有** GPU 那种白名单门槛：三簇各自都暴露完整 16 档（A53 小核
+221–1547 MHz、A53 大核 325–2002 MHz、A72 338–2587 MHz），`soc-thermal` 的降频门限是
+85 °C，实测满载 cpu8/9 能稳定跑 2587 MHz、芯片约 46 °C，所以开关管的是**上限/省电**：
+
+- 开（默认）：三簇都用完整频段，`schedutil` 按负载调（空闲照样掉到 221/325/338 MHz）。
+- 关：把每簇的 `scaling_max_freq` 压到**该簇中位档**——A72 1.677 GHz、A53 大核
+  1.352 GHz、A53 小核 1.014 GHz——发热和峰值功耗下降，峰值性能相应下降。
+- 手动：`gemini-cpufreq status|full|eco|perf`（`perf` = `performance` 调速器，钉最高频，
+  很热，只适合短测）；`gemini-cpufreq max KHZ` 直接给死上限；`gemini-cpufreq set GOV` 换调速器。
+- 开机由 `gemini-cpufreq.service` 按 `state.conf` 应用（等 A72 的 policy8 出现后再动手），
+  `cpufreq-dt-order.service` 只负责 `modprobe cpufreq_dt` 并把调速器切成 `schedutil`，不动上限。
 
 ### gpu：GPU 高频档（默认开）
 

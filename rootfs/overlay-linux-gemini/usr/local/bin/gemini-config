@@ -19,7 +19,7 @@
 set -u
 
 CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
-FEATURES="ssh bt wifi wifips time als accel a72 gpu audioawake"
+FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake"
 # the touchpad (relative mouse) mode needs TouchpadEmulator + its unit; that pair
 # is only installed in the Kali image, so do not offer a switch that cannot work
 [ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
@@ -52,7 +52,7 @@ known_feature() {
 
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
-	ssh|bt|wifi|time|a72|gpu|audioawake|touchpad) echo 0 ;;
+	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|touchpad) echo 0 ;;
 	*)                               echo 1 ;;
 	esac
 }
@@ -99,6 +99,7 @@ feat_name() {
 	als)        echo "环境光传感器 (STK3310)" ;;
 	accel)      echo "加速度计/陀螺仪 (BMI160)" ;;
 	a72)        echo "Cortex-A72 大核 (cpu8/9)" ;;
+	cpu)        echo "CPU 全频段 (A72 到 2.587 GHz)" ;;
 	gpu)        echo "GPU 高频 (238-442.5 MHz)" ;;
 	audioawake) echo "音频保持唤醒（不挂起 sink）" ;;
 	touchpad)   echo "触摸板模式（触摸屏当相对指针）" ;;
@@ -117,6 +118,7 @@ feat_short() {
 	als)        echo "环境光传感器" ;;
 	accel)      echo "加速度计/陀螺仪" ;;
 	a72)        echo "Cortex-A72 大核" ;;
+	cpu)        echo "CPU 全频段" ;;
 	gpu)        echo "GPU 高频" ;;
 	audioawake) echo "音频保持唤醒" ;;
 	touchpad)   echo "触摸板模式" ;;
@@ -134,6 +136,7 @@ feat_desc() {
 	als)        echo "环境光传感器，默认关闭（亮度手动）" ;;
 	accel)      echo "BMI160 姿态传感器，开启后 KWin 会跟随姿态转屏" ;;
 	a72)        echo "两个大核，关闭可省电降温但性能下降" ;;
+	cpu)        echo "开（默认）=三簇都用完整频段（A72 到 2.587 GHz），schedutil 按负载调；关=上限压到各簇中位档（A72 1.68 / 大核 1.35 / 小核 1.01 GHz）省电降温，峰值性能下降" ;;
 	gpu)        echo "开（默认）=GPU 可在 238-442.5 MHz 之间自动调频，桌面能锁 60 fps；关=锁在 238 MHz 省电降温（需要新的 boot 镜像才有高频档）" ;;
 	audioawake) echo "PipeWire 不挂起空闲 sink：起播快、少一次爆音，功放常开" ;;
 	touchpad)   echo "开（默认）=相对模式（像触摸板：单指滑动移光标、单指轻点=左键、按住拖动=拖拽、双指轻点=右键）；关=绝对模式（点哪指哪）" ;;
@@ -203,6 +206,13 @@ get_als()        { sensor_online sensortek,stk3310; }
 get_accel()      { sensor_online bosch,bmi160; }
 get_a72()        { [ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null)" = 1 ]; }
 get_audioawake() { [ -e "$WP_CONF" ]; }
+get_cpu()        {
+	[ -d /sys/devices/system/cpu/cpufreq/policy0 ] || return 1
+	for p in /sys/devices/system/cpu/cpufreq/policy*; do
+		[ "$(cat "$p/scaling_max_freq" 2>/dev/null)" = "$(cat "$p/cpuinfo_max_freq" 2>/dev/null)" ] || return 1
+	done
+	return 0
+}
 get_gpu()        {
 	d=
 	for x in /sys/class/devfreq/*.gpu; do [ -d "$x" ] && d=$x; done
@@ -252,6 +262,10 @@ do_a72() {
 		echo 0 > /sys/devices/system/cpu/cpu9/online 2>/dev/null
 		echo 0 > /sys/devices/system/cpu/cpu8/online 2>/dev/null
 	fi
+}
+do_cpu() {
+	if [ "$1" = 0 ]; then ( gemini-cpufreq full >/dev/null 2>&1 & )
+	else ( gemini-cpufreq eco >/dev/null 2>&1 & ); fi
 }
 do_gpu() {
 	if [ "$1" = 0 ]; then gemini-gpu-freq boost >/dev/null 2>&1
@@ -429,7 +443,7 @@ USB gadget: $(ip -4 -br addr show usb0 2>/dev/null | awk '{print $3}')"
 
 do_reset() {
 	YesNo "恢复默认" "把所有开关恢复成默认值？
-SSH/蓝牙/WiFi/校时/大核/GPU/音频唤醒 = 开；传感器/省电 = 关" || return 0
+SSH/蓝牙/WiFi/校时/大核/CPU/GPU/音频唤醒 = 开；传感器/省电 = 关" || return 0
 	for f in $FEATURES; do
 		d=$(default_state "$f")
 		"do_$f" "$d" || true
@@ -449,19 +463,19 @@ do_finish() {
 
 do_menu() {
 	while :; do
-		title="Gemini PDA 设置 SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel) GPU$(MARK gpu)"
+		title="Gemini PDA 设置 SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel) CPU$(MARK cpu) GPU$(MARK gpu)"
 		choice=$($TUI --title "$title" --menu \
 			"选择项目（标题栏显示当前开关状态，[ ] 关 / [*] 开）" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" \
 			"1" "系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒" \
-			"2" "硬件开关   环境光 / 加速度计 / 大核 / GPU" \
+			"2" "硬件开关   环境光 / 加速度计 / 大核 / CPU / GPU" \
 			"3" "当前状态   列出全部开关与重启提示" \
 			"4" "系统信息   内核 / 电池 / 网络" \
 			"5" "恢复默认" \
 			"0" "<完成>" 3>&1 1>&2 2>&3) || do_finish
 		case "${choice:-}" in
 		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
-		2) GROUP_IDS="als accel a72 gpu touchpad"; do_group "硬件开关" ;;
+		2) GROUP_IDS="als accel a72 cpu gpu touchpad"; do_group "硬件开关" ;;
 		3) do_status ;;
 		4) do_info ;;
 		5) do_reset ;;

@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply the Gemini CPU frequency ceilings (gemini-config cpu switch)
+Documentation=file:///usr/local/bin/gemini-cpufreq
+# policy8 only exists after the A72 pair is onlined; the helper waits for it
+After=gemini-a72-online.service
+ConditionPathExists=/sys/devices/system/cpu/cpufreq
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# leading dash: a missing A72 policy must not mark the boot degraded
+ExecStart=-/usr/local/bin/gemini-cpufreq apply
+
+[Install]
+WantedBy=multi-user.target
