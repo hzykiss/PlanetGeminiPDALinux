@@ -119,6 +119,7 @@ done
 for b in gemini-firstboot-resize gemini-audio gemini-brightness gemini-info gemini-health \
 	gemini-wifi-start gemini-bt gemini-keymap gemini-cpufreq gemini-battery \
 	gemini-time-sync gemini-dvfsp-late-probe gemini-a72-online gemini-loglevel \
+	gemini-gpu-freq \
 	gemini-wifi-power gemini-config gemini-output-rotate gemini-display-scale \
 	gemini-usb-gateway gemini-touchpad-check gemini-session-type gemini-screenshot \
 	gemini-powermenu \
@@ -133,7 +134,7 @@ done
 # them cpufreq never appears, cpu8/9 stay offline and a dead RTC makes apt
 # reject every repository signature.  gemini-wifi/boot-resize were already here.
 for u in gemini-firstboot-resize gemini-wifi gemini-dvfsp-late-probe \
-	cpufreq-dt-order gemini-a72-online \
+	cpufreq-dt-order gemini-a72-online gemini-gpu-freq \
 	gemini-quiet-console gemini-verbose-on-shutdown gemini-config-apply \
 	gemini-audio-route gemini-touchpad; do
 	[ -f "$OVERLAY/etc/systemd/system/$u.service" ] || continue

@@ -293,6 +293,14 @@ plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——�
 - 注意 `Unhandled Page fault in AS0/AS1 at VA 0x...` 这类 panfrost 报错**在 238 MHz
   原配置下也存在**（17 s 内 60 条），不是提频引入的；提频后 365/442.5 档 17 s 内 0 条。
 
+### 运行时开关：`gemini-config` 的 `gpu`（默认开）
+
+高频档不是写死的：`gemini-config` 的 **GPU 高频** 开关（`gpu`，默认开）调用
+`gemini-gpu-freq boost|stock`，开 = `min 238 / max 442.5 MHz` + `simple_ondemand`（空闲仍是
+238 MHz，待机功耗不变），关 = 锁 238 MHz 省电降温（实测掉帧 4.6% → 8.4%）。开机由
+`gemini-gpu-freq.service` 按 `/etc/gemini-config/state.conf` 应用；老 boot 镜像只暴露一档时
+helper 会明确提示要更新 boot 镜像。
+
 ### 残余掉帧：只有 glass 特效（2026-11-05 定位完）
 
 把四个 KOS KWin 特效在运行中逐个 `unloadEffect`/`loadEffect` 二分（同一会话、同一个

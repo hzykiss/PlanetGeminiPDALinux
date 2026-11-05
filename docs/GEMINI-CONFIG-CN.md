@@ -12,7 +12,7 @@ sudo gemini-config
 ```text
 ┌──────────┤ Gemini PDA 设置  SSH[*] BT[*] TIME[*] ALS[ ] ACC[ ] ├──────────┐
 │                 1 系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒         │
-│                 2 硬件开关   环境光 / 加速度计 / 大核                    │
+│                 2 硬件开关   环境光 / 加速度计 / 大核 / GPU              │
 │                 3 当前状态   列出全部开关与重启提示                      │
 │                 4 系统信息   内核 / 电池 / 网络                          │
 │                 5 恢复默认                                               │
@@ -107,7 +107,7 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `wifips` | `iw dev wlan0 get power_save` 有输出 | mt6797-wifi 驱动返回 `Operation not supported (-95)` 时自动隐藏 |
 | `touchpad` | `/usr/bin/TouchpadEmulator` 存在 | 所有镜像都装（`scripts/66` 编 Kali、`60-rootfs-inner.sh` 编 Arch），缺了才隐藏；**默认开** |
 
-其余 8 个（ssh / bt / wifi / time / als / accel / a72 / audioawake）在所有镜像里都有；
+其余 9 个（ssh / bt / wifi / time / als / accel / a72 / gpu / audioawake）在所有镜像里都有；
 装了 TouchpadEmulator 的镜像再加一个 `touchpad`（默认开）。
 
 ## 开关一览
@@ -122,8 +122,23 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `als` | 环境光传感器 STK3310 | 关 | i2c 驱动 `bind`/`unbind`（`stk3310`） | **重启后生效** |
 | `accel` | 加速度计/陀螺仪 BMI160 | 关 | i2c 驱动 `bind`/`unbind`（`bmi160_i2c`） | **重启后生效** |
 | `a72` | Cortex-A72 大核（cpu8/9） | 开 | `gemini-a72-online` / 写 `cpu*/online` | 立即 |
+| `gpu` | GPU 高频（238–442.5 MHz） | 开 | `gemini-gpu-freq boost/stock`（写 devfreq `min_freq`/`max_freq`） | 立即 |
 | `audioawake` | 音频保持唤醒 | 开 | 装/删 WirePlumber `51-gemini-no-suspend.conf` | **重新登录桌面（或重启）** |
 | `touchpad` | 触摸屏当相对指针（触摸板模式） | 开 | 写 `/etc/gemini/touch-mode`（`rel`/`abs`）+ 重启 `gemini-touchpad.service` | 立即 |
+
+### gpu：GPU 高频档（默认开）
+
+Mali-T880 在这块板子上只有两档以上可用的前提是 **boot 镜像带高频 OPP**：DTB 里要有
+`opp-365000000-hw9` / `opp-442500000-hw9`，同时 `drivers/pmdomain/mediatek/mtk-scpsys.c`
+的 `scpsys_gpuldo_validate_dt()` 白名单要有对应条目（`patches/kernel/0038`）。老 boot 镜像
+只暴露 238 MHz，此时开关打开也不会变快，`gemini-gpu-freq boost` 会直接提示"只有一档"。
+
+- 开（默认）：`max_freq` = 最高可用频率（442.5 MHz），`min_freq` = 238 MHz，调速器仍是
+  `simple_ondemand` → 空闲时仍然跑 238 MHz，**不增加待机功耗/发热**。
+- 关：`min_freq = max_freq = 238 MHz`，省电降温，但桌面掉帧明显（实测超 25 ms 的帧
+  4.6% → 8.4%）。
+- 状态：`gemini-gpu-freq status`（可用/当前/最小/最大/调速）；开机由
+  `gemini-gpu-freq.service` 按 `state.conf` 应用，改完立刻生效。
 
 **需要重启的开关**：切换后弹窗会写「需要重启」，并在选择「完成」时询问
 是否立刻重启（和 raspi-config 一样）。命令行方式会在 stderr 打印同样的提示。

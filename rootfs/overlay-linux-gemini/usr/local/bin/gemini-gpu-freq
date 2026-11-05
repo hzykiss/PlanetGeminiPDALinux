@@ -1,0 +1,101 @@
+#!/bin/sh
+# Control the Mali-T880 (panfrost) DVFS range.
+#
+# The extra OPPs (365 / 442.5 MHz) only exist when the boot image carries them:
+# the DTB needs the opp-<hz>-hw9 nodes and
+# drivers/pmdomain/mediatek/mtk-scpsys.c needs the matching rows in
+# scpsys_gpuldo_validate_dt()'s whitelist (patches/kernel/0038 + patches/dts).
+# On an older boot image available_frequencies holds 238 MHz alone and this
+# helper says so instead of pretending the range changed.
+#
+# Why the default is "boost": measured on the Gemini at 2160x1080 with the
+# NextKDE desktop and a 60 fps animating client, governor 238..442.5 gives
+# 4.6 % of frames over 25 ms while a 238 MHz cap gives 8.4 % - the desktop only
+# holds 60 fps with the higher OPPs reachable.  Nothing is pinned: the governor
+# still idles at 238 MHz, so idle power/heat is unchanged.
+#
+#   gemini-gpu-freq boost   full range, simple_ondemand picks the clock (default)
+#   gemini-gpu-freq stock   cap at the lowest OPP: cooler and slower
+#   gemini-gpu-freq apply   follow /etc/gemini-config/state.conf (gpu=0 -> boost)
+#   gemini-gpu-freq status  print available / cur / min / max / governor
+set -u
+
+MODE=${1:-apply}
+CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
+DEV=
+
+find_dev() {
+	DEV=
+	for d in /sys/class/devfreq/*.gpu; do
+		[ -d "$d" ] && DEV=$d
+	done
+	[ -n "$DEV" ]
+}
+
+# panfrost may still be in deferred probe when the unit runs, so wait for the
+# node on the boot path only (interactive use wants an answer right away).
+wait_left=0
+[ "$MODE" = apply ] && wait_left=${GEMINI_GPU_WAIT:-45}
+while ! find_dev && [ "$wait_left" -gt 0 ]; do
+	wait_left=$((wait_left - 1))
+	sleep 1
+done
+if ! find_dev; then
+	echo "gpu: 还没有 devfreq 节点（panfrost 未绑定）"
+	[ "$MODE" = status ] && exit 0
+	exit 1
+fi
+
+freqs=$(tr ' ' '\n' < "$DEV/available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
+lo=$(printf '%s\n' "$freqs" | head -1)
+hi=$(printf '%s\n' "$freqs" | tail -1)
+
+show_status() {
+	printf '可用频率: %s\n' "$(printf '%s' "$freqs" | tr '\n' ' ' | sed 's/ $//')"
+	printf '当前 %s  最小 %s  最大 %s  调速 %s\n' \
+		"$(cat "$DEV/cur_freq" 2>/dev/null)" \
+		"$(cat "$DEV/min_freq" 2>/dev/null)" \
+		"$(cat "$DEV/max_freq" 2>/dev/null)" \
+		"$(cat "$DEV/governor" 2>/dev/null)"
+}
+
+set_range() { # $1=min $2=max
+	echo "$1" > "$DEV/min_freq" 2>/dev/null
+	echo "$2" > "$DEV/max_freq" 2>/dev/null
+	echo simple_ondemand > "$DEV/governor" 2>/dev/null
+}
+
+case "$MODE" in
+boost)
+	set_range "$lo" "$hi"
+	if [ "$lo" = "$hi" ]; then
+		echo "gpu: 内核只暴露 $lo 一档（$DEV）"
+		echo "gpu: 换成带 opp-365000000-hw9 / opp-442500000-hw9 的 boot 镜像才能解锁高频"
+	fi
+	show_status
+	;;
+stock)
+	set_range "$lo" "$lo"
+	show_status
+	;;
+apply)
+	# 0 = on, 1 = off; a missing key means the default, which is on
+	state=0
+	[ -r "$CONF" ] && state=$(sed -n 's/^gpu=//p' "$CONF" | tail -1)
+	[ -n "$state" ] || state=0
+	if [ "$state" = 0 ]; then
+		set_range "$lo" "$hi"
+	else
+		set_range "$lo" "$lo"
+	fi
+	show_status
+	;;
+status)
+	show_status
+	;;
+*)
+	echo "用法: gemini-gpu-freq [boost|stock|apply|status]" >&2
+	exit 2
+	;;
+esac
+exit 0

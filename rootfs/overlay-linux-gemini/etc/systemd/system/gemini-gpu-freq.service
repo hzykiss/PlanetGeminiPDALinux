@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply the Gemini GPU (panfrost) frequency range from gemini-config
+Documentation=file:///usr/local/bin/gemini-gpu-freq
+After=systemd-modules-load.service
+ConditionPathExists=/sys/class/devfreq
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# the helper itself waits (up to 45 s) for panfrost to leave deferred probe
+# leading dash: a GPU that never leaves deferred probe must not mark the boot degraded
+ExecStart=-/usr/local/bin/gemini-gpu-freq apply
+
+[Install]
+WantedBy=multi-user.target
