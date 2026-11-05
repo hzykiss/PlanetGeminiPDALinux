@@ -1616,6 +1616,19 @@ PLT0 在 `0x5d2c`、桩从 **`0x5d40` 起、步长 12 字节**。
 | 7 | 用户态服务 | `gemini-gnss.service` 占位 + `gemini-gnss status/probe` | daemon（喂帧/解析/发布位置）、Geoclue 接入、`gemini-config` 开关已就绪 |
 | 8 | 验证 | 无星可用数据 | 户外实测（ixoo 记录：室外 158 s 首次定位，GPS-only 且断续） |
 
+**`emu.py engine` 已落地（假 libc + 抓帧框架），但还没抓到帧**
+
+`./emu.py engine` 会映射库和 `.data`（注意 `file = vaddr - 0x1000` 的位移）、
+用 `plt_names()` 把桩地址映到名字、按名字分派假实现（`memcpy`/`memset` 真做、
+`malloc` bump 分配、`pthread_create` 记下来同线程执行、`write`/`sendto` **抓字节**、
+`read`/`epoll_wait` 返回 0、`clock_gettime` 给固定时间），然后跑 `0x20724`。
+
+实测：**PLT 调用 10 次、线程 0 个、抓到 0 段输出** —— 全零配置下它连
+`pthread_create` 都没走到，说明 `mtk_gps_mnl_run` 在配置无效时提前返回。
+所以下一步不是补更多假函数，而是**先造一份有效配置**：`mnld` 里的 `mnl_config`
+（`dev_dsp`、`gps_tcxo_hz/ppb/type`）与 `mnl.prop`/NVRAM 字段，可从 `0x20724`
+开头那两段 `memcpy` 的目标偏移反推布局。
+
 **最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
 （DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
 ④ 若 DSP 支持 NMEA 模式就最省事，否则再决定要不要自己算位置。
