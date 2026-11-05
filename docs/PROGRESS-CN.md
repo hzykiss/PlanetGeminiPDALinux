@@ -1044,3 +1044,25 @@ enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
 **落点**：`patches/kernel/0037-power-fgadc-current-scale.patch`
 （`mt6351-fgadc.c`、`mt6351/registers.h` 的 CON3、两个 host 测试）。
 `make check-patches` 通过（54 个文件一致）。
+
+### 2026-11-05 续二：面板显示的是冻结的旧画面（RDP/截图都看不出来）
+
+用户反馈"一直显示没接充电器、在放电，但放了一晚上电量从 50 % 涨到快满"。
+充电是真的（UPower 自己的 history 就是 61 %→100 % 一路 `charging`，库仑计也对得上
+充电器的 CC），问题在**面板**：
+
+- 截图取证：面板上的时钟停在 `09:10`，而系统 `date` 是 `09:37`；连拍两张（间隔 92 s）
+  数字一模一样，**但壁纸和桌面上的大时钟在动**。
+- 只重启 `plasma-plasmashell.service` 无效（新实例的时钟还是 09:10，而且桌面变黑、
+  面板里 widget 数为 0）——说明是会话/合成器层面的残留，之后 **reboot 才恢复正常**
+  （面板时钟立刻显示正确时间、图标和壁纸都回来）。
+- 结论：**KDE 面板（layer-shell 表面）会整块冻住，连 plasmashell 重启都救不回来**；
+  这时面板上的电池/网络/时间全是旧值。判断"UI 显示是否可信"最便宜的办法是对一眼
+  时钟，别对着冻结的画面查电源栈。
+- 顺带确认：`line_power_bq25890_charger_0` 的 `online=yes`、电池 `fully-charged`，
+  内核与 UPower 一致；`0039` 把 IR 补偿限制在 150 mV（放电方向电流偏大 30-50 %，
+  不再可能把锚点拉走）。
+
+**落点**：`patches/kernel/0039-power-fgadc-bound-ir-correction.patch`
+（`mt6351-fgadc-model.h` + `test-mt6351-fgadc-model-host.py`，板级扫描
+22131 roots / 2844 fallbacks / 0 unusable）。`make check-patches` 55 个文件一致。

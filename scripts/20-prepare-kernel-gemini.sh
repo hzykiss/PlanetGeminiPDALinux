@@ -52,6 +52,9 @@ install_bc_if_needed
 #   0037 fgadc: the current step is the vendor 158 uA per count (the constant
 #             carried an extra zero, so every reading was 10x too large) and
 #             FG_CAR is one 35-bit accumulator, not a slice of it
+#   0038 pmdomain: admit the 365 MHz GPU operating point the hw9 bin supports
+#   0039 fgadc: bound the IR correction to 150 mV, so a noisy current sample
+#             cannot re-anchor the pack by tens of percent
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
 # temporary file next to the target, so the DTS directory has to be writable
@@ -106,7 +109,8 @@ for p in \
 	patches/kernel/0035-asoc-unrouted-fe-probe-is-not-an-error.patch \
 	patches/kernel/0036-power-fgadc-robust-samples.patch \
 	patches/kernel/0037-power-fgadc-current-scale.patch \
-	patches/kernel/0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch; do
+	patches/kernel/0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch \
+	patches/kernel/0039-power-fgadc-bound-ir-correction.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

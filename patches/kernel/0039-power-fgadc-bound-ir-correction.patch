@@ -1,0 +1,84 @@
+power: bound the IR correction instead of trusting a single current sample
+
+The gauge current is accurate to a few tens of percent: held against a fixed
+charger current it lands within 5 %, but when the pack is supplying the load
+the same channel reads about 1.5x too high, while the coulomb counter - which
+is calibrated against the charger and drives the state of charge - stays
+consistent.  Multiplying that error by the ~127 mOhm impedance moves the
+open-circuit voltage by 30-50 mV, which is survivable, but a suspicious sample
+of a few amps would move it by hundreds of millivolts and re-anchor the
+capacity by tens of percent.
+
+Bound the correction itself rather than the current: the anchor may explain at
+most 150 mV of IR drop, which is inside the accuracy of the vendor impedance
+table.  Published CURRENT_NOW is untouched, and the clamp only ever bites on
+samples the model has already accepted as physically possible.
+
+The board sweep in the host test inverts with the same bounded current, so it
+keeps verifying that a uniquely solvable sample reproduces the measured
+terminal voltage (22131 roots, 2844 terminal-voltage fallbacks, 0 unusable).
+---
+--- a/drivers/power/supply/mt6351-fgadc-model.h
++++ b/drivers/power/supply/mt6351-fgadc-model.h
+@@ -18,6 +18,15 @@
+ #define MT6351_MODEL_MAX_CHARGE_UA 2500000
+ /* The system rail can draw more than the pack nominally delivers, but not this much. */
+ #define MT6351_MODEL_MAX_LOAD_UA 4000000
++/*
++ * Highest IR drop the anchor is allowed to explain.  The gauge current is
++ * only accurate to a few tens of percent (it over-reads discharge by about a
++ * third on the Gemini) and the impedance table is a vendor fit, so a sample
++ * that claims several amps would move the open-circuit voltage by hundreds of
++ * millivolts, i.e. by tens of percent of charge.  150 mV keeps the correction
++ * inside the accuracy of the tables themselves.
++ */
++#define MT6351_MODEL_MAX_IR_DROP_UV 150000
+ /* An estimate this old is no longer published; the model has stopped sampling. */
+ #define MT6351_MODEL_MAX_AGE 300
+ /* Terminal voltage this close to the OCV floor, twice in a row, means empty. */
+@@ -257,7 +266,7 @@
+ {
+ 	const struct mt6351_fg_profile *lo, *hi;
+ 	struct mt6351_fg_sample filtered = *s;
+-	int index = 0, temp, full, max_full = 0, ocv = 0, soc = 0;
++	int index = 0, temp, full, max_full = 0, ocv = 0, soc = 0, res;
+ 	s64 delta = (s64)s->counter_uah - e->counter_uah;
+ 	bool anchor, ocv_valid, relaxed, rest = false;
+ 
+@@ -286,6 +295,18 @@
+ 	else if (temp == hi->temp)
+ 		lo = hi;
+ 	full = mt6351_model_lerp(lo->temp, lo->full_uah, hi->temp, hi->full_uah, temp);
++	/*
++	 * Bound the correction, not the current that is published: the sample has
++	 * already been clamped to a physically possible range, and the pack
++	 * impedance only tells us how far the terminal voltage may sit above the
++	 * open-circuit voltage for that current.
++	 */
++	res = mt6351_model_resistance(lo, filtered.voltage_uv);
++	if (res > 0) {
++		int limit_ua = div_s64((s64)MT6351_MODEL_MAX_IR_DROP_UV * 1000000, res);
++		filtered.current_ua = clamp_t(int, filtered.current_ua,
++					      -limit_ua, limit_ua);
++	}
+ 	ocv_valid = !mt6351_model_ocv(lo, hi, &filtered, temp, &ocv);
+ 	if (!ocv_valid) {
+ 		/*
+--- a/tools/gemini/test-mt6351-fgadc-model-host.py
++++ b/tools/gemini/test-mt6351-fgadc-model-host.py
+@@ -225,7 +225,14 @@
+   int index=0;
+   while(index+1<board.count && temp>board.profiles[index+1].temp)index++;
+   const struct mt6351_fg_profile *lo=&board.profiles[index],*hi=&board.profiles[min(index+1,board.count-1)];
+-  s64 recovered=mt6351_model_loaded_voltage(lo,hi,temp,ua,e.ocv_uv);
++  /* The model bounds the IR correction, so invert with the bounded current. */
++  const struct mt6351_fg_profile *rlo=(temp==hi->temp&&temp!=lo->temp)?hi:lo;
++  int i_eff=ua, r=mt6351_model_resistance(rlo,uv);
++  if(r>0) {
++   int lim=(int)div_s64((s64)MT6351_MODEL_MAX_IR_DROP_UV*1000000,r);
++   if(i_eff>lim)i_eff=lim; else if(i_eff<-lim)i_eff=-lim;
++  }
++  s64 recovered=mt6351_model_loaded_voltage(lo,hi,temp,i_eff,e.ocv_uv);
+   assert(llabs(recovered-uv)<=5);
+   valid++;
+  }
