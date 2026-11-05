@@ -1071,6 +1071,8 @@ enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
 09:55 之后整条面板停止更新（时钟停在 09:55，而 `date` 是 10:28）；期间新开窗口能正常
 显示、任务栏不加按钮、把充电状态从 Charging 改成 Not charging 也不变。**重启
 `plasma-plasmashell.service` 无效**（面板画面还在、桌面反而变黑），`systemctl reboot`
-才恢复（下次开机约 10 分钟又冻）。注意 `panelById(2).widgets.length` 从开机起就是 0，
-说明屏幕上的面板不是 Plasma containment 画的（NextKDE/KOS 自己的 QML 层表面），
-所以冻住时 Plasma 侧也没有状态可查。查电源/网络前先对一眼时钟。
+才恢复（下次开机约 10 分钟又冻）。注意这台机器（B）跑的是**纯 stock Plasma**、没有
+NextKDE/KOS（无 kos 包、无 kos 单元、无 `~/.local/libexec/kos-platform`、
+`nextkde.prebaked` 也不在），所以这是 Plasma/KWin 自身的问题；
+`panelById(2).widgets.length` 返回 0 只是 API 对不上，不能拿来当判据。
+查电源/网络前先对一眼时钟。
