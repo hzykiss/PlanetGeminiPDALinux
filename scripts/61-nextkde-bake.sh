@@ -558,15 +558,31 @@ if "panel._prewarming" not in s:
         repeat: false
         onTriggered: panel._prewarm()
     }
+    // Close only what the prewarm itself opened, and keep the invisible gate until the
+    // close animation has finished -- releasing it earlier flashes the panel briefly.
     Timer {
         id: _prewarmClose
         interval: 2500
         repeat: false
         onTriggered: {
             if (!panel._prewarming) return
-            ControlCenterService.toggleRequested()
-            panel._prewarming = false
+            if (panel.isOpen) ControlCenterService.toggleRequested()
+            _prewarmDone.restart()
         }
+    }
+    Timer {
+        id: _prewarmDone
+        interval: 450
+        repeat: false
+        onTriggered: panel._prewarming = false
+    }
+    // Safety net: a stuck gate leaves the panel invisible AND unclickable for the whole
+    // session (a missing _prewarmClose timer did exactly that once), so always release it.
+    Timer {
+        interval: 15000
+        running: panel._prewarming
+        repeat: false
+        onTriggered: if (panel._prewarming && !panel.isOpen) panel._prewarming = false
     }
 
 """

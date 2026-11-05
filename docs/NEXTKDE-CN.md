@@ -484,6 +484,30 @@ A 机实测（重启后 2 min）：MemAvailable 1.92 → **2.09 GB**，AnonPages
 截图对比文字粗细/中文渲染无差别。剩下的大头是那 ~400 MB 匿名纹理（DeskCenter/壁纸/图标），
 以及只为壁纸活着的 plasmashell（203 MB）。
 
+#### 补记：预热少了一个 Timer，导致控制中心「点不开」（2026-11-05 修）
+
+预热那段补丁里 `_prewarm()` 会调 `_prewarmClose.restart()`，但落地到镜像/设备的那一版**没有定义
+`_prewarmClose` 这个 Timer**，于是：
+
+- `_prewarming = true` 已经生效，紧接着抛 `ReferenceError: _prewarmClose is not defined`；
+- 少了后面那句 `_prewarming = false`，这个标记**永久为 true**；
+- 而 门禁是 `contentItem.opacity: panel._prewarming ? 0 : …`、`enabled/mask/grabFocus` 同样被它门住，
+  结果面板既不可见也点不动 —— 用户看到的就是「右上角控制中心点不开」。
+
+日志里的证据：`journalctl -b _SYSTEMD_USER_UNIT=kos-shell.service | grep ReferenceError` 有若干条
+`ReferenceError: _prewarmClose is not defined`。生成补丁的脚本（`scripts/61`）本身是完整的，坏的是
+当时手工打进 rootfs/设备的那份，所以**只有那台机器坏**。
+
+现在的写法（`scripts/61` 与镜像一致）还顺手补了三个洞：
+
+- `_prewarmClose` 只在 `panel.isOpen` 时才去关，避免用户在这 2.5 s 内自己打开面板被它反手关掉；
+- 关完之后等 450 ms（`_prewarmDone`）再放开 `_prewarming`，否则关闭动画会被看见（panel 会闪一下）；
+- 加了一个 15 s 的兜底 Timer：只要 `_prewarming` 卡住且面板没开，就强制放开——**这类"标记卡住 =
+  UI 永久失效"的补丁必须有兜底**，否则下次再写错一个 id，整场会话都没控制中心。
+
+验收：修后 `ReferenceError` 不再出现；用 uinput 注入指针点齿轮图标（2160×1080 下约 `(2068, 17)`）
+能弹出控制中心；`qs -c kos ipc call control-center toggle` 也能开合并正常渲染。
+
 ### 控制中心打开卡顿：面板被 unmap（2026-11-05 修）
 
 现象：右上角控制中心**每次**点开都明显卡。实测（A 机）打开和关闭各烧掉 **~2.0 s 单核 CPU**，
