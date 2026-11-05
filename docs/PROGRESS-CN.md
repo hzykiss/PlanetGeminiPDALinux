@@ -1377,6 +1377,35 @@ frame = AA F0 + stuff(head+payload+check) + AA 0F  # send_acked() 带重试
 ② 先不做逆向，把 minihost 的骨架（帧组装 + 转义 + 校验 + `send_acked`）照抄进
 `tools/gnss-minihost/`，把 ident/载荷留成配置项，等常量齐了直接能跑。
 
+**找到了 AA F0 帧的组装函数（这是本轮最实在的进展）**
+
+用「`cmp rX,#0xaa` 与 `cmp rX,#0xde` 相邻」当特征扫 `libmnl.so` 的 `.text`，
+唯一命中一处**逐字节转义循环**（`0xb16d0`，函数名区在 `mtk_gps_frame_sync_ftime_diff`
+附近，符号已不可信）：
+
+```
+b16dc  ldrb r1,[r5,r6]      ; 取一字节
+b16e0  cmp  r1,#0xaa        ; == 0xaa ?
+b16e4  movs r1,#0xde        ;   发 de，再发 df
+       ...  cmp r1,#0xde    ; == 0xde ? 发 de，再发 e0
+```
+
+它只有 **3 个 `bl` 调用者，全在 `0xb1764 / 0xb1790 / 0xb17a4`** —— 紧邻的包装函数就是
+帧组装器，而且能看出结构：
+
+```
+b174a  movs r0,#0xf0        ; 写 AA F0 的前导
+b1750  movs r1,#0x4         ; 先 stuff 4 字节长度头
+b1768  ldrb r1,[r4,#0x6]  / [r4,#0x7] / [r4,#0x8] / [r4,#0x9]
+b1778  ldrb.w r12,[r4,#0x3] ; 字段 3
+b1780  ldrb r2,[r4,#0x2]    ; 字段 2
+       → 然后分别 stuff 载荷、stuff 2 字节校验
+```
+
+也就是说 **帧结构体的字段在偏移 2/3/6/7/8/9**（ident、长度高低字节、seq 等），
+组帧器从这里取数再用 `0xb16d0` 转义输出。**下一步只需在这 3 个调用点附近看结构体怎么填**，
+ident 常量就在同一个函数的调用者里 —— 这比之前所有盲搜都窄。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
