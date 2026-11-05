@@ -1155,6 +1155,44 @@ cd /tmp/plan-kernel && git sparse-checkout init --cone && \
 `connectivity` 目录里 `wmt_func.c`、`wmt_ic_soc.c`、`mtk_wcn_consys_hw.c` 把引脚、AFE
 偏移、WMT 命令序列全写明了，本轮所有"vendor 对齐"结论都出自这三个文件。
 
+#### 续九：想直接把原厂 libmnl 跑起来抓帧，被 32 位 bionic 启动卡住
+
+思路（用户 15:0x 同意）：把原厂 Android 的 `libmnl.so`/`mnld` 跑起来，给它们一个假的
+`/dev/stpgps`，把 MNL 启动帧抓下来再回放进 `/dev/gnss0`。准备了什么：
+
+- `system.img`（sparse 2.35 GB）→ `simg2img` → `debugfs` 抽出 `bin/linker`、`lib/`、`lib64/`、
+  `vendor/{bin,lib,lib64,etcfirmware}`。注意这是 **system-as-root**：路径是 `/bin/linker`、`/lib`，
+  不是 `/system/bin/linker`；`rdump` 要求目标目录**不存在**，否则报 `File exists`。
+- 原厂 `libmnl.so` 是 2936596 B（比 LineageOS 那份 2411928 B 大），**导出了 `mtk_gps_dsp_init`
+  等符号**，而且 `strings` 里有 `/dev/stpgps`、`/dev/gps_emi`、`/data/misc/EPO.DAT` ——
+  说明**打开设备的就是 libmnl 自己**，不需要 mnld。
+- 自写 stub（`clang --target=armv7-linux-gnueabi -nostdlib -fuse-ld=lld`，`_start` 里
+  直接 syscall 打日志 + `dlopen("/vendor/lib/libmnl.so")` + 调 `mtk_gps_mnl_run`）。
+
+结果（两条路都走到同一个死点）：
+
+1. **qemu-arm**（宿主 chroot + binfmt）：64 位 Android 程序（`/system/bin/sh`）在 qemu-aarch64
+   下正常；但**所有 32 位 bionic 程序**（mnld、ccci_rpcd、aee_core_forwarder、自写 stub）
+   都在 libc 的第二个构造函数（`__libc_preinit`）里 `futex_wait` 卡死。换 qemu 5.2 / 7.2、
+   换 chroot/binfmt 都一样；stub 有 `stub: start` 出现过一次，说明是竞态不是必然。
+2. **直接在 Gemini 上跑 32 位**（`CONFIG_COMPAT=y`，比 qemu 快、真机环境）：linker 能加载、
+   `dlopen` 能用（先 `dlopen("/system/lib/libcutils.so")` 提供 `property_get`，
+   bionic 的 `RTLD_GLOBAL` 是 0，flags 只认 1/2，`0x102` 会报 invalid flags），
+   **但同样卡在 `__libc_preinit` 的 futex**（`/proc/<pid>/syscall` 显示 `futex_do_wait`，
+   `wchan=futex_do_wait`、utime=0，说明是阻塞不是自旋）。
+   试过失败的手段：伪造 `/dev/__properties__`（128 KiB，magic `PROP`/version `fc6ed0ab`）、
+   把 `/sys/devices/system/cpu/online` bind 成空文件、换 `MALLOC_*`。都无效。
+
+**结论**：动态执行原厂 GPS 用户态这条路，卡在 bionic 启动，不是我们的 stub 写法问题
+（连原厂 mnld 也卡）。要继续就得先解决"bionic 32 位在非 Android init 环境里的 `__libc_preinit`
+死锁"，收益不确定。现场留下的东西：设备上有 `/system/{bin,lib}`、`/vendor/{bin,lib}`
+（linker + libc/libm/libdl/libstdc++/libcutils/liblog + libmnl + 自写 stub），
+宿主上有 `/tmp/androidsys`（完整抽取）和 `/usr/bin/qemu-arm-static`(5.2) + binfmt 注册。
+
+**仍然成立的硬结论**（这一轮没有推翻任何一条）：原厂包里没有 GPS 镜像、原厂 defconfig 不启用
+EMI 与 AFE GPS 位、我们与原厂的软件使能步骤等价、CONSYS 对 func_ctrl 回 ACK 后再无任何字节。
+所以差距只能在 "DSP 需要 MNL 启动帧" 或 "DSP 侧固件/时钟" 二者之间，目前证据更偏前者但无法证实。
+
 #### 续八：原厂 Android 包到手，EMI 假设被否，DSP 被证实"活着但不出数据"
 
 **下载**：Planet 支持 wiki（`support.planetcom.co.uk/index.php/Gemini_Firmware`）的固件链接全部可用。
