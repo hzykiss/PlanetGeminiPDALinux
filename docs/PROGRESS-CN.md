@@ -1603,6 +1603,23 @@ PLT0 在 `0x5d2c`、桩从 **`0x5d40` 起、步长 12 字节**。
 `pthread_create`（同线程调 start routine）、`memcpy`/`memset`、bump `malloc`、
 `write`/`sendto`（**抓帧**）、`epoll_wait`/`read`（返回 0）。
 
+#### GNSS 距离"日常能用的驱动"还差什么（2026-11-05 盘点）
+
+| # | 层 | 现在 | 还差 |
+|---|---|---|---|
+| 1 | 帧常量 | 协议/描述符布局全解出，PLT 已命名 | 引擎模拟抓帧全集（5 个假函数，1 个会话） |
+| 2 | 内核设备 | `/dev/gnss0` 存在，`write_raw`→STP ch2 通，open/close 有 func_ctrl | **open 时自动发 boot 序列 + 每秒 keep-alive + 每 0x800 字节回 ACK**；现在全靠用户态手发 |
+| 3 | 接收路径 | task 2 帧能进 `consys-rx`（debug hook 证明过） | 把 task 2 帧真正喂给 `gnss` 子系统的 rx 回调（现在是丢弃/仅计数） |
+| 4 | 输出格式 | DSP 吐的是**二进制测量值**，不是 NMEA | 二选一：① 让 DSP 开 NMEA 输出模式（若支持）；② 用户态/内核里算位置（需要星历 + 最小二乘，量不小） |
+| 5 | 辅助数据 | 无 | EPO/AGPS 可选，冷启动 30 s–15 min 差距 |
+| 6 | 电源/共存 | CONSYS 与 WiFi/BT 共享；suspend 已 mask | GPS 开/关时的 CONSYS 重配置、异常(assert)后的恢复 |
+| 7 | 用户态服务 | `gemini-gnss.service` 占位 + `gemini-gnss status/probe` | daemon（喂帧/解析/发布位置）、Geoclue 接入、`gemini-config` 开关已就绪 |
+| 8 | 验证 | 无星可用数据 | 户外实测（ixoo 记录：室外 158 s 首次定位，GPS-only 且断续） |
+
+**最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
+（DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
+④ 若 DSP 支持 NMEA 模式就最省事，否则再决定要不要自己算位置。
+
 **换了个更聪明的入口：直接看 `R_ARM_RELATIVE` 填的函数指针槽**
 
 `.rel.dyn` 有 810 条重定位，其中 **40 条的 addend 落在 `.text`** —— 这些就是运行时才
