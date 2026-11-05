@@ -250,17 +250,28 @@ uinput 虚拟鼠标（60 Hz 连续相对运动）+ 逐项停掉图层做对照�
 把 DeskCenter 的小组件全隐藏后卡顿从 7.6% 降到 4%；`barVisibilityMode=autoHide`、
 停 `kos-data`、卸载 `kos_bridge`、停 plasmashell 都没有改善。
 
-### 指针移动才是真正的重活
+### 指针移动不是重活：软件光标那条结论已推翻（2026-11-05 复测）
 
-```
-空闲           kwin 8%
-指针 60 Hz     kwin 52%
-指针 30 Hz     kwin 37%
-```
+本节原先写着"mtk-drm 没有 CURSOR plane，KWin 用软件光标，每次指针移动要重新合成整块
+2160×1080，kwin 52% CPU"。**这个结论是错的**，两处都错：
 
-原因：mtk-drm 只注册了 6 个 OVERLAY plane（`/sys/kernel/debug/dri/0/state` 里的
-plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——每次指针移动都要重新合成
-整块 2160×1080（2.3 MP）。这是“移动鼠标卡顿”的直接来源。
+1. **驱动本来就有 CURSOR plane**：`mtk_crtc_plane_type()` 把每个 comp 的**最后一块 OVL 层**
+   注册成 `DRM_PLANE_TYPE_CURSOR`，`mtk_drm_drv.c` 还设了
+   `mode_config.cursor_width/height = 512`，OVL 的格式表里也有 ARGB8888 —— 硬件光标是能用的。
+   `/sys/kernel/debug/dri/0/state` 里看不出类型，这才被误读成"只有 6 个 OVERLAY"。
+2. **实测指针移动几乎不耗 CPU**：用 uinput 注入设备以 60 Hz 发相对位移，kwin
+   **0.0%**（空桌面 10 s 采样），shell 从 14.6% 涨到 16.9%；把指针推到屏幕底部沿 Dock
+   横穿也还是 kwin 0.0%。对照"全屏动画客户端"那档 kwin 是 45-50%，所以合成负载是真的存在，
+   只是**指针移动不产生合成负载**。
+
+复测手法（之前那次 52% 的测量是注入器写错 ioctl 常量或算术单位错导致的假数据，别再引用）：
+uinput 要按 `UI_SET_EVBIT=0x40045564` / `UI_SET_KEYBIT=0x40045565` / `UI_SET_RELBIT=0x40045566`
+设置能力，`UI_DEV_SETUP=0x405c5503`、`UI_DEV_CREATE=0x5501`；注入是否真的到达 KWin 用
+**`shakecursor` 特效**验证（摇动光标会在屏幕上画出圆环，spectacle 能截到）；CPU 百分比 =
+`(utime+stime 差值) / 采样秒数`（100 Hz tick，别再乘 100，否则 14.6% 会显示成 146%）。
+
+结论：**指针延迟不需要内核改动**，硬件光标已经在用；顺着"加 cursor plane"改 mtk-drm 是白费。
+手指移动的观感差异来自 TouchpadEmulator 的 1:1 映射与面板触摸上报率，不是合成器。
 
 ### GPU 只暴露 238 MHz：已修好（2026-11-05）
 
