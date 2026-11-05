@@ -1802,8 +1802,20 @@ consys-rx: len=26 b92014ed aaf0 0e00 31fe 00004313000000000093 01 aa0f a6b7
 - **0xfe08 头的内容对**（原厂 mnld 的 106 字节模板就是它）、
 - DSP 固件**接受并回应**了。
 
-这是这条线从零开始第一次拿到 DSP 的正向响应。下一步就是照 minihost 的
-`session()` 发镜像分片（`0xfe0c` + 1400 字节/片，逐片等 `0xfe32`）。
+这是这条线从零开始第一次拿到 DSP 的正向响应。
+
+**随后镜像分片也被 ACK 了**（同一次发送：`0xfe08` 头 + `0xfe0c` 第 1 片，
+载荷取自 libmnl 偏移 `2525408` 起的 1400 字节）：
+
+```
+consys-rx: len=22 aaf0 0e00 31fe …            ← boot 头 ACK (0xFE31)
+consys-rx: len=18 9d200cc9 aaf0 0600 32fe 0100 3701 aa0f 8506
+                  └ AA F0 | 06 00 | ident=0xFE32 | seq=01 00 | … | AA 0F
+```
+
+`0xFE32` + `seq=1` 正是 minihost `send_acked(..., 0xfe32, seq)` 要的**分片 ACK**。
+所以：**boot 头 ✓、镜像分片 ✓、两个 ACK ident 都对上了**，
+整条 `session()` 的机制已经全部跑通，剩下只是"把 100 多片发完 + 每秒组帧"。
 
 **最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
 （DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
