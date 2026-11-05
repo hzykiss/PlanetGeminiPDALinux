@@ -133,7 +133,7 @@ make arch-x25-spflash-nextkde  # 打包刷机 zip，约 3 分钟
 | 宿主工具 | clang 23.1.4 + lld、cmake 4.4.4、ninja 1.13.2、go 1.27.3、patchelf 0.19.2、zstd 1.5.7 |
 | 宿主 Qt6 | `qt6-base 6.12.0-3`（必须和 rootfs 的 qt6-base 同版本，`make deps` 会比对） |
 | 镜像 | 6 GiB ext4，label `GEMINIROOT`，`ROOTFS_SIZE_MB=6144`；p29 收成 `P29_SIZE=6G` |
-| 刷机包 | `out-gemini/gemini-archlinux-x25-wifi-spflash-nextkde.zip`，1 847 898 030 B，sha256 `c15b00fb1b77a44b604fbd49015acb2c5d7039d6e29e1d71dfac431bf33a3190` |
+| 刷机包 | `out-gemini/gemini-archlinux-x25-wifi-spflash-nextkde.zip`，约 1.67 GB（含 p29 6 GiB 未压缩 + p22/p32 各 16 MiB，共 10 个文件）；sha256 见同目录 `.sha256` 旁文件，`scripts/79` 只在包内写 `SHA256SUMS.txt` |
 
 不想重编 30 分钟的 rootfs 时，改完树只重打镜像：
 
@@ -153,7 +153,7 @@ make rootfs-repack           # scripts/71-repack-rootfs.sh
 - **Mali-T880（panfrost）+ 液态玻璃**：NextKDE 的模糊/玻璃效果靠 shader，T880 是
   Midgard，性能有限。如果卡顿，先在 NextKDE 设置里关模糊/玻璃，或降
   `KOS_*` 里的效果开关（上游文档 `docs/AppearanceArchitecture.zh-CN.md`）。
-- **内存**：Quickshell + KWin + 浏览器在 2 GB 上很紧，建议开 zram（镜像默认有）并少开标签页。
+- **内存**：这台机器实际是 **3.7 GB**（`MemTotal 3777328 kB`）+ 1.8 GB zram，不是 2 GB；裁完 CJK 字体、掩掉无用 Plasma 组件之后，A 机实测 `MemAvailable` 约 2.09 GB、quickshell 625 MB / kwin 209 MB / kos-platform 75 MB，`SwapFree == SwapTotal`（zram 完全没用上）。
 - **显示缩放**：本机必须 `scale=1`（2160×1080），分数缩放虽然 2026-11-03 复测可用，
   但 NextKDE 自己的缩放设置和 KWin 是两套，先别动。
 - **回退**：本镜像里 plasmashell 仍然装着，`kosctl stop`/停掉 quickshell 后
