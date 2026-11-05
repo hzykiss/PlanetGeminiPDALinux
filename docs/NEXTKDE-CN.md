@@ -331,10 +331,20 @@ helper 会明确提示要更新 boot 镜像。
 +    visible: true
 ```
 
-实测：除 shell 启动后的第一次（仍 ~2 s，赶在开机阶段）之外，之后每次开/关是
-**0.17-0.9 s**（长会话 0.17-0.43 s，刚重启 0.5-0.9 s），空闲 CPU 反而更低
-（shell 4.8% / kwin 3.9%）。`scripts/61-nextkde-bake.sh` 在 `kosctl install` 之后
-用 python 锚点补丁写进镜像（上游改了这一行会直接报错，不会静默失效）。
+实测：每次开/关从 **2.0 s 降到 0.2-0.8 s**，空闲 CPU 反而更低（shell 4.8% / kwin 3.9%）。
+
+还剩"shell 启动后的第一次打开仍要 ~2 s"这一项，用**预热**解决：启动 8 s 后静默走一次
+真实开关路径（`ControlCenterService.toggleRequested()`，此时 `_prewarming=true` →
+`contentItem.opacity=0`、`mask=emptyRegion`、不抢焦点，用户看不见也点不到），2.5 s 后
+自动关掉；这一次把 polish 成本挪进开机窗口（时间线上 shell 启动后约 19-21 s 烧掉 ~2.5 s），
+用户第一次点就只剩 **0.2-0.8 s**。
+
+两个坑记下来：① 预热**必须走真实开关路径**，直接在 QML 里调 `coordinator.openAll()`
+不算数（实测首次打开仍是 1.8-2.0 s，因为真正贵的部分在 `toggleControlCenter` 这条链上）；
+② 静默预热用 `opacity: 0` 还是 `0.004` 效果一样（渲染与否都不影响，贵的是一次性绑定求值）。
+
+以上两处都由 `scripts/61-nextkde-bake.sh` 在 `kosctl install` 之后用 python 锚点补丁
+写进镜像（上游改了这些行会直接报错，不会静默失效）。
 
 ### 残余掉帧：只有 glass 特效（2026-11-05 定位完）
 
