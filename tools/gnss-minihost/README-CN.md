@@ -68,3 +68,18 @@ clang --target=aarch64-linux-gnu --sysroot=out-gemini/rootfs -static -O2 \
 ```
 
 状态：**已写、语法检查通过，尚未在真机跑过**。
+
+### 编译卡点（2026-11-05 实测）
+
+```
+clang --target=aarch64-linux-gnu --sysroot=out-gemini/rootfs -fuse-ld=lld ...
+  → ld.lld: unable to find library -lgcc / cannot open crtend.o
+```
+
+`out-gemini/rootfs` 里有 `usr/lib/libc.a`，但**没有 `libgcc.a` / `crtend*.o`**
+（rootfs 是运行镜像，不带 GCC 运行时/启动文件）。两条路：
+
+1. **用项目的 arm64 容器**（最省事，和内核/NextKDE 交叉编译同一套路）：
+   `docker run --platform linux/arm64 ... pacman -S gcc` 里 `gcc -static` 编；
+2. **全 syscall 版**：`-nostdlib` + `_start` + 手写 `open/read/write/close/select`
+   （B 上跑的程序其实只用到这几个），彻底不用 libc/libgcc。
