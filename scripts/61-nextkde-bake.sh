@@ -11,7 +11,7 @@
 # 用法（先做好 DESKTOP=nextkde 的 rootfs）：
 #   make rootfs-nextkde       # 装运行环境（kwin/plasma/quickshell/…）
 #   make nextkde-bake         # 交叉编译 + 装进 out-gemini/rootfs + 重打镜像
-#   make spflash-arch-x25     # 打包成刷机 zip
+#   make arch-x25-spflash-nextkde   # 打包成刷机 zip
 #
 # 每次编的都是**最新的发布版本**：默认用 GitHub 上最新的 release tag（拿不到就退到
 # 版本号最大的 tag，再不行用默认分支），不钉具体提交。要临时固定就设 NEXTKDE_REF。
@@ -335,8 +335,11 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-# 主机的 GNU ld 只支持 x86，交叉链接必须用 lld；crt*.o / libgcc.a 在 stash 里
-set(KOS_LINK_FLAGS "-fuse-ld=lld -B$STASH/usr/lib -L$STASH/usr/lib")
+# 主机的 GNU ld 只支持 x86，交叉链接必须用 lld；crt*.o / libgcc.a 在 stash 里。
+# --sysroot 必须显式写进链接标志：CMake 只把它塞进编译命令，链接时 clang 不会自己
+# 补上，于是从零开始的一次 configure 会在编译器自检阶段失败（-lc/-lstdc++ 找不到），
+# 而增量构建因为沿用缓存里的旧参数看不出这个问题。
+set(KOS_LINK_FLAGS "--sysroot=$ROOT -fuse-ld=lld -B$STASH/usr/lib -L$STASH/usr/lib -L$ROOT/usr/lib")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "\${KOS_LINK_FLAGS}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "\${KOS_LINK_FLAGS}")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "\${KOS_LINK_FLAGS}")
@@ -498,7 +501,8 @@ image=/usr/share/wallpapers/gemini/gemini-2160x1080.png
 takeoverEnabled=true
 transition=fade
 INI
-chown "$TARGET_UID:$TARGET_GID" "$(dirname "$wini")" "$wini"
+# 目标用户是 1001，普通用户自己改不了属主，必须走 sudo_
+sudo_ chown "$TARGET_UID:$TARGET_GID" "$(dirname "$wini")" "$wini"
 
 # 控制中心卡顿（2026-11-05 修，两处）：① 面板一关就 unmap，下次打开整棵卡片子树
 # 重新 polish，实测每次烧 ~2 s 单核 CPU（GUI 线程 polish 单帧 287 ms）；改成常驻映射、
@@ -612,4 +616,4 @@ else
 	warn "跳过重打镜像（NEXTKDE_REPACK=0）：刷机前记得 make rootfs-repack"
 fi
 
-log "完成。下一步：make spflash-arch-x25"
+log "完成。下一步：make arch-x25-spflash-nextkde"

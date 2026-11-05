@@ -139,7 +139,6 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 			kwin plasma-workspace plasma-desktop konsole dolphin \
 			quickshell xdg-desktop-portal-kde polkit-kde-agent \
 			spectacle wl-clipboard cliphist \
-			patchelf \
 			fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool
 		;;
 	niri)

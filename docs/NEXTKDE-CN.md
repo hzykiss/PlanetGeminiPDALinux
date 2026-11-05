@@ -338,6 +338,39 @@ containment —— 实测它**连 `plasma-org.kde.plasma.desktop-appletsrc` 都�
 即少一个合成图层并没有让指针更便宜。净收益主要是少一个进程和一段确定性
 （壁纸不再依赖 plasmashell 的隐藏默认 containment）。
 
+### 全新构建自检：一次 `make rootfs-nextkde && make nextkde-bake` 就该带上全部优化（2026-11-05）
+
+以前所有优化都是"先在设备上试、再就地改进 rootfs"，容易留下"只有当前这棵树有、下次构建没有"的
+坑。2026-11-05 用一份 rootfs 副本（`ROOT=/home/hzy/nk-verify/rootfs make nextkde-bake`）跑了两遍
+全新构建，抓出两个**增量构建看不出来**的缺陷，都已修：
+
+1. **工具链文件缺链接期 `--sysroot`**：CMake 只把它塞进编译命令，链接时 clang 不会自己补，
+   于是一旦 `.build` 被清空、从零 configure，就会在编译器自检阶段报
+   `ld.lld: unable to find library -lc/-lstdc++/-lgcc_s` 然后整个 bake 失败（增量构建沿用缓存
+   里的旧参数，看不出问题）。现在 `KOS_LINK_FLAGS` 里显式写了 `--sysroot=$ROOT` 和 `-L$ROOT/usr/lib`。
+2. **`wallpaper.ini` 的属主改不动**：它写成后要 chown 到目标用户 1001，普通用户没权限，
+   `set -e` 直接让脚本死在那里——后面的 glass、控制中心 QML、prebaked 标记、属主恢复全都没跑，
+   构建看起来"成功"其实漏了四步。现在走 `sudo_`。
+
+自检清单（新构建跑完直接核这些，全部应通过）：
+
+| 检查 | 期望 |
+| --- | --- |
+| `~/.config/kwinrc` | 有 `glassEnabled=false`，其余三个 KOS 特效 `=true` |
+| `ControlCenterPanel.qml` | 有 `    visible: true`；`_prewarming` 出现 9 次 |
+| `~/.local/state/quickshell/kos/wallpaper.ini` | `takeoverEnabled=true`，属主 1001:1001 |
+| `~/.config/systemd/user/{default,graphical-session}.target.wants` | 各 3 个 kos `*.service` 链接 |
+| `~/.local/share/kos/platform/kwin/window-bridge.js` | 含 `kos-drain-commands`（上游补丁已打） |
+| `~/.local/libexec/kos-platform` | 属主 1001:1001（不是宿主用户） |
+| `/var/lib/gemini/nextkde.prebaked` | 本次构建的时间戳 + `v0.1.1 (2ca59a1)` |
+| `/etc/systemd/system/multi-user.target.wants/` | **没有** nextkde 相关链接 |
+| `/usr/lib/systemd/user/plasma-plasmashell.service.d/` | 有让位 drop-in |
+| `/etc/systemd/user/*.service` | 7 个指向 `/dev/null` 的 mask |
+| `/etc/xdg/kscreenlockerrc` | `Autolock=false` |
+| `/etc/systemd/journald.conf.d/50-gemini.conf` | `SystemMaxUse=64M` |
+| `/usr/share/fonts/noto-cjk/` | 只剩 `NotoSansCJK-{Regular,Bold}.ttc` |
+| `~/.config/systemd/user/kos-shell.service.d/` | 有 `wait-compositor.conf` |
+
 ### 上游补丁：KWin bridge 的 50 ms 空轮询改成"入队唤醒"（2026-11-05）
 
 `kos-platform` 和 KWin 之间的命令是**拉模型**：KWin 里的 `window-bridge.js` 每 50 ms 调一次
