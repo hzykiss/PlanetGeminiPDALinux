@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""在主机上模拟执行 stock libmnl.so 的组帧代码（unicorn，无需任何硬件/设备）。
+
+用途：字节级确认"结构体 → 线上字节"的映射，代替在设备上试错。
+
+已验证（2026-11-05）：模拟 `stuff()` 转义循环 `0xb16d0`，喂入原厂 mnld 那帧的
+106 字节载荷，输出 **107 字节**，且 `aa` 被正确替换成 `de df`——和原厂文件里
+`0x365f8` 那帧的字节完全一致。也就是说这套 harness 能把厂商代码当函数库调用。
+
+用法：
+    emu.py stuff            # 跑通验证用的自检（默认）
+    emu.py run 0xADDR ...   # 任意地址 + 寄存器（后续调试用）
+
+需要：pacman -S python-unicorn，以及 decompressed 的 stock libmnl.so
+（~/Downloads/gemfw/.../system_raw.img 里 /vendor/lib/libmnl.so，2.9 MB）。
+
+后续要做的事（见 docs/PROGRESS-CN.md 续十三）：
+`0xb1800`（填帧结构体）和 `0xb170c`（转义+发送）会走 PLT 调 libc，
+模拟时需要给 .plt（0x5d2c..0x63e8）注册假实现（memcpy/memset/printf 之类），
+然后就能在主机上直接看"任意 ident 会生成什么字节"。
+"""
+import sys
+from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_MODE_THUMB,
+                     UC_MODE_LITTLE_ENDIAN, UC_HOOK_CODE)
+from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                               UC_ARM_REG_R3, UC_ARM_REG_SP, UC_ARM_REG_LR,
+                               UC_ARM_REG_PC)
+
+LIB = "/tmp/androidsys/vendor/lib/libmnl.so"
+# 原厂 mnld 0x365f8 那帧的载荷（ident 0xFE08），用来当回归基准
+VENDOR_PAYLOAD = bytes.fromhex(
+    "1a0000000000c301a502000000005a450080048000001a0000000000050096006f3c"
+    "aa8b6d040400d200b70028005d4a1e00c63728005d4a8e65000001002800ff008000"
+    "470064005000d8005000bb0003003c006f00890088000200fb000100000048494a4b"
+    "4c4d4e4f"
+)
+
+
+def make():
+    d = open(LIB, "rb").read()
+    mu = Uc(UC_ARCH_ARM, UC_MODE_ARM | UC_MODE_THUMB | UC_MODE_LITTLE_ENDIAN)
+    mu.mem_map(0, 0x2d0000)
+    mu.mem_write(0, d[:0x2d0000])
+    mu.mem_map(0x300000, 0x20000)   # 栈
+    mu.mem_map(0x320000, 0x10000)   # 结构体 / 载荷 / 输出
+    mu.reg_write(UC_ARM_REG_SP, 0x310000)
+    return mu
+
+
+def stuff_demo():
+    mu = make()
+    out = bytearray()
+    # 0xb16d0: stuff(ctx=r0, src=r1, len=r2)，每字节通过 0x9e010(ctx, byte) 输出
+    def emit(mu, addr, size, ud):
+        out.append(mu.reg_read(UC_ARM_REG_R1) & 0xFF)
+        mu.reg_write(UC_ARM_REG_PC, mu.reg_read(UC_ARM_REG_LR))
+    mu.hook_add(UC_HOOK_CODE, emit, begin=0x9E010, end=0x9E010)
+    mu.mem_write(0x321000, VENDOR_PAYLOAD)
+    mu.reg_write(UC_ARM_REG_R0, 0x320000)
+    mu.reg_write(UC_ARM_REG_R1, 0x321000)
+    mu.reg_write(UC_ARM_REG_R2, len(VENDOR_PAYLOAD))
+    mu.emu_start(0xB16D0 | 1, 0xB1708, 0, 200000)
+    want = VENDOR_PAYLOAD.replace(b"\xde", b"\xde\xe0").replace(b"\xaa", b"\xde\xdf")
+    ok = bytes(out) == want and len(out) == 107
+    print(f"{'PASS' if ok else 'FAIL'} stuff(): {len(out)} 字节, 与预期{'一致' if ok else '不一致'}")
+    return 0 if ok else 1
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "stuff"
+    if cmd == "stuff":
+        return stuff_demo()
+    print("TODO：run <addr> <r0> <r1> <r2> <r3>（需要先给 .plt 注册假 libc）")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

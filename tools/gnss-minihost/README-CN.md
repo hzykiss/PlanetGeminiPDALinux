@@ -30,3 +30,20 @@ DSP boot 帧的 ident 与载荷常量还在逆向（`docs/PROGRESS-CN.md` 续十
 设备侧前提：`/dev/gnss0` 存在、`gemini-config` 里 `gnss` 开关已开（或直接
 `systemctl start gemini-gnss`）。**不要用 `timeout` 包住读**：被信号打断的
 WMT 事务会把 CONSYS 打成 OWNER_ERROR，之后 `open()` 直接 EIO 直到重启。
+
+## `emu.py` —— 在主机上直接执行厂商代码（零硬件）
+
+`pacman -S python-unicorn` 后：
+
+```
+$ ./emu.py            # PASS stuff(): 107 字节, 与预期一致
+```
+
+它把 stock `libmnl.so` 映射进 unicorn，直接调用厂商的转义循环 `0xb16d0`，
+用**原厂 mnld 那帧的 106 字节载荷**当输入，输出 107 字节且 `aa → de df` 正确
+—— 和原厂文件里的帧逐字节一致。也就是说**厂商的组帧代码已经可以在主机上当函数库调用**，
+不需要设备、不需要 Android 用户态、不需要 32 位 bionic。
+
+下一步（`emu.py run`）：`0xb1800`（填结构体）和 `0xb170c`（组帧发送）会经 `.plt`
+调 libc，需要在 `0x5d2c..0x63e8` 注册假实现（memcpy/memset/printf），之后就能
+"给任意 ident，让它自己生成字节"，等于把 ident 枚举变成纯主机实验。
