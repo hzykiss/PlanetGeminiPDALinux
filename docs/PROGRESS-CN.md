@@ -1189,7 +1189,17 @@ B 的分区实况（`/dev/disk/by-partlabel/*`）：`nvram`(5M)、`proinfo`(3M)
 `GNSSOPMode,%d, _u1MTKChipID,%d,_fgGNSSOPMode,%d,_u1GNSSUsed,%d`、`MNLop`、`MNLVer`）
 是**带 C 变量名的日志格式串**，不是线上命令 —— 别当成报文去发。
 
-**4) 现状**：host→DSP 必须是二进制 MNL，而 DSP 对任何探测都完全沉默；
+**4) 另一条"抓 Android 侧真实报文"的路已备好工具，但只能人在场时做**
+`tools/android-capture/`（README-CN.md 是运行手册）：`backup-all.sh` 刷前整分区备份、
+`flash-package.sh` 用 SPFT 控制台刷**整包**（含 pgpt 重写，`81-spft-flash.sh` 只能刷单分区）、
+`capture-android.sh` 抓 logcat/YGPS。原厂 scatter 就是包里的 `Gemini_Android.txt`。
+人不在场时不要做，原因：原厂镜像是 `user` 版（`ro.build.type=user`、无
+`ro.adb.secure=0`）→ adb 首次连接要在屏幕上点授权，且 USB 调试默认关；
+刷 Android 会重写 pgpt（system 2560M / userdata 3072M，没有 57.5G 的 linux 分区），
+Linux 根分区整块消失；而还原必须让设备真的重启进 preloader（`authorized 0/1` 只重新
+枚举 USB，不重启 SoC），Android 里没有 ssh/adb 就没有重启通道。
+
+**5) 现状**：host→DSP 必须是二进制 MNL，而 DSP 对任何探测都完全沉默；
 剩下只能把真正的 init 握手（版本/NV/时间/start 的 payload 逐字段）从代码里抠出来，
 这是按天计的工作量。所有已完成的地基（A5 排队格式、wire=裸 payload、
 dispatcher/router 地址、消息 id 目录、NV 项、rx 终止符）都记在上面，可随时续做。
