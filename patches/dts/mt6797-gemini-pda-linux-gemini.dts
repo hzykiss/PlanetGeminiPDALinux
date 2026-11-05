@@ -61,6 +61,37 @@
 			opp-supported-hw = <0x1000>;
 		};
 
+
+		opp-442500000-hw9 {
+			opp-hz = /bits/ 64 <442500000>;
+			opp-microvolt = <859500 859500 862500>;
+			opp-supported-hw = <0x200>;
+		};
+
+		/*
+		 * 2026-11-05: this unit reports hw version 9 (panfrost prints
+		 * "GPU DVFS table type 9, supported-hw 0x200"), which only
+		 * matched the single 238 MHz "safe" point, so the compositor
+		 * could not hold 60 fps on the 2160x1080 panel.  Admit the two
+		 * usable points above it for that bin, with the *same* microvolt
+		 * interval as the safe point, so the experiment changes the clock
+		 * only and leaves the VGPU vote untouched (the rail that powers
+		 * the GPU is a fixed 1.219 V, the vendor's ~780 MHz class).
+		 * Measured on device A (full-screen animation + 60 Hz pointer,
+		 * matched pairs inside one fresh session): frames over 25 ms go
+		 * 43-59 % at 238 MHz -> 7-8 % at 442.5 MHz, and a 520 MHz point
+		 * is actively harmful (57.7 %, plus GPU faults) because panfrost's
+		 * gpu clock tops out at 500.5 MHz.  So 442.5 is the ceiling: do
+		 * not add the 520 MHz vendor point for this bin.
+		 * mtk-scpsys.c's admission whitelist carries the matching entries,
+		 * otherwise the whole power controller refuses to probe.
+		 */
+		opp-365000000-hw9 {
+			opp-hz = /bits/ 64 <365000000>;
+			opp-microvolt = <859500 859500 862500>;
+			opp-supported-hw = <0x200>;
+		};
+
 		opp-365000000 {
 			opp-hz = /bits/ 64 <365000000>;
 			opp-microvolt = <910800 910800 912500>;

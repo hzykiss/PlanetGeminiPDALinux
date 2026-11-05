@@ -262,27 +262,44 @@ uinput 虚拟鼠标（60 Hz 连续相对运动）+ 逐项停掉图层做对照�
 plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——每次指针移动都要重新合成
 整块 2160×1080（2.3 MP）。这是“移动鼠标卡顿”的直接来源。
 
-### GPU 被锁在 238 MHz（无法靠调频解决）
+### GPU 只暴露 238 MHz：已修好（2026-11-05）
 
-- `panfrost: GPU DVFS table type 9, supported-hw 0x200` → 本机是 hw bin 9；
-  DTS 里只有一条 `opp-supported-hw = <0x737>`（含 bit 9）的 238 MHz 点，
-  所以 `available_frequencies` 只有一个频点。
-- 实际供电轨 `VGPU` 固定 **1.219 V**（`vgpu` 那路 862 mV 是关的），
-  即 238 MHz 跑在厂商 ~780 MHz 档的电压上，电气上有余量。
-- 试过给 bin 9 加 365 / 442.5 / 520 MHz 三个 OPP → **GPU 直接起不来**：
-  `dmesg` 里 `platform 13040000.gpu: deferred probe pending: supplier
-  10006000.power-controller not ready`，屏幕只剩背光。原因是
-  `drivers/pmdomain/mediatek/mtk-scpsys.c:741` 的准入表**只认那一条 238 MHz OPP**，
-  MFG 电源域拒绝上电。已回滚（`git checkout` DTS + 重刷 boot）。
+- `panfrost: GPU DVFS table type 9, supported-hw 0x200` → 本机是 hw bin **9**，
+  而板级 DTS 只给这个 bin 一条 `opp-supported-hw = <0x737>`（含 bit 9）的 238 MHz 点。
+- 直接往 DTS 里加频点**不行**：`mtk-scpsys.c` 的 `scpsys_gpuldo_validate_dt()`
+  把白名单 9 个 `{频率, 三档微伏, hw 掩码}` 写死，要求 GPU 的 OPP 表逐点精确命中、
+  不多不少，否则整个 power-controller 不注册 → GPU 永远 deferred
+  （症状：只有背光，`dmesg` 里 `supplier 10006000.power-controller not ready`）。
+- 做法：DTS 加 `opp-365000000-hw9` / `opp-442500000-hw9`（`hw 掩码 0x200`，
+  微伏**沿用** 238 安全点的 `859500/859500/862500`，只改频率、不动轨电压），
+  同时在 `points[]` 白名单里补同样的两条（`patches/kernel/0038`）。
+  **别加 520 MHz**：panfrost 的 gpu 时钟父频上限是 500.5 MHz（`clock rate = 500500000`），
+  520 档会让帧时间翻倍（p50 17→33 ms）并触发 GPU 故障。
+- 实测（A 机，全屏动画 + 60 Hz 指针，**同一干净会话内交错配对**）：
+
+  | 上限 | 帧 p50 | p95 | 超 25 ms | 说明 |
+  | --- | --- | --- | --- | --- |
+  | 238 MHz | 21–49 ms | 71–102 ms | 43–59% | 每两帧掉一帧，帧率像 30 fps |
+  | **442.5 MHz** | 17 ms | 35–36 ms | **7–8%** | 基本贴着 vsync，偶发一次长帧 |
+  | 520 MHz（禁用） | 33 ms | 51 ms | 57.7% | 越过父频上限，另有 GPU 故障 |
+
+  指针移动 60 Hz 时 kwin CPU 也从 ~52% 降到 ~36%。
+  **测这个必须用新会话、且别反复重启测试客户端**：每起停一次 `quickshell -p ...`
+  都会在 KWin 里留下一个失效的 layer surface（就是 `cannot be restacked` 那个已知缺陷），
+  同一会话里连测 6 轮后 238 MHz 的晚帧率会从 43% 涨到 59%、MemAvailable 掉 500 MB，
+  于是后测的那一档总是更差——交错配对 + 少量轮次才有意义。
+- `cur_freq` 与 `clk_summary` 一致（442.5 时 `mfg_bg3d` = 442.499878 MHz），
+  所以没有分频错配的问题。
+- 注意 `Unhandled Page fault in AS0/AS1 at VA 0x...` 这类 panfrost 报错**在 238 MHz
+  原配置下也存在**（17 s 内 60 条），不是提频引入的；提频后 365/442.5 档 17 s 内 0 条。
 
 ### 结论：往 60 fps 走的可选路线
 
-1. **减少被合成的层/面积（推荐）**：DeskCenter 现在是整屏透明 ARGB 面板，
+1. **减少被合成的层/面积**：DeskCenter 现在是整屏透明 ARGB 面板，
    每帧都要和壁纸、bar、dock 一起 blend；把它改成只覆盖小组件网格（或让 bar/dock 不透明），
    实测等价于“停掉 kos-shell”那一档 → 0 掉帧。这属于上游 KOS 的改动，需要在 QML 侧做。
-2. **改 GPU DVFS 设计**：VGPU 已经 1.219 V，若把 scpsys 准入表按 bin 9 扩到 365–520 MHz
-   并做热稳定性验证，swap 时间可从 25 ms 降到 ~16 ms，指针 60 Hz 才可能真正顺。
-   这会动到内核里那段实验性 gpuldo 逻辑，风险与工作量都大，需要单独决策。
+2. ~~改 GPU DVFS 设计~~ 已完成：见上面「GPU 只暴露 238 MHz：已修好」，
+   365/442.5 MHz 两档已进 DTS + 内核白名单。
 3. 用 CPU 合成**不可行**：KWin 6 只有 OpenGL 合成后端（QPainter 后端已删除），
    llvmpipe 要在这块板上达到 60 fps 需要 ~140 MP/s 的混合吞吐，4×A53/A72 做不到。
 

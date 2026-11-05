@@ -58,6 +58,8 @@ install_bc_if_needed
 # even though the loop below already chmods every patched file.
 chmod u+w "$LINUX_DIR"/arch "$LINUX_DIR"/arch/arm64 "$LINUX_DIR"/arch/arm64/boot \
 	  "$LINUX_DIR"/arch/arm64/boot/dts "$LINUX_DIR"/arch/arm64/boot/dts/mediatek 2>/dev/null || true
+chmod u+w "$LINUX_DIR"/drivers "$LINUX_DIR"/drivers/pmdomain \
+	  "$LINUX_DIR"/drivers/pmdomain/mediatek 2>/dev/null || true
 
 # The board DTS is shipped as a whole file and installed *after* the patch
 # loop: a dozen of the patches below touch it, several of them were written
@@ -103,7 +105,8 @@ for p in \
 	patches/kernel/0034-pstore-checkpoint-at-notice-level.patch \
 	patches/kernel/0035-asoc-unrouted-fe-probe-is-not-an-error.patch \
 	patches/kernel/0036-power-fgadc-robust-samples.patch \
-	patches/kernel/0037-power-fgadc-current-scale.patch; do
+	patches/kernel/0037-power-fgadc-current-scale.patch \
+	patches/kernel/0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
