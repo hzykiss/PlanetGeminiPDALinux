@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Gemini：不要让屏幕因为闲置而关掉。
+
+  mtk-drm 的 DSI 面板不响应 DPMS 关、背光也不会灭，所以 XFCE 电源管理器一旦关屏，
+  屏幕就停在最后一帧（时钟/电池/任务栏全冻住），要碰一下才能恢复。KDE 镜像用
+  /etc/xdg/powerdevilrc 解决同一问题，这里对应地把空白/DPMS/挂起全关掉。
+  （2026-11-05 在设备 B 上确认过判据：dpms=Off + 背光不变 = 画面冻住。）
+
+  想省电可以自己把它打开：设置 → 电源管理器。
+-->
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="dpms-enabled" type="bool" value="false"/>
+    <property name="blank-on-ac" type="int" value="0"/>
+    <property name="blank-on-battery" type="int" value="0"/>
+    <property name="dpms-on-ac-sleep" type="uint" value="0"/>
+    <property name="dpms-on-ac-off" type="uint" value="0"/>
+    <property name="dpms-on-battery-sleep" type="uint" value="0"/>
+    <property name="dpms-on-battery-off" type="uint" value="0"/>
+    <property name="inactivity-on-ac" type="uint" value="14"/>
+    <property name="inactivity-on-battery" type="uint" value="14"/>
+    <property name="brightness-on-ac" type="uint" value="0"/>
+    <property name="brightness-on-battery" type="uint" value="0"/>
+    <property name="lock-screen-suspend-hibernate" type="bool" value="false"/>
+  </property>
+</channel>

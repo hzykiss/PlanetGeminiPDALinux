@@ -393,6 +393,35 @@ Plasmoid.status: {                     // applets/batterymonitor/main.qml
    按上面的源码，这会让电池 applet **恒为 Active**，代价是电源策略被改；
 3. 接受现状（满电时不显示）。
 
+### 2026-11-05 续：图标"冻住"是另一回事——闲置关屏
+
+上面讲的是"满电时图标被收进隐藏区"，是 Plasma 的设计。但同一天在设备 B（纯 stock
+Plasma）上发现另一种更像故障的现象：**整块面板（时钟、电池、任务栏）都不再更新**，
+新开的窗口也不刷新，重启 `plasma-plasmashell.service` 无效，`reboot` 才好，然后约
+10 分钟又犯。
+
+真因不是合成器，是**屏幕被闲置关掉了**：
+
+```
+cat /sys/class/drm/card0-DSI-1/dpms            -> Off
+cat /sys/class/backlight/backlight/brightness  -> 26    （max 1023，几乎全黑）
+```
+
+PowerDevil 默认值是 ~5 min 调暗、~10 min 关 DPMS；mtk-drm 的 DSI 面板**不响应 DPMS 关、
+背光也不灭**，所以屏幕停在最后一帧 —— 面板上的一切都停在那一刻，看起来像桌面卡死。
+两次开机的冻结时刻都精确落在登录后 ~10 分钟（09:44→09:55、10:31→10:41）。
+
+修法（已进镜像，`rootfs/overlay-linux-gemini/etc/xdg/powerdevilrc`）：AC/BAT 都不调暗、
+不关屏、不挂起、`PowerButtonAction=16`；XFCE 镜像用
+`rootfs/desktop-configs/{xfce,kali}/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml`
+（`dpms-enabled=false`、`blank-on-*=0`、`inactivity-*=14`），Hyprland/niri 的 idle 脚本
+也不再 `dpms off / power-off-monitors`。设备上不刷机就能改：
+`/etc/xdg/powerdevilrc` + `~/.config/powerdevilrc` 然后重启 `plasma-powerdevil`。
+
+**排查陷阱**：SSH 里用 `spectacle` 截图走 screencopy（合成器侧），不保证等于物理屏幕上
+那一帧，所以别用截图判断"面板是否在刷新"。判据是 `dpms` 状态 + 面板时钟 vs `date`。
+
+
 ## tty1 开机时的 `no matches found: .../wayland-?` 报错（2026-11-03 修）
 
 现象：每次开机，tty1 上（Plasma 起来之前那几秒）刷一串

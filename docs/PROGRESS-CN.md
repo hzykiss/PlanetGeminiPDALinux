@@ -1084,6 +1084,10 @@ enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
   设备上直接写 `/etc/xdg/powerdevilrc` + `~/.config/powerdevilrc` 并重启
   `plasma-powerdevil.service` 即可，不用刷机。
 - 判据：开机后放置 >12 分钟，`dpms` 仍为 `On`、`brightness` 不变、面板时钟与 `date` 一致。
+- 同一机制对所有桌面都成立，所以一并改：XFCE（Arch/Kali）加
+  `xfce4-power-manager.xml`（`dpms-enabled=false`、`blank-on-*=0`、`inactivity-*=14`），
+  Hyprland 的 `hypridle.conf` 与 niri 的 `swayidle` 去掉 `dpms off` /
+  `power-off-monitors`（锁屏保留）。XFCE/Hyprland/niri 侧是按同一原理改的，**未实机验证**。
 
 **面板会用"最后一次渲染的画面"骗你（判据：对时钟）**：上一轮开机 09:45 面板正常，
 09:55 之后整条面板停止更新（时钟停在 09:55，而 `date` 是 10:28）；期间新开窗口能正常

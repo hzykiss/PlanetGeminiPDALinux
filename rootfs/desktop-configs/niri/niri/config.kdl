@@ -112,10 +112,10 @@ spawn-at-startup "mako"
 spawn-at-startup "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"
 spawn-sh-at-startup "cliphist wipe; wl-paste --type text --watch cliphist store"
 spawn-sh-at-startup "wl-paste --type image --watch cliphist store"
-// 空闲管理：5 分钟锁屏，7 分钟关屏（省电，避免电池机型空烧）
+// 空闲管理：5 分钟锁屏。（原来看 7 分钟 `power-off-monitors`；这台机器的 DSI 面板
+// 不响应 DPMS 关、背光也不灭，关屏后屏幕停在最后一帧，看起来像死机，所以去掉。）
 spawn-at-startup "swayidle" "-w" \
-    "timeout" "300" "swaylock -f -c 1e1e2e" \
-    "timeout" "420" "niri msg action power-off-monitors"
+    "timeout" "300" "swaylock -f -c 1e1e2e"
 
 binds {
     Mod+Shift+Slash { show-hotkey-overlay; }
