@@ -1204,6 +1204,52 @@ Linux 根分区整块消失；而还原必须让设备真的重启进 preloader�
 这是按天计的工作量。所有已完成的地基（A5 排队格式、wire=裸 payload、
 dispatcher/router 地址、消息 id 目录、NV 项、rx 终止符）都记在上面，可随时续做。
 
+#### 续十二：ixoo/gemini-pda-mainline 里已经有整套 GNSS 资料（重大参考）
+
+`github.com/ixoo/gemini-pda-mainline` 有专门的 GNSS 文档和实验序列，
+blobless 克隆（776 KB）已留在 `sources/reference-ixoo-mainline`：
+
+- `docs/hardware/gemini-gnss.md` —— 原厂栈全链路（HAL→mnld→libmnl→`/dev/stpgps`
+  →STP task 2→CONSYS MD32 ROM+ROMv3 patch→BORA 引擎→NMEA）
+- `docs/hardware/gemini-gnss-driver.md`
+- `experiments/2026-10-04-gemini-gps-re/`、`2026-11-01-gemini-gnss-re/`
+- `experiments/2026-11-01-gemini-gnss-link/`（主线驱动第一步：常驻 STP 链路）
+- `experiments/2026-11-01-gemini-gnss-stock-trace/`（`gnss-minihost.c`/`.py`、
+  `hal-send.py`、`hal-listen.py` —— 抓原厂流量、脱离 mnld 的最小主机）
+- `patches/proposals/0419/0422/0432/0435/0439/0451/0454` —— GNSS 驱动补丁序列
+
+**GFNS 帧格式（和本项目逆向 libmnl 得到的 A5 格式完全一致）**
+
+```
+A5 CH TYPE LEN_HI LEN_LO SUM <LEN 字节 payload> A3
+SUM = low byte of (CH + TYPE + LEN_HI + LEN_LO)
+```
+- 主机→DSP：`CH = 0`；DSP→主机：`CH >> 5` 是输出通道，TYPE `0x0a` = NMEA。
+- 请求类型：`0x13` MNL_INIT、`0x14` MNL_INIT_CFG、`0x40` START、`0x41` STOP、
+  `0x44` DEL_NV、`0x7e` ACK(28 B)、`0x83` UTC(12 B)；应答 `0x35` 固件收包计数、
+  `0x36` ACK 复位。保持包每 `0x400` 字节、主机 ACK 每 `0x800` 字节。
+
+**49 字节 MNL_INIT_CFG**（mnld 对 chip 0x6797、无 mnl.prop/无时钟校准时的取值）：
+`[0]=1 if_type`、`[3]=2 dgps_mode`、`[5]=100 pps_duty`、`[8]=0xff u1ClockType(TCXO)`、
+`[9..10]=2000 hw_Clock_Drift`、`[11..14]=26000000 hw_Clock_Freq`、
+`[15..18]=115200 if_link_spd`、`[19..22]=1000 fix_interval`、
+`[24..27]=0x800000f0`、`[28..31]=0xffff6797`、`[32]=2 GNSSOPMode`，其余 0。
+
+**本项目实测（B，kernel 现网版本）**：按上面的顺序把
+`0x13 → 0x14(49 B) → 0x44(4 B) → 0x83(12 B) → 0x40` 全部写进 `/dev/gnss0`
+（脚本 `tools/gnss-gfns-start.sh`），然后监听 12 s —— **零字节回应**。
+这和 ixoo 的 T3 结论一致：他们的 GFNS start 直接触发了固件异常，
+推断是引擎缺 `MNL.bin` 镜像；之后他们**放弃了 GFNS**，改用"DSP host protocol"，
+即 **由用户态加载 DSP 镜像、每秒喂 DSP、拿原始测量值自己算位置**
+（补丁 0451/0454）。
+
+**ixoo 已跑出来的结果**（说明这条路最终是通的）：
+- T4：主线驱动下 DSP 起得来并上报测量值（室内、无星锁定）；
+- T5：主线**跟踪到 2 颗实时卫星并收到导航电文**（还不足以定位，未测试开阔天空）；
+- 用最小主机（停掉 mnld）在**原厂内核**上跟踪到最多 13 颗星。
+所以下一步不是继续猜握手，而是把 `0454` + `experiments/.../gnss-minihost.c` 这套
+"DSP host protocol + 用户态加载镜像" 搬过来 —— 这才是 ixoo 验证过能出数据的方案。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
