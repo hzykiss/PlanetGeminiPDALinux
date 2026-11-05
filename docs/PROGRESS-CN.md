@@ -1361,6 +1361,22 @@ frame = AA F0 + stuff(head+payload+check) + AA 0F  # send_acked() 带重试
 而不是继续在全文件里猜立即数；如果那里只有数据没有表，就去 mnld 的 `write@plt` 调用点
 （mnld 只有 9 处）反查，比 libmnl 的 28 处干净。
 
+**dump 之后两个结论（其中一个推翻了上一条）**
+
+1. `0x36000..0x366b0` 里**没有表**：整段是字符串（日志格式、`GPS NVRam :(%d * %d), dsp_dev(/dev/stpgps) : %s`、
+   `MNLD_MNL_TRIG`、`GNS TEST …` 之类），全段 0xfe0x 只有模板自己那一字节。
+   而且这帧就紧跟 `MPE_VER_17103101_1.00_00` 和 `mnld_mpe_socket` / `register mpe cb` /
+   `mtk_gps_mnl_trig` 这些串 → **它是 MPE（外部引擎）握手帧，不是 DSP boot 帧**。
+   帧格式模型仍然有效（校验和逐字节吻合），但这一帧的语义要改写。
+2. 另一处 `AA F0`（`0x17ae8`）也不是帧：它夹在 `%s: ack:%02x …`、`hw_test_3332`、
+   `%s: it's 3332` 这些自检日志串里，是硬件自检文本块的一部分。
+
+所以 **mnld 里没有 DSP boot 模板**，boot 帧只能在 libmnl 里动态组装（镜像分片本身就是要拼的），
+或者由 mnld 调用 libmnl 的 `mtk_gps_mnl_run` 后由那边生成。静态搜索到此收益明显下降，
+剩下的两条路：① 回到 libmnl 但只跟 `mtk_gps_mnl_run`（0x20724）调用的线程体；
+② 先不做逆向，把 minihost 的骨架（帧组装 + 转义 + 校验 + `send_acked`）照抄进
+`tools/gnss-minihost/`，把 ident/载荷留成配置项，等常量齐了直接能跑。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
