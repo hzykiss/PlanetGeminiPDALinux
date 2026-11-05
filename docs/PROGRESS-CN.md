@@ -1657,6 +1657,20 @@ dst 读出来是 0，是因为配置全零导致那些指针为 NULL —— 这�
 要么按 `mnld` 的 `mnl_config` 偏移反查读 `mnl.prop` 的代码，要么干脆**在设备侧试**：
 反正 80 字节配置的字段不多，逐字段试探比继续静态挖更省时间。）
 
+**字段枚举跑完了，门控不在 80 字节配置里**
+
+- 对 80 字节配置做 4 字节粒度 × 5 种取值（`1/2/100/0xff/26000000`）共 **100 次运行**：
+  `pthread_create` **全部 0 次**；
+- GFNS 风格整体填（`if_type=1, dgps_mode=2, pps_duty=100, ClockType=0xff,
+  Clock_Freq=26000000, link_spd=115200, fix_interval=1000, OPMode=2`）也是 0；
+- 但**先跑 `mtk_gps_init`（`0x21f65`）再跑 `mnl_run`**，PLT 调用从 6 次涨到 **21 次**
+  （init 自己 3 次），说明 init 确实改了内部状态，只是还不够。
+
+结论：**线程门控是"运行到某个内部状态"**，不是配置里的某个字段 —— 这否定了"逐字段探"的路线。
+正确做法是照 mnld 的调用顺序把导出函数依次跑一遍
+（`mtk_gps_init` → `msg_init` → `agps_agent_init` → `mnl_run` …），
+让它自己走到起线程那一步；顺序可从 `libmnl.so` 导出表 + mnld 的 `dt_init_array` 类逻辑得到。
+
 **最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
 （DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
 ④ 若 DSP 支持 NMEA 模式就最省事，否则再决定要不要自己算位置。
