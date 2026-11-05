@@ -367,6 +367,31 @@ QSGRenderThread 合计 ~3%，剩下的属于顶栏/时钟/实时小组件这类�
 （`app` / `window` / `clipboard`，否则报 "Too few arguments"）；uinput 键盘注入的能力位是
 `UI_SET_EVBIT=0x40045564` + `UI_SET_KEYBIT=0x40045565`，按键码 a/b/n…=30/48/49。
 
+### 内存：再省 ~240 MB，掩掉 KOS 用不到的 Plasma 辅助进程（2026-11-05）
+
+字体裁完之后最大的一块浪费不在 KOS 里，而在**为了跑 plasmashell 而带起来的 Plasma 会话全家桶**：
+这些单元全在 `plasma-core.target` 下、本身没有 `WantedBy`，在 KOS 桌面上一个都不干活。
+
+| 单元 | RSS | 在这台机器上 |
+| --- | --- | --- |
+| `plasma-kaccess` | 66 MB | 无障碍键盘助手（粘滞键/筛选键），不用 |
+| `plasma-kactivitymanagerd` | 69 MB | KDE「活动」；KOS 自己的 ActivityUsage 不走它 |
+| `plasma-gmenudbusmenuproxy` | 37 MB | GTK 全局菜单 DBus 代理，不用 |
+| `plasma-xembedsniproxy` | 33 MB | 只服务 X11 托盘图标，镜像里没有 X11 程序 |
+| `xdg-document-portal` | 24 MB | flatpak 文档访问，用不到 |
+| `at-spi-dbus-bus` + registry | 10 MB | 无障碍总线 |
+| `kde-baloo` | 小 | 文件索引器，在 eMMC 上白耗 I/O |
+
+做法是在 `scripts/60-rootfs-inner.sh` 的 nextkde 分支里把它们的名字软链到 `/dev/null`
+（`/etc/systemd/user/<unit>.service → /dev/null`），不是删除包——升级 Plasma 不会把它们拉回来，
+想恢复只要删掉链接。**故意保留** `plasma-polkit-agent`（GUI 提权弹窗）、`ksecretd`、
+`plasma-kded6`、`xdg-desktop-portal`（截图/录屏）和 **Xwayland**（以后可能要跑 X11 程序）。
+
+A 机实测（重启后 2 min）：MemAvailable 1.92 → **2.09 GB**，AnonPages 1.09 → **0.99 GB**，
+进程榜里上述七个全部消失，空闲 shell 仍然 15.3%（掩码不改变 shell 的常态开销），
+`systemctl is-system-running = running`，整次启动的 warning 集合与掩码前**逐条相同**（没有新增噪音），
+桌面截图（bar / 托盘图标 / DeskCenter / Dock）与掩码前一致。
+
 ### 内存构成：不是泄漏，是 CJK 字体（2026-11-05 量完并裁掉）
 
 先定性：**没有泄漏**。重启 kos-shell 后 RSS 就是 811 MB，稳定在 784 MB，之后连做 60 次弹窗

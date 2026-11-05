@@ -458,6 +458,19 @@ PROF
 ConditionPathExists=!/etc/gemini/nextkde.enabled
 CONF
 	fi
+	# Plasma's session helper daemons are pulled in by plasma-core.target and none of
+	# them does anything on a KOS desktop: kaccess is the accessibility keyboard
+	# helper, kactivitymanagerd tracks KDE Activities (KOS keeps its own usage
+	# counters), xembedsniproxy/gmenudbusmenuproxy only serve X11 tray icons and GTK
+	# global menus, and baloo indexes files on a slow eMMC.  Masking them keeps the
+	# units from being started at all, which measured ~240 MB of RSS and left no new
+	# journal warnings.  Xwayland and plasma-polkit-agent are deliberately kept: X11
+	# programs and GUI privilege prompts may still be needed.
+	mkdir -p "$ROOT/etc/systemd/user"
+	for _u in plasma-kaccess plasma-kactivitymanagerd plasma-xembedsniproxy \
+		plasma-gmenudbusmenuproxy kde-baloo at-spi-dbus-bus xdg-document-portal; do
+		ln -sf /dev/null "$ROOT/etc/systemd/user/$_u.service"
+	done
 	# The mt6797 wifi driver has no CQM/roam support in older kernels, so nothing
 	# made the station leave a weak AP it associated with at boot.
 	mkdir -p "$ROOT/etc/systemd/system/timers.target.wants"
