@@ -338,6 +338,35 @@ containment —— 实测它**连 `plasma-org.kde.plasma.desktop-appletsrc` 都�
 即少一个合成图层并没有让指针更便宜。净收益主要是少一个进程和一段确定性
 （壁纸不再依赖 plasmashell 的隐藏默认 containment）。
 
+### QuickSearch 不需要预热，空闲 CPU 也不是面板/小组件/壁纸（2026-11-05 量完）
+
+控制中心那套 unmap→重映射的 1.9 s 罪名**不适用于 QuickSearch**。同一台机上量到：
+
+| 场景 | quickshell CPU |
+| --- | --- |
+| 外壳重启后 40 s 起连开 4 次 QuickSearch | 0.39 / 0.28 / 0.41 / 0.23 s |
+| 长会话里连开 2 次 | 0.30 / 0.23 s |
+| 已预热的控制中心（对照） | 0.27 / 0.55 s |
+
+也就是 QuickSearch 首开就已经在"已预热"的水平，没有一次性 polish 罚款，加 `_prewarming`
+只是复杂度，没有可测收益——**不做**。之前记的 0.34/0.69 s 是全新会话首次 app 搜索、
+图标要从磁盘冷加载时的数字。
+
+**打字**才是值得关注的路径，但也已经够便宜：用 uinput 键盘注入（EV_KEY + `UI_SET_KEYBIT`,
+12 键/秒）交错测量 → 空闲 15.9/15.0%，关闭状态打字 14.6/16.9%，打开 QuickSearch 打字
+17.6/16.5%，即 **+1.0~1.5% 单核，约 1 ms/键**。第一次 app 模式搜索曾量到 27.8%，那是
+图标首次冷加载的一次性成本，不是稳态。
+
+**空闲 ~15% 单核的归属**（都做了 A/B，结论是"都不是"）：隐藏控制面板内容
+`contentItem.visible: panel.isOpen || panel._prewarming` → 14.6%（基线 15.0%）；隐藏全部
+DeskCenter 小组件 → 14.2%；关掉壁纸接管 → 14.3%。线程分解是主线程 8.5% + 3 个
+QSGRenderThread 合计 ~3%，剩下的属于顶栏/时钟/实时小组件这类每秒更新的常态开销，
+不要再往这三处找。
+
+顺带记两个命令行细节：`qs -c kos ipc call quicksearch` 的 `toggle`/`show` **必须带模式**
+（`app` / `window` / `clipboard`，否则报 "Too few arguments"）；uinput 键盘注入的能力位是
+`UI_SET_EVBIT=0x40045564` + `UI_SET_KEYBIT=0x40045565`，按键码 a/b/n…=30/48/49。
+
 ### 内存构成：不是泄漏，是 CJK 字体（2026-11-05 量完并裁掉）
 
 先定性：**没有泄漏**。重启 kos-shell 后 RSS 就是 811 MB，稳定在 784 MB，之后连做 60 次弹窗
