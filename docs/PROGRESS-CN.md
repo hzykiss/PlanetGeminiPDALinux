@@ -1155,6 +1155,57 @@ cd /tmp/plan-kernel && git sparse-checkout init --cone && \
 `connectivity` 目录里 `wmt_func.c`、`wmt_ic_soc.c`、`mtk_wcn_consys_hw.c` 把引脚、AFE
 偏移、WMT 命令序列全写明了，本轮所有"vendor 对齐"结论都出自这三个文件。
 
+#### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
+
+（原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
+`llvm-objdump --triple=armv7-linux-gnueabi` 才能看；导出符号 `mtk_gps_dsp_init`
+在 **0x217b8**，是 Thumb，混编。）
+
+**1) 消息排队格式（`begin`=0xb4ec / `alloc`=0xb3ac / `send`=0xb5e0）**
+
+```
+frame[0] = 0xA5
+frame[1] = 0x00
+frame[2] = 消息 id
+frame[3] = payload_len >> 8
+frame[4] = payload_len & 0xFF
+frame[5] = (frame[1]+frame[2]+frame[3]+frame[4]) & 0xFF   // 4 字节和校验
+frame[6 ..] = payload                                    // 正好 payload_len 字节
+frame[6+len] = 0xA3                                      // 尾标记，send 时写
+总长 = payload_len + 7
+```
+`begin(id, len, &out)` 返回 `frame+6`，即调用者直接往 payload 里填东西。
+
+**2) 但这个 0xA5/A3 头不上线**：flush（0xbab0 / 0xbaec）只把 **payload 本体**
+（`[ctx+0x18]+[ctx+0x24]`，长度取 header 里的 len）交给路由器 0xad64，再由
+**dispatcher 0x975c** `write(fd, payload, len)`。所以**一次 write 到 `/dev/gnss0` 就是一个
+MNL 消息，没有长度前缀**（STP 层负责分帧）。dispatcher 的表项间隔 0x420，
+`+0x440`=fd、`+0x444`=类型，选择子 3/4 分别对应 DSP（stpgps）和 AGENT socket。
+
+**3) 消息 id 目录**（从 API 包装函数读出）：`0x01`、`0x03`、`0x14`、`0x70`、`0x71`，
+另有通用 `send(id, buf, len)`；路由器里还会按 `0x0a 0x0b 0x22 0x24 0x32 0x34 0x36
+0x40 0x41 0x43 0x45 0x47 0x49` 分流。`0x01`/`0x14` 的载荷固定 0x31(49) 字节，
+由 0xbd52 从全局配置结构填。这些 id 同时被 MNL 的 shell 命令表用到
+（`MNL_Shell_parser_proc`，含 `mnlsh0000>` 提示符）。
+
+**4) 实测（关掉 WiFi/BT，`/dev/gnss0` 保持打开）**
+- 256 个单字节 id → 0 回应；
+- 按上面的 0xA5 帧格式扫 256 个 id（空载荷）→ 0 回应；
+- `0x01`/`0x14` 带 49 字节全零载荷、`0x03`/`0x70`/`0x71`/`0x02`/`0x00` → 0 回应。
+结合第 2 条（头不上线），这些探测**形式本身就不对**：DSP 收到的是裸 payload，
+所以下一步该发的是"真正的消息内容"，而不是带头的帧。
+
+**5) 卡在哪**：MNL 与 DSP 之间是**多步握手**（版本交换 `MNL_VER_18101202ALPS05_5.40_25`
+/ `MT6628_DSP_0201_0036`，NV 读写 `gfns_nv_host_proc_nv_down_start/_data/_end`、
+`nv_up_start/_data/_end`，时间注入，然后才 start 输出 NMEA）。每一步的 payload 布局都要
+从代码里逐字段抠，工作量按天计；而且没有任何一处本地参考能核对字段含义。
+
+**可复用的定位方法**（下次接着干从这里开始）：
+- `begin`(0xb4ec) 的调用点 = 所有"发消息"的地方（13 处，集中在 0xbfc4-0xc14e 的 API 包装层，
+  每个包装一个固定 id）；每个包装只有一个调用者，往上一层就是具体功能/命令；
+- `send`(0xb5e0) → 0x9a08 唤醒发送线程 → flush(0xbab0/0xbaec) → router(0xad64) → write(0x975c)；
+- 帧头/校验的权威代码在 `alloc`(0xb3ac) 的尾段（0xb486-0xb4d4）。
+
 #### 续九：想直接把原厂 libmnl 跑起来抓帧，被 32 位 bionic 启动卡住
 
 思路（用户 15:0x 同意）：把原厂 Android 的 `libmnl.so`/`mnld` 跑起来，给它们一个假的
