@@ -1291,6 +1291,12 @@ frame = AA F0 + stuff(head+payload+check) + AA 0F  # send_acked() 带重试
 3. 把 `minihost.py` 适配到 `/dev/gnss0`（去掉 ioctl、加超时/日志），在 B 上跑一次；
 4. 若成功（收到 task-2 数据帧），再考虑把它做成内核 GNSS 驱动的一部分。
 
+**gemini-config 里已经有 `gnss` 开关了**（默认关）：`rootfs/overlay-.../etc/systemd/system/gemini-gnss.service`
+（oneshot/RemainAfterExit，`ConditionPathExists=/dev/gnss0`）+ `usr/local/bin/gemini-gnss`
+（`status` 打印设备节点/模块/开关/内核日志，`probe` 重放已知无效的 GFNS 启动序列做回归，
+`start`/`stop` 供单元调用，minihost 落地后把 daemon 挂在这里）。开关只在镜像里带了
+那个单元时才出现在 `gemini-config` 里；已在 B 上验证 `list`/`nonint get_gnss`/`do_gnss`/`gemini-gnss status`。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，

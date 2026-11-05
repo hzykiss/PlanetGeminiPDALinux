@@ -23,6 +23,8 @@ FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake"
 # the touchpad (relative mouse) mode needs TouchpadEmulator + its unit; that pair
 # is only installed in the Kali image, so do not offer a switch that cannot work
 [ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
+# GNSS 是实验开关：只有在镜像里带了 gemini-gnss 单元时才提供（否则切了也没东西可切）
+[ -f /etc/systemd/system/gemini-gnss.service ] && FEATURES="$FEATURES gnss"
 
 # Wi-Fi power save is driver dependent: mt6797-wifi rejects it with
 # "Operation not supported", so do not offer a switch that can never work.
@@ -103,6 +105,7 @@ feat_name() {
 	gpu)        echo "GPU 高频 (238-442.5 MHz)" ;;
 	audioawake) echo "音频保持唤醒（不挂起 sink）" ;;
 	touchpad)   echo "触摸板模式（触摸屏当相对指针）" ;;
+	gnss)       echo "GNSS 接收机 (CONSYS/BORA，实验性)" ;;
 	*)          echo "$1" ;;
 	esac
 }
@@ -122,6 +125,7 @@ feat_short() {
 	gpu)        echo "GPU 高频" ;;
 	audioawake) echo "音频保持唤醒" ;;
 	touchpad)   echo "触摸板模式" ;;
+	gnss)       echo "GNSS 接收机" ;;
 	*)          echo "$1" ;;
 	esac
 }
@@ -140,6 +144,7 @@ feat_desc() {
 	gpu)        echo "开（默认）=GPU 可在 238-442.5 MHz 之间自动调频，桌面能锁 60 fps；关=锁在 238 MHz 省电降温（需要新的 boot 镜像才有高频档）" ;;
 	audioawake) echo "PipeWire 不挂起空闲 sink：起播快、少一次爆音，功放常开" ;;
 	touchpad)   echo "开（默认）=相对模式（像触摸板：单指滑动移光标、单指轻点=左键、按住拖动=拖拽、双指轻点=右键）；关=绝对模式（点哪指哪）" ;;
+	gnss)       echo "GNSS 接收机在 CONSYS 里（和 WiFi/蓝牙同一个芯片、同一条 STP 通道），目前主线驱动还拿不到星：这个开关只决定开机是否加载 gemini-gnss 服务。关掉可确保 CONSYS 的 GPS 功能不被打开。用 gemini-gnss status 看诊断" ;;
 	*)          echo "" ;;
 	esac
 }
@@ -220,6 +225,7 @@ get_gpu()        {
 	hi=$(tr " " "\n" < "$d/available_frequencies" 2>/dev/null | grep -E "^[0-9]+$" | sort -n | tail -1)
 	[ -n "$hi" ] && [ "$(cat "$d/max_freq" 2>/dev/null)" = "$hi" ]
 }
+get_gnss()       { systemctl is-enabled --quiet gemini-gnss.service 2>/dev/null; }
 get_touchpad()   {
 	# 默认开（相对/触摸板模式）：没有模式文件时也当 rel，否则 default_state=0
 	# 会跟真实状态打架，apply_all 每次开机都要多跑一次 do_touchpad。
@@ -279,6 +285,14 @@ do_touchpad() {
 	# starts TouchpadEmulator in "rel" (grabbing the panel) and stops it in "abs"
 	# (releasing the grab; the compositor gets the touchscreen back).
 	systemctl restart gemini-touchpad >/dev/null 2>&1 || true
+}
+do_gnss() {
+	if [ "$1" = 0 ]; then
+		# 启动失败不是致命错误：设备没有 gnss 模块时服务只做一次状态检查
+		systemctl enable --now gemini-gnss.service >/dev/null 2>&1
+	else
+		systemctl disable --now gemini-gnss.service >/dev/null 2>&1
+	fi
 }
 do_audioawake() {
 	if [ "$1" = 0 ]; then
@@ -475,7 +489,7 @@ do_menu() {
 			"0" "<完成>" 3>&1 1>&2 2>&3) || do_finish
 		case "${choice:-}" in
 		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
-		2) GROUP_IDS="als accel a72 cpu gpu touchpad"; do_group "硬件开关" ;;
+		2) GROUP_IDS="als accel a72 cpu gpu touchpad gnss"; do_group "硬件开关" ;;
 		3) do_status ;;
 		4) do_info ;;
 		5) do_reset ;;

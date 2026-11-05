@@ -1,0 +1,73 @@
+#!/bin/bash
+# gemini-gnss — CONSYS/BORA GNSS 接收机的开关与诊断
+#
+# 现状（2026-11-05）：主线驱动把 STP task 2 当字节管道用是通的，但 DSP 起来后
+# 不发数据。已知两条结论：
+#   1. GFNS(A5) 启动序列（0x13→0x14→0x44→0x83→0x40）发过去零回应，
+#      和 ixoo 项目的 T3 结论一致（他们那边直接触发固件异常）。
+#   2. 原厂真正的 boot 是 `AA F0 … AA 0F` 帧 + 从 libmnl.so 里取 DSP 镜像，
+#      并且整套协议在用户态（内核只是管道）。移植方案见 docs/PROGRESS-CN.md 续十三。
+# 因此本脚本目前只做状态检查和回归探测；等 minihost 移植完成，
+# 它的 daemon 就挂在 start/stop 里。
+#
+# 用法：gemini-gnss status|probe|start|stop
+set -u
+
+DEV=/dev/gnss0
+
+status() {
+	echo "设备节点："
+	if [ -e "$DEV" ]; then
+		echo "  $DEV 存在（$(stat -c '%A %U:%G' "$DEV" 2>/dev/null)）"
+		grep -q gnss /proc/devices && echo "  已注册的 gnss 主设备：$(grep -w gnss /proc/devices)"
+	else
+		echo "  $DEV 不存在 —— 没有 gnss 驱动（主线需要 CONFIG_GNSS=y + mt6797 的会话实现）"
+	fi
+	echo "模块："
+	lsmod 2>/dev/null | grep -E "^(gnss|mt6797_consys|hci_mt6797|mt6797_wifi)" | sed 's/^/  /' || true
+	echo "开关状态："
+	printf '  gemini-gnss.service: %s / %s\n' \
+		"$(systemctl is-enabled gemini-gnss.service 2>/dev/null || echo disabled)" \
+		"$(systemctl is-active gemini-gnss.service 2>/dev/null || echo inactive)"
+	echo "内核最近关于 GNSS/CONSYS 的记录："
+	journalctl -k -b --no-pager 2>/dev/null | grep -iE "gnss|consys.*(gps|fw)|bora" | tail -5 | sed 's/^/  /' || true
+	echo
+	echo "提示：真正能出数据的方案是 AA F0 的 DSP 镜像加载（续十三），GFNS 已知不行。"
+}
+
+# 已知无效，但留作回归：GFNS 启动序列（A5 帧，见 docs/PROGRESS-CN.md 续十二）
+probe() {
+	[ -e "$DEV" ] || { echo "没有 $DEV"; return 1; }
+	exec 3<>"$DEV" || { echo "打不开 $DEV"; return 1; }
+	local Z='\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
+	local CFG='\x01\x00\x00\x02\x00\x64\x00\x00\xff\xd0\x07\x80\xba\x8c\x01\x00\xc2\x01\x00\xe8\x03\x00\x00\x00\xf0\x00\x00\x80\x97\x67\xff\xff\x02'"$Z"
+	local Y M D h m s
+	read -r Y M D h m s < <(date -u '+%Y %m %d %H %M %S')
+	u() { printf '\\x%02x' $(( $1 & 255 )); }
+	local UTC
+	UTC="$(u $((Y-1900)))$(u $((10#$M-1)))$(u $((10#$D)))$(u $((10#$h)))$(u $((10#$m)))$(u $((10#$s)))"'\x00\x00\x00\x00\x00\x00'
+	frame() {
+		local t=$1 p=$2 n=$3 lh=$(( $3 >> 8 )) ll=$(( $3 & 255 ))
+		local cs=$(( (0 + $1 + lh + ll) & 255 ))
+		printf '%b' "\xa5\x00$(printf '\\x%02x' $t)$(printf '\\x%02x' $lh)$(printf '\\x%02x' $ll)$(printf '\\x%02x' $cs)$p\xa3" >&3
+	}
+	echo "发送 GFNS 启动序列（0x13 0x14 0x44 0x83 0x40）"
+	frame 0x13 "" 0; frame 0x14 "$CFG" 49; frame 0x44 '\x00\x00\x00\x00' 4
+	frame 0x83 "$UTC" 12; frame 0x40 "" 0
+	echo "监听 10 s（预期：零字节，证明 GFNS 不是那条路）"
+	timeout 10 od -An -tx1 -w32 <&3 | head -20
+	exec 3<&-
+}
+
+start() {
+	status | sed 's/^/gemini-gnss: /'
+	# 移植 minihost 后：这里 exec 出 daemon（或用 Type=simple 的独立单元）
+	echo "gemini-gnss: DSP 镜像加载方案尚未落地（docs/PROGRESS-CN.md 续十三），服务仅占位"
+}
+
+stop() { echo "gemini-gnss: 停止"; }
+
+case "${1:-status}" in
+	status|probe|start|stop) "$1" ;;
+	*) echo "用法: gemini-gnss status|probe|start|stop" >&2; exit 2 ;;
+esac
