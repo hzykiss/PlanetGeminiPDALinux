@@ -148,6 +148,12 @@ make rootfs-repack           # scripts/71-repack-rootfs.sh
 第 2 步的编译。`release.json` 里的 `"dirty": true` 是因为脚本改了 `tools/kosctl`
 的两个 `cmake` 调用，属正常。
 
+## 还没做的优化
+
+按实测数据排好序的待办（键盘矩阵 20 ms 轮询导致 2900 次中断/秒、音频栈、sugov、shell 定时器、
+内存、开机前 3 项、未验证改动、想提上游的三个补丁）统一记在 [TODO-CN.md](TODO-CN.md)，
+改之前先看那里的数据和验收方式，别重新量一遍。
+
 ## 风险 / 需要注意
 
 - **Mali-T880（panfrost）+ 液态玻璃**：NextKDE 的模糊/玻璃效果靠 shader，T880 是
