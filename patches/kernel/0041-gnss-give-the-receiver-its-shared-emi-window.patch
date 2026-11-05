@@ -1,0 +1,106 @@
+--- a/drivers/soc/mediatek/mt6797-consys.c
++++ b/drivers/soc/mediatek/mt6797-consys.c
+@@ -29,6 +29,8 @@
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/regulator/mt6351-regulator.h>
++#include <linux/arm-smccc.h>
++#include <linux/firmware.h>
+ #include <linux/soc/mediatek/mt6797-consys-fw.h>
+ #include <linux/reset.h>
+ #include <linux/sizes.h>
+@@ -129,6 +131,7 @@
+ 	const struct resource *afe;
+ 	void __iomem *mcu_base;
+ 	void __iomem *afe_base;
++	void __iomem *gps_emi;
+ 	struct regmap *infracfg;
+ 	struct regmap *spm_regmap;
+ 	struct resource shared_mem;
+@@ -771,6 +774,62 @@
+ }
+ EXPORT_SYMBOL_GPL(mt6797_consys_gnss_acquire);
+ 
++/*
++ * The vendor GPS stack does not let CONSYS run its receiver from ROM: a
++ * userspace-supplied image ("/vendor/firmware/MNL.bin" in gps_emi.c) is copied
++ * into the shared-EMI window one megabyte past the base, the window is zeroed
++ * first and protected as EMI-MPU region 20, and only then does the WMT GPS
++ * function come up.  Without the image the receiver powers on and stays silent,
++ * which is exactly what a bare "MNL.bin is not installed" boot looks like, so
++ * keep the image optional: it is loaded from /lib/firmware the moment it exists.
++ */
++#define MT6797_CONSYS_GPS_EMI_OFFSET		SZ_1M
++#define MT6797_CONSYS_GPS_EMI_SIZE		SZ_1M
++#define MT6797_CONSYS_EMI_MPU_SMC_SET		0x82000209
++#define MT6797_CONSYS_EMI_GPS_REGION		20
++#define MT6797_CONSYS_EMI_GPS_PERMISSION	0x00b6da28
++
++static int mt6797_consys_gnss_emi_prepare(struct mt6797_consys *consys)
++{
++	phys_addr_t start = consys->shared_mem.start + MT6797_CONSYS_GPS_EMI_OFFSET;
++	const struct firmware *firmware;
++	struct arm_smccc_res res;
++	int ret;
++
++	if (!consys->gps_emi)
++		return -ENOMEM;
++
++	memset_io(consys->gps_emi, 0, MT6797_CONSYS_GPS_EMI_SIZE);
++	ret = request_firmware_direct(&firmware, "MNL.bin", consys->dev);
++	if (ret) {
++		dev_info(consys->dev,
++			 "GNSS image MNL.bin not installed (%d), EMI window left empty\n",
++			 ret);
++	} else {
++		if (firmware->size > MT6797_CONSYS_GPS_EMI_SIZE) {
++			dev_err(consys->dev, "GNSS image is %zu bytes, window holds %d\n",
++				firmware->size, MT6797_CONSYS_GPS_EMI_SIZE);
++			release_firmware(firmware);
++			return -EFBIG;
++		}
++		memcpy_toio(consys->gps_emi, firmware->data, firmware->size);
++		dev_info(consys->dev, "GNSS image MNL.bin loaded, %zu bytes\n",
++			 firmware->size);
++		release_firmware(firmware);
++	}
++
++	arm_smccc_smc(MT6797_CONSYS_EMI_MPU_SMC_SET, start,
++		      start + MT6797_CONSYS_GPS_EMI_SIZE - 1,
++		      MT6797_CONSYS_EMI_GPS_PERMISSION |
++		      (MT6797_CONSYS_EMI_GPS_REGION << 27),
++		      0, 0, 0, 0, &res);
++	if ((long)res.a0)
++		dev_warn(consys->dev, "GNSS EMI region 20 returned %#lx\n",
++			 (unsigned long)res.a0);
++
++	return 0;
++}
++
+ int mt6797_consys_gnss_set_power(const struct mt6797_consys_gnss_lease *lease_arg,
+ 			       bool enable)
+ {
+@@ -790,6 +849,10 @@
+ 	else if (lease->powered == enable)
+ 		ret = 0;
+ 	else {
++		ret = enable ? mt6797_consys_gnss_emi_prepare(consys) : 0;
++		if (ret)
++			dev_warn(consys->dev, "GNSS EMI preparation failed: %d\n",
++				 ret);
+ 		/* Public WMT function 2. No GPS_SYNC write is required on 0x0279. */
+ 		ret = mt6797_consys_func_wmt(consys, 2, enable);
+ 		if (ret) {
+@@ -1594,6 +1657,12 @@
+ 	if (ret)
+ 		return ret;
+ 
++	consys->gps_emi = devm_ioremap(dev, consys->shared_mem.start +
++				      MT6797_CONSYS_GPS_EMI_OFFSET,
++				      MT6797_CONSYS_GPS_EMI_SIZE);
++	if (!consys->gps_emi)
++		dev_warn(dev, "GNSS EMI window is not mapped, GNSS image loading is off\n");
++
+ 	consys->mcu_base = devm_ioremap_resource(dev, consys->mcu);
+ 	if (IS_ERR(consys->mcu_base))
+ 		return PTR_ERR(consys->mcu_base);

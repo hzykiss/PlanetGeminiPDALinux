@@ -58,6 +58,9 @@ install_bc_if_needed
 #   0040 consys: keep a WMT transaction alive when a signal arrives (a Ctrl-C
 #             during GNSS teardown used to fence the whole radio block) and set
 #             the vendor GPS AFE bit so the firmware answers WMT function 2
+#   0041 consys: hand the receiver its shared-EMI window (zeroed, protected as
+#             EMI-MPU region 20, optional MNL.bin from /lib/firmware) before the
+#             WMT GPS function comes up, the way vendor gps_emi.c does
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
 # temporary file next to the target, so the DTS directory has to be writable
@@ -114,7 +117,8 @@ for p in \
 	patches/kernel/0037-power-fgadc-current-scale.patch \
 	patches/kernel/0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch \
 	patches/kernel/0039-power-fgadc-bound-ir-correction.patch \
-	patches/kernel/0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch; do
+	patches/kernel/0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch \
+	patches/kernel/0041-gnss-give-the-receiver-its-shared-emi-window.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

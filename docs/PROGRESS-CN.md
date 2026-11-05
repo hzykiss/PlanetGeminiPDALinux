@@ -1155,6 +1155,47 @@ cd /tmp/plan-kernel && git sparse-checkout init --cone && \
 `connectivity` 目录里 `wmt_func.c`、`wmt_ic_soc.c`、`mtk_wcn_consys_hw.c` 把引脚、AFE
 偏移、WMT 命令序列全写明了，本轮所有"vendor 对齐"结论都出自这三个文件。
 
+#### 续七：按 vendor 的 EMI 思路补齐了（0041），并从官方 Android 仓库里挖了 GPS 全家桶
+
+**新发现（vendor `gps/gps_emi.c`）**：GPS 引擎的运行内存是
+`gConEmiPhyBase + 1 MiB` 的 1 MiB 窗口（CONSYS 共享 EMI 里），vendor 在开 GPS 之前会
+① 把该窗口清零 ② 尝试从 `/vendor/firmware/MNL.bin` 读一张 ≤1 MiB 的镜像拷进去
+③ 用 EMI-MPU **region 20** 给它设权限（`SET_ACCESS_PERMISSON(FF,FF,FF,FF,FF,N,FF,N)`）。
+
+已按此实现并部署（`patches/kernel/0041`，`mt6797-consys.c`）：
+- probe 时 map `shared_mem.start + 1 MiB`；
+- 每次 GPS 上电前清零窗口 → `request_firmware_direct("MNL.bin")`（可选，缺失不报错）→
+  `arm_smccc_smc(0x82000209, start, end, 0x00b6da28 | 20<<27)` 设 region 20。
+- 实测（设备 B，kernel #124）：`GNSS image MNL.bin not installed (-2), EMI window left empty`，
+  region 20 的 SMC 返回 0（成功），Wi-Fi/BT/GNSS open 全部正常。
+
+**从官方 Android 侧扒料的结论**（`lineage-geminipda` 组织的 vendor/system/device 三个仓库，
+blobless 克隆后逐个 `git ls-tree` 查过）：
+
+- `proprietary/vendor/firmware/` 里**没有 MNL.bin**，只有 `ROMv3_patch_1_0/1_1_hdr.bin`、
+  `WIFI_RAM_CODE_6797`、`WMT_SOC.cfg` 等；`system_geminipda` 的 `vendor/firmware/` 同样没有。
+- `WMT_SOC.cfg` 内容确认了我们此前的假设：`co_clock_flag=0`、`wmt_gps_lna_enable=0`、
+  `wmt_gps_lna_pin=0`、`coex_wmt_ant_mode=1`。
+- GPS 用户态是 `vendor/bin/mnld`（171 KB）、`vendor/lib{,64}/libmnl.so`（32 位版 **2.4 MB**，
+  已 strip）、`vendor/lib64/hw/gps.mt6797.so`（51 KB）。`libmnl.so` 里有
+  `MNL_THREAD_DSP_INPUT`、`mtk_gps_mnl_run` 等符号，说明 **MNL 协议帧就是主机与 GPS DSP
+  之间的实际接口**。
+- 结论：**SOC 版 MT6797 的 GPS 不从文件加载固件**（`gps_emi.c` 那条 `/vendor/firmware/MNL.bin`
+  路径在这个平台上没有对应文件，属 MT3326 外置芯片时代遗留），接收机之所以沉默，是
+  因为缺少 `mnld` 那套 **MNL 握手/启动命令**，而不是缺一块固件文件。
+
+已把这批 Android GPS 二进制存进 `sources/vendor-gps-android/`（libmnl.so、mnld、
+gps.mt6797.so、WMT_SOC.cfg），供后续逆协议使用。
+
+**下一步的全部选项（都需要较大投入）**：
+1. 逆 `libmnl.so` 的 MNL 帧格式（strip 过的 ARM，2.4 MB）→ 用 `/dev/gnss0` 的 write 复现启动序列；
+2. 找一台还能跑原厂 Android 的 Gemini（或任何 MT6797 机器）抓 STP task 2 的流量做样本；
+3. 把 MNL 协议当成独立项目立项，GNSS 先挂起。
+
+**顺带确认**：`gps_emi.c` 的 `write()` 是空实现，镜像只能由内核自己 `request_firmware` 读，
+所以"从用户态灌镜像"这条路在 vendor 设计里不存在——我们 0041 的 `/lib/firmware/MNL.bin`
+落点与之一致。
+
 ### 2026-11-05 续四：空闲 / 内存体检与优化（实测数据）
 
 面板冻住的真因（上一节）修完后，按"收益/成本"做了一轮体检。基线（设备 B，kernel #113，
