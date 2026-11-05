@@ -301,6 +301,41 @@ plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——�
 `gemini-gpu-freq.service` 按 `/etc/gemini-config/state.conf` 应用；老 boot 镜像只暴露一档时
 helper 会明确提示要更新 boot 镜像。
 
+### 控制中心打开卡顿：面板被 unmap（2026-11-05 修）
+
+现象：右上角控制中心**每次**点开都明显卡。实测（A 机）打开和关闭各烧掉 **~2.0 s 单核 CPU**，
+全部在 quickshell 进程的 **GUI 线程用户态**（`/proc/<pid>/stat` 的 utime），kwin 只有 5-10%：
+
+| 面板 | 每次打开耗 CPU |
+| --- | --- |
+| 控制中心 | **2.0 s** |
+| QuickSearch | 0.3-0.7 s |
+| Overview | 0.1-0.2 s |
+| 应用启动器 | 0.1-0.2 s |
+
+排查过程（每一步都实测过，所以列出来免得重复走）：与 `glass` 特效无关（加载/卸载一样）、
+与外观配置无关（liquid/blur 全零、frosted、widgetStyle=glass、cornerExponent=2 全无变化）、
+与渲染后端无关（软件渲染 1.6 s），也不是 `ControlCenterService.refresh()`、壁纸取色
+（`WallpaperColorSource`）、blur region 发布、`layer.enabled`（squircle 遮罩）——
+这些改完全都仍是 2.0 s。`eu-stack` 采样显示主线程在 **QV4 JIT** 里跑，
+`QSG_RENDER_TIMING` 抓到单帧 `polish=287 ms` + `blockedForSync=269 ms`：即打开时整棵
+面板子树一起重新 polish（所有绑定重算）。
+
+根因是面板窗口 `visible: popupMotion.mapped`——关一次就 unmap，场景图被丢掉，下次打开
+从头 polish 一遍。修法：**窗口常驻映射**，靠已有的 `contentItem.opacity`（关闭时 progress=0）
+和 `mask`（关闭时 `emptyRegion`，点击照常穿透）隐藏：
+
+```qml
+// desktop/modules/bar/ControlCenterPanel.qml
+-    visible: popupMotion.mapped
++    visible: true
+```
+
+实测：除 shell 启动后的第一次（仍 ~2 s，赶在开机阶段）之外，之后每次开/关是
+**0.17-0.9 s**（长会话 0.17-0.43 s，刚重启 0.5-0.9 s），空闲 CPU 反而更低
+（shell 4.8% / kwin 3.9%）。`scripts/61-nextkde-bake.sh` 在 `kosctl install` 之后
+用 python 锚点补丁写进镜像（上游改了这一行会直接报错，不会静默失效）。
+
 ### 残余掉帧：只有 glass 特效（2026-11-05 定位完）
 
 把四个 KOS KWin 特效在运行中逐个 `unloadEffect`/`loadEffect` 二分（同一会话、同一个

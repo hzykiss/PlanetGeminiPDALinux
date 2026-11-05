@@ -466,6 +466,28 @@ done
 # 失败重跑会留下 install-backups，别让它跟着进镜像
 rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 
+# 控制中心每次打开烧掉 ~2 s 单核 CPU（实测 GUI 线程 polish 单帧 287 ms），
+# 面板一关就 unmap → 下一次打开整棵子树重新 polish。把窗口改成常驻映射、
+# 用已有的 opacity/mask 隐藏（关闭时 mask 为空、contentItem.opacity=0），
+# 后续每次开关就只重算少量绑定：A 机实测 2.0 s → 0.2-0.9 s（首次仍 ~2 s）。
+ccq="$ROOT/home/$DESKTOP_USER/.config/quickshell/kos/desktop/modules/bar/ControlCenterPanel.qml"
+if [ -f "$ccq" ] && ! grep -qx '    visible: true' "$ccq"; then
+	python3 - "$ccq" <<'PYPATCH'
+import sys, io
+p = sys.argv[1]
+src = io.open(p, encoding="utf-8").read()
+old = "    visible: popupMotion.mapped\n"
+new = ("    // Gemini patch (scripts/61): keep the surface mapped. Unmapping on close\n"
+       "    // throws the polished scene graph away, so the next open re-polishes the whole\n"
+       "    // card tree (~2 s of one core on this SoC). It is hidden by contentItem.opacity\n"
+       "    // and an empty input mask instead.\n"
+       "    visible: true\n")
+if src.count(old) != 1:
+    sys.exit("ControlCenterPanel.qml: 找不到唯一的 'visible: popupMotion.mapped'，上游改了？")
+io.open(p, "w", encoding="utf-8").write(src.replace(old, new, 1))
+PYPATCH
+fi
+
 # glass.so 是这个内核上唯一吃满帧预算的 KWin 特效：它与 bar/dock/DeskCenter 一起
 # 参与每帧合成，实测（A 机、全屏动画 + 60 Hz 指针）开着时 3.6-4.8 % 的帧超过 25 ms、
 # 单帧最长 79 ms，把四个 KOS 特效逐个二分后只有 glass 有代价（其余各 0-0.1 %），
