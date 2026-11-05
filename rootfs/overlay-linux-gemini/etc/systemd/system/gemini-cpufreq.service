@@ -1,6 +1,9 @@
 [Unit]
 Description=Apply the Gemini CPU frequency ceilings (gemini-config cpu switch)
 Documentation=file:///usr/local/bin/gemini-cpufreq
+# Started by gemini-cpufreq.timer, NOT by multi-user.target: the helper waits for
+# policy8 (the A72 pair comes up ~46 s in) and blocking multi-user.target on that
+# delayed the whole boot by 42 s.
 # policy8 only exists after the A72 pair is onlined; the helper waits for it
 After=gemini-a72-online.service
 ConditionPathExists=/sys/devices/system/cpu/cpufreq
@@ -12,6 +15,3 @@ RemainAfterExit=yes
 # the helper waits up to 120 s for policy8, which is longer than the 90 s oneshot default
 TimeoutStartSec=180
 ExecStart=-/usr/local/bin/gemini-cpufreq apply
-
-[Install]
-WantedBy=multi-user.target

@@ -138,7 +138,8 @@ CPU 这边**没有** GPU 那种白名单门槛：三簇各自都暴露完整 16 
   1.352 GHz、A53 小核 1.014 GHz——发热和峰值功耗下降，峰值性能相应下降。
 - 手动：`gemini-cpufreq status|full|eco|perf`（`perf` = `performance` 调速器，钉最高频，
   很热，只适合短测）；`gemini-cpufreq max KHZ` 直接给死上限；`gemini-cpufreq set GOV` 换调速器。
-- 开机由 `gemini-cpufreq.service` 按 `state.conf` 应用（等 A72 的 policy8 出现后再动手），
+- 开机由 `gemini-cpufreq.timer`（boot+45 s）拉起 `gemini-cpufreq.service`，按 `state.conf` 应用
+  （要等 A72 的 policy8 出现；放进开机事务会拖慢开机，见 docs/BT-BATTERY-CN.md），
   `cpufreq-dt-order.service` 只负责 `modprobe cpufreq_dt` 并把调速器切成 `schedutil`，不动上限。
 
 ### gpu：GPU 高频档（默认开）

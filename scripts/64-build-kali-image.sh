@@ -134,7 +134,7 @@ done
 # them cpufreq never appears, cpu8/9 stay offline and a dead RTC makes apt
 # reject every repository signature.  gemini-wifi/boot-resize were already here.
 for u in gemini-firstboot-resize gemini-wifi gemini-dvfsp-late-probe \
-	cpufreq-dt-order gemini-a72-online gemini-gpu-freq gemini-cpufreq \
+	cpufreq-dt-order gemini-a72-online gemini-gpu-freq \
 	gemini-quiet-console gemini-verbose-on-shutdown gemini-config-apply \
 	gemini-audio-route gemini-touchpad; do
 	[ -f "$OVERLAY/etc/systemd/system/$u.service" ] || continue
@@ -149,7 +149,7 @@ done
 # ordering cycle that systemd resolves by dropping the job.
 $SUDO install -d "$KALI_ROOT/etc/systemd/system/timers.target.wants"
 for t in gemini-dvfsp-late-probe cpufreq-dt-order gemini-time-sync gemini-bt-load \
-	gemini-session-guard; do
+	gemini-session-guard gemini-cpufreq; do
 	# earlier images enabled the .service directly; that is an ordering cycle
 	$SUDO rm -f "$KALI_ROOT/etc/systemd/system/multi-user.target.wants/$t.service"
 	$SUDO install -Dm644 "$OVERLAY/etc/systemd/system/$t.timer" \

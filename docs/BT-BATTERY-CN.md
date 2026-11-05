@@ -213,7 +213,12 @@ cpus 4 5 6 7    gov=schedutil  cur=1703000  min=325000  max=2002000
 ```
 
 `gemini-cpufreq.service` 在启动后把策略切成 `schedutil`（默认是 `performance`，
-等于全程满频，费电又发热）。手动操作：
+等于全程满频，费电又发热），并按 `gemini-config` 的 `cpu` 开关把上限压到全频段或各簇中位档。
+它由 `gemini-cpufreq.timer` 在开机 45 s 时拉起（`gemini-a72-online` 要等 A72 的 PSCI CPU_ON，
+policy8 约 45–50 s 才出现）。**别把它改回 `WantedBy=multi-user.target`**：那会让
+multi-user.target 等它 42 s，getty/KWin 跟着晚 42 s（实测开机 51 s）；
+用 timer 但延迟太短（如 3 s）也不行，服务会在开机事务里排队，
+`systemctl is-system-running` 会一直报 `starting` 到 50 s。手动操作：
 
 ```sh
 gemini-cpufreq                 # 查看各策略的 governor / 当前频率 / 上下限

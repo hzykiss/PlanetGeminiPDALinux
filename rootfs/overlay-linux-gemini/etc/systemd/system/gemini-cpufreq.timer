@@ -1,0 +1,21 @@
+[Unit]
+Description=Apply the Gemini CPU frequency ceilings shortly after boot
+Documentation=file:///usr/local/bin/gemini-cpufreq
+
+[Timer]
+# Two constraints decide the delay:
+#  * multi-user.target must not wait for this.  The helper polls for the A72
+#    policy8, which only shows up ~45-50 s in once gemini-a72-online commits the
+#    PSCI CPU_ON; as a WantedBy=multi-user.target oneshot it held multi-user.target
+#    for 42 s (getty and therefore KWin started 42 s late).
+#  * the service must not be queued during the boot transaction either, otherwise
+#    `systemctl is-system-running` keeps answering "starting" until the helper
+#    gives up waiting (measured: "starting" up to 50 s of uptime).
+# Firing after boot has been accounted (12 s) and after policy8 exists (~46 s)
+# satisfies both: ceilings land at ~50 s, while boot looks finished at ~12 s.
+OnBootSec=45s
+AccuracySec=1s
+Unit=gemini-cpufreq.service
+
+[Install]
+WantedBy=timers.target

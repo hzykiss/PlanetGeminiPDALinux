@@ -193,6 +193,37 @@ switch_root）。现在改由 `gemini-early-log-forward.service` 在用户态完
 
 ```text
 Startup finished in 5.880s (kernel) + 10.821s (userspace) = 16.701s
+
+### 2026-11-05：NextKDE 镜像的两条开机纪律（实测 13.7 s）
+
+```text
+Startup finished in 1.667s (kernel) + 12.013s (userspace) = 13.680s
+multi-user.target @11.9s    getty@tty1 @11.9s    plasma-kwin_wayland @19s
+```
+
+之前同一台机报 51 s，原因是**一个 helper 的 oneshot 把 multi-user.target 拖住了 42 s**：
+`gemini-cpufreq.service` 要等 A72 的 `policy8`（`gemini-a72-online` 提交 PSCI CPU_ON 之后，
+约 45–50 s 才出现）才动手。两条规则，凡是"要等硬件/要轮询"的 helper 都适用：
+
+1. **不要 `WantedBy=multi-user.target`**：oneshot 会被排在 multi-user.target 之前，
+   getty → KWin → 桌面跟着一起晚。改由 `xxx.timer` 拉起，multi-user.target 立刻达成（11.9 s）。
+2. **timer 的 `OnBootSec` 要放在开机事务结束之后**（这里取 45 s）。如果设成 3 s，
+   服务会在开机事务里排队，`systemctl is-system-running` 会一直回答 `starting`
+   直到 helper 放弃等待（实测到 50 s 才变 `running`）；45 s 时开机已记账完毕
+   （12 s），而这个 helper 真正要等的 policy8 也刚好出现，于是状态与功能两全。
+
+另外镜像里的 journald 现在有上限（此前完全没配，默认是文件系统 10% ≈ 5.7 GB，
+实测已经攒到 87–102 MB）：
+
+```ini
+# /etc/systemd/journald.conf.d/50-gemini.conf
+[Journal]
+SystemMaxUse=64M
+SystemMaxFileSize=16M
+```
+
+生效后 `journalctl --disk-usage` 从 101.9 MB 立刻回落到 62.2 MB。
+
 multi-user.target @10.786s
 ```
 
