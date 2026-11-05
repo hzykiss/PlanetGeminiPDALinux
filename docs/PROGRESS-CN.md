@@ -1785,6 +1785,26 @@ size 字段（或按"下一条目起点 − 本条目起点"算），
    `mt6797-consys` 的 GNSS 路径，`gemini-gnss.service` 才有意义；
 6. **收尾**：`gemini-config` 的 `gnss` 开关已就绪，待驱动可用后默认值再议。
 
+#### ★ 2026-11-05 19:10 **DSP 第一次回话了**
+
+把原厂 mnld 那 106 字节模板按 `frame(0xfe08, …)` 组帧（117 字节，
+`aa f0 6e 00 08 fe …`，与原厂字节一致），base64 送到 B，写进 `/dev/gnss0`：
+
+```
+consys-rx: len=26 b92014ed aaf0 0e00 31fe 00004313000000000093 01 aa0f a6b7
+```
+
+解出来正是 **`AA F0 | 0e 00 | ident = 0xFE31 | … | AA 0F`** ——
+即 minihost 里 `send_acked(frame(0xfe08, header), 0xfe31, 0)` 所期待的
+**boot 头 ACK**。也就是说：
+
+- 通道对（STP task 2）、帧格式对（AA F0 + 转义 + 校验）、
+- **0xfe08 头的内容对**（原厂 mnld 的 106 字节模板就是它）、
+- DSP 固件**接受并回应**了。
+
+这是这条线从零开始第一次拿到 DSP 的正向响应。下一步就是照 minihost 的
+`session()` 发镜像分片（`0xfe0c` + 1400 字节/片，逐片等 `0xfe32`）。
+
 **最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
 （DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
 ④ 若 DSP 支持 NMEA 模式就最省事，否则再决定要不要自己算位置。
