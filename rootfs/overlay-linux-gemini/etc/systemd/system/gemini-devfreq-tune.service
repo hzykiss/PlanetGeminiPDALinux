@@ -1,0 +1,16 @@
+[Unit]
+Description=Tune the GPU devfreq polling interval for idle power
+Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
+After=local-fs.target
+
+[Service]
+# simple_ondemand polls every 50 ms by default (20 Hz) even when the GPU sits
+# at its lowest point; on this board that is a steady trickle of wakeups that
+# keeps a core out of idle.  200 ms is still far faster than any ramp the GPU
+# needs (the frame budget is 16 ms only while something is actually drawing).
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for d in /sys/class/devfreq/*; do [ -w "$d/polling_interval" ] && echo 200 > "$d/polling_interval" || true; done'
+
+[Install]
+WantedBy=multi-user.target

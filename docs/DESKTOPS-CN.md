@@ -421,6 +421,9 @@ PowerDevil 默认值是 ~5 min 调暗、~10 min 关 DPMS；mtk-drm 的 DSI 面�
 **排查陷阱**：SSH 里用 `spectacle` 截图走 screencopy（合成器侧），不保证等于物理屏幕上
 那一帧，所以别用截图判断"面板是否在刷新"。判据是 `dpms` 状态 + 面板时钟 vs `date`。
 
+**别用"闲置调暗"当折中**：实测 PowerDevil 的 `DimDisplayIdleTimeoutSec=180` 会把背光从
+83/1023 压到 **26/1023**（几乎全黑），比关屏好不了多少，所以这里选了"永不调暗 + 永不关屏"。
+
 
 ## tty1 开机时的 `no matches found: .../wayland-?` 报错（2026-11-03 修）
 

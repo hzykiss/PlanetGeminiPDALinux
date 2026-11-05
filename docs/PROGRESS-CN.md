@@ -1067,6 +1067,51 @@ enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
 （`mt6351-fgadc-model.h` + `test-mt6351-fgadc-model-host.py`，板级扫描
 22131 roots / 2844 fallbacks / 0 unusable）。`make check-patches` 55 个文件一致。
 
+### 2026-11-05 续四：空闲 / 内存体检与优化（实测数据）
+
+面板冻住的真因（上一节）修完后，按"收益/成本"做了一轮体检。基线（设备 B，kernel #113，
+纯 stock Plasma）：启动 14.7 s、失败单元 0、**空闲 CPU 4.9%**、内存 1.3/3.6 GB、
+soc 45 °C、journal 28.8 MB、磁盘 4.7/57 G。顺带发现**两台 Gemini 都是 3.6 GB 可用内存**
+（文档原先写 2 GB，已改）。
+
+已做（都有前后对比）：
+
+1. **采样器 `gemini-fg-log` 从"每秒一行"改成"变化才写 + 30 s 心跳"**：写盘从
+   ~7800 B/min 降到 ~200 B/30 s（约 20×），`kworker/u41:0-flush` 和 `systemd-udevd`
+   直接从 top 里消失（原来它们在空闲时合计约 8% 单核）。读错（ERR）仍然逐行记录。
+2. **关掉 Discover 通知器**（`~/.config/autostart/…discover.notifier.desktop` 里
+   `Hidden=true`）：75 MB RSS，每 20 s 拉一次更新检查，而这台机器是刷镜像更新的。
+3. **kded 模块 32 → 17**（-10~15 MB）。**踩坑：配置文件是 `kded5rc` 不是 `kded6rc`**
+   —— KF6 的 kded 仍然 `openConfig("kded5rc")`（`kded/src/kded.cpp:isModuleAutoloaded`，
+   组名 `Module-<pluginId>`、键 `autoload=false`）。写成 `kded6rc` 完全不生效；而且
+   "重启 kded 后 `loadedModules` 变少"是懒加载假象，要等 ~20 s 再数（否则会误判成功）。
+4. **关掉 blur / contrast 两个 KWin 效果**（panfrost 上最贵）。验证不是靠肉眼：读
+   `busctl --user --machine=gemini@.host call org.kde.KWin /KWin org.kde.KWin
+   supportInformation` 里的 "Loaded Effects" 列表，blur/contrast 已经不在里面。
+5. **清掉 UPower 4 套陈旧历史**（`MT6351_FGADC-15/17/18`、`generic_id`，内核版本变更遗留的
+   对象名），这类残留就是"第二个电池对象 0%"的来源。
+6. **GPU devfreq 轮询 50 ms → 200 ms**（`gemini-devfreq-tune.service`）：simple_ondemand
+   默认 20 Hz 唤醒，空闲时纯浪费。
+
+试过但**放弃**：PowerDevil 的"闲置调暗"（`DimDisplayIdleTimeoutSec=180`）会把背光压到
+**26/1023（几乎全黑）**，用户明确不要 —— 保持"永不调暗、永不关屏"。
+
+记录待议（有数据但不值当）：`soc-thermal` 的 DT `polling-delay = <100>`（10 Hz，实测
+`thermal_temperature` 事件 9.6 Hz）让 thermal kworker 常驻约 6% 单核。改成 250 ms 需要
+刷 boot.img，而原注释写明 100 ms 是为"十核满载快速升温"定的安全值，收益仅约 0.6% 整机
+→ 暂不动。
+
+**GNSS 结论（有驱动、没通）**：`/dev/gnss0` 存在、`gnss_mtk_consys` 已加载，但 open 直接
+`EIO`，dmesg 只有 `mt6797-gnss 18070000.consys:gnss: GNSS power transition failed: -512`。
+调用链：`mt6797_gnss_set_power → mt6797_consys_gnss_set_power → func_wmt(…, 2, true)` →
+STP `wait_for_completion_interruptible_timeout`；-512 = ERESTARTSYS，说明 CONSYS 没有回应
+GPS 的 FUNC_CTRL 事务。真要打通需要研究 CONSYS/WMT 的 GPS 侧固件与补丁流程，不属于调参。
+
+启动时间：`systemd-analyze` 14.7 s（kernel 2.2 + userspace 12.5），关键链
+`local-fs.target`(6.4 s) → `basic.target`(7.3 s) → wpa_supplicant/NM(12.2 s) → sshd →
+`multi-user.target`(12.5 s)。`gemini-config apply` 单独跑只要 1.65 s（开机时 4.9 s 是竞争
+导致），所以启动项优化空间有限，暂不动。
+
 ### 2026-11-05 续三：面板"冻住"的真因是闲置关屏（PowerDevil 默认值）
 
 追了一轮，之前"面板冻住、重启 plasmashell 无效、reboot 才好"的现象，根因不是合成器

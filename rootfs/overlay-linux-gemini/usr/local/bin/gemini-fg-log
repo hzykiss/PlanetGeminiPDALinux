@@ -1,0 +1,34 @@
+#!/bin/bash
+# gemini-fg-log：1 Hz 观察电池/充电器，但只在"有意义的变化"或心跳时落盘。
+#
+# 背景：原来每秒写一行（~130 B/s），在 eMMC 上造成持续的 flush/kworker 活动
+# （2026-11-05 在设备 B 上实测：kworker/u41:0-flush 5.8% + systemd-udevd 2.2%，
+# 空闲 CPU 6% 里很大一块来自这里），而 99% 的行只是噪声。
+# 现在：数值按桶粗化后比较，变化才写；另外每 HEARTBEAT 秒写一行心跳便于对齐时间轴。
+# 读错（ERR）仍然逐行记录——那正是要抓的回归信号。
+B=/sys/class/power_supply/mt6351-fgadc
+C=/sys/class/power_supply/bq25890-charger-0
+LOG=${LOG:-/var/log/gemini-fg.log}
+MAXBYTES=${MAXBYTES:-4194304}
+HEARTBEAT=${HEARTBEAT:-30}
+INTERVAL=${INTERVAL:-1}
+rd() { local v; v=$(cat "$1" 2>&1) || v="ERR"; printf '%s' "${v// /_}"; }
+bucket() {
+	case "$1" in
+	''|*[!0-9-]*) printf '%s' "$1" ;;
+	*) printf '%s' "$(( $1 / $2 * $2 ))" ;;
+	esac
+}
+prev=""; last=0
+while :; do
+	now=$(date +%s)
+	line="$(date +%s.%N) cap=$(rd $B/capacity) chg=$(bucket "$(rd $B/charge_now)" 5000) v=$(bucket "$(rd $B/voltage_now)" 2000) i=$(bucket "$(rd $B/current_now)" 25000) car=$(bucket "$(rd $B/charge_counter)" 5000) ocv=$(bucket "$(rd $B/voltage_ocv)" 2000) st=$(rd $B/status) cv=$(bucket "$(rd $C/voltage_now)" 2000) ci=$(bucket "$(rd $C/current_now)" 25000)"
+	key=${line#* }
+	if [ "$key" != "$prev" ] || [ $((now - last)) -ge "$HEARTBEAT" ]; then
+		sz=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+		[ "$sz" -gt "$MAXBYTES" ] && mv -f "$LOG" "$LOG.1"
+		printf '%s\n' "$line" >> "$LOG"
+		prev=$key; last=$now
+	fi
+	sleep "$INTERVAL"
+done

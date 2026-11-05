@@ -1,0 +1,16 @@
+[Unit]
+Description=Sample the Gemini fuel gauge/charger (debug aid, opt-in)
+Documentation=file:/usr/share/doc/gemini/BT-BATTERY-CN.md
+# 默认不启用：出问题（0%/ENODATA/容量跳变）时才
+#   systemctl enable --now gemini-fg-log
+# 日志 /var/log/gemini-fg.log，变化才写 + 30 s 心跳，4 MB 轮转。
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-fg-log
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

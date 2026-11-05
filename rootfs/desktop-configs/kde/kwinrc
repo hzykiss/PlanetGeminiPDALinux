@@ -1,2 +1,8 @@
 [Wayland]
 InputMethod=fcitx
+
+; panfrost 上最贵的两个效果。关掉后拖动/动画明显更稳，
+; 面板与弹窗变成不透明（这台机器的屏幕小，观感影响有限）。
+[Plugins]
+blurEnabled=false
+contrastEnabled=false

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Discover Notifier
+Exec=/usr/lib/DiscoverNotifier
+Comment=Disable Discover's update notifier: it polls every 20 s for 75 MB RSS on a device that is updated by reflashing
+Hidden=true

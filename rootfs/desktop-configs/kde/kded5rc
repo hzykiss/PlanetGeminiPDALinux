@@ -1,0 +1,31 @@
+# 这台机器用不到的 kded 模块直接不加载。
+# 名字是 kded5rc 不是 kded6rc —— KF6 的 kded 仍然 openConfig("kded5rc")，
+# 组名 `Module-<pluginId>`、键 `autoload=false`（见 kded/src/kded.cpp:isModuleAutoloaded）。
+[Module-appmenu]
+autoload=false
+[Module-baloosearchmodule]
+autoload=false
+[Module-browserintegrationflatpakintegrator]
+autoload=false
+[Module-browserintegrationreminder]
+autoload=false
+[Module-donationmessage]
+autoload=false
+[Module-freespacenotifier]
+autoload=false
+[Module-kameleon]
+autoload=false
+[Module-kded_bolt]
+autoload=false
+[Module-kded_plasma_welcome]
+autoload=false
+[Module-printmanager]
+autoload=false
+[Module-remotenotifier]
+autoload=false
+[Module-screenreader]
+autoload=false
+[Module-smart]
+autoload=false
+[Module-smbwatcher]
+autoload=false
