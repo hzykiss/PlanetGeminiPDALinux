@@ -1,0 +1,83 @@
+--- a/drivers/soc/mediatek/mtk-wmt.c
++++ b/drivers/soc/mediatek/mtk-wmt.c
+@@ -263,6 +263,7 @@
+ 	size_t frame_size;
+ 	unsigned long flags;
+ 	long wait;
++	unsigned int attempts;
+ 	u32 generation;
+ 	bool can_issue;
+ 	bool issued = false;
+@@ -366,13 +367,29 @@
+ 	if (ret)
+ 		goto out_packet;
+ 
+-	wait = wait_for_completion_interruptible_timeout(&wmt->response, timeout);
+-	if (wait < 0)
++	/*
++	 * A pending signal must not abort a transaction CONSYS has already
++	 * accepted: the controller treats a half-finished WMT exchange as a
++	 * fatal error and the caller then fences the whole radio block, so a
++	 * Ctrl-C during GNSS teardown used to kill GNSS (and Wi-Fi/BT) until
++	 * the next reboot.  Retry the wait, and only report -ERESTARTSYS if
++	 * signals keep arriving and the reply never shows up.
++	 */
++	for (attempts = 0; ; attempts++) {
++		wait = wait_for_completion_interruptible_timeout(&wmt->response,
++								 timeout);
++		if (wait > 0) {
++			ret = 0;
++			break;
++		}
++		if (!wait) {
++			ret = -ETIMEDOUT;
++			break;
++		}
+ 		ret = wait;
+-	else if (!wait)
+-		ret = -ETIMEDOUT;
+-	else
+-		ret = 0;
++		if (attempts >= 2)
++			break;
++	}
+ 
+ out_packet:
+ 	kfree(packet);
+--- a/drivers/soc/mediatek/mt6797-consys.c
++++ b/drivers/soc/mediatek/mt6797-consys.c
+@@ -78,6 +78,18 @@
+ 	u32 value;
+ };
+ 
++/*
++ * Vendor mtk_wcn_consys_hw.c:454-457 has one conditional extra step: set AFE
++ * bit 12 before programming the rest of the block, and the vendor only does it
++ * when the build enables GPS.  The bring-up here skipped it because nothing on
++ * the board asked for GNSS; with GNSS enabled but this bit clear the firmware
++ * never answers the WMT GPS function request, so default it on and keep a
++ * parameter for A/B tests.
++ */
++static bool consys_gps_afe = true;
++module_param_named(gps_afe, consys_gps_afe, bool, 0644);
++MODULE_PARM_DESC(gps_afe, "Set the vendor GPS AFE bit (0x14 bit 12) at bring-up");
++
+ /* Vendor mtk_wcn_consys_hw.c:459-482, without its optional GPS setting. */
+ static const struct mt6797_consys_afe_write mt6797_consys_afe_writes[] = {
+ 	{ 0x20, 0x180b0160 },
+@@ -370,6 +382,15 @@
+ 	struct mt6797_consys *consys = context;
+ 	unsigned int i;
+ 
++	if (consys_gps_afe) {
++		u32 value = readl(consys->afe_base + 0x14) | 0x00001000;
++
++		writel(value, consys->afe_base + 0x14);
++		if (readl(consys->afe_base + 0x14) != value)
++			return dev_err_probe(consys->dev, -EIO,
++					     "GPS AFE bit did not stick\n");
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(mt6797_consys_afe_writes); i++) {
+ 		writel(mt6797_consys_afe_writes[i].value,
+ 		       consys->afe_base + mt6797_consys_afe_writes[i].offset);

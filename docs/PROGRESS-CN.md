@@ -1067,6 +1067,51 @@ enp0s20f0u5 src 10.15.20.1` 才能过去，USB 重枚举后要重加）。
 （`mt6351-fgadc-model.h` + `test-mt6351-fgadc-model-host.py`，板级扫描
 22131 roots / 2844 fallbacks / 0 unusable）。`make check-patches` 55 个文件一致。
 
+### 2026-11-05 续五：GNSS 打通了一半（CONSYS 会回 GPS 的 FUNC_CTRL 了）
+
+之前 `docs/*` 里记的是"GNSS 有驱动没通，open 直接 EIO，dmesg
+`GNSS power transition failed: -512`"。这一轮查清了 **-512 是假象**，并修掉一个会连累
+Wi-Fi/BT 的真 bug。
+
+**关键结论：CONSYS 其实会回应 GPS 功能请求。** 加日志后抓到的完整链路（1 次 open）：
+
+```
+mt6797-stp: rx ch=4 len=5 0206010000          <- WMT 事件：opcode 0x06, len 1, data 0x00（= OK）
+mtk-wmt: rx MATCHED opcode=0x06, completing ...   <- 事务被正确唤醒
+mtk-wmt: tx done wait=749                     <- 第一次 FUNC_CTRL(2, on) 成功
+mtk-wmt: tx done wait=-512                    <- 第二次事务（关闭时的 FUNC_CTRL(2, off)）被信号打断
+gnss: GNSS power transition failed: -512      <- 报错来自"关"，不是"开"
+```
+
+也就是说 `-512`（-ERESTARTSYS）来自**关闭时** `wait_for_completion_interruptible_timeout`
+被 SIGTERM（我当时用 `timeout cat`）打断；而驱动把这个错误当成控制器级故障，走
+`mt6797_consys_radio_fence()` 把整个 CONSYS（GNSS + BT + Wi-Fi 共用）标记为 ERROR ——
+于是之后每次 open 都直接 EIO，看起来像"GNSS 完全不工作"。
+
+**修了什么（`patches/kernel/0040`）**：
+1. `mtk_wmt_transaction_common()` 遇到 `-ERESTARTSYS` 不再直接放弃，而是重试等待（最多 3 次），
+   只有信号持续到来且始终没有回复时才返回 `-ERESTARTSYS`。硬件事务不能因为一次 Ctrl-C
+   半途而废——那会被 CONSYS 判成致命错误。
+2. `mt6797-consys.c` 按 vendor `mtk_wcn_consys_hw.c:454-457` 补上 **GPS AFE 位**
+   （AFE 偏移 0x14 的 bit 12），由 `mt6979_consys.gps_afe` 模块参数控制，默认开。
+
+**实测（设备 B，kernel #118）**：`/dev/gnss0` 连续 open/close 两次都成功、dmesg 无报错、
+Wi-Fi 仍连着、`hci0` 仍在（不再有连坐）。
+
+**还差什么（没通的部分，需要 vendor 侧资料）**：读 8 秒拿到 **0 字节**，STP 上也没有任何
+GNSS（task 2）帧。说明 CONSYS 的 GPS 功能虽然应答了，但接收机还没开始输出。vendor 的
+`wmt_func.c:405-606` 里还有三件事这个驱动没做：GPS_SYNC 写 0x0279、VCN28/LNA 供电、
+co-clock 配置；这三样没有本地 vendor 源码可对照，属下一阶段工作。
+
+**排查经验（值得记住）**：
+- `-512`/`-ERESTARTSYS` 出现在 `wait_for_completion_interruptible_*` 里时，先怀疑**你自己发的信号**
+  （`timeout`、Ctrl-C、SSH 断线），不要急着当成硬件故障；用不带信号的 python open/read 复测。
+- 这台机器 `mtk-wmt.o` 是**内建**（`CONFIG_MTK_WMT=y`），改动要刷 boot.img；而 `mt6797-consys.ko`
+  是**模块**（`CONFIG_MTK_MT6797_CONSYS_INVENTORY=m`），可以直接 scp `.ko` + `depmod` 生效——
+  调试时先看清代码在哪个对象里，能省一轮刷机。
+- `pr_info_ratelimited` 用的是**全局** ratelimit 预算，日志"没打出来"不等于代码没执行，
+  关键诊断点要用普通 `pr_info`。
+
 ### 2026-11-05 续四：空闲 / 内存体检与优化（实测数据）
 
 面板冻住的真因（上一节）修完后，按"收益/成本"做了一轮体检。基线（设备 B，kernel #113，

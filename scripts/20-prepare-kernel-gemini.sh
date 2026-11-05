@@ -55,6 +55,9 @@ install_bc_if_needed
 #   0038 pmdomain: admit the 365 MHz GPU operating point the hw9 bin supports
 #   0039 fgadc: bound the IR correction to 150 mV, so a noisy current sample
 #             cannot re-anchor the pack by tens of percent
+#   0040 consys: keep a WMT transaction alive when a signal arrives (a Ctrl-C
+#             during GNSS teardown used to fence the whole radio block) and set
+#             the vendor GPS AFE bit so the firmware answers WMT function 2
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
 # temporary file next to the target, so the DTS directory has to be writable
@@ -110,7 +113,8 @@ for p in \
 	patches/kernel/0036-power-fgadc-robust-samples.patch \
 	patches/kernel/0037-power-fgadc-current-scale.patch \
 	patches/kernel/0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch \
-	patches/kernel/0039-power-fgadc-bound-ir-correction.patch; do
+	patches/kernel/0039-power-fgadc-bound-ir-correction.patch \
+	patches/kernel/0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

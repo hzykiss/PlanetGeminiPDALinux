@@ -466,25 +466,73 @@ done
 # 失败重跑会留下 install-backups，别让它跟着进镜像
 rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 
-# 控制中心每次打开烧掉 ~2 s 单核 CPU（实测 GUI 线程 polish 单帧 287 ms），
-# 面板一关就 unmap → 下一次打开整棵子树重新 polish。把窗口改成常驻映射、
-# 用已有的 opacity/mask 隐藏（关闭时 mask 为空、contentItem.opacity=0），
-# 后续每次开关就只重算少量绑定：A 机实测 2.0 s → 0.2-0.9 s（首次仍 ~2 s）。
+# 控制中心卡顿（2026-11-05 修，两处）：① 面板一关就 unmap，下次打开整棵卡片子树
+# 重新 polish，实测每次烧 ~2 s 单核 CPU（GUI 线程 polish 单帧 287 ms）；改成常驻映射、
+# 用已有的 opacity/mask 隐藏后，后续每次开关只剩 0.2-0.4 s。② 每次 shell 启动后的第一次
+# 仍是 ~2 s，所以在启动 8 s 后静默走一次真实开关路径（opacity 0、mask 为空、不抢焦点）
+# 把它挪进开机窗口，用户第一次点也只有 ~0.2 s。两处上游一改就报错，不会静默失效。
 ccq="$ROOT/home/$DESKTOP_USER/.config/quickshell/kos/desktop/modules/bar/ControlCenterPanel.qml"
-if [ -f "$ccq" ] && ! grep -qx '    visible: true' "$ccq"; then
+if [ -f "$ccq" ]; then
 	python3 - "$ccq" <<'PYPATCH'
-import sys, io
+import io, sys
 p = sys.argv[1]
-src = io.open(p, encoding="utf-8").read()
-old = "    visible: popupMotion.mapped\n"
-new = ("    // Gemini patch (scripts/61): keep the surface mapped. Unmapping on close\n"
-       "    // throws the polished scene graph away, so the next open re-polishes the whole\n"
-       "    // card tree (~2 s of one core on this SoC). It is hidden by contentItem.opacity\n"
-       "    // and an empty input mask instead.\n"
-       "    visible: true\n")
-if src.count(old) != 1:
-    sys.exit("ControlCenterPanel.qml: 找不到唯一的 'visible: popupMotion.mapped'，上游改了？")
-io.open(p, "w", encoding="utf-8").write(src.replace(old, new, 1))
+s = io.open(p, encoding="utf-8").read()
+changed = []
+def sub(old, new):
+    global s
+    if s.count(old) != 1:
+        sys.exit("ControlCenterPanel.qml: 锚点 %r 命中 %d 次，上游改了？" % (old, s.count(old)))
+    s = s.replace(old, new, 1); changed.append(old.strip()[:40])
+
+if "    visible: popupMotion.mapped\n" in s:
+    sub("    visible: popupMotion.mapped\n",
+        "    // Gemini patch (scripts/61): keep the surface mapped. Unmapping on close throws\n"
+        "    // the polished scene graph away, so the next open re-polishes the whole card tree\n"
+        "    // (~2 s of one core on this SoC). Hidden via contentItem.opacity and an empty mask.\n"
+        "    visible: true\n")
+if "panel._prewarming" not in s:
+    sub("    contentItem.opacity: popupMotion.progress",
+        "    contentItem.opacity: panel._prewarming ? 0 : popupMotion.progress")
+    sub("    grabFocus: popupMotion.interactive",
+        "    grabFocus: popupMotion.interactive && !panel._prewarming")
+    sub("    mask: popupMotion.interactive ? panelInputRegion : emptyRegion",
+        "    mask: (popupMotion.interactive && !panel._prewarming) ? panelInputRegion : emptyRegion")
+    sub("    contentItem.enabled: popupMotion.interactive",
+        "    contentItem.enabled: popupMotion.interactive && !panel._prewarming")
+    block = """    // Gemini patch (scripts/61): prewarm the panel once per shell start.
+    // The first real open costs ~2 s of binding polish on this SoC; one silent
+    // open/close through the real toggle path (opacity 0, no input mask, no focus)
+    // moves that into the boot window, leaving every user open at ~0.2 s.
+    property bool _prewarming: false
+    property int prewarmDelayMs: 8000
+    function _prewarm(): void {
+        if (panel.isOpen || panel.pendingOpen || panel._prewarming) return
+        panel._prewarming = true
+        ControlCenterService.toggleRequested()
+        _prewarmClose.restart()
+    }
+    Timer {
+        interval: panel.prewarmDelayMs
+        running: panel.prewarmDelayMs > 0
+        repeat: false
+        onTriggered: panel._prewarm()
+    }
+    Timer {
+        id: _prewarmClose
+        interval: 2500
+        repeat: false
+        onTriggered: {
+            if (!panel._prewarming) return
+            ControlCenterService.toggleRequested()
+            panel._prewarming = false
+        }
+    }
+
+"""
+    sub("    PopupMotion {", block + "    PopupMotion {")
+if changed:
+    io.open(p, "w", encoding="utf-8").write(s)
+    print("控制中心 QML 补丁：%d 处" % len(changed))
 PYPATCH
 fi
 
