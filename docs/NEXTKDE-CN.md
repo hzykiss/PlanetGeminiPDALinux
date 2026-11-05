@@ -293,6 +293,30 @@ plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——�
 - 注意 `Unhandled Page fault in AS0/AS1 at VA 0x...` 这类 panfrost 报错**在 238 MHz
   原配置下也存在**（17 s 内 60 条），不是提频引入的；提频后 365/442.5 档 17 s 内 0 条。
 
+### 残余掉帧：只有 glass 特效（2026-11-05 定位完）
+
+把四个 KOS KWin 特效在运行中逐个 `unloadEffect`/`loadEffect` 二分（同一会话、同一个
+动画客户端、不重启客户端，避免 layer surface 泄漏干扰）：
+
+| 加载情况 | p95 | max | 超 25 ms |
+| --- | --- | --- | --- |
+| 四个全卸载 | 19 ms | 37 ms | 0.2% |
+| **只 glass** | 24 ms | 79 ms | **4.8%** |
+| 只 kos_bridge | 19 ms | 27 ms | 0.1% |
+| 只 kos_dock_window_animation | 19 ms | 22 ms | 0.0% |
+| 只 kos_context_menu_input | 19 ms | 30 ms | 0.1% |
+
+结论：**`glass.so` 是唯一的代价来源**（它是 blur 实现，每帧参与 bar/dock/DeskCenter
+的合成；它的 continuous-corners 着色器在这块 panfrost/GLES 上还编译失败——
+`kwin/kos-bridge/windowappearance/continuousclip.cpp` 把 `#extension` 插在
+`#version` 之后，Mesa 直接报 `#extension directive is not allowed in the middle of a
+shader`，只能走 fallback）。镜像里已改为 `kwinrc [Plugins] glassEnabled=false`
+（`scripts/61` 落盘），实测 **0.54% 晚帧、p95 19 ms**，Dock 玻璃底略平、其余外观一致。
+
+另外确认：**指针移动不是代价**（动画进行中加 60 Hz 指针：4.2% → 4.6%，几乎不变），
+之前"指针 52% CPU"是空桌面下每次移动重合成整屏的绝对值；**调频切换也不是原因**
+（pin 442.5 = 4.3% vs governor 4.6%），但 **pin 238 = 8.4%**，所以 442.5 上限确实必要。
+
 ### 结论：往 60 fps 走的可选路线
 
 1. **减少被合成的层/面积**：DeskCenter 现在是整屏透明 ARGB 面板，

@@ -466,6 +466,21 @@ done
 # 失败重跑会留下 install-backups，别让它跟着进镜像
 rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 
+# glass.so 是这个内核上唯一吃满帧预算的 KWin 特效：它与 bar/dock/DeskCenter 一起
+# 参与每帧合成，实测（A 机、全屏动画 + 60 Hz 指针）开着时 3.6-4.8 % 的帧超过 25 ms、
+# 单帧最长 79 ms，把四个 KOS 特效逐个二分后只有 glass 有代价（其余各 0-0.1 %），
+# 关掉后 0.54 %、p95 19 ms。它还是个 blur 实现，其 continuous-corners 着色器在这块
+# panfrost/GLES 上编译失败（"#extension directive is not allowed in the middle of a
+# shader"）只能走 fallback。关掉后 Dock 的玻璃底略平，其余外观一致，所以镜像里关掉。
+kwinrc="$ROOT/home/$DESKTOP_USER/.config/kwinrc"
+if [ -f "$kwinrc" ] && ! grep -qx 'glassEnabled=false' "$kwinrc"; then
+	if grep -q '^glassEnabled=' "$kwinrc"; then
+		sed -i 's/^glassEnabled=.*/glassEnabled=false/' "$kwinrc"
+	else
+		sed -i '/^\[Plugins\]/a glassEnabled=false' "$kwinrc"
+	fi
+fi
+
 log "把 $ROOT/home/$DESKTOP_USER 交还目标用户 $DESKTOP_USER ($TARGET_UID:$TARGET_GID)"
 sudo_ chown -R "$TARGET_UID:$TARGET_GID" "$ROOT/home/$DESKTOP_USER"
 
