@@ -1250,6 +1250,47 @@ SUM = low byte of (CH + TYPE + LEN_HI + LEN_LO)
 所以下一步不是继续猜握手，而是把 `0454` + `experiments/.../gnss-minihost.c` 这套
 "DSP host protocol + 用户态加载镜像" 搬过来 —— 这才是 ixoo 验证过能出数据的方案。
 
+#### 续十三：ixoo 的最小主机（minihost）——协议已经公开，移植评估
+
+`experiments/2026-11-01-gemini-gnss-stock-trace/gnss-minihost.py`（196 行 Python）
+和 `gnss-minihost.c`（433 行 C，MIT）是**他们脱离 mnld/libmnl 跑通 DSP 的最小主机**。
+副本已放在 `sources/reference-ixoo-mainline/gnss-minihost-copy/`。
+
+**关键结论：DSP 侧协议是 `AA F0 … AA 0F` 帧，和 GFNS(A5) 完全无关；而且协议在
+userspace，内核只当字节管道用 —— 不需要改内核。**
+
+```python
+PREAMBLE = b"\xaa\xf0";  TRAILER = b"\xaa\x0f"
+stuff(x): 0xde -> de e0, 0xaa -> de df          # 转义
+head  = (len(payload)+4 | seq<<12).to_bytes(2,"little") + ident.to_bytes(2,"little")
+check = (sum(head) + sum(payload)) & 0xffff       # 2 字节小端
+frame = AA F0 + stuff(head+payload+check) + AA 0F  # send_acked() 带重试
+```
+流程：从**设备自己的 libmnl.so 里按偏移取出 DSP 镜像**（校验哈希）→ 打开
+`/dev/stpgps`（原厂要 4 个 ioctl，只查版本/co-clock 之类）→ 发 boot header →
+发镜像分片（每片 ≤1400 B，按 seq 编号）→ 发 setup 命令 → 之后每秒一帧
+（不带 `0xFE02`；step 6 还刻意省掉 `0xFE04/0xFE07/0xFE09/0xFE0A/0xFE05`）。
+他们的自测：「帧与 step 5 抓包里的主机字节完全一致」。
+
+**移植到本项目的可行性（评估结论：可行，且有明显边界）**
+
+| 项目 | 状态 |
+|---|---|
+| 内核侧 | **不用改**。本项目驱动 `write_raw()` 把字节原样送 STP task 2，`read()` 收 task 2 帧；两个方向都已被 STP ack 证明通 |
+| 设备节点 | 他们用 `/dev/stpgps` + 4 个 ioctl，我们用 `/dev/gnss0`；那 4 个 ioctl 只是查询（版本/co-clock），不影响数据通路，可以跳过 |
+| DSP 镜像 | 从 libmnl.so 里按偏移取。**我们手里有同一个 stock 版本**（2936596 B，`sources/vendor-gps-android/` 里另有 LineageOS 版 2411928 B），镜像块可以从 `.rodata` 定位 |
+| 协议常量 | minihost 的 `ident` 值/boot header/setup 载荷在**未公开的私有设置文件**里 → 需要我们自己从 libmnl.so 静态推出（帧结构已知，只是找 ident 与载荷） |
+| 运行时依赖 | 32-bit bionic 挂死**不再是障碍**：协议是 Python 重写的，libmnl 只被当作**数据文件**读（不执行）。B 上没有 python3 → `pacman -S python`，或直接交叉编译那份 433 行 C |
+| 风险 | 固件可能 assert/复位（共享 CONSYS，会影响 Wi-Fi）；他们建议「保存证据后普通重启」恢复 |
+
+**下一步工作（按顺序）**
+1. 在 stock libmnl.so 里定位 DSP 镜像块（找大块高熵 `.rodata`、以及引用它的代码），
+   导出成 `/lib/firmware` 之外的文件，验证大小/哈希稳定；
+2. 从 libmnl 里找 `AA F0` 帧的构造点（ident 常量 + boot header + setup 载荷 + 每秒帧），
+   这和之前找 GFNS 是同一类活儿，但目标明确得多（有 minihost.py 做对照）；
+3. 把 `minihost.py` 适配到 `/dev/gnss0`（去掉 ioctl、加超时/日志），在 B 上跑一次；
+4. 若成功（收到 task-2 数据帧），再考虑把它做成内核 GNSS 驱动的一部分。
+
 #### 续十：静态逆向了 stock libmnl，拿到 MNL 帧的排队格式和传输路径
 
 （原厂 `libmnl.so` 2.9 MB 是 **ARM 模式**代码——和 LineageOS 那份 Thumb 版不同，
