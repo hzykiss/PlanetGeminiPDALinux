@@ -1671,6 +1671,24 @@ dst 读出来是 0，是因为配置全零导致那些指针为 NULL —— 这�
 （`mtk_gps_init` → `msg_init` → `agps_agent_init` → `mnl_run` …），
 让它自己走到起线程那一步；顺序可从 `libmnl.so` 导出表 + mnld 的 `dt_init_array` 类逻辑得到。
 
+**按序跑导出函数：状态确实在推进，但仍未起线程**
+
+`libmnl.so` 有 **141 个 `mtk_gps_*` 导出**。按
+`mtk_gps_init → msg_init → bee_init → mnl_run` 顺序跑（每次 `r0=80B配置, r1=0x284块`）：
+
+| 调用 | 累计 PLT | 线程 |
+|---|---|---|
+| `mtk_gps_init` | 3 | 0 |
+| `mtk_gps_msg_init` | 3（无新增） | 0 |
+| `mtk_gps_bee_init` | 5 | 0 |
+| `mtk_gps_mnl_run` | **23** | **0** |
+
+PLT 计数单调上升（6 → 21 → 23），说明状态机在推进，但 `pthread_create` 仍未出现。
+剩下的嫌疑是**运行 `mnl_run` 之前必须先把 DSP fd 打开**（mnld 是 `open(/dev/stpgps)`
+拿到 fd 再调 run，而我们的 PLT 假实现返回 0 = stdin，代码可能按"无效 fd"处理），
+以及要先注册 `mtk_gps_sys_event_create/_set` 这类回调。
+下一步：在 run 之前先 fake 一个 `open` 返回 4（合法 fd），并调 `mtk_gps_sys_event_create`。
+
 **最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
 （DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
 ④ 若 DSP 支持 NMEA 模式就最省事，否则再决定要不要自己算位置。
