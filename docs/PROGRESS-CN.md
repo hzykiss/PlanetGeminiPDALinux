@@ -1580,6 +1580,29 @@ aa f0  44 00  1f 00  00 10 32 00  eb 04  aa 0f
 `memcpy`/`memset`、`malloc`（bump 分配）、`write`/`sendto`（**抓字节**）、
 `epoll_wait`/`read`（返回 0 让循环空转）。
 
+**PLT 布局推出来了，135 个桩全部命名（`emu.py plt` 可复现）**
+
+关键：桩里**不存** GOT 地址，而是三条指令现算（`add r12,pc,#8` /
+`add r12,r12,#imm` / `ldr pc,[r12,#imm]`），所以用算术切分怎么都对不上——
+**要用 unicorn 真执行这三条指令**才能得到 GOT 地址，再查 `JMP_SLOT` 表拿名字。
+PLT0 在 `0x5d2c`、桩从 **`0x5d40` 起、步长 12 字节**。
+
+实测命名（引擎 boot 路径最相关的几个）：
+
+| 桩 | 符号 |
+|---|---|
+| `0x5d58` | `memset` |
+| `0x5d70` | `memcpy` |
+| `0x5da0` | `write` |
+| `0x5ddc` | `__strlen_chk` |
+| `0x5f98` | `clock_gettime` |
+| `0x60ac` | `ioctl` |
+
+`emu.py` 里已带 `plt_names()`（`./emu.py plt` → `135 个 PLT 桩已命名`），
+下一步按这份表注册假实现即可：
+`pthread_create`（同线程调 start routine）、`memcpy`/`memset`、bump `malloc`、
+`write`/`sendto`（**抓帧**）、`epoll_wait`/`read`（返回 0）。
+
 **换了个更聪明的入口：直接看 `R_ARM_RELATIVE` 填的函数指针槽**
 
 `.rel.dyn` 有 810 条重定位，其中 **40 条的 addend 落在 `.text`** —— 这些就是运行时才

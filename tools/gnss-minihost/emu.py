@@ -66,10 +66,75 @@ def stuff_demo():
     return 0 if ok else 1
 
 
+# --- PLT 解析（已验证：135 个桩全部命名）-----------------------------------
+# 这份库的 PLT0 在 0x5d2c，桩从 0x5d40 起、步长 12 字节；桩里不直接存 GOT 地址，
+# 而是 add r12,pc,#8 / add r12,r12,#imm / ldr pc,[r12,#imm] 现算，
+# 所以要**执行**这三条指令才能拿到 GOT 地址（见 plt_names()）。
+def plt_names(path=LIB):
+    """返回 {桩地址: 符号名}。JMP_SLOT 提供 GOT→名字，桩用 unicorn 执行求 GOT。"""
+    from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_READ
+    import struct
+    d = open(path, "rb").read()
+    shoff, = struct.unpack_from("<I", d, 0x20)
+    shnum, = struct.unpack_from("<H", d, 0x30)
+    shstrndx, = struct.unpack_from("<H", d, 0x32)
+    sh = [struct.unpack_from("<IIIIIIIIII", d, shoff + 40 * i) for i in range(shnum)]
+    stroff = sh[shstrndx][4]
+
+    def cstr(off):
+        e = d.index(b"\0", off)
+        return d[off:e].decode()
+
+    def sec(name):
+        return [x for x in sh if cstr(stroff + x[0]) == name][0]
+
+    dyn, dynstr = sec(".dynsym"), sec(".dynstr")
+
+    def symname(idx):
+        n, = struct.unpack_from("<I", d, dyn[4] + 16 * idx)
+        return cstr(dynstr[4] + n)
+
+    got2name = {}
+    for x in sh:
+        if x[1] != 9:                      # SHT_REL
+            continue
+        for i in range(x[5] // 8):
+            r_off, r_info = struct.unpack_from("<II", d, x[4] + 8 * i)
+            if (r_info & 0xFF) == 22:      # R_ARM_JUMP_SLOT
+                got2name[r_off] = symname(r_info >> 8)
+    mu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    mu.mem_map(0, 0x10000)
+    mu.mem_map(0x2C0000, 0x10000)
+    mu.mem_write(0x5D40, d[0x5D40:0x63E8])
+    reads = []
+    mu.hook_add(UC_HOOK_MEM_READ, lambda mu, acc, addr, size, val, ud: reads.append(addr))
+    out = {}
+    for stub in range(0x5D40, 0x63E8, 12):
+        reads.clear()
+        try:
+            mu.emu_start(stub, 0, 0, 4)
+        except UcError:
+            pass
+        if reads and reads[-1] in got2name:
+            out[stub] = got2name[reads[-1]]
+    return out
+
+
+# 2026-11-05 实测结果（引擎 boot 路径会用到的几个）：
+#   0x5d58 memset   0x5d70 memcpy   0x5dda __strlen_chk
+#   0x5da0 write    0x5f98 clock_gettime   0x60ac ioctl
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "stuff"
     if cmd == "stuff":
         return stuff_demo()
+    if cmd == "plt":
+        m = plt_names()
+        print(f"{len(m)} 个 PLT 桩已命名")
+        for a in (0x5D58, 0x5D70, 0x5DA0, 0x5F98, 0x60AC):
+            print(f"  0x{a:04x} -> {m.get(a, '?')}")
+        return 0
     print("TODO：run <addr> <r0> <r1> <r2> <r3>（需要先给 .plt 注册假 libc）")
     return 2
 
