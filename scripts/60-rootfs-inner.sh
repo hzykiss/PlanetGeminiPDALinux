@@ -99,6 +99,24 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 			xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
 			rtkit keyd git sassc
 	fi
+	# noto-fonts-cjk 装 7 个 Sans 字重 + 7 个 Serif（每个 TTC 16-27 MB），而 Qt 会把用到的
+	# 整份 TTC 都读进内存：实测 A 机上 quickshell 的 /usr/share/fonts/noto-cjk 占 215 MB RSS
+	# （Bold 97 + Medium 77 + Regular 40）。界面只用 Sans 的 Regular + Bold，其余删掉，
+	# 并用 pacman 的 NoExtract 防止升级时又装回来 —— 实测 RSS 掉 110-150 MB，外观无变化。
+	if [ -d /usr/share/fonts/noto-cjk ]; then
+		find /usr/share/fonts/noto-cjk -name "NotoSansCJK-*.ttc" \
+			! -name "NotoSansCJK-Regular.ttc" ! -name "NotoSansCJK-Bold.ttc" -delete
+		rm -f /usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc
+		fc-cache -f >/dev/null 2>&1 || true
+		if ! grep -q "noto-cjk" /etc/pacman.conf; then
+			{
+				echo "NoExtract = usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc"
+				for w in Black DemiLight Light Medium Thin; do
+					echo "NoExtract = usr/share/fonts/noto-cjk/NotoSansCJK-$w.ttc"
+				done
+			} >> /etc/pacman.conf
+		fi
+	fi
 	case "${DESKTOP:-none}" in
 	kde)
 		retry pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \

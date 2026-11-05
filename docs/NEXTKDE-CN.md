@@ -301,6 +301,32 @@ plane[38..63]），**没有 CURSOR plane**，所以 KWin 用软件光标——�
 `gemini-gpu-freq.service` 按 `/etc/gemini-config/state.conf` 应用；老 boot 镜像只暴露一档时
 helper 会明确提示要更新 boot 镜像。
 
+### 内存构成：不是泄漏，是 CJK 字体（2026-11-05 量完并裁掉）
+
+先定性：**没有泄漏**。重启 kos-shell 后 RSS 就是 811 MB，稳定在 784 MB，之后连做 60 次弹窗
+开关（控制中心 / QuickSearch / 启动器 + Overview 各 15 次）再空闲 4 min，RSS 变化 ≤ 3 MB，
+`RssAnon`/`RssFile`/fd 数都不动。（早先读到的 595 MB 是刚启动未预热时的中途值。）
+
+构成（`smaps` 求和 785 MB）：
+
+| 项 | 大小 | 说明 |
+| --- | --- | --- |
+| anon 匿名 | 380 MB | 47 个 4-14 MB 的块，纹理/后台缓冲（2160×1080 一帧 ≈ 8.9 MB） |
+| **CJK 字体** | **215 MB** | NotoSansCJK Bold 97 + Medium 77 + Regular 40（+Serif） |
+| Qt6 库 | 129 MB | libQt6Gui/Quick/Qml/Core… |
+| libLLVM + libgallium | 33 MB | panfrost 的着色器编译器，砍不掉 |
+| 其他 /usr | ~30 MB | 加密库、quickshell 本体等 |
+
+字体为什么这么大：`noto-fonts-cjk` 装 7 个 Sans 字重 + 7 个 Serif，**每个 TTC 16-27 MB**，
+而 Qt 只要用到某个字重就把整份 TTC 读进内存，界面刚好用到了 Regular + Medium + Bold。
+
+裁剪（`scripts/60-rootfs-inner.sh`）：只留 `NotoSansCJK-{Regular,Bold}.ttc`，删掉其余 Sans 字重
+和全部 Serif，`fc-cache -f`，并在 `/etc/pacman.conf` 写 `NoExtract` 防止升级又装回来。
+
+效果：**quickshell RSS 785 → 612-647 MB（−110~150 MB）**，`gemini-rootfs.tar.zst` 1.5 → 1.3 GB，
+截图对比文字粗细/中文渲染无差别。剩下的大头是那 ~400 MB 匿名纹理（DeskCenter/壁纸/图标），
+以及只为壁纸活着的 plasmashell（203 MB）。
+
 ### 控制中心打开卡顿：面板被 unmap（2026-11-05 修）
 
 现象：右上角控制中心**每次**点开都明显卡。实测（A 机）打开和关闭各烧掉 **~2.0 s 单核 CPU**，
