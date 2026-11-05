@@ -1689,6 +1689,52 @@ PLT 计数单调上升（6 → 21 → 23），说明状态机在推进，但 `pt
 以及要先注册 `mtk_gps_sys_event_create/_set` 这类回调。
 下一步：在 run 之前先 fake 一个 `open` 返回 4（合法 fd），并调 `mtk_gps_sys_event_create`。
 
+**（已试，仍 25 次 PLT / 0 线程 —— 引擎模拟到此为止，改走协议复刻。）**
+
+#### 转折：**ixoo 的公开代码把整个 DSP boot 协议写全了**
+
+之前以为 `gnss-minihost.py` 只是骨架、常量在私有配置里。实际上它**把帧序列全写死了**，
+私有 JSON 里只剩"值"。从 `sources/reference-ixoo-mainline/gnss-minihost-copy/minihost.py`
+读出的完整流程：
+
+```
+①  send_acked(frame(0xfe08, header),  期望 ACK 0xfe31)      ← boot 头
+②  镜像分片：frame(0xfe0c, seq_u16 + part)，每片 1400 字节，
+    每片期望 ACK 0xfe32(同 seq)                             ← **DSP 镜像从 libmnl.so 里切**
+    镜像是 libmnl 在 image_offset 处 image_size 字节，sha256 校验
+③  params["setup"] 逐条 frame(0xfe05, item)                 ← 一堆配置，不等 ACK
+④  然后每秒一帧组（run_second）：
+      0xfe00  4 字节（millis 低 16 位）
+      0xfe01  17 字节状态（status[4:6] 来自配置；[11:15] 是 GPS 周内 units，大端混排）
+      0xfe03  每条 params["lists"]
+      0xfe04  28×0xff（仅第一次）
+      0xfe08  params["setting"]（仅第一次再发 setting_first）
+      0xfe1c  空
+      0xfe05  b"\x29\x00"
+⑤  退出时 frame(0xfe05, b"\x04\x00")
+```
+
+这解释了之前一切：**DSP 必须先把镜像喂进去（0xfe0c 分片 + 逐片 ACK），才会开始说话**；
+而 0xfe31/0xfe32 是它回的 ACK ident。
+
+**关键交叉验证**：我们早前从原厂 `mnld` 里挖出两块 AA F0 帧——
+一块是 `0xfe08` + 106 字节载荷（当时误判成"MPE 握手"），
+另一块是 **`0xfe31` + 6 字节 `00 00 52 9e 01 00`**（当时误判成"3332 硬件测试 ACK"）。
+按这份协议看，它们正好是 **boot 头** 与 **boot 头 ACK** 的模板，判断完全对得上。
+
+**剩的未知量只剩 5 个，且都能拿到**：
+
+| 未知 | 拿法 |
+|---|---|
+| `header`（0xfe08 的载荷） | 原厂 mnld 的 106 字节模板（已有） |
+| `image_offset/size/sha256` | 在 stock `libmnl.so` 里定位镜像并算 sha256（之前熵扫没收敛，但按 size 反推可行） |
+| `setting` / `setting_first` | mnld 的 `.data`/NVRAM 里同族 blob；或先发空、看 DSP 反应 |
+| `lists` / `setup` | 同上；`0xfe05` 那几条可从 mnld 的 `\x29\x00`/`\x04\x00` 邻域推 |
+| `status4` | 17 字节状态里唯一非时间的字段，试 `0000` 起步 |
+
+路线由此从"猜 ident"变成"**照公开协议 + 原厂模板复刻**"，
+`tools/gnss-minihost/minihost.py` 只需把 `run_second`/`session` 补齐（帧函数已有）。
+
 **最短可用路径**：① 模拟抓帧（1 会话）→ ② 内核在 open 时发该序列 + 维持 keep-alive/ACK
 （DSP 才会持续吐数据）→ ③ 先把 DSP 帧原样交给用户态 daemon，看能否拿到测量值 →
 ④ 若 DSP 支持 NMEA 模式就最省事，否则再决定要不要自己算位置。
