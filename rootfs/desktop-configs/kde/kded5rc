@@ -29,3 +29,24 @@ autoload=false
 autoload=false
 [Module-smbwatcher]
 autoload=false
+
+# 2026-11-06 追加：这台机器上的实测（kded6 常驻 103 MB，13 个模块）表明
+# 关模块省不了多少内存，但下面这些确实没有任何用处，顺手关掉减少唤醒：
+[Module-kwrited]
+autoload=false
+[Module-ktimezoned]
+autoload=false
+[Module-lookandfeelautoswitcher]
+autoload=false
+[Module-plasmavault]
+autoload=false
+[Module-kded_accounts]
+autoload=false
+[Module-wpad_detector]
+autoload=false
+[Module-filenamesearchmodule]
+autoload=false
+[Module-geotimezoned]
+autoload=false
+# 注意：device_automounter 不要关——它负责可移动设备在 Dolphin/桌面上的自动挂载，
+# 和"插上 exfat U 盘就能用"直接相关。

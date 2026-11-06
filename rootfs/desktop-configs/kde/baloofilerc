@@ -1,0 +1,6 @@
+# 文件索引默认关闭：Gemini 只有 3.6 GB 内存，baloo_file 常驻约 37 MB 且会周期性
+# 扫盘；4 寸屏 + 没有浏览器搜索需求，收益不大。
+# 需要文件搜索时：把 Indexing-Enabled 改成 true，再 systemctl --user restart plasma-baloorunner
+# （或 balooctl6 enable / baloo_file），然后等它建索引。
+[Basic Settings]
+Indexing-Enabled=false

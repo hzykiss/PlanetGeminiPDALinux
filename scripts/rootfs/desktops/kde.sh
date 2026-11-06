@@ -58,6 +58,13 @@ KRDPRC
 [Service]
 ExecStartPre=-/usr/local/bin/gemini-rdp-certgen
 KRDPDROP
+	# 无障碍辅助进程 kaccess 实测常驻 ~60 MB，而且它不是 XDG autostart 拉起的
+	# （父进程是 systemd --user，`plasma-kaccess.service` static，被 plasma-core.target
+	# Wants 进来）——所以 ~/.config/autostart/kaccess.desktop 写 Hidden=true 没用，
+	# 必须 mask 这个用户单元。默认关掉，需要时删掉这个链接即可。
+	mkdir -p "$ucfg/systemd/user"
+	ln -sfn /dev/null "$ucfg/systemd/user/plasma-kaccess.service"
+
 	if [ -f "$ROOT/etc/passwd" ]; then
 		gid=$(awk -F: '$1=="gemini"{print $4}' "$ROOT/etc/passwd")
 		uid=$(awk -F: '$1=="gemini"{print $3}' "$ROOT/etc/passwd")

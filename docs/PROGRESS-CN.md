@@ -2627,3 +2627,27 @@ Linux 用 `xfreerdp3 /cert:ignore /sec:tls`。
 `gemini-rdp off` → 端口消失；再 `on` → 回来。镜像离线核对：六个新包、两个新命令（755）、
 `krdpserverrc`、certgen drop-in、`plasma-workspace.target.wants` 链接、`libgstvideo4linux2.so` 与
 `libgstlibav.so` 全在。
+
+### 2026-11-06 19:0x 条目三：内存（实测口径修正 + 真正有效的三处）
+
+先把**一次全量 `make rootfs-kde`** 跑通（2254 s，5.6 G 树 / 6.0 G 镜像），确认条目一/二
+确实是"构建自带"而不是我手工塞进树的：镜像里 `fstrim.timer` drop-in、两个 keyring mask、
+`exfatprogs`/`ntfs-3g`/`gst-plugins-*`/`gst-libav` 六个包、`gemini-rdp`+`gemini-rdp-certgen`、
+`krdpserverrc`+certgen drop-in+wants 链接、`MAKEFLAGS="-j4"` 全在。
+
+条目三做的时候发现两件事值得记下来：
+
+1. **关 kded 模块不省内存**：再关 8 个模块后加载数 13 → 9，但 `kded6` 的 RSS 反而从
+   103 MB 变成 113 MB（噪声）。kded 的内存主体是 Qt 库，关模块只减少唤醒。仍然关掉（无害）。
+2. **`kaccess` 不是 XDG autostart**：写 `~/.config/autostart/kaccess.desktop` + `Hidden=true`
+   **完全无效**（父进程是 `systemd --user`，`plasma-kaccess.service` 是 static 单元，被
+   `plasma-core.target` Wants 进来）。正确做法是 mask 用户单元
+   `~/.config/systemd/user/plasma-kaccess.service → /dev/null`，已写进 `desktops/kde.sh`。
+
+真正有效的三处（都进构建）：`baloofilerc`（`Indexing-Enabled=false`，去 ~37 MB）、
+mask `plasma-kaccess`（去 ~60 MB）、`kded5rc` 再多关 8 个无用模块（内存无关，但减少唤醒）。
+`ksecretd`（68 MB）没动——KWallet 在自动登录下解不开，但组件会读它，动了容易弹框。
+
+实测（设备 A，改完重启）：`Mem used 1441 → 1251 MB`、`available 2247 → 2437 MB`，
+**而且 `krdpserver` 还开着（~100 MB）**，等于实际省下 ~290 MB；启动 15.285 s，
+`baloo_file`=`kaccess`=0 进程，3389 在听，截图 1.41 MB 桌面正常。

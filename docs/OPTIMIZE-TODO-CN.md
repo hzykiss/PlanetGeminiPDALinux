@@ -72,12 +72,28 @@
 **实测（设备 A）**：`gemini-rdp on` → `active`、`3389/tcp` 在听、`openssl s_client` 能握手；
 `off` → 端口消失；`on` → 又回来。exfat/ntfs 用 loop 文件实测可挂载。
 
-## 3. ⬜ 内存再省 100–150 MB
+## 3. ✅ 内存：实测 used 1441 → 1251 MB（含新开的 RDP，2026-11-06 19:1x）
 
 - `kded6` 101 MB：按 `kded5rc` 关掉用不到的模块（NextKDE 做过 32→17，省 60+ MB）；
 - `ksecretd` 61 MB：没有保存密码需求时可 mask（KWallet 守护）；
 - `Xwayland` 72 MB：**用户明确要求保留**，不动。
 - 验证：`systemctl --user show-environment`/`ps -o rss` 前后对比 + 截图确认桌面正常。
+
+**实测结论（重要，别按 RSS 想当然）**：
+
+| 动作 | 实测效果 |
+| --- | --- |
+| `kded5rc` 再关 8 个模块（kwrited / ktimezoned / lookandfeelautoswitcher / plasmavault / kded_accounts / wpad_detector / filenamesearchmodule / geotimezoned） | 加载模块 13 → 9，但 **kded6 的 RSS 没降反涨（103 → 113 MB）**，属噪声——kded 的内存主体是 Qt 库，关模块只减少唤醒，不省内存。仍然保留（无害） |
+| baloo 文件索引关掉（`~/.config/baloofilerc` → `Indexing-Enabled=false`） | `baloo_file` 进程消失（~37 MB）✔ |
+| kaccess 无障碍进程关掉 | **必须 mask `plasma-kaccess.service`（用户单元）**：它不是 XDG autostart 拉起的（父进程是 systemd --user），`~/.config/autostart/kaccess.desktop` 写 `Hidden=true` **无效**（这次踩过）。mask 后进程消失（~60 MB）✔ |
+| RDP（条目二开的） | 反向占 **~100 MB**：`krdpserver` 常驻 RSS 100-106 MB。要省就 `sudo gemini-rdp off` |
+
+**最终实测（设备 A，改完重启一次，`krdpserver` 保持开启）**：
+`Mem: used 1441 → 1251 MB`、`available 2247 → 2437 MB`（净省 190 MB，而 RDP 还多吃掉 100 MB，
+等于实际省下约 290 MB）；启动 15.285 s，`baloo_file`/`kaccess` 都是 0 个进程，
+`3389` 在听，spectacle 截图 1.41 MB（桌面正常）。
+
+`ksecretd`（68 MB）没动：KWallet 虽在自动登录下解不开，但 KDE 组件会读它，动了容易出对话框。
 
 ## 4. ⬜ 合盖省电（当前最大浪费）
 
