@@ -1,0 +1,155 @@
+#!/bin/bash
+# gemini-lid-power —— 合盖省电（Gemini PDA；mtk-drm 面板不响应 DPMS，只能动背光/频率）
+#
+# 为什么自己写：PowerDevil 的 LidAction 和 logind 的 HandleLidSwitch 都只能选内建动作
+# （挂起/关屏/关机…），而这台机器的 DPMS 关屏无效、sleep target 又被 mask，合盖等于
+# 什么都不省。这里合盖 = 背光 0 + CPU 走 emcpufreq 的 eco 档，开盖 = 原样恢复。
+#
+# 安全网（重要：机器可能无人值守）
+#   * 每次合盖都会 arm 一个 systemd 定时器 gemini-lid-restore（默认 1 小时，
+#     /etc/gemini/lid-power.conf 的 MAX_DARK_SEC 可改）——到点无条件把亮度恢复，
+#     万一传感器卡住/守护进程崩了，屏幕不会永远是黑的。
+#   * 开盖（或手工 `opened`）会取消这个定时器。
+#   * 守护进程收到 SIGTERM/退出时会恢复亮度。
+#   * 开机时守护进程读一次 SW_LID：明明开着盖却有 state 文件（上次没恢复成功）→ 立刻恢复。
+#   * 任何时候 root 只要 `gemini-lid-power opened` 就能救回来。
+#
+# 用法：
+#   gemini-lid-power closed [--max-dark N]   # 合盖（N=秒，0=不 arm 定时器）
+#   gemini-lid-power opened                  # 开盖/强制恢复
+#   gemini-lid-power test [N]                # 模拟测试：合盖 N 秒（默认 120）后自动恢复
+#   gemini-lid-power status                  # 当前状态
+#   gemini-lid-power toggle                  # 反转当前状态
+#
+# 开关：`sudo gemini-config nonint do_lidpower 0|1`（0 = 开），或
+#       `systemctl enable|disable --now gemini-lid-power`。
+
+set -u
+
+BL_DIR=/sys/class/backlight
+STATE=/run/gemini-lid-power.state
+CONF=/etc/gemini/lid-power.conf
+RESTORE_UNIT=gemini-lid-restore
+LOG_TAG=gemini-lid-power
+
+MAX_DARK_SEC=3600
+ECO=1
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+log() { logger -t "$LOG_TAG" -- "$*" 2>/dev/null || true; echo "$*" >&2; }
+
+bl_dir() {
+	local d
+	for d in "$BL_DIR"/*; do
+		[ -w "$d/brightness" ] && { echo "$d"; return 0; }
+	done
+	return 1
+}
+
+cur_bright() { local d; d=$(bl_dir) || return 1; cat "$d/brightness" 2>/dev/null; }
+
+set_bright() {
+	local d max
+	d=$(bl_dir) || return 1
+	max=$(cat "$d/max_brightness" 2>/dev/null || echo 1023)
+	case "$1" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$1" -le "$max" ] || set -- "$max"
+	printf '%s\n' "$1" > "$d/brightness" 2>/dev/null || return 1
+	printf '%s\n' "$1" > "$d/brightness" 2>/dev/null || true
+}
+
+cpu_mode() {
+	[ "$ECO" = 1 ] || return 0
+	command -v gemini-cpufreq >/dev/null 2>&1 || return 0
+	gemini-cpufreq "$1" >/dev/null 2>&1 || log "gemini-cpufreq $1 失败"
+}
+
+arm_restore() {
+	local secs=$1
+	cancel_restore
+	[ "$secs" -gt 0 ] 2>/dev/null || { log "不 arm 恢复定时器（--max-dark 0）"; return 0; }
+	# --timer-property=AccuracySec=1s 是关键：OnActiveSec 默认有 1 分钟的精度窗口，
+	# 60 秒的救生索实测会拖到 ~120 秒才触发（第一次测试就踩了）。
+	if systemd-run --on-active="${secs}s" --timer-property=AccuracySec=1s \
+			--unit="$RESTORE_UNIT" --collect \
+			/usr/local/bin/gemini-lid-power opened >/dev/null 2>&1; then
+		log "已 arm 恢复定时器：${secs}s 后自动点亮"
+	else
+		log "警告：无法 arm 恢复定时器（systemd-run 失败）"
+	fi
+}
+
+cancel_restore() {
+	systemctl stop "${RESTORE_UNIT}.timer" "${RESTORE_UNIT}.service" >/dev/null 2>&1 || true
+}
+
+do_closed() {
+	local max_dark=$MAX_DARK_SEC
+	if [ "${1:-}" = "--max-dark" ] && [ -n "${2:-}" ]; then
+		max_dark=$2
+	fi
+
+	if [ -f "$STATE" ]; then
+		log "已经是合盖状态，仅重新 arm 定时器"
+		arm_restore "$max_dark"
+		return 0
+	fi
+
+	local b
+	if b=$(cur_bright); then
+		printf '%s\n' "$b" > "$STATE"
+		if set_bright 0; then
+			log "合盖：亮度 $b → 0"
+		else
+			log "合盖：写 0 失败（背光 $BL_DIR 不可写），保留亮度"
+		fi
+	else
+		log "合盖：找不到可写背光，跳过亮度"
+	fi
+	cpu_mode eco
+	# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
+	arm_restore "$max_dark"
+}
+
+do_opened() {
+	local b=0
+	if [ -f "$STATE" ]; then
+		b=$(cat "$STATE" 2>/dev/null || echo 0)
+		rm -f "$STATE"
+	fi
+	if [ "$b" -gt 0 ] 2>/dev/null; then
+		set_bright "$b" && log "开盖：亮度恢复为 $b"
+	else
+		# 没有记录就不要瞎猜（曾经把亮度直接拉到最大 1023）；只恢复频率。
+		log "开盖：没有记录的亮度，保持当前亮度不动"
+	fi
+	cpu_mode full
+	cancel_restore
+}
+
+case "${1:-status}" in
+closed)  shift; do_closed "$@" ;;
+opened)  do_opened ;;
+test)
+	secs=${2:-120}
+	log "测试模式：合盖 ${secs}s 后自动恢复"
+	do_closed --max-dark "$secs"
+	;;
+toggle)  [ -f "$STATE" ] && do_opened || do_closed ;;
+status)
+	d=$(bl_dir) || { echo "背光: 找不到可写设备"; exit 1; }
+	echo "背光设备 : $d"
+	echo "当前亮度 : $(cat "$d/brightness")/$(cat "$d/max_brightness")"
+	if [ -f "$STATE" ]; then
+		echo "合盖状态 : 已合盖（原亮度 $(cat "$STATE")）"
+	else
+		echo "合盖状态 : 未合盖"
+	fi
+	echo "恢复定时 : $(systemctl is-active "${RESTORE_UNIT}.timer" 2>/dev/null || echo inactive)"
+	echo "守护进程 : $(systemctl is-active gemini-lid-power.service 2>/dev/null || echo inactive)"
+	echo "最长黑屏 : ${MAX_DARK_SEC}s（$CONF）"
+	echo "CPU      : $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
+	;;
+*) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -2651,3 +2651,33 @@ mask `plasma-kaccess`（去 ~60 MB）、`kded5rc` 再多关 8 个无用模块（
 实测（设备 A，改完重启）：`Mem used 1441 → 1251 MB`、`available 2247 → 2437 MB`，
 **而且 `krdpserver` 还开着（~100 MB）**，等于实际省下 ~290 MB；启动 15.285 s，
 `baloo_file`=`kaccess`=0 进程，3389 在听，截图 1.41 MB 桌面正常。
+
+### 2026-11-06 22:2x 条目四：合盖省电（自研 lid 守护 + 救生定时器）
+
+这块板子合盖既不会关屏（mtk-drm 不响应 DPMS）也不该挂起（sleep target 已 mask），
+PowerDevil 的 `LidAction` 和 logind 的 `HandleLidSwitch` 又都只能选内建动作，所以自己写：
+**python 守护读 `SW_LID`（`gpio-keys`）→ `gemini-lid-power closed/opened`**，
+合盖 = 背光 0 + `gemini-cpufreq eco`，开盖 = 恢复原亮度 + `full`。
+
+用户明确要求"人不在家也要能恢复"，所以重点全在救生绳上：
+
+| 机制 | 说明 |
+| --- | --- |
+| `systemd-run --on-active=900s --timer-property=AccuracySec=1s --unit=gemini-lid-restore` | 每次合盖都 arm，到点无条件点亮；开盖取消 |
+| 没有记录亮度时不动亮度 | 早期版本会直接拉到最大 1023，已在代码里禁掉 |
+| SIGTERM 时恢复 | 守护进程被 stop/restart 不会留黑屏 |
+| 启动 `EVIOCGSW` 对账 | 盖子开着却残留合盖状态（上次没恢复/刚重启）→ 立刻恢复 |
+| SW_LID 设备全部消失 | 驱动异常也恢复 |
+| `gemini-lid-power opened` | 任何情况下 root 一条命令救回 |
+
+两个实测坑（值得记）：
+
+1. `OnActiveSec` 默认 1 分钟精度窗口：60 秒的定时器实测 ~120 秒才触发（第一次测试就撞上，
+   屏幕黑着等了 66 秒还没亮）。必须 `--timer-property=AccuracySec=1s`；改完 45 秒的测试 49 秒恢复。
+2. 用 uinput 造的假 `Lid Switch` 设备：内核**只在状态变化时**才把 SW 事件送给客户端，
+   每轮写入同一个值会被静默丢弃（表现为 logind 看到一次、晚打开的读端一条都收不到）。
+   模拟脚本 `tools/lid/lidsim.py` 改成"先发相反值再发目标值"，之后与真合盖完全一致。
+
+实测（设备 A）：`test 45` → 亮度 1023→0、`policy0 max` 1547000→1014000、定时器 active，
+**49 秒自动恢复**；uinput 模拟合盖/开盖与真机同路径，`logind LidClosed` 也正确翻转。
+开关进 `gemini-config`（硬件开关组「合盖省电」，默认开）。

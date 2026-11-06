@@ -58,6 +58,25 @@ grep ^MAKEFLAGS /etc/makepkg.conf    # 落地结果
 / `ninja -j8` 时命令行优先；`ninja` 本身没有"并发数"环境变量（`NINJAFLAGS` 实测无效），
 它只认 `-j`，通过 `cmake --build` 驱动时由 `CMAKE_BUILD_PARALLEL_LEVEL` 转交。
 
+### lidpower：合盖省电（默认开）
+
+合盖时把背光写成 0、CPU 切到 `gemini-cpufreq eco`；开盖恢复原亮度与全频段。
+之所以自己做而不是用 PowerDevil/logind：这块板 mtk-drm 的 DSI 不响应 DPMS（关屏无效、
+背光不灭），而 logind 的 `HandleLidSwitch` 只能选内建动作、sleep target 又已 mask。
+
+```bash
+gemini-config nonint do_lidpower 0    # 开（默认）
+gemini-config nonint do_lidpower 1    # 关（会先把亮度恢复再停服务）
+gemini-config nonint get_lidpower     # 查询
+```
+
+实现：`gemini-lid-watch`（python，读 `SW_LID`，板上是 `gpio-keys`）→
+`gemini-lid-power closed|opened`。安全网见 `/etc/gemini/lid-power.conf` 的
+`MAX_DARK_SEC`（默认 900 秒）：每次合盖都会 arm 一个 systemd 定时器，到点无条件点亮，
+人不在家也不会卡在黑屏；任何时候 `sudo gemini-lid-power opened` 都能救回来。
+自动接管的 logind 行为：`/etc/systemd/logind.conf.d/50-gemini-lid.conf` 把
+`HandleLidSwitch*` 设成 `ignore`。
+
 ### touchpad：触摸屏当相对指针（触摸板模式）
 
 ```

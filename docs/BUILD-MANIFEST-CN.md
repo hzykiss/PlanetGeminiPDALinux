@@ -25,6 +25,8 @@
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
 | `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
 | `gemini-rdp-certgen` | 给 krdp 生成自签 TLS 证书（`~/.local/share/krdpserver/krdp.{crt,key}`，幂等）。krdpserver **自己不会生成**，缺证书会直接退出；由用户单元的 `ExecStartPre=-` 和 `gemini-rdp on` 调用 |
+| `gemini-lid-power` | 合盖省电本体：`closed`（记住亮度→写 0→`gemini-cpufreq eco`）、`opened`（恢复→`full`）、`status`、`test [秒]`、`toggle`。每次合盖都会 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器，到点无条件点亮；无记录亮度时不乱改亮度 |
+| `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
 | `gemini-remote-exec` | 应急命令通道：`gemini-remote-exec.socket` 在 2222 监听但只允许 10.15.0.0/16（USB 线侧），每连接一个 `gemini-remote-exec@.service`；每行一条 `bash -c`，`__END__ rc=n` 结束。sshd 起不来时仍能进设备（`tools/gemini-remote.sh`），`/etc/gemini/no-remote-exec` 可关闭 |
@@ -195,6 +197,16 @@
 
 > 这两个是**屏蔽**（symlink → `/dev/null`），所以只写进本表、不写进上面 `unit <名字>`
 > 的机器可读块——阶段 3 的 `[ -f ]` 检查会把 `/dev/null` 判成"镜像缺单元"。
+### 7a-1. 合盖省电（条目四）与 logind 的关系
+
+| 文件 | 说明 |
+| --- | --- |
+| `/etc/gemini/lid-power.conf` | `MAX_DARK_SEC=900`（救生定时器秒数）、`ECO=1`；不是 gemini-* 单元的一部分，故只在此登记 |
+| `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
+
+`gemini-lid-power.service` 是普通 systemd 单元（已在上面 `unit` 块里登记），
+它的状态由 `gemini-config` 的「合盖省电」开关（`lidpower`，默认开）控制。
+
 ### 7a-2. 存储 / 媒体 / 远程桌面（构建期直接带上）
 
 | 项 | 落在哪 | 说明 |
@@ -257,6 +269,8 @@ cmd gemini-session-type
 cmd gemini-time-sync
 cmd gemini-touchpad-check
 cmd gemini-rdp
+cmd gemini-lid-power
+cmd gemini-lid-watch
 cmd gemini-rdp-certgen
 cmd gemini-swapfile
 cmd gemini-usb-gateway
@@ -288,6 +302,7 @@ unit gemini-quiet-console.service
 unit gemini-session-guard.service
 unit gemini-session-guard.timer
 unit gemini-time-sync.service
+unit gemini-lid-power.service
 unit gemini-swapfile.service
 unit gemini-time-sync.timer
 unit gemini-usb-gateway.service

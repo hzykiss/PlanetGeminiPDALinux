@@ -1,0 +1,17 @@
+[Unit]
+Description=Gemini 合盖省电（读 SW_LID → 背光 0 + CPU eco）
+Documentation=file:///usr/local/bin/gemini-lid-power
+After=local-fs.target
+# 有人手工关掉时，touch 这个文件即可（gemini-config 的开关也是用 enable/disable）
+ConditionPathExists=!/etc/gemini/no-lid-power
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-lid-watch
+Restart=always
+RestartSec=3
+# 只读 evdev + 写背光/频率，给最小权限
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

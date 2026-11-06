@@ -95,11 +95,42 @@
 
 `ksecretd`（68 MB）没动：KWallet 虽在自动登录下解不开，但 KDE 组件会读它，动了容易出对话框。
 
-## 4. ⬜ 合盖省电（当前最大浪费）
+## 4. ✅ 合盖省电（自研 lid 守护 + 救生定时器，2026-11-06 22:2x 完成）
 
-mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` → **合盖后屏幕常亮 + CPU 全速**。
-实验：合盖 → 背光写 0（或 1/1023）+ `gemini-cpufreq eco`，测能否真黑且可恢复；
-可行就做成默认策略（`lid-action` 钩子 + `gemini-config` 开关）。
+mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕常亮 + CPU 全速**。
+现在改成自研：`gemini-lid-watch`（python 读 `SW_LID`）→ `gemini-lid-power closed/opened`
+→ 合盖 背光 0 + `gemini-cpufreq eco`，开盖恢复原亮度 + `full`。
+
+| 文件 | 作用 |
+| --- | --- |
+| `/usr/local/bin/gemini-lid-watch` | 扫 `/sys/class/input/event*/device/capabilities/sw` 里 `SW_LID` 位为 1 的设备（板上是 `gpio-keys`），闭/开时调 handler |
+| `/usr/local/bin/gemini-lid-power` | `closed`（记亮度→0→eco）、`opened`（恢复→full）、`status`、`test [秒]`、`toggle` |
+| `/etc/gemini/lid-power.conf` | `MAX_DARK_SEC=900`（救生定时器秒数）、`ECO=1` |
+| `gemini-lid-power.service` | 守护进程（`Restart=always`，`multi-user.target.wants` 已 enable） |
+| `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore`（三条），免得 logind 去 suspend 已被 mask 的 target |
+| `gemini-config` 开关 `lidpower` | 硬件开关组「合盖省电」，默认开；`nonint do_lidpower 0|1`、`get_lidpower` |
+
+**安全网（无人值守也要能恢复）**
+
+1. 每次合盖都 arm `systemd-run --on-active=900s --timer-property=AccuracySec=1s
+   --unit=gemini-lid-restore … opened` —— 到点**无条件**点亮，与守护进程死活无关。
+2. 开盖立即取消定时器；没有记录到亮度时**不动亮度**（早期版本会拉到最大 1023）。
+3. 守护进程 SIGTERM 退出前恢复；开机用 `EVIOCGSW` 对账（盖开着却残留合盖状态 → 立刻恢复）。
+4. 所有 `SW_LID` 设备消失（驱动异常）也恢复。
+5. 任何情况下 root 一条 `gemini-lid-power opened` 救回。
+
+**踩到的两个坑**
+
+* `OnActiveSec` 默认有 **1 分钟精度窗口**：60 秒的救生索实测拖到 ~120 秒才触发
+  （第一次测试屏幕黑着等到 66 秒还没亮）。必须 `--timer-property=AccuracySec=1s`，
+  改完 45 秒的测试 **49 秒**就恢复。
+* uinput 模拟设备：内核**只在状态变化时**才把 `SW` 事件送给客户端，每轮发同一个值会被静默丢弃
+  （logind 只看到一次，晚打开的读端一条都收不到）。`tools/lid/lidsim.py` 改成先发相反值
+  再发目标值，之后模拟与真合盖走完全相同的路径。
+
+**实测（设备 A）**：`gemini-lid-power test 45` → 亮度 1023→0、`policy0 max` 1547000→1014000、
+定时器 active，**49 秒自动恢复**并取消定时器；uinput 模拟合盖 `logind LidClosed=true`、
+亮度 0 + eco + 900 s 定时器，模拟开盖亮度回到 1023、频率回全频段。
 
 ## 5. ⬜ FGADC 电流标度标定
 

@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""gemini-lid-watch —— 监听 SW_LID（合盖开关），把合盖/开盖交给 gemini-lid-power。
+
+为什么不用现成的：
+  * PowerDevil 的 LidAction 只支持「挂起/关屏/关机…」，这台机器的 mtk-drm 面板
+    不响应 DPMS（关屏无效、背光不灭），sleep target 又被 mask 了，所以合盖基本
+    什么也省不下。
+  * systemd-logind 的 HandleLidSwitch 同样只能选内建动作，不能跑脚本。
+
+设备来自 /sys/class/input/event*/device/capabilities/sw 里 SW_LID 位（bit0）为 1
+的那些（板子上是 gpio-keys）。测试时用 uinput 造的假 "Lid Switch" 也会被看到，
+也就是说模拟触发和真合盖走完全相同的代码路径。
+
+安全网（无人值守时最要紧）：
+  * 启动时先用 EVIOCGSW 读一次真实状态：如果盖是开的却有 /run/gemini-lid-power.state
+    （上次没恢复成功、守护崩过、刚重启），立刻恢复亮度；
+  * 所有 SW_LID 设备都消失（驱动异常）时也恢复亮度；
+  * 收到 SIGTERM/SIGINT 时恢复亮度再退出；
+  * 真正的"到点必恢复"由 gemini-lid-power 里的 systemd 定时器兜底，不依赖本进程。
+"""
+import errno
+import fcntl
+import glob
+import os
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+EV_SW = 0x05
+SW_LID = 0x00
+EVENT_SIZE = 24  # arm64: struct input_event = timeval(2x8) + u16 + u16 + s32
+EVIOCGSW_8 = 0x8008451B  # _IOC(_IOC_READ, 'E', 0x1b, 8)
+HANDLER = "/usr/local/bin/gemini-lid-power"
+STATE = "/run/gemini-lid-power.state"
+
+
+def log(msg):
+    sys.stderr.write("[lid-watch] %s\n" % msg)
+    sys.stderr.flush()
+    try:
+        subprocess.call(["logger", "-t", "gemini-lid-watch", "--", msg])
+    except OSError:
+        pass
+
+
+def lid_devices():
+    """返回所有带 SW_LID 能力的 /dev/input/eventN。"""
+    out = []
+    for cap in glob.glob("/sys/class/input/event*/device/capabilities/sw"):
+        try:
+            with open(cap) as f:
+                mask = int(f.read().strip() or "0", 16)
+        except (OSError, ValueError):
+            continue
+        if mask & (1 << SW_LID):
+            out.append("/dev/input/" + cap.split("/")[4])
+    return out
+
+
+def lid_closed_now(dev):
+    """EVIOCGSW 读当前开关状态；返回 True/False/None(读不到)。"""
+    try:
+        fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        buf = fcntl.ioctl(fd, EVIOCGSW_8, b"\0" * 8)
+        return bool(buf[SW_LID // 8] & (1 << (SW_LID % 8)))
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def call(state):
+    log("调用 handler: " + state)
+    try:
+        subprocess.call([HANDLER, state])
+    except OSError as exc:
+        log("handler 失败: %s" % exc)
+
+
+def reconcile():
+    """开机/重启后自愈：盖子明明是开的，却留下"已合盖"状态 → 立刻恢复亮度。"""
+    if not os.path.exists(STATE):
+        return
+    states = [lid_closed_now(d) for d in lid_devices()]
+    if any(s is True for s in states):
+        log("启动对账：盖仍是合着的，保持现状")
+        return
+    log("启动对账：发现残留的合盖状态但盖是开的 → 恢复亮度")
+    call("opened")
+
+
+def die_gracefully(signum, _frame):
+    log("收到信号 %d，恢复亮度后退出" % signum)
+    if os.path.exists(STATE):
+        call("opened")
+    sys.exit(0)
+
+
+def main():
+    signal.signal(signal.SIGTERM, die_gracefully)
+    signal.signal(signal.SIGINT, die_gracefully)
+    reconcile()
+
+    fds = {}
+    last = None
+    log("启动，当前 SW_LID 设备: %s" % (", ".join(lid_devices()) or "(无)"))
+    while True:
+        seen = lid_devices()
+        if fds and not seen:
+            log("SW_LID 设备全部消失 → 恢复亮度")
+            call("opened")
+            for fd in fds.values():
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            fds = {}
+            last = None
+            time.sleep(3)
+            continue
+
+        for dev in seen:
+            if dev in fds:
+                continue
+            try:
+                fds[dev] = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+                log("监听 " + dev)
+            except OSError as exc:
+                log("打开 %s 失败: %s" % (dev, exc))
+
+        if not fds:
+            time.sleep(2)
+            continue
+
+        try:
+            ready, _, _ = select.select(list(fds.values()), [], [], 5)
+        except OSError:
+            ready = []
+
+        for fd in ready:
+            try:
+                data = os.read(fd, EVENT_SIZE * 64)
+            except OSError as exc:
+                if exc.errno == errno.EAGAIN:
+                    continue
+                for dev, f in list(fds.items()):
+                    if f == fd:
+                        try:
+                            os.close(f)
+                        except OSError:
+                            pass
+                        del fds[dev]
+                continue
+            for off in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
+                _, _, etype, code, value = struct.unpack_from("=qqHHi", data, off)
+                if etype == EV_SW and code == SW_LID:
+                    state = "closed" if value else "opened"
+                    if state != last:
+                        last = state
+                        call(state)
+
+
+if __name__ == "__main__":
+    main()
