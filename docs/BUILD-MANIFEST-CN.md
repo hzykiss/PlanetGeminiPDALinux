@@ -256,6 +256,7 @@ unit gemini-session-guard.service
 unit gemini-session-guard.timer
 unit gemini-time-sync.service
 unit gemini-time-sync.timer
+unit gemini-usb-gateway.service
 unit gemini-touchpad.service
 unit gemini-verbose-on-shutdown.service
 unit gemini-wifi-bestap.service

@@ -1,0 +1,18 @@
+[Unit]
+Description=Default route over the USB gadget link (host NATs for us)
+Documentation=file:/usr/local/bin/gemini-usb-gateway
+# The initramfs gives usb0 its address (10.15.19.82 / 10.15.20.83 by serial) but
+# no default route, and NetworkManager leaves usb0 alone, so without this a
+# freshly flashed image has no network at all: gemini-time-sync cannot reach an
+# HTTP date source (the RTC has no backup cell and can be months off) and pacman
+# cannot resolve anything.  Harmless when the host is absent: the helper exits 0.
+ConditionPathExists=/sys/class/net/usb0
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-usb-gateway
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

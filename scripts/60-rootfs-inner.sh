@@ -558,14 +558,22 @@ CONF
 	# helper, kactivitymanagerd tracks KDE Activities (KOS keeps its own usage
 	# counters), xembedsniproxy/gmenudbusmenuproxy only serve X11 tray icons and GTK
 	# global menus, and baloo indexes files on a slow eMMC.  Masking them keeps the
-	# units from being started at all, which measured ~240 MB of RSS and left no new
-	# journal warnings.  Xwayland and plasma-polkit-agent are deliberately kept: X11
-	# programs and GUI privilege prompts may still be needed.
-	mkdir -p "$ROOT/etc/systemd/user"
-	for _u in plasma-kaccess plasma-kactivitymanagerd plasma-xembedsniproxy \
-		plasma-gmenudbusmenuproxy kde-baloo at-spi-dbus-bus xdg-document-portal; do
-		ln -sf /dev/null "$ROOT/etc/systemd/user/$_u.service"
-	done
+	# units from being started at all, which measured ~240 MB of RSS on the NextKDE
+	# image.
+	#
+	# NEXTKDE ONLY.  Masking plasma-kactivitymanagerd in a stock Plasma image makes
+	# plasmashell abort its whole shell load ("Aborting shell load: The activity
+	# manager daemon (kactivitymanagerd) is not running") - which shows up as a black
+	# screen with nothing but a mouse cursor, while Konsole and other windows still
+	# draw fine because KWin is healthy.  That regression was shipped to device A on
+	# 2026-11-06 and cost an afternoon; keep this list inside the nextkde branch.
+	if [ "${DESKTOP:-}" = nextkde ]; then
+		mkdir -p "$ROOT/etc/systemd/user"
+		for _u in plasma-kaccess plasma-kactivitymanagerd plasma-xembedsniproxy \
+			plasma-gmenudbusmenuproxy kde-baloo at-spi-dbus-bus xdg-document-portal; do
+			ln -sf /dev/null "$ROOT/etc/systemd/user/$_u.service"
+		done
+	fi
 	# The mt6797 wifi driver has no CQM/roam support in older kernels, so nothing
 	# made the station leave a weak AP it associated with at boot.
 	mkdir -p "$ROOT/etc/systemd/system/timers.target.wants"
@@ -792,7 +800,10 @@ if chroot "$ROOT" /bin/bash -c '
 	if [ -n "${PI_API_KEY_ENV:-}" ] && [ -f "/secrets/pi/${PI_API_KEY_ENV}.key" ]; then
 		KEY="$(cat "/secrets/pi/${PI_API_KEY_ENV}.key")"
 		install -d "$ROOT/home/gemini/.config/environment.d"
-		printf 'export %s=%s\n' "$PI_API_KEY_ENV" "$KEY" \
+		# environment.d parses plain KEY=value lines only: an "export " prefix makes
+		# systemd reject the line ("invalid variable name") and the key never reaches
+		# the session - observed on device A on 2026-11-06.
+		printf '%s=%s\n' "$PI_API_KEY_ENV" "$KEY" \
 			> "$ROOT/home/gemini/.config/environment.d/50-pi.conf"
 		chmod 0600 "$ROOT/home/gemini/.config/environment.d/50-pi.conf"
 		echo "[rootfs] pi API key installed as $PI_API_KEY_ENV"

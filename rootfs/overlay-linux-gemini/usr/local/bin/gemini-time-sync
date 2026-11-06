@@ -13,6 +13,13 @@
 #   ② HTTP "Date:" 头：只要能上网（80 端口）就能对时，精度约 1 秒，不受 UDP 被拦影响；
 #   ③ NTP：只有 HTTP 全失败时才顺手打开 systemd-timesyncd 试一下，不等它。
 #
+# 没网的时候先想办法弄到网：插着 USB 线时宿主机就是 NAT 网关，但 initramfs
+# 不加默认路由，NetworkManager 也不接管 usb0（2026-11-06 在 A 机上实测：镜像
+# 开完机 `ip route` 里没有 default，time-sync 因此永远失败）。
+if [ -x /usr/local/bin/gemini-usb-gateway ]; then
+	/usr/local/bin/gemini-usb-gateway >/dev/null 2>&1 || true
+fi
+
 # 用法：
 #   gemini-time-sync               校时（timer 每 15 分钟调一次，内部节流到 6 小时一次）
 #   gemini-time-sync --boot        开机会话：先按单调时钟恢复，再校时

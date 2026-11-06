@@ -2431,3 +2431,28 @@ Symbols Nerd 2 face + Meslo 72 face；`keyd` + `pmic.conf`、touchpad 单元 ena
 已知但不改：`clang/lld/llvm` 没装（`gemini-build-module` 会打印要装的包，1.2 GB 放不进 6 GiB 镜像）；
 镜像内剩余空间只有 ~550 MB（首次开机 `gemini-firstboot-resize` 会占满 57.5 G）；`/etc/gemini/bootlog-push`
 这一轮保留（开机 25 s 推诊断日志，验证完再关）。
+
+### 2026-11-06 12:2x A 机刷入后黑屏只剩光标 → plasmashell 放弃加载（已修）
+
+A 机（`0x22da8f3a`）用 12:16 的镜像刷入成功（boot+linux 6 GiB，100%，`Download Succeeded`），
+起来后 sshd/sudo/桌面进程都在，但屏幕全黑只有一个鼠标光标，`spectacle` 截图只有窗口和黑底。
+`journalctl -b | grep "Aborting shell load"` 给出真因：
+
+```
+Aborting shell load: The activity manager daemon (kactivitymanagerd) is not running.
+```
+
+`plasma-kactivitymanagerd` 被掩码成 `/dev/null`（那是 11-05 给 NextKDE 省 240 MB 用的优化），
+而掩码代码写在 `scripts/60-rootfs-inner.sh` 的**公共段**里，于是 stock KDE 镜像也被掩掉，
+plasmashell 直接放弃整壳（壁纸、面板、桌面全没有）。窗口能画是因为 KWin 本身没问题。
+
+现场验证修法（不用重刷）：删掉 7 个掩码 → daemon-reload → 重启 kactivitymanagerd →
+重启 plasmashell，8 秒后壁纸 + 底部面板 + 系统托盘全部出现（截图 `/tmp/a3.png`，1.1 MB vs 之前的 6.9 KB 纯黑）。
+镜像侧已把掩码块挪进 `DESKTOP=nextkde` 分支，12:30 重打包并复核（`/etc/systemd/user` 里已无掩码）。
+
+同一轮顺带修掉的两个镜像问题（A 机上实测过）：
+- `environment.d/50-pi.conf` 之前写成 `export DEEPSEEK_API_KEY=...` → systemd 报 `invalid variable name` 并丢弃，
+  pi 的 key 从未生效；改成 `KEY=value` 后 `systemctl --user show-environment` 里能看到。
+- 新刷镜像没有默认路由（initramfs 只配地址，NM 不接管 usb0）→ `gemini-time-sync` 永远失败、RTC 差 18 天；
+  新增 `gemini-usb-gateway.service`（开机加默认路由）并在 `gemini-time-sync` 里兜底调用，
+  实测校时成功、`ping 1.1.1.1` 通（主机侧要开 `ip_forward` + 对 10.15.19.0/24、10.15.20.0/24 都做 MASQUERADE）。
