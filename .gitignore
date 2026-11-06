@@ -20,3 +20,9 @@ __pycache__/
 out-kali/
 images/
 dsp-sender
+
+# 抓包/仿真工具的构建产物（二进制，不入库）
+tools/gnss-capture/libcap.so
+tools/gnss-capture/ptrace-dump
+tools/gnss-capture/trig
+tools/gnss-minihost/emu_dsp
