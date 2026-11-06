@@ -67,7 +67,7 @@ default_state() { # 0 = on, 1 = off (raspi-config convention)
 # MAKEFLAGS / CMAKE_BUILD_PARALLEL_LEVEL / CARGO_BUILD_JOBS。
 JOBS_MIN=1
 JOBS_MAX=10
-JOBS_DEFAULT=8
+JOBS_DEFAULT=4
 jobs_default() { echo "$JOBS_DEFAULT"; }
 jobs_valid() {
 	case "${1:-}" in '' | *[!0-9]*) return 1 ;; esac
@@ -607,8 +607,10 @@ nonint() {
 	# 编译并发数是 1-10 的数值，不是 0/1 开关，先单独处理
 	get_jobs) get_jobs; exit 0 ;;
 	do_jobs)
+		# do_jobs default = 用内置默认值（构建脚本用它，免得把默认值抄成两份）
+		[ "${2:-}" = default ] && set -- "$1" "$(jobs_default)"
 		jobs_valid "${2:-}" ||
-			die "用法: gemini-config nonint do_jobs $JOBS_MIN-$JOBS_MAX"
+			die "用法: gemini-config nonint do_jobs $JOBS_MIN-$JOBS_MAX|default"
 		is_root || die "需要 root"
 		do_jobs "$2" || die "do_jobs $2 失败"
 		set_config_var jobs "$2"

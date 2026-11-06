@@ -307,11 +307,11 @@ systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 # --- 本地编译的内存护栏 ---------------------------------------------------
 # Gemini 是 10 核 + 3.6 GB 内存：makepkg/cmake 默认按核心数并行，yay 装 C++
 # 包（wiliwili / qt 系）在链接阶段直接 OOM，表现为"编译卡死"。
-# 并发数由 gemini-config 统一管理（默认 8，可 1-10），它同时写
+# 并发数由 gemini-config 统一管理（默认 4，可 1-10），它同时写
 #   /etc/makepkg.conf 的 MAKEFLAGS、/etc/environment.d 和 /etc/profile.d；
 # 开机由 gemini-config-apply.service 按 state.conf 再写一遍（幂等）。
 if [ -x /usr/local/bin/gemini-config ]; then
-	/usr/local/bin/gemini-config nonint do_jobs 8 >/dev/null 2>&1 ||
+	/usr/local/bin/gemini-config nonint do_jobs default >/dev/null 2>&1 ||
 		echo "[rootfs] WARNING: gemini-config do_jobs 8 失败（镜像不带宽带编译护栏）"
 else
 	echo "[rootfs] WARNING: 没有 gemini-config，跳过编译并发数设置" >&2
