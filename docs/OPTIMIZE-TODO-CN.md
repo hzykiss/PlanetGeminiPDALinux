@@ -42,7 +42,7 @@
 `gemini-gpu-freq` 4.1 s、`gemini-wifi` 4.1 s（它们并行，但都在 `multi-user.target` 之前）。
 把这几个改挂到 `graphical.target` 之后能再省 4–5 s，代价是桌面头一秒用默认 CPU/GPU 频率——留作备选，未做。
 
-## 2. ⬜ 实用件补齐（零风险）
+## 2. ✅ 实用件补齐（零风险，2026-11-06 18:1x 完成）
 
 | 缺 | 后果 | 包 |
 | --- | --- | --- |
@@ -50,6 +50,27 @@
 | `gst-plugins-good`、`gst-plugins-bad` | 镜像里写了 `GST_PLUGIN_FEATURE_RANK=jpegdec:MAX,v4l2jpegenc:MAX…`，但插件不在 → **这套选路配置是死的**；gst 应用连 JPEG 都解不了 | `pacman -S gst-plugins-good gst-plugins-bad` |
 | `krdp`（已装未启） | `app-org.kde.krdpserver` disabled、3389 无监听 | enable 该用户单元（客户端记得关 NLA） |
 | 浏览器 | 一个都没有 | 按用户意愿装 firefox / falkon |
+
+**做法**：全部进构建，刷完即用，不用再手工装/配一次。
+
+* `scripts/rootfs/build.sh` 基础包加 `exfatprogs ntfs-3g`（存储），图形栈加 `gst-plugins-good gst-plugins-bad gst-libav`；
+  `GST_PLUGIN_FEATURE_RANK` 那套 JPEG 选路配置（`jpegdec:MAX,v4l2jpegdec:0,jpegenc:0,v4l2jpegenc:MAX`）
+  **现在是有效的**——插件到位后 `v4l2jpegdec`/`v4l2jpegenc` 才真正注册（rank 257），
+  实测 `gst-inspect-1.0 v4l2jpegdec` 有输出。
+* RDP：`gemini-rdp`（on/off/status）+ `gemini-rdp-certgen` 两个命令进 overlay；
+  `desktops/kde.sh` 写 `~/.config/krdpserverrc`（`SystemUserEnabled=true` + 证书路径）、
+  给用户单元挂 `ExecStartPre=-/usr/local/bin/gemini-rdp-certgen`、并建
+  `plasma-workspace.target.wants/app-org.kde.krdpserver.service` 的 enable 链接 →
+  **开箱即用**（第一次启动自动生成自签证书）。
+
+**踩到的坑**：`krdpserver` 自己不会生成 TLS 证书，缺了直接退出
+（`No users configured for login.` → 配好 PAM 后又变成
+`A valid TLS certificate ("") and key ("") is required for the server to run!`），
+必须由 `ExecStartPre` 生成；证书走 `openssl req -x509`，写在
+`~/.local/share/krdpserver/krdp.{crt,key}`（key 600）。
+
+**实测（设备 A）**：`gemini-rdp on` → `active`、`3389/tcp` 在听、`openssl s_client` 能握手；
+`off` → 端口消失；`on` → 又回来。exfat/ntfs 用 loop 文件实测可挂载。
 
 ## 3. ⬜ 内存再省 100–150 MB
 

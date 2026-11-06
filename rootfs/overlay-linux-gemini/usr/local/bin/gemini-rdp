@@ -1,0 +1,93 @@
+#!/bin/sh
+# gemini-rdp — 开/关 Gemini 上的 RDP 服务端（KDE krdp）
+#
+# krdp 随 plasma 一起装好（/usr/bin/krdpserver），但它的用户单元默认不启用。
+# 开起来之后 Windows mstsc / xfreerdp3 就能连这块屏（镜像是当前已登录的会话，
+# 不是新开一个 X 会话）。
+#
+# 用法:
+#   gemini-rdp            # 同 status
+#   gemini-rdp on         # 启用并立即启动（开机自启）
+#   gemini-rdp off        # 停止并取消开机自启
+#   gemini-rdp status     # 状态 + 3389 是否在听
+#
+# ⚠️ 安全提醒：本机没有防火墙，开了就是**整个局域网**都能连；认证用的是系统
+#    账号密码（镜像里 gemini/root 的初始密码都是 gemini）。只在可信网络里开。
+# ⚠️ 客户端必须关掉 NLA：krdp 不支持 CredSSP。Windows 用 .rdp 文件加
+#    enablecredsspsupport:i:0；Linux 用 xfreerdp3 /cert:ignore /sec:tls
+
+set -eu
+UNIT=app-org.kde.krdpserver.service
+RUNAS=${GEMINI_RDP_USER:-gemini}
+PORT=${GEMINI_RDP_PORT:-3389}
+
+usage() {
+	cat <<'TXT'
+用法: gemini-rdp [on|off|status]
+  on      启用并启动 RDP 服务端（开机自启）
+  off     停止并取消开机自启
+  status  显示状态（默认）
+TXT
+}
+
+userctl() {
+	systemctl --user --machine="${RUNAS}@.host" "$@"
+}
+
+listening() {
+	ss -ltnH 2>/dev/null | awk -v p=":${PORT}\$" '$4 ~ p {found=1} END{exit !found}'
+}
+
+case "${1:-status}" in
+on)
+	if [ "$(id -u)" != 0 ]; then
+		echo "gemini-rdp: 需要 root（要操作 ${RUNAS} 的用户单元）：sudo gemini-rdp on" >&2
+		exit 1
+	fi
+	if ! command -v krdpserver >/dev/null 2>&1; then
+		echo "gemini-rdp: 没装 krdpserver（pacman -S krdp）" >&2
+		exit 1
+	fi
+	# krdpserver 缺证书会直接退出，先备好（幂等）
+	if [ -x /usr/local/bin/gemini-rdp-certgen ]; then
+		runuser -u "$RUNAS" -- /usr/local/bin/gemini-rdp-certgen >/dev/null 2>&1 || true
+	fi
+	userctl enable --now "$UNIT"
+	sleep 2
+	if listening; then
+		echo "RDP 已开启：${PORT}/tcp 在听。连接用 ${RUNAS} + 系统密码；客户端要关 NLA。"
+	else
+		echo "RDP 单元已 enable，但 ${PORT} 还没在听——看日志：" >&2
+		echo "  journalctl --user --machine=${RUNAS}@.host -u ${UNIT} -n 30" >&2
+		exit 1
+	fi
+	;;
+off)
+	if [ "$(id -u)" != 0 ]; then
+		echo "gemini-rdp: 需要 root：sudo gemini-rdp off" >&2
+		exit 1
+	fi
+	userctl disable --now "$UNIT" || true
+	echo "RDP 已关闭（开机也不会再起）。"
+	;;
+status)
+	printf '单元       : %s\n' "$UNIT"
+	en=$(userctl is-enabled "$UNIT" 2>/dev/null || true); [ -n "$en" ] || en=no
+	st=$(userctl is-active "$UNIT" 2>/dev/null || true); [ -n "$st" ] || st=inactive
+	printf '已启用     : %s\n' "$en"
+	printf '运行状态   : %s\n' "$st"
+	if listening; then
+		printf '端口       : %s/tcp 在听\n' "$PORT"
+	else
+		printf '端口       : %s/tcp 没在听\n' "$PORT"
+	fi
+	printf '二进制     : %s\n' "$(command -v krdpserver 2>/dev/null || echo '未安装(krdp)')"
+	;;
+-h|--help|help)
+	usage
+	;;
+*)
+	usage >&2
+	exit 2
+	;;
+esac

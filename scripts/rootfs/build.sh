@@ -110,7 +110,8 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	i2c-tools usbutils pciutils evtest \
 	networkmanager dhcpcd zram-generator bash-completion \
 	wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
-	bluez bluez-utils alsa-utils
+	bluez bluez-utils alsa-utils \
+	exfatprogs ntfs-3g
 
 if [ "${DESKTOP}" != none ]; then
 	pacman_install "图形栈（mesa/pipewire/字体/portal…）" \
@@ -119,7 +120,8 @@ if [ "${DESKTOP}" != none ]; then
 		ttf-nerd-fonts-symbols ttf-nerd-fonts-symbols-mono \
 		pipewire pipewire-pulse wireplumber wlr-randr \
 		xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
-		rtkit keyd git sassc
+		rtkit keyd git sassc \
+		gst-plugins-good gst-plugins-bad gst-libav
 fi
 
 # noto-fonts-cjk 会装 7 个 Sans 字重 + 7 个 Serif（每个 TTC 16-27 MB），Qt 会把

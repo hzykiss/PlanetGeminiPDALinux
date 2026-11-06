@@ -1,0 +1,34 @@
+#!/bin/sh
+# gemini-rdp-certgen — 给 krdp 生成自签 TLS 证书（krdpserver 自己不生成）
+#
+# krdpserver 启动时只要 krdpserverrc 里没有可用的 Certificate/CertificateKey
+# 就直接退出：
+#   A valid TLS certificate ("") and key ("") is required for the server to run!
+# 所以第一次用 RDP 之前得先有证书。由 gemini-rdp 和用户单元的 ExecStartPre 调用，
+# 幂等：证书已存在就什么都不做。
+set -eu
+DIR=${GEMINI_RDP_CERTDIR:-$HOME/.local/share/krdpserver}
+CRT=$DIR/krdp.crt
+KEY=$DIR/krdp.key
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/krdpserverrc
+
+[ -s "$CRT" ] && [ -s "$KEY" ] && exit 0
+
+command -v openssl >/dev/null 2>&1 || { echo "gemini-rdp-certgen: 没有 openssl" >&2; exit 1; }
+
+mkdir -p "$DIR"
+umask 077
+openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
+	-subj "/CN=gemini-krdp" -keyout "$KEY" -out "$CRT" >/dev/null 2>&1
+chmod 600 "$KEY"
+chmod 644 "$CRT"
+
+# 把路径写进 krdpserverrc（[General] 段），已经有就不动
+mkdir -p "$(dirname "$CONF")"
+if ! grep -q '^Certificate=' "$CONF" 2>/dev/null; then
+	if ! grep -q '^\[General\]' "$CONF" 2>/dev/null; then
+		printf '[General]\n' >> "$CONF"
+	fi
+	printf 'Certificate=%s\nCertificateKey=%s\n' "$CRT" "$KEY" >> "$CONF"
+fi
+echo "gemini-rdp-certgen: 已生成 $CRT"

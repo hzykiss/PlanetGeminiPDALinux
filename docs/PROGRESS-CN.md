@@ -2605,3 +2605,25 @@ makepkg 改成 `-j4`；TUI 用假 whiptail（结果必须写 **stderr**，因为
 本次没启动；系统 `running`、0 failed、桌面正常。剩余 blame 前四名（`gemini-cpufreq` 6.7 s、
 `gemini-config-apply` 5.4 s、`gemini-gpu-freq` 4.1 s、`gemini-wifi` 4.1 s）是并行的硬件初始化，
 要把它们挪到 `graphical.target` 之后才能再省 4–5 s，留作备选。
+
+### 2026-11-06 18:1x 条目二：实用件补齐（全部进构建，刷完即用）
+
+按"后面构建能直接带上、刷完不用再做一次"的要求，这一轮没有一条是设备上的临时操作：
+
+| 项 | 落在哪 | 刷机后状态 |
+| --- | --- | --- |
+| `exfatprogs` + `ntfs-3g` | `scripts/rootfs/build.sh` 基础包 | U 盘/移动硬盘能挂（loop 文件实测 exfat、ntfs 都 OK） |
+| `gst-plugins-good/bad` + `gst-libav` | 同上，图形栈 | `/etc/environment.d/50-gemini-codecs.conf` 里那套 JPEG 选路终于**有效**：插件到位后 `v4l2jpegdec`/`v4l2jpegenc` 才注册（rank 257），`gst-inspect-1.0 v4l2jpegdec` 正常；`avdec_h264` 软解也就位 |
+| RDP 服务端 | `desktops/kde.sh` + overlay `gemini-rdp` / `gemini-rdp-certgen` | krdp 默认启用，3389 开箱在听 |
+
+krdp 的两个坑（都记进 TODO 文档）：① 没配 users 直接退出（`No users configured for login.`）——
+用 `krdpserverrc` 的 `SystemUserEnabled=true` 走 PAM；② **它自己不生成 TLS 证书**，
+缺了就 `A valid TLS certificate ("") and key ("") is required for the server to run!`，
+所以给用户单元挂 `ExecStartPre=-/usr/local/bin/gemini-rdp-certgen`，首次启动生成自签证书
+（`~/.local/share/krdpserver/krdp.crt` + `.key` 600）。客户端仍要关 NLA（krdp 无 CredSSP），
+Linux 用 `xfreerdp3 /cert:ignore /sec:tls`。
+
+实测（设备 A）：`gemini-rdp on` → `active` + `3389/tcp` 在听 + `openssl s_client` 能握手；
+`gemini-rdp off` → 端口消失；再 `on` → 回来。镜像离线核对：六个新包、两个新命令（755）、
+`krdpserverrc`、certgen drop-in、`plasma-workspace.target.wants` 链接、`libgstvideo4linux2.so` 与
+`libgstlibav.so` 全在。
