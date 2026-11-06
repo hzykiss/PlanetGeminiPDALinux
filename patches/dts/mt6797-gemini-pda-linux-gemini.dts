@@ -901,8 +901,13 @@
 
 	thermal-zones {
 		soc-thermal {
-			/* Full-rate load can reheat faster than a one-second poll. */
-			polling-delay = <100>;
+			/*
+			 * 2026-11-06: 100 ms 轮询在 10 核机器上是白烧 CPU —— 热区
+			 * 每 100 ms 唤醒一次 thermal kworker；实测满载 A72（2.587 GHz）
+			 * 温度只到 ~46 C，而第一个跳变点是 85 C，余量极大，1 s 一拍
+			 * 完全够用。被动轮询（真正开始降频时）保持 40 ms 不变。
+			 */
+			polling-delay = <1000>;
 			polling-delay-passive = <40>;
 			thermal-sensors = <&thermal>;
 

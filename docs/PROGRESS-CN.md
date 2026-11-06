@@ -2681,3 +2681,24 @@ PowerDevil 的 `LidAction` 和 logind 的 `HandleLidSwitch` 又都只能选内�
 实测（设备 A）：`test 45` → 亮度 1023→0、`policy0 max` 1547000→1014000、定时器 active，
 **49 秒自动恢复**；uinput 模拟合盖/开盖与真机同路径，`logind LidClosed` 也正确翻转。
 开关进 `gemini-config`（硬件开关组「合盖省电」，默认开）。
+
+### 2026-11-07 00:4x 条目六：soc-thermal 轮询 10 Hz → 1 Hz（已刷 p22 验证）
+
+DT `polling-delay` 100 → 1000（`polling-delay-passive` 保持 40，只在真降频时才密采样）。
+改的是权威 DT `patches/dts/mt6797-gemini-pda-linux-gemini.dts`，`make bootimg-gemini` → 刷 p22。
+
+验证手段（这次找到了可量化的办法）：ftrace 的 `events/thermal/thermal_temperature`
+计数 —— **9 次 / 10 秒**（改前应 100 次/10 秒），证明轮询真的降到 1 Hz。
+设备侧 `od -An -tu4 --endian=big /proc/device-tree/thermal-zones/soc-thermal/polling-delay` = 1000。
+
+安全性：满载 150 s（10 核 busy loop）soc 峰值 **75.8 °C**、稳定 70–75 °C，
+`cooling_device*.cur_state` 全程 0（thermal 降频没触发过），离 85 °C 跳变点还很远。
+顺带纠正一条旧印象："满载 46 °C"那次是只压 A72，全核满载其实是 70–75 °C。
+
+诚实结论：CPU 收益低于测量噪声（改前/改后 45 s 的全 kworker 占用 12.4% / 15.0%），
+真正的收益是**闲置唤醒 10 次/秒 → 1 次/秒**。所以这条不值得为它单独折腾构建，
+但既然 DT 顺手能改、又只刷 10 MB 的 p22，就落地了。
+
+刷机与回滚：`81-spft-flash.sh -p boot out-gemini/gemini-boot.img --reboot 10.15.19.82`
+（14 s 完成、`flashed 'boot' OK`，设备自己回来，`uname -v` 仍是 `#127`——内核没重编，只换了 DT）；
+刷前把整块 p22（16 MB）`dd` 出来存到 `~/p22-backup/p22-A-before-thermal-20261107.img.gz`。

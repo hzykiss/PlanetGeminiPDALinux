@@ -138,10 +138,26 @@ mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕�
 做法（纯软件，约 2 小时）：静置读 OCV → 固定负载放电 → 再静置读 OCV，用容量差反推标度；
 或直接对照 USB 功率计。影响电量百分比与续航估算。
 
-## 6. ⬜ `soc-thermal` 轮询 10 Hz（低位，需刷 boot.img）
+## 6. ✅ `soc-thermal` 轮询 10 Hz → 1 Hz（2026-11-07 00:4x 完成，已刷 p22）
 
-thermal kworker 常驻约 0.6% 单核；DT `polling-delay` 100 → 1000 可省下这点，
-但要刷 p22 且属安全权衡，低优先级。
+DT `polling-delay` 100 → **1000**（`polling-delay-passive` 保持 40，真正开始降频时仍密采样）。
+
+**机制验证（ftrace）**：`events/thermal/thermal_temperature` 计数 **9 次 / 10 秒**（改前是 100 次/10 秒），
+说明轮询真降到 1 Hz 了。设备上 `od -An -tu4 --endian=big /proc/device-tree/thermal-zones/soc-thermal/polling-delay`
+= 1000、`-passive` = 40。
+
+**安全验证（满载 150 s，10 个核全跑 busy loop）**：soc 峰值 **75.8 °C**（第一分钟爬升最快），
+之后稳定 70–75 °C；`cooling_device{0..3}.cur_state` **全程 0**（thermal 降频一次都没触发），
+85 °C 跳变点没被碰到 —— 说明 1 Hz 采样在这块板上有足够余量。
+
+**诚实的说明**：CPU 侧收益测不出来。改前/改后各测 45 s 的"所有 kworker 合计 CPU"分别是
+12.4% / 15.0% 单核——噪声远大于预期收益（thermal 只占其中约 0.6%），所以真正的收益是
+**每秒闲置唤醒从 10 次降到 1 次**（省电/减少 C-state 退出），不是可测的 CPU 百分比。
+
+**代价与回滚**：只改 `patches/dts/mt6797-gemini-pda-linux-gemini.dts`（权威 DT），
+`make bootimg-gemini` 后刷 p22（约 14 s，只写 10 MB，可远程完成）。
+刷前的 p22 已备份：`~/p22-backup/p22-A-before-thermal-20261107.img.gz`（`dd` 出来的 16 MB 整分区，
+`gzip` 后 10 MB）。回滚 = 把这个 gz 解开、去掉尾部填充后 `81-spft-flash.sh -p boot` 再刷一次。
 
 ## 7. ⬜ GNSS 用户态协议（价值最高，卡点已收敛）
 
