@@ -2456,3 +2456,24 @@ plasmashell 直接放弃整壳（壁纸、面板、桌面全没有）。窗口�
 - 新刷镜像没有默认路由（initramfs 只配地址，NM 不接管 usb0）→ `gemini-time-sync` 永远失败、RTC 差 18 天；
   新增 `gemini-usb-gateway.service`（开机加默认路由）并在 `gemini-time-sync` 里兜底调用，
   实测校时成功、`ping 1.1.1.1` 通（主机侧要开 `ip_forward` + 对 10.15.19.0/24、10.15.20.0/24 都做 MASQUERADE）。
+
+### 2026-11-06 12:32 刷 B（0x5b3ff93b）成功 + 全项验证
+
+- 12:32:29 起 12 轮 SPFT 扫描循环（`WAIT_SECONDS=150`，B 跑坏镜像没有 ssh，只能靠手动冷启动），
+  用户插入并冷启动后**第 1 轮就抓到 preloader**：boot 9.73M 20→100%，linux 6.00G 7→100%，
+  **176 s、38.94 MB/s**，`Download Succeeded` / `All command exec done!`，脚本自动
+  `authorized 0→1` 让设备退出 DA 模式；14 s 后 gadget（0525:a4a2 @ enp0s20f0u5）出现、
+  10.15.20.83 通，30 s 后 sshd 可登（12:36:09）。
+- B 验证（全部通过）：serial **0x5b3ff93b**、内核 `7.2.9-gemini-da921x-lkro #127`、
+  p29 自动扩到 **57G**（用 5.2G 余 49G）、`is-system-running=running`、
+  **`Aborting shell load` 计数 0**、kactivitymanagerd/plasmashell/kwin 全 active、
+  截图有壁纸+面板+托盘（1.37 MB）、yay 13.1.0 / pi 1.5.0 / zsh 5.9.2、
+  头文件 `kernelrelease` 正常、时间同步成功（12:36 正确）、`ping 1.1.1.1` 通、
+  2222 应急通道实测可执行命令。
+- 顺带修掉一个把整机拖成 `degraded` 的小东西：`gemini-bootlog-push.service` 在没人监听 6667 时
+  failed。镜像里已删 `/etc/gemini/bootlog-push` 标记（改 opt-in）并给 `ExecStart` 加 `-`
+  前缀；A/B 现场 `reset-failed` 后两台都是 `state=running`、`failed=0`。
+- 远程重启的正确姿势（实测）：handler 里的后台 `systemctl reboot &` 会被 unit cgroup 杀掉，
+  必须 `systemd-run --no-block --unit=remote-reboot /usr/bin/systemctl reboot`。
+- 宿主机侧：设备每次重启后 gadget 重枚举会让 u5 丢 `10.15.20.1/24`，已把 NM 档案
+  「有线连接 2」改成同时带 `10.15.19.1/24,10.15.20.1/24`（`never-default=yes`）。

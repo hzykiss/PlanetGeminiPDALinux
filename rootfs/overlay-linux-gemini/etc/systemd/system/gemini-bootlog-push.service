@@ -7,7 +7,9 @@ ConditionPathExists=/etc/gemini/bootlog-push
 [Service]
 Type=oneshot
 TimeoutStartSec=300
-ExecStart=/usr/local/bin/gemini-bootlog-push
+# Leading "-" keeps a refused connection (no listener on the host) from failing
+# the unit and turning the whole boot into "degraded".
+ExecStart=-/usr/local/bin/gemini-bootlog-push
 
 [Install]
 WantedBy=multi-user.target
