@@ -1,0 +1,27 @@
+#!/bin/bash
+# Line-oriented remote command handler, started per connection by
+# gemini-remote-exec.service (systemd-socket-activate) on the USB gadget link.
+#
+# Why: sshd is the only other way in, and when an image comes up with a broken
+# sshd (2026-11-06: the whole tree was uid 1000 so sshd refused to start) the
+# board needs a human to power-cycle it - which blocks every unattended fix,
+# including the re-flash that would repair it.  This channel starts early, needs
+# no sshd, no PAM and no keys, and speaks plain lines so it can be driven from
+# `socat - TCP:<device>:2222`.
+#
+# Protocol: one command per line; each is run with bash -c, its stdout+stderr are
+# streamed back, then "__END__ rc=<n>".  "exit" or EOF closes the session.
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export TERM=dumb
+printf 'gemini-remote-exec %s %s\n' "$(uname -n)" "$(uname -r)"
+while IFS= read -r line; do
+	line=${line%$'\r'}
+	case "$line" in
+	"" ) continue ;;
+	exit|quit ) break ;;
+	esac
+	bash -c "$line" 2>&1 </dev/null
+	printf '__END__ rc=%s\n' "$?"
+done
+exit 0

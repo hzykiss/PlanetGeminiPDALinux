@@ -2123,3 +2123,284 @@ NextKDE/KOS（无 kos 包、无 kos 单元、无 `~/.local/libexec/kos-platform`
 `nextkde.prebaked` 也不在），所以这是 Plasma/KWin 自身的问题；
 `panelById(2).widgets.length` 返回 0 只是 API 对不上，不能拿来当判据。
 查电源/网络前先对一眼时钟。
+
+---
+
+#### ★ 2026-11-05 晚：boot 头/分片已经"全 ACK"，但 DSP 灌完镜像就彻底静默（实测矩阵）
+
+工具变了：`tools/gnss-minihost/dsp-sender.c` 已重写成 **freestanding C**（不用 libc，
+raw arm64 syscall），`tools/gnss-minihost/build.sh` 用
+`clang --target=aarch64-linux-gnu -nostdlib -static -fuse-ld=lld` 0.6 s 出 25 KB 静态 ELF。
+**arm64 容器那条路彻底废了**（qemu-aarch64 里 `apk add gcc` 挂 31 分钟），
+现在改一行代码 → 编译 → scp → 跑，一轮 20 秒。
+新实验开关：`-x`(raw rx hex) `-S`(解扰) `-Y`(厂商 49 字节配置变体) `-U`(文档里的 8 条 setup 命令)
+`-I n`(空载荷 ident 扫描) `-W n`(0xfe05 码扫描) `-P`(下载完再塞一片，看下载态) `-T`(真实 GPS 时间)
+`-y`(每秒补 0xfe08) `-H HEX`(整份 boot 头) `-c n`/`-e`/`-j` `-g ms` `-f frag` `-t n`
+（数值参数要贴着写，`-t3`，`-t 3` 只有部分能解析）。
+
+**boot 头结构（今天定死两条）**
+- `offset 0 = 26` 是**头部自身长度字段**（(106-2)/4 = 26 个字），改成 40 就再也收不到 `0xFE31`。
+- `offset 22 = 分片数`，固件真的按它收：26→收 26 片、33→收 33 片、44→收 44 片。
+- 模板里 `offset 15..18 = 45 00 80 04`（= 0x04800045 = 69 页 = 35328 B），
+  `ceil(35328/1400) = 26`，正好等于模板里的 26 —— **说明这份模板是一份"真头"，
+  对应一张 35328 字节的镜像**（表里唯一 0x47/0x45 档是 MT6759 的那张），不是随手编的。
+- 改成 0x04800058 / 0x04800078（45056 / 61440 B）配对应分片数，**DSP 照样沉默**。
+
+**下载态是"会关"的（重要）**
+`-P` 在 33/33 全 ACK 之后再发一片 `0xfe0c`，**没有任何 `0xFE32`**
+→ 固件在下完最后一帧就把下载会话关了。也就是说：它不是"还在等更多分片"，
+而是**认为传输完成、随后没有把引擎跑起来**（`0xFE2C` 永远不到）。
+
+**今天在 B 上试过、全部"全 ACK + 零输出"的组合**
+
+| 实验 | 结果 |
+|---|---|
+| 镜像 45064 / 45056 / 61600，起点前移 2048 | 全 ACK，静默 |
+| 每秒 `0xFE00/0xFE01/0xFE04/0xFE1C/0xFE05(29 00)` | 静默 |
+| `0xFE01` 填真实 GPS 周内时（minihost.run_second 算法） | 静默 |
+| 每秒补一帧 `0xFE08`（106 B 头 / 改成 10 B 零） | 静默 |
+| `0xFE05 [code,00]` 扫 0x00–0x40，每个 150 ms | 静默（连 NAK 都没有） |
+| 空载荷扫 ident `0xFE00`–`0xFE2F` | 静默 |
+| 49 字节厂商启动配置（ixoo patch 0439 里那份：TCXO 26 MHz/2000 ppb/1 s，芯片字 0x800000f0+0xffff6797） | 静默 |
+| 同上加 `0x01/0x0c/0x1c` 前缀（就是文档里"少见"的 0xFE05 0x0C/0x1C） | 静默 |
+| 文档 step-5 的 setup 顺序 `0x32,0x0A,0x32,0x36,0x2A,0x34,0x0F,0x15`（各 2 字节）+ 10 B 0xfe08 + 真实时间 + 44 片/61600 B | 静默 |
+
+**公开文档里的关键缺口（`sources/reference-ixoo-mainline/docs/hardware/gemini-gnss-driver.md`）**
+这份文档本来就在仓库里，今天才细读，它把"我们缺什么"写得很直白：
+
+1. boot 头 106 字节"**libmnl fills with the image's size and addresses** and with
+   chip-dependent settings" → **镜像尺寸 + 加载/执行地址是运行时填的**，
+   我们手里的 mnld 静态模板只有尺寸字，地址那部分是全套里唯一还没有的值。
+2. step 5 实际发了 **44 片 / 61440 字节**（= 0x78 页），与表里 MT6797 条目自带的
+   0x04800058（88 页 = 45056）**不一致** → 说明商用那份 libmnl 的 MT6797 条目很可能是
+   120 页档（我们的两份 dump 都是 88 页档）。
+3. **最后一帧之后约 7 ms DSP 就发 `0xFE2C`**（不是等主机再发什么），所以"全 ACK 但
+   连 `0xFE2C` 都没有"只能是**镜像/头没被接受**，不是缺每秒帧。
+4. setup = `0xFE05`，**u16 命令 + 参数**，step 5 顺序 `0x32,0x0A,0x32,0x36,0x2A,0x34,0x0F,0x15`
+   （参数值仍然没公开；我们只发了 2 字节命令体）。
+5. 每秒集里 `0xFE08` 只有 **10 字节**（不是 106），`0xFE03` 是"卫星+星座"2 字节对的
+   追踪表/搜索表两张（6 B 与 126 B），`0xFE05` 2 字节 = 命令 0x29。
+
+**静态逆向的两条新负结果（别再重复）**
+- 镜像表在这两份 libmnl（stock 2936596 / LineageOS 2411928）里**没有任何静态引用**：
+  没有 4 字节字面量、没有 `.rel.dyn` 的相对重定位指向它、`movw/movt` 拼出来的常量
+  也没有一个落在 `[0x6388, 0xe0b38)`（之前那次扫描的过滤条件把 .text 全排除了，
+  已经修正重扫，结果仍是 0）。所以"镜像地址"要么经运行期计算（找不到常量），
+  要么根本不从这张表走。
+- `mtk_gps_dsp_init`(0x217b8) **不是镜像加载器**，它只是把 115200 波特率、TCXO、
+  芯片版本等打进 BINFO 日志；`mnld` 里 `0x365f8` 那帧同样没有任何引用（死数据）。
+- 用 unicorn 把 **232 个导出函数**逐个跑（假 PLT，r0/r1/r2 给零块）时：
+  没有一个读 MT6797 镜像、没有一个 `write()` 出帧、没有一个建线程；
+  命中的"镜像区间读"都是 rodata 里别的表（如 0x1d8ee0、0x280013）。
+
+**结论**：传输层（boot 头 + 33 片）100% 通，卡点已经收敛成**两个数据缺口**——
+① boot 头里"镜像尺寸 + 地址"那部分（用 35328 字节那张模板的字段位置去猜没用，
+DSP 会静默拒绝）；② setup 那 8 条 `0xFE05` 命令的参数。这两样都只存在于
+ixoo 的私有 params 里，或者存在于 libmnl 的运行期代码中——而后者目前找不到
+任何静态入口，下一步只能上真正的反编译器（Ghidra）在 `.text` 里从
+`0x975c`（唯一 `write()` 的调用点）/ 路由表反推调用者，或者想办法把原厂
+`mnld` 跑起来直接抓包（32 位 bionic `__libc_preinit` 的 futex 还挡着）。
+
+## ★ 2026-11-06 凌晨：Gemian 抓包环境（plan B）状态与踩坑
+
+目标：在真机上跑原厂 `mnld`，用 LD_PRELOAD 拦它的 `write()/read()`，抓出 106 字节 boot 头
+的真实字段 + 八条 `0xFE05` setup 的参数（我们逆向缺的就是这些）。
+
+### 已经跑通的
+- `tools/gnss-capture/flash-gemian.sh` 一次会话刷 boot(p22) + linux(p29)，**单次约 4 分钟**
+  （5 GiB，38 MB/s）。进度只能从 `~/debian-inspect/spft-gemian/flash.log` 里读
+  `"% of image data"`；脚本 stdout 有时只显示到 "starting SP Flash Tool"，
+  所以**用 `tail` 那个 log 看进度**，别以为没在走。
+- **顺序必须是**：先起 SPFT（等 log 出现 `Search usb`），再 `ssh reboot` 设备。
+  反过来一定抓不到 preloader（只有 ~2 s 窗口），白等 120 s。
+- Gemian 用 `/data/system.img`（642 MB，内嵌 Android 树）当容器的 `/system`，
+  不需要分区、不需要 Android 分区：`system.mount` + `/usr/lib/lxc-android/mount-android`
+  + `pre-start.sh`（把 `/system/boot/android-ramdisk.img` 解到 tmpfs）。
+- **LD_PRELOAD 注入 mnld 的正确做法**（已验证）：在 `/var/lib/lxc/android/pre-start.sh`
+  末尾追加
+  ```sh
+  cp -f /root/libcap.so "$LXC_ROOTFS_PATH/libcap.so"
+  sed -i "/^service mnld /a\    setenv LD_PRELOAD /libcap.so" "$LXC_ROOTFS_PATH"/init*.rc
+  ```
+  然后 `systemctl daemon-reload && systemctl restart lxc@android`（restart 要 setsid 后台，
+  前台会拖到 ssh 超时）。验证：`tr '\0' '\n' < /proc/<mnld pid>/environ | grep LD_PRELOAD`。
+- 容器 shell 是 Android 8 的 `sh`，**PATH 里没有 `/system/bin`**（`ls`/`setprop` 会 not found），
+  且**容器里没有 `/tmp`**；日志要写 `/data/misc/gps/`（init 会创建）或 `/data/local/tmp`。
+  宿主机侧路径：`/var/lib/lxc/android/rootfs/data/misc/gps/cap.log`。
+
+### 走不通的（别再试）
+- **把 FOTA6(Android 8.1, 2019-05) 的 `mnld` 塞进 Gemian(2019-02) 的 system.img**：
+  一路缺符号 `libgeofence → sp_report_race(libutils) → mpe_dr_*(libDR) → mtk_gps_get_mnl_info(libmnl)
+  → android_get_exported_namespace(libvndksupport)`，即使把 8.1 的 `lib/` 整套覆盖进去，
+  还会卡在 **linker namespace**（vendor 命名空间看不到 system 侧的 libdl）。
+  结论：**混库不可行**。
+- **整棵 FOTA6 `system.img` 换上去 + 用 Gemian 的 ramdisk**：init 启动到一半停住，
+  `logd`/`vold` 变僵尸，`mnld` 根本不启动（ramdisk 与 system 的 `.rc` 树不是同一版本）。
+  要用就得连 FOTA6 自己的 ramdisk 一起用，并且 `pre-start.sh` 里删 `on nonencrypted`
+  那步要跳过，否则服务全不启动 —— 未验证。
+- 设备侧的 `/system` 是 **ro loop**，`mount -o remount,rw` 会失败
+  （`is write-protected`）：要改就 `systemctl stop lxc@android` → `lsof/fuser` 清干净 →
+  `umount /system` → `mount -o loop,rw /data/system.img /system`，改完再挂回 ro。
+
+### 当前设备状态（2026-11-06 00:5x）
+- 宿主机镜像已恢复成**纯净 Gemian** 的 `data/system.img`（md5 f26a8e36…），
+  `linux-gnss.img` 里另有 `pre-start.sh` 补丁和 `/root/libcap.so`。
+  这次恢复 **还没刷到设备上**（刷机时 B 的 ssh 超时，没抓到 preloader）。
+- 想让 B 进入刷机模式：先起 `flash-gemian.sh`（无 `--reboot`），等 `Search usb`，
+  再 `ssh root@10.15.20.83 'systemctl reboot'`。
+- B 当时 load average 13（容器 `init` 卡住 + `aee_core_forwarder`/`debuggerd` 崩溃风暴），
+  随后 SSH/ICMP 全断、USB gadget 还在枚举但网卡不出现 → **需要长按电源 10 s 冷启动**。
+
+## ★ GNSS/驱动适配进展总览（2026-11-06，汇报用）
+
+### 一、已完成（真机验证）
+1. **内核侧**：patch 0041（EMI region 20 权限 + 可选 `MNL.bin`，实测 `not installed (-2)` 属正常）、
+   patch 0454（`/dev/gnss0` 退化为纯字节管道：`open()` = `wmt_func_on(WMTDRV_TYPE_GPS)` +
+   LNA(GPIO69) 拉高，`read/write` 直通 STP task 2，`close` 反向）。Wi-Fi/BT 不受影响，
+   可反复 open/close，无 OWNER_ERROR。
+2. **帧格式**（真机逐字节对齐）：`AA F0 … AA 0F`；2 字节头（低 12 位 = len+4，高 4 位 = seq，
+   host 侧恒 0）；2 字节小端 ident；2 字节校验和 = sum(4 字节头)+sum(payload) 取低 16 位；
+   `0xde→de e0`、`0xaa→de df` 转义。
+3. **DSP 镜像**：`libmnl.so`(`MT6797_DSP_0064_0175`) @ 偏移 **2525408**，**45064 字节**
+   （page word `0x04800058` → 88×512+8）；边界由相邻条目链式自洽证明；
+   两份厂商库（stock 2936596 / Gemian 2411928）都声明同一大小。
+4. **下载会话（boot）**：`0xFE08`(106B 头) → DSP 回 `0xFE31`；随后 `0xFE0C`(seq_u16 + ≤1400B)
+   → 回 `0xFE32`(echo seq)。**"26 分片墙"是我方 bug**：header **第 22 字节 = 分片数**，
+   置 33 后真实 45064 字节镜像 33/33 全 ACK、退出码 0；置 43/44 也接受（分片数可写）。
+   第 0 字节必须保持 `0x1a`（改了就连 `0xFE31` 都没有）。每片必须**收到 ACK 再发下一片**
+   （STP 窗口小 + GNSS 任务 ring 满会丢帧，batching 只会掉数据）。
+5. **工具链**：`tools/gnss-minihost`（`build.sh`，freestanding aarch64，无需 libc/libgcc），
+   真机能跑完整 boot；`dsp-sender` 已废弃合并。
+
+### 二、卡住的部分（全部是"缺厂商常量"）
+| 缺口 | 已知 | 缺什么 |
+|---|---|---|
+| A. boot 头 106 字节 | 结构、校验、DSP 接受（回 0xFE31） | **镜像描述字段**：size/load addr/exec addr/密钥。我们用的模板其 size 字段 = `0x04800045`（35328B ≈ 26 分片），其实对应 MT6759 条目，不是 MT6797 真值 |
+| B. `0xFE05` setup 序列 | 顺序 `0x32,0x0A,0x32,0x36,0x2A,0x34,0x0F,0x15` | 每条命令的**参数字节** |
+| C. 1 Hz 帧 | `0xFE00`(4B)/`0xFE01`(17B)/`0xFE03`(6B+126B lists)/`0xFE08`(10B)/`0xFE1C`(空)/`0xFE05 29 00` | 内容 |
+
+**判据**：分片 ACK 只是流控（无状态码、不重复 ACK），**永远不能**证明镜像内容/边界正确。
+所以 33/33 全 ACK 之后 DSP 完全静默（原厂在最后一帧后 ~7 ms 就发 `0xFE2C` = `$PMTK010,001`），
+说明它认为启动未完成。已排除的廉价实验：改分片数/偏移/长度（33/43/44、2523360、61600）、
+空 payload ident 扫描 `0xFE00..0xFE2F`、真 GPS 时间基准、49 字节 GFNS 配置六种框法、
+只发命令 ID 的 8 条 setup、重复 boot 头当 `0xFE08`、第二份厂商库镜像。
+
+### 三、当前路线（plan B：抓原厂 mnld）
+在 B 上刷 stock Gemian（3.18 内核 + `/data/system.img` 里的 Android 8.1 容器），
+跑原厂 `/vendor/bin/mnld`，用 `tools/gnss-capture/libcap.so`（armv7 freestanding
+`write/read/open/openat` 拦截器，经 `/var/lib/lxc/android/pre-start.sh` 注入 `LD_PRELOAD`）
+把 boot 头 + setup 帧原样抓下来。ixoo 的参考工程就是这么拿到参数的（未公开）。
+- **走不通的**：把 Android 8.1 的 `mnld` 混进 Gemian 的 system.img（缺 `libgeofence`→
+  `sp_report_race`→`mpe_dr_*`→`mtk_gps_get_mnl_info`→`android_get_exported_namespace`，
+  最后卡 linker namespace）；整棵 FOTA6 `system.img` + Gemian ramdisk（init 早期停住，
+  `logd`/`vold` 僵尸）。
+- **触发点**：老版 mnld 不绑 `mtk_hal2mnl`（新版才会），下一步验证它 init 给的
+  `/dev/socket/mnld`（fd 8）监听口。
+
+### 四、拿到常量后的剩余工作量
+| # | 步骤 | 估时 |
+|---|---|---|
+| 1 | 用户态 GNSS daemon：boot + 保活 + 停止（现有 minihost 收敛） | 2–3 天 |
+| 2 | 接收解析：`0xFE28/29/2A/2B/2C/3A/3B/4A/4B` 已映射（含 `ror 3 ^ 0x59` 解扰）→ 测量量 | 1–2 天 |
+| 3 | 定位解算：星历 → 卫星位置 → 最小二乘 | 2–3 天 |
+| 4 | Geoclue / locationd 接入 + 冷/热启动 | ~2 天 |
+| 5 | 户外实测（ixoo 开阔地 158 s 首定位） | 半天 |
+
+**总体**：协议/内核/镜像/分片 ≈ 70% 完成；剩余 30% 全部压在"缺那几十个字节常量"，
+常量到手后约 **1–2 周**可跑出首个定位。
+
+## ★ 2026-11-06 01:0x：plan B 本轮结论（未抓到；环境已刷回 Arch/NextKDE）
+
+### 本轮做到了什么
+- **Gemian 环境完全可用**：刷 p22/p29 → 3.18.41+ 起来、`/system` 由 `/data/system.img` 挂载、
+  LXC 容器 active、`mnld` 运行且 **`LD_PRELOAD=/libcap.so` 生效**（`/proc/<pid>/environ` 验证）、
+  `/var/lib/lxc/android/rootfs/data/misc/gps/cap.log` 记录了 mnld 全部启动 I/O。
+- **拦截器本身工作正常**（cap.log 里能看到 `O /data/nvram/.../GPS`、`R 6 52 52 …/dev/stpgps…`、
+  `O /dev/gps_emi -2` 等真实调用），只是 mnld 之后再没有任何 DSP 流量。
+
+### 为什么没抓到
+- Gemian 自带的是**老版 mnld（171228 B, 2019-02）**，它**不建** abstract socket `mtk_hal2mnl`
+  （ixoo 那台是新版 241072 B，会建）。
+- 它确实有一个 `/socket/mnld` 监听口（`/proc/net/unix` inode 7961，STREAM|SO_ACCEPTCON），
+  但从 Debian 侧 `/dev/socket/mnld`、`/var/lib/lxc/android/rootfs/socket/mnld`、
+  `/proc/<pid>/root/{socket,dev/socket}/mnld` 连接全部 **ECONNREFUSED**；
+  写了个 armv7 freestanding `tools/gnss-capture/trig.c`（静态、raw syscall，发
+  `struct.pack('<II',1,cmd)`）从容器内 `/socket/mnld` 发 `0x65/0x66`，同样没有触发
+  `open(/dev/stpgps)`（cap.log 无增长）。
+- 换新版的尝试全部失败：混库（缺 `libgeofence`→`sp_report_race`→`mpe_dr_*`→
+  `mtk_gps_get_mnl_info`→`android_get_exported_namespace`，最后卡 linker namespace）；
+  整棵 FOTA6 system 树 + Gemian ramdisk（init 早期停住，logd/vold 僵尸）。
+
+### 留在磁盘上的可复用件（下次直接接着做）
+| 文件 | 说明 |
+|---|---|
+| `~/debian-inspect/debian_boot_gnss.img` | Gemian boot，cmdline 已加 `root=/dev/mmcblk0p29 rootfstype=ext4 rootwait rw` |
+| `~/debian-inspect/linux-gnss.img` | 5 GiB Gemian rootfs：root 免密 key、pys、`/root/{hal-send,hal-listen}.py`、`/root/libcap.so`、`pre-start.sh` 已打 LD_PRELOAD 补丁、**容器 system.img 已还原成纯净版** |
+| `~/debian-inspect/sys81.img` | FOTA6 Android 8.1 完整 system 树 + Gemian ramdisk（未跑通，供以后试验） |
+| `tools/gnss-capture/{libcap.c,trig.c,build.sh,flash-gemian.sh}` | 拦截器 / 触发桩 / 刷机脚本（脚本可用 `BOOT_IMG=… ROOT_IMG=…` 刷任意镜像，本次就是用它在一次会话里刷 boot+rootfs） |
+| `~/gem-fota6/sys.raw.img` | FOTA6 system（2.5 GiB），`/vendor/bin/mnld` 241072 + `/vendor/lib/libmnl.so` 2936596 |
+
+### 下次的可行路线（按代价排序）
+1. **给老版 mnld 找真正的触发口**：在设备上 `strace -f -e trace=network` 或看它 fd 8 的
+   `getsockname`；也可以直接把 `hal-send.py` 用的那次 ixoo 抓包脚本改成走文件 socket。
+2. **从 Gemian 的 `gps.mt6797.so`(HAL) 入手**：它才是发起 `gps_init/gps_start` 的一端，
+   跑一个只有 HAL 的 bionic 小进程（用 Android 8 的 linker + 静态 stub）去 connect mnld。
+3. **不用 mnld**：把 FOTA6 system 树 + **FOTA6 自己的 ramdisk**（zip 里的 `ramdisk.img`）
+   配上，并让 `pre-start.sh` 跳过删 `on nonencrypted`，让新 mnld 直接跑起来。
+4. **纯逆向**：用 unicorn 模拟 `0x34138`（`mtk_gps_dsp_init` 真正调用的内部函数）+ 真实
+   `mnl.prop` 配置，等它 `pthread_create` 出 DSP_INPUT 线程后 hook `write` 抓缓冲区
+   （`tools/gnss-minihost/emu_dsp.py` 已有骨架，缺的是 80 字节 config 内容）。
+
+## ★ 2026-11-06：镜像属主丢失 → sshd 起不来、黑屏只剩鼠标（已修 + 加了护栏）
+
+### 症状
+设备 B 刷 11-06 的 KDE 镜像后：能 ping 通 USB 网卡、`systemd-resolved` 在 5355 上监听（说明系统已进多用户），
+但 **22 端口一直 closed**，全端口扫描只剩 `2323`（initramfs 的 nc shell，switch_root 后已不能 exec）和 `5355`。
+屏幕上只有鼠标光标、其余全黑（KWin 活着、plasmashell 直接 `Aborted (core dumped)`）。因为 ssh 是唯一入口，
+设备就卡在这个状态，只能靠人工断电重启才能重刷。
+
+### 根因（一个原因同时打挂 sshd / sudo / plasmashell）
+`make rootfs-repack`（`scripts/71-repack-rootfs.sh`）是**从宿主机上的 `out-gemini/rootfs` 树**直接 `mke2fs -d` 的，
+而 `scripts/60-rootfs-inner.sh` 结尾会为了「产物可被普通用户删除」执行
+`chown -R "$HOST_UID:$HOST_GID" "$ROOT"` ——
+于是这棵树的属主变成 `hzy`(uid 1000)、并且 **`chown` 顺手清掉了所有 setuid/setgid 位**。用它打出来的镜像里：
+
+| 文件 | 应该是 | 实际 | 后果 |
+| --- | --- | --- | --- |
+| `/usr/share/empty.sshd` | 0:0 | 1000:1000 | sshd 启动即退出：`must be owned by root and not group or world-writable` |
+| `/usr/bin/sudo` | 4755 0:0 | 0755 1000:1000 | sudo/su/passwd/mount/pkexec 全部无法提权 |
+| `/etc/shadow` | 0600 0:0 | 0600 1000:1000 | 同上 |
+| `/usr/bin/plasmashell` 等 | 0:0 | 1000:1000 | plasmashell 起动即 abort（黑屏只剩光标） |
+
+容器里正常打出来的 flavour 镜像（`make rootfs-kde` 的 stage 11）一直是好的 —— **只有 host 侧的 repack 路径坏**，
+所以「以前修过」的是构建收尾那段（`chown` 前先存 setuid 清单、之后恢复），它保护不到 repack。
+
+### 修复（三处，缺一不可）
+1. 新增 `tools/fix-rootfs-ownership.sh <rootfs>`：打包前把树校正回来 ——
+   属主统一 `root:root`（`/home/*` 与 `/etc/passwd` 里声明的非 root 用户除外，用镜像自己的 passwd 取 uid/gid）、
+   恢复 `alpm` 之类本来就该是别的属主的文件、**从 pacman 的 `mtree` 数据库恢复所有 setuid/setgid 位**
+   （树自己已经丢了这些位，只能从 mtree 找权威值），最后逐项校验 `empty.sshd/sshd/sudo/su/passwd/shadow` 的属主与模式。
+2. `scripts/71-repack-rootfs.sh`：打包前调用上面这个脚本；`mke2fs` 之后再跑
+   `tools/check-image-ownership.sh <img>`（用 `debugfs` 直接读镜像里的 inode 属主/模式），**不通过就 die**。
+3. `scripts/60-rootfs-inner.sh`：结尾那次 `chown -R "$HOST_UID"` 之后立刻把 setuid/setgid 位补回去，
+   这样树本身也不再被破坏（repack 只剩属主需要校正）。
+
+验证：`make rootfs-repack` 现在会打印 `[ownership] 恢复 22 个 setuid/setgid 文件 / 校验通过` 与
+`[image-check] … 属主与 setuid 位正常`；容器里 `chroot /r /usr/bin/sshd -t` 返回 0。
+
+### 顺带补的两个「无人值守」通道（这次就是被"进不去"卡住的）
+- `gemini-bootlog-push`（`tools/gemini-bootlog-listen.sh` 配套）：`/etc/gemini/bootlog-push` 存在时，
+  开机 25 s 后把 `systemctl --failed`、sshd 状态、监听端口、`/proc/cmdline` 和**完整 journal** 推到 `<host>:6667`。
+- `gemini-remote-exec`：`gemini-remote-exec.socket` 在 **2222** 监听、`IPAddressAllow=10.15.0.0/16` 只放 USB 线侧，
+  每连接一个 `gemini-remote-exec@.service`；协议是一行一条 `bash -c`，`__END__ rc=n` 结束。
+  **不依赖 sshd/PAM/密钥**，所以 sshd 再坏也能进去 `systemctl reboot` 或修东西。
+  宿主机用 `tools/gemini-remote.sh <ip> '命令'`。
+- `tools/gnss-capture/flash-gemian.sh` 增加 `--expect-serial 0x22da8f3a|0x5b3ff93b`（刷前用 ssh 读 eMMC 序列号比对）
+  与「同时在线多台 Gemini」告警 —— 两台设备的 Preloader `0e8d:2000` 和 gadget MAC 完全一样，手动冷启动很容易被抓错。
+
+### 恢复步骤（设备现在处于坏镜像状态，需要一次人工断电）
+1. 宿主机起扫描：`BOOT_IMG=out-gemini/gemini-boot.img ROOT_IMG=out-gemini/gemini-rootfs-kde.img setsid nohup ./tools/gnss-capture/flash-gemian.sh --expect-serial 0x5b3ff93b > /tmp/flash.log 2>&1 &`
+   （等日志出现 `Search usb`）
+2. 目标设备：长按电源 10 秒 → 按一下电源。
+3. 约 2.5 分钟后 `Download Succeeded`；起来后先 `tools/check-image-ownership.sh` 已在宿主机侧通过，
+   设备侧确认 `systemctl is-system-running`、`sshd` 在跑、`sudo -v` 正常。

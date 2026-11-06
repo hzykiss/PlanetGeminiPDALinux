@@ -49,12 +49,26 @@ fi
 log "需要 sudo：保留 $ROOTFS_DIR 里的属主和 setuid 位"
 "${SUDO[@]}" -v || die "拿不到 sudo 权限"
 
+# A tree that came out of 60-rootfs-inner.sh is owned by the build user and has
+# no setuid bits (its last step chowns the whole tree so the artifacts stay
+# deletable).  Packing that tree as-is produced an image whose sshd refused to
+# start ("/usr/share/empty.sshd must be owned by root") and whose sudo was not
+# setuid -- i.e. a board that boots to a black screen with a cursor and cannot be
+# reached at all.  Restore ownership and the special bits first, then verify the
+# image before anybody can flash it.
+log "校正 $ROOTFS_DIR 的属主与 setuid/setgid 位"
+"${SUDO[@]}" "$PROJECT_ROOT/tools/fix-rootfs-ownership.sh" "$ROOTFS_DIR" ||
+	die "属主/setuid 校正失败：不要用这棵树打镜像"
+
 log "打包 $ROOTFS_DIR → $IMG（${ROOTFS_SIZE_MB} MiB，label $ROOTFS_LABEL）"
 "${SUDO[@]}" rm -f "$IMG"
 "${SUDO[@]}" mke2fs -q -t ext4 -F -L "$ROOTFS_LABEL" \
 	-E root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
 	-d "$ROOTFS_DIR" "$IMG" "${ROOTFS_SIZE_MB}M"
 "${SUDO[@]}" e2fsck -f -y "$IMG" >/dev/null 2>&1 || true
+
+# Fail loudly instead of shipping an image that cannot be logged into.
+"$PROJECT_ROOT/tools/check-image-ownership.sh" "$IMG" || die "镜像属主/setuid 校验失败"
 
 log "打包 $ROOTFS_DIR → $TAR"
 "${SUDO[@]}" tar -C "$ROOTFS_DIR" --numeric-owner -cf - . | zstd -f -T0 -6 -q -o "$TAR" -

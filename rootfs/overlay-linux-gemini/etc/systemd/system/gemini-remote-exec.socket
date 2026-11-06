@@ -1,0 +1,15 @@
+[Unit]
+Description=Remote command channel on the USB gadget link (fallback when sshd is broken)
+Documentation=file:/usr/local/bin/gemini-remote-exec
+ConditionPathExists=!/etc/gemini/no-remote-exec
+
+[Socket]
+ListenStream=2222
+Accept=yes
+# Only the cable side: the Gemini gadget always sits in 10.15.0.0/16 (A ...
+# .19.82, B ... .20.83) while the home LAN/Wi-Fi must stay out.
+IPAddressAllow=10.15.0.0/16
+IPAddressDeny=any
+
+[Install]
+WantedBy=sockets.target

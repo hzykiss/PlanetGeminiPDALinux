@@ -23,6 +23,8 @@
 | `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-bt` / `gemini-usb-gateway` | 网络 |
 | `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
+| `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
+| `gemini-remote-exec` | 应急命令通道：`gemini-remote-exec.socket` 在 2222 监听但只允许 10.15.0.0/16（USB 线侧），每连接一个 `gemini-remote-exec@.service`；每行一条 `bash -c`，`__END__ rc=n` 结束。sshd 起不来时仍能进设备（`tools/gemini-remote.sh`），`/etc/gemini/no-remote-exec` 可关闭 |
 | `gemini-build-module` | 用镜像自带的内核头编译树外模块（自动 modules_prepare，LLVM=1） |
 | `gemini-gnss` / `gemini-nextkde` / `gemini-kos-wait` | 实验性 GNSS、KOS 桌面 |
 
@@ -171,6 +173,16 @@
 - `lib-progress.sh`（stage/beat 进度输出，`lib.sh` 与 60-rootfs-inner 共用）
 - `lib.sh`
 
+## 7b. 宿主机侧的校验/运维工具（`tools/`）
+
+| 脚本 | 作用 |
+| --- | --- |
+| `tools/fix-rootfs-ownership.sh` | 打包前把 rootfs 树的属主校正成 `root:root`（`/home/*` 与 passwd 里的非 root 用户除外），并从 pacman `mtree` 恢复所有 setuid/setgid 位；校验失败退出 1 |
+| `tools/check-image-ownership.sh` | 用 `debugfs` 直接读镜像 inode，断言 `empty.sshd/sshd/sudo/su/passwd/mount/shadow/passwd` 的属主与模式 —— 属主错了的镜像刷上去 sshd 必然起不来 |
+| `tools/gemini-remote.sh` | 走 `gemini-remote-exec`（2222，仅 USB 线侧）的应急命令通道，sshd 坏掉时仍能进设备 |
+| `tools/gemini-bootlog-listen.sh` | 接收设备开机推来的诊断日志（6667） |
+| `tools/check-manifest.sh` | 本清单与仓库输入的双向核对（`make manifest-check[-rootfs]`） |
+
 ## 8. 机器可读清单
 `tools/check-manifest.sh`（`make manifest-check` / `make manifest-check-rootfs`）解析下面这段：`cmd` = overlay 里的命令，`unit` = 单元文件，
 `patch` = `patches/kernel/` 里的补丁。
@@ -182,6 +194,8 @@ cmd gemini-audio
 cmd gemini-audit
 cmd gemini-battery
 cmd gemini-brightness
+cmd gemini-bootlog-push
+cmd gemini-remote-exec
 cmd gemini-build-module
 cmd gemini-bt
 cmd gemini-config
@@ -219,6 +233,9 @@ cmd gemini-wifi-start
 unit cpufreq-dt-order.timer
 unit gemini-a72-online.service
 unit gemini-audio-route.service
+unit gemini-bootlog-push.service
+unit gemini-remote-exec.socket
+unit gemini-remote-exec@.service
 unit gemini-bt-load.service
 unit gemini-bt-load.timer
 unit gemini-config-apply.service

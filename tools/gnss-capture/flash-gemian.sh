@@ -25,9 +25,17 @@ ROOT_IMG="${ROOT_IMG:-$HOME/debian-inspect/linux-gnss.img}"
 WAIT_SECONDS="${WAIT_SECONDS:-300}"
 
 reboot_host=""
+expect_serial="${EXPECT_SERIAL:-}"
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--reboot) reboot_host="$2"; shift 2 ;;
+	# Refuse to write to a board whose eMMC serial is not the one we mean.  Both
+	# Geminis report the same preloader id (0e8d:2000) and the same gadget MAC,
+	# so mistaking A for B is a real risk: on 2026-11-06 a manual cold boot of B
+	# was raced by A and the "wrong" board got the image.
+	# A = 0x22da8f3a, B = 0x5b3ff93b; read it with
+	#   ssh root@<ip> cat /sys/block/mmcblk0/device/serial
+	--expect-serial) expect_serial="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
 done
@@ -85,6 +93,28 @@ if [ "${cur:-0}" -lt 32 ]; then
 	warn "usbfs_memory_mb=$cur too small; run: echo 1000 | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb"
 fi
 
+# --- identity guards -------------------------------------------------------
+# Two attached Geminis are indistinguishable by Preloader/gadget id, so a manual
+# power cycle can be caught by the wrong board.
+gems=$(lsusb 2>/dev/null | grep -cE '0525:a4a2|0fce:7169' || true)
+if [ "${gems:-0}" -gt 1 ]; then
+	warn "检测到 $gems 台 Gemini 同时在线：Preloader/VID:PID 完全相同，刷机可能落到另一台"
+	warn "建议只插目标设备，或用 --expect-serial 指定 eMMC 序列号"
+fi
+if [ -n "$expect_serial" ]; then
+	if [ -z "$reboot_host" ]; then
+		warn "--expect-serial 需要配合 --reboot <ip> 才能提前校验（手动冷启动时读不到序列号）"
+	else
+		got=$(sshpass -p "${DEVICE_PASSWORD:-gemini}" ssh -o StrictHostKeyChecking=no \
+			-o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "root@$reboot_host" \
+			'cat /sys/block/mmcblk0/device/serial' 2>/dev/null | tr -d '\r')
+		if [ "$got" != "$expect_serial" ]; then
+			die "$reboot_host 的 eMMC 序列号是 '${got:-读不到}'，期望 '$expect_serial'：拒绝刷机"
+		fi
+		log "目标确认：$reboot_host eMMC 序列号 $got"
+	fi
+fi
+
 log "starting SP Flash Tool"
 (
 	cd "$SPFT_HOME" || exit 1
@@ -114,9 +144,13 @@ waited=0 stall=0 last_pct="" last_part="" rc=1 t_start=$SECONDS
 while :; do
 	sleep 2
 	waited=$((waited + 2))
-	line=$(grep -ao '[0-9][0-9]*% of image data has been sent ([0-9.]*[GM] of [0-9.]*[GM])' "$logf" 2>/dev/null | tail -1)
-	pct=$(printf '%s' "$line" | sed -n 's/^\([0-9][0-9]*\)%.*/\1/p')
-	part=$(grep -ao 'WRITE TO PARTITION \[ *[a-zA-Z0-9_]* *\]' "$logf" 2>/dev/null | tail -1 | sed 's/.*\[ *//; s/ *\]//')
+	# NOTE: every assignment from a pipeline needs "|| true": this script runs
+	# with `set -e`, and a not-yet-matching grep would otherwise kill the whole
+	# progress loop silently (that is exactly what happened on the first run --
+	# the flash succeeded but no progress line was ever printed).
+	line=$(grep -ao '[0-9][0-9]*% of image data has been sent ([0-9.]*[GM] of [0-9.]*[GM])' "$logf" 2>/dev/null | tail -1 || true)
+	pct=$(printf '%s' "$line" | sed -n 's/^\([0-9][0-9]*\)%.*/\1/p' || true)
+	part=$(grep -ao 'WRITE TO PARTITION \[ *[a-zA-Z0-9_]* *\]' "$logf" 2>/dev/null | tail -1 | sed 's/.*\[ *//; s/ *\]//' || true)
 	if [ -n "$part" ] && [ "$part" != "$last_part" ]; then
 		last_part="$part"
 		log "写入分区: $part"
@@ -128,8 +162,9 @@ while :; do
 		bar=$(printf '%*s' "$filled" '' | tr ' ' '#')$(printf '%*s' $((20 - filled)) '' | tr ' ' '.')
 		el=$((SECONDS - t_start))
 		[ "$el" -gt 0 ] || el=1
-		rate=$((pct / el))
-		if [ "$rate" -gt 0 ]; then eta=$(((100 - pct) / rate)); else eta=0; fi
+		# rate in percent/second is usually <1, so do the arithmetic in seconds
+		# of remaining work instead: (100-pct)/pct * elapsed.
+		if [ "$pct" -gt 0 ]; then eta=$(((100 - pct) * el / pct)); else eta=0; fi
 		log "[$bar] ${pct}%  ${line#*has been sent }  已用 ${waited}s  约剩 ${eta}s"
 	else
 		stall=$((stall + 2))

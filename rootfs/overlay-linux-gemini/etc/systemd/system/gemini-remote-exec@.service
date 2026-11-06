@@ -1,0 +1,8 @@
+[Unit]
+Description=Remote command channel (%i)
+Documentation=file:/usr/local/bin/gemini-remote-exec
+
+[Service]
+StandardInput=socket
+StandardOutput=socket
+ExecStart=/usr/local/bin/gemini-remote-exec

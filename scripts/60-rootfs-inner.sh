@@ -130,12 +130,18 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 		rm -f /usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc
 		fc-cache -f >/dev/null 2>&1 || true
 		if ! grep -q "noto-cjk" /etc/pacman.conf; then
+			# NoExtract is an [options] directive; appending to the end of the
+			# file lands it in the last repository section ([aur]), where pacman
+			# warns "directive 'NoExtract' in section 'aur' not recognized" on
+			# every single call.  Insert it right after [options] instead.
 			{
 				echo "NoExtract = usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc"
 				for w in Black DemiLight Light Medium Thin; do
 					echo "NoExtract = usr/share/fonts/noto-cjk/NotoSansCJK-$w.ttc"
 				done
-			} >> /etc/pacman.conf
+			} > /tmp/noextract.conf
+			sed -i "/^\[options\]/r /tmp/noextract.conf" /etc/pacman.conf
+			rm -f /tmp/noextract.conf
 		fi
 	fi
 	case "${DESKTOP:-none}" in
@@ -266,6 +272,9 @@ if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
 	fi
 	[ -f "$HDR/arch/arm64/Makefile" ] ||
 		echo "[rootfs] WARNING: headers tree lacks arch/arm64/Makefile"
+	# kbuild looks for the tree through build/source under /usr/lib/modules.
+	ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/build"
+	ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/source"
 	echo "[rootfs] kernel headers: $(du -sh "$HDR" | cut -f1) at /usr/src/linux-gemini-headers-$KVER"
 else
 	echo "[rootfs] WARNING: /out/kernel has no include/ or Module.symvers; headers not installed"
@@ -280,6 +289,22 @@ fi
 [ -f /out/boot/Image.gz ] && install -m 644 /out/boot/Image.gz "$ROOT/boot/Image.gz"
 [ -f "/out/boot/mt6797-gemini-pda.dtb" ] && \
 	install -m 644 /out/boot/mt6797-gemini-pda.dtb "$ROOT/boot/mt6797-gemini-pda.dtb"
+
+# --- ssh host keys ---------------------------------------------------------
+# openssh 10 dropped the implicit "ssh-keygen -A" that sshd.service used to run,
+# so an image without /etc/ssh/ssh_host_* boots with sshd refusing to start
+# ("no hostkeys available") -- which makes the freshly flashed device completely
+# unreachable over USB/Wi-Fi.  Bake a set now and enable sshdgenkeys.service so
+# a future key rotation still happens on the device itself.
+if [ -x "$ROOT/usr/bin/ssh-keygen" ]; then
+	chroot "$ROOT" /usr/bin/ssh-keygen -A >/dev/null 2>&1 ||
+		echo "[rootfs] WARNING: ssh-keygen -A failed"
+	install -d "$ROOT/etc/systemd/system/sshd.service.wants"
+	[ -f "$ROOT/usr/lib/systemd/system/sshdgenkeys.service" ] &&
+		ln -sf /usr/lib/systemd/system/sshdgenkeys.service \
+			"$ROOT/etc/systemd/system/sshd.service.wants/sshdgenkeys.service"
+	echo "[rootfs] ssh host keys: $(ls "$ROOT/etc/ssh/" 2>/dev/null | grep -c ssh_host)"
+fi
 
 stage "系统配置（用户、getty、policy、时区…）" 5
 
@@ -749,14 +774,15 @@ if chroot "$ROOT" /bin/bash -c '
 	set -e
 	pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 		nodejs npm git base-devel >/dev/null
+	# makepkg refuses to run as root, and the stock "nobody" account in this
+	# image is expired ("su: 用户帐户已失效"), so build as the real user gemini.
 	rm -rf /tmp/yay-bin
 	git clone -q https://aur.archlinux.org/yay-bin.git /tmp/yay-bin
-	chown -R nobody /tmp/yay-bin
-	su nobody -s /bin/sh -c "export HOME=/tmp; cd /tmp/yay-bin && makepkg -f --noconfirm --nodeps" >/dev/null
+	chown -R gemini:gemini /tmp/yay-bin
+	su gemini -c "cd /tmp/yay-bin && makepkg -f --noconfirm --nodeps" >/dev/null
 	pacman -U --noconfirm /tmp/yay-bin/*.pkg.tar.* >/dev/null
 	rm -rf /tmp/yay-bin
-	npm install -g --unsafe-perm @earendil-works/pi-coding-agent >/dev/null 2>&1 || \
-		npm install -g @earendil-works/pi-coding-agent >/dev/null
+	npm install -g @earendil-works/pi-coding-agent >/dev/null
 '; then
 	install -d "$ROOT/home/gemini/.pi/agent"
 	for f in settings.json models.json models-store.json; do
@@ -897,6 +923,15 @@ tar -C "$ROOT" --numeric-owner -cf - . | zstd -f -T0 -6 -q -o /out/gemini-rootfs
 
 # Make the results usable (and deletable) by the unprivileged host user.
 chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOT" 2>/dev/null || true
+# 上面那次 chown 会把 setuid/setgid 位一起清掉（内核在 chown 时丢弃 S_ISUID）。
+# 这棵树后面还会被 scripts/71-repack-rootfs.sh 打包，也可能被人检查，所以立刻补回来；
+# 属主则由 tools/fix-rootfs-ownership.sh 在打包前统一校正成 root:root。
+if [ -s "$SETID_LIST" ]; then
+	while read -r mode path; do
+		[ -n "$mode" ] && [ -n "$path" ] && chmod "$mode" "$ROOT/$path" 2>/dev/null || true
+	done < "$SETID_LIST"
+	echo "[rootfs] re-applied $(wc -l < "$SETID_LIST") setuid/setgid modes after the host chown"
+fi
 chown "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst 2>/dev/null || true
 chown -R "${HOST_UID:-0}:${HOST_GID:-0}" /out/cache/pacman-pkg /out/cache/gnupg 2>/dev/null || true
 

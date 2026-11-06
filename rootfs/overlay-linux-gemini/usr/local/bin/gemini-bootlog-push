@@ -1,0 +1,75 @@
+#!/bin/bash
+# Push this boot's diagnostics to a TCP listener on the USB-gadget link.
+#
+# Why this exists: device A has no working panel and device B is routinely
+# reached only over the gadget, so when the flashed image comes up with a broken
+# service (e.g. sshd refusing to start) there is no way in at all.  The
+# initramfs already opens a debug shell on :2323, but that shell dies with
+# switch_root.  This unit fires a few seconds after multi-user.target and dumps
+# everything needed to diagnose a boot to <host>:6667, where the host side runs
+# `tools/gemini-bootlog-listen.sh`.
+#
+# It is gated twice on purpose:
+#   * the unit has ConditionPathExists=/etc/gemini/bootlog-push, and
+#   * the script only talks to the .1 of the device's own USB /24.
+# So a normal image sends nothing; `touch /etc/gemini/bootlog-push` enables it.
+set -u
+
+PORT=${GEMINI_BOOTLOG_PORT:-6667}
+DELAY=${GEMINI_BOOTLOG_DELAY:-25}
+IFACE=${GEMINI_BOOTLOG_IFACE:-usb0}
+OUT=/tmp/gemini-bootlog.txt
+
+log() { printf '[bootlog] %s\n' "$*"; }
+
+sleep "$DELAY"
+
+addr=$(ip -4 -o addr show "$IFACE" 2>/dev/null | awk '{print $4}' | head -n1)
+if [ -z "$addr" ]; then
+	log "no IPv4 on $IFACE, nothing to do"
+	exit 0
+fi
+case "$addr" in
+10.15.*) ;;
+*)
+	log "$IFACE is not on the gadget link ($addr), refusing to push"
+	exit 0
+	;;
+esac
+host=${addr%.*}.1
+
+{
+	echo "=== gemini boot log $(date -Is) ==="
+	echo "--- uname"
+	uname -a
+	echo
+	echo "--- failed units"
+	systemctl --failed --no-pager
+	echo
+	echo "--- sshd unit"
+	systemctl status sshd --no-pager -l
+	echo
+	echo "--- listening sockets"
+	ss -ltnp 2>/dev/null
+	echo
+	echo "--- /etc/ssh"
+	ls -l /etc/ssh
+	echo
+	echo "--- /run/sshd"
+	ls -ld /run/sshd 2>&1
+	echo
+	echo "--- /proc/cmdline"
+	cat /proc/cmdline
+	echo
+	echo "--- journal"
+	journalctl -b --no-pager
+} > "$OUT" 2>&1
+
+size=$(wc -c < "$OUT" 2>/dev/null || echo 0)
+log "pushing $size bytes to $host:$PORT"
+
+exec 3<>"/dev/tcp/$host/$PORT" || { log "connect to $host:$PORT failed"; exit 1; }
+cat "$OUT" >&3 || true
+printf '=== EOF (%s bytes) ===\n' "$size" >&3 || true
+exec 3>&-
+log "done"

@@ -1,0 +1,13 @@
+[Unit]
+Description=Push boot diagnostics to the USB-gadget log collector
+Documentation=file:/usr/local/bin/gemini-bootlog-push
+After=sshd.service
+ConditionPathExists=/etc/gemini/bootlog-push
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+ExecStart=/usr/local/bin/gemini-bootlog-push
+
+[Install]
+WantedBy=multi-user.target

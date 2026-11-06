@@ -93,20 +93,40 @@ if [ -n "$ROOTFS" ]; then
 
 	echo "[4/5] 已构建 rootfs：内核头 / 字体 / yay / pi / zsh"
 	kv=$(cat "$ROOTFS/usr/lib/modules/"*/modules.dep 2>/dev/null >/dev/null; ls -1 "$ROOTFS/usr/lib/modules" 2>/dev/null | head -1)
+	# 镜像里的符号链接是绝对路径（/usr/lib/modules/KVER/build ->
+	# /usr/src/linux-gemini-headers-KVER），必须按 rootfs 根解析，不能交给宿主机。
+	link_ok() {  # link_ok <rel-path>: 存在，且若为符号链接其目标也在 rootfs 里
+		local p="$ROOTFS/$1" t
+		[ -e "$p" ] || [ -L "$p" ] || return 1
+		[ -L "$p" ] || return 0
+		t=$(readlink "$p")
+		case "$t" in
+		/*) [ -e "$ROOTFS$t" ] ;;
+		*) [ -e "$(dirname "$p")/$t" ] ;;
+		esac
+	}
 	for probe in \
-		"usr/lib/modules/$kv/build/Makefile:内核头 Makefile" \
-		"usr/lib/modules/$kv/build/Module.symvers:内核头 Module.symvers" \
+		"usr/lib/modules/$kv/build:内核头 build 链接" \
+		"usr/lib/modules/$kv/source:内核头 source 链接" \
+		"usr/src/linux-gemini-headers-$kv/Makefile:内核头 Makefile" \
+		"usr/src/linux-gemini-headers-$kv/Module.symvers:内核头 Module.symvers" \
+		"usr/src/linux-gemini-headers-$kv/arch/arm64/Makefile:内核头 arch/arm64/Makefile" \
+		"usr/src/linux-gemini-headers-$kv/include/generated/autoconf.h:内核头 autoconf.h" \
 		"usr/bin/yay:yay" \
 		"usr/lib/node_modules/@earendil-works/pi-coding-agent:pi 包" \
+		"usr/bin/pi:pi 启动器" \
 		"usr/bin/zsh:zsh" \
 		"usr/bin/fastfetch:fastfetch" \
 		"usr/share/zsh/plugins/zsh-autosuggestions:zsh-autosuggestions" \
 		"usr/share/zsh/plugins/zsh-syntax-highlighting:zsh-syntax-highlighting" \
+		"usr/share/zsh/site-functions/_pacman:zsh-completions (_pacman)" \
 		"usr/share/zsh-theme-powerlevel10k:powerlevel10k" \
 		"etc/fonts/conf.d/60-gemini-nerd-fonts.conf:字体兜底配置" \
-		"usr/share/fonts:字体目录"; do
+		"usr/share/fonts:字体目录" \
+		"home/gemini/.config/environment.d/50-pi.conf:pi API key" \
+		"home/gemini/.pi/agent/settings.json:pi 配置"; do
 		p=${probe%%:*}; desc=${probe##*:}
-		[ -e "$ROOTFS/$p" ] || err "镜像缺 $desc ($p)"
+		link_ok "$p" && ok "$desc" || err "镜像缺 $desc ($p)"
 	done
 	# Nerd 字体按包的文件特征检查（不依赖 fc-list）
 	if compgen -G "$ROOTFS/usr/share/fonts/**/*Symbols*Nerd*" >/dev/null 2>&1 ||
@@ -118,9 +138,17 @@ if [ -n "$ROOTFS" ]; then
 	ok "检查完成（细节见上面的 ✗ 行）"
 
 	echo "[5/5] 已构建 rootfs：桌面/会话配置与可选开关"
-	for f in etc/gemini-config/state.conf etc/gemini/touch-mode etc/keyd/default.conf etc/keyd/pmic.conf; do
+	for f in etc/gemini-config/state.conf etc/keyd/default.conf etc/keyd/pmic.conf; do
 		[ -e "$ROOTFS/$f" ] && ok "$f" || err "镜像缺 $f"
 	done
+	# /etc/gemini/touch-mode 可以不存在：gemini-touchpad-check 与 gemini-config 都把
+	# "缺失" 当作 rel（相对/触摸板模式），只有切到绝对模式时才会写这个文件。
+	if [ -e "$ROOTFS/etc/gemini/touch-mode" ]; then
+		[ "$(cat "$ROOTFS/etc/gemini/touch-mode")" = rel ] &&
+			ok "touch-mode=rel" || err "touch-mode 不是 rel"
+	else
+		ok "touch-mode 缺失 = rel（默认）"
+	fi
 	grep -q '^touchpad=0' "$ROOTFS/etc/gemini-config/state.conf" 2>/dev/null &&
 		ok "touchpad 默认开" || err "state.conf 没有 touchpad=0"
 else
