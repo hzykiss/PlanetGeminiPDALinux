@@ -2702,3 +2702,43 @@ DT `polling-delay` 100 → 1000（`polling-delay-passive` 保持 40，只在真�
 刷机与回滚：`81-spft-flash.sh -p boot out-gemini/gemini-boot.img --reboot 10.15.19.82`
 （14 s 完成、`flashed 'boot' OK`，设备自己回来，`uname -v` 仍是 `#127`——内核没重编，只换了 DT）；
 刷前把整块 p22（16 MB）`dd` 出来存到 `~/p22-backup/p22-A-before-thermal-20261107.img.gz`。
+
+### 2026-11-07 03:xx 条目七（GNSS）：在 qemu 里跑真 mnld，把所有协议字节抓下来了
+
+**这轮打通了"怎么让厂商主机在主机上跑起来"**，四个坑按顺序踩的：
+
+1. **32 位 bionic 只接受 pid ≤ 65535**（`Limited by the size of pthread_mutex_t…` →
+   SIGABRT）。宿主 pid 一旦超过 65535，mnld 在 qemu 里必崩。**必须放进 PID 命名空间**：
+   `unshare -pfm --mount-proc=… chroot …`。这一条同时解释了之前"preload 不生效""mnld 起不来"。
+2. **抽象 socket 地址长度是 110 不是 108**：mnld 用 `sizeof(sockaddr_un)` 绑定，内核按长度+字节
+   匹配 → ixoo 文档里 108 字节的 `hal-send.py` 永远 `ECONNREFUSED`（设备上一直触发不了也是这个）。
+   python socket 模块拒绝 >108，所以改用 `tools/gnss-capture/harness/hal_send.c`。
+3. **`/dev/stpgps` 不能是 tty**：mnld 先 `TCGETS`，成功就走串口 NMEA 分支。socket 文件又
+   `open()` 不了（ENXIO）→ 用 `libspy.c` 这个 armv7 自由式 LD_PRELOAD 垫片把
+   `open/openat/__open_2/__openat_2` 重定向到我们的 unix socket（**mnld 实际导入 `__open_2`**，
+   只拦 `open` 没用）。
+4. **LD_PRELOAD 的库必须落在 ld.config 命名空间搜索路径**（`/system/${LIB}`、`/vendor/${LIB}`），
+   放 `/tmp`、`/lib` 会被静默忽略；用 overlayfs 给 /system 做可写层，别用 tmpfs 盖 `/system/lib`
+   （`/` 是 shared 传播，会把宿主看到的镜像一起盖掉）。
+
+**抓到的真东西（FOTA6 那对：mnld 241072 + libmnl 2936596）**
+
+| 项 | 值 |
+| --- | --- |
+| boot header | 106 字节，byte22=`0x1c`=**28 分片**，byte15=`0x4c`=**76 页** → 76×512+8=38920，⌈38920/1400⌉=28 ✓ |
+| DSP 镜像 | **libmnl 偏移 2209901，长度 39192**（不是之前一直试的 2525408/45064），sha256 `a1ac858f…` |
+| 8 条 setup | `32 00 00 01 00`、`0a`+7 字节 0、`32 00 00 00 00`、`36 00 00 00 00`、`2a 00 00 00 00`、`34 00 00 01 00`、`0f 00 00 e8 03`、`15 00 00 02 00` |
+| 每秒 | `fe00`(4B ms)、`fe01`(17B)、`fe03`(2B)、`fe03`(66B 卫星表)、`fe04`(28×ff 仅首秒)、`fe08`(10B `060010a8e803ffffffff`)、`fe08`(4B `10001000`)、`fe05 2900`、`fe08`(2B `1800`) |
+| 时序 | 头→28 分片 0.23 s；**第 1 条 setup 发完 mnld 会等 DSP 先说话**，补一条 `0xFE2C`(54B，内容无所谓) 它才发余下 7 条 |
+
+**真机重放（设备 A）**：header → 28 分片（全 ack，0.23 s）→ 8 条 setup → 23 个 1 Hz tick，
+**DSP 一个字节都不回**。也就是说主机侧现在和厂商逐字节一致，**剩下的差距在内核/固件侧**
+（CONSYS/WMT 上电、ROM patch、AFE/co-clock、镜像加载），不是协议。
+
+产出：`tools/gnss-capture/libspy.c`（垫片）、`tools/gnss-capture/harness/{hal_send.c,replay.py,
+capture-fota6-frames.txt,README-CN.md}`（帧记录里**不含**镜像 payload，只记偏移/长度/sha256；
+镜像属厂商固件，按既定约束不入库）。
+
+下一步（两条都便宜）：① 用 Gemian 那一对（mnld 171228 + libmnl 2411928）做同样抓包，
+看它选的镜像/头部字段和我们抓的是否不同——它才是真机上跑通的那一对；② 若相同，就转去查内核侧
+（WMT 上电时序、ROM patch 是否真的下发、AFE/co-clock 配置）。
