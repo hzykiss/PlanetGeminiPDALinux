@@ -277,6 +277,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | --- | --- |
 | [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单**：源码来源、为什么不能直接 make、菜单操作、刷机与回滚 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
+| [docs/OPTIMIZE-TODO-CN.md](docs/OPTIMIZE-TODO-CN.md) | **待优化 / 待移植清单**（11 条 + 基线实测数据 + 逐条状态，做完一项改一项） |
 | [docs/TODO-CN.md](docs/TODO-CN.md) | **待优化清单**：每条待办的数据、根因线索、改法、验收（键盘矩阵轮询 2900 次/秒、音频栈、sugov、shell 定时器、内存、开机前 3 项、未验证改动） |
 | [docs/KERNEL-STATUS.md](docs/KERNEL-STATUS.md) | 主线 7.3-rc7 路径的驱动支持矩阵（历史基线） |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | 硬件与引导要点（分区、PMIC、键盘、面板） |

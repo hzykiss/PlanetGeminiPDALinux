@@ -1,0 +1,113 @@
+# Arch + KDE 待优化 / 待移植清单
+
+> 2026-11-06 依据设备 A（10.15.19.82，`7.2.9-gemini-da921x #127`）实测结果整理。
+> 每一项做完就把状态改成 ✅ 并补一行"实测数据"，同时更新 `docs/PROGRESS-CN.md`。
+>
+> 状态：⬜ 待做 ｜ 🚧 进行中 ｜ ✅ 完成 ｜ ⛔ 不做（写明原因）
+
+## 基线（2026-11-06 17:5x 实测，改动前）
+
+| 指标 | 数值 |
+| --- | --- |
+| 启动 | 44.0 s（kernel 1.664 s + userspace 42.376 s） |
+| 启动大户 | `gemini-bootlog-push` 25.5 s（陈旧单元空等）、`fstrim.service` 18.0 s、`archlinux-keyring-wkd-sync` 128 s（后台）、`gemini-cpufreq` 5.6 s、`gemini-config-apply` 5.2 s、`gemini-wifi` 5.0 s |
+| 内存 | MemTotal 3688 MB，used 1441 / avail 2247；swap 5.9 G（zram 1.8 prio100 + /swapfile 4 G prio10）用量 0 |
+| 内存大户 | plasmashell PSS 385 MB（anon 261 / shared 253，单块 84 MB）、kwin anon 97 MB、kded6 101 MB、Xwayland 72 MB、polkit-kde 65 MB、ksecretd 61 MB、kactivitymanagerd 58 MB |
+| CPU/GPU | 10 核 schedutil（policy0 1.547 / policy8 2.587 GHz）；GPU 238 / 365 / 442.5 MHz，simple_ondemand |
+| 温度 | soc 52.8 °C |
+| 系统 | `running`，0 failed units，内核 error/fault 0 条，810 包，/ 用 9.4 G / 57 G |
+| 已通 | 键盘/Esc 电源键、触摸板模拟、Wi-Fi(WMM/HT + CQM 漫游)、蓝牙、扬声器、**麦克风（`parecord` 实测有声）**、JPEG 硬编解、fgadc、GPU 提频、pi/yay/zsh/nerd font |
+| 未通 | GNSS（协议缺参数）、摄像头、蜂窝基带、H.264 硬解、DPMS 息屏、USB-C host/OTG |
+
+---
+
+## 1. ✅ 启动时间：44.04 s → **15.09 s**（2026-11-06 18:0x 完成）
+
+| 子项 | 现状 | 做法 |
+| --- | --- | --- |
+| `gemini-bootlog-push` 空等 25 s | marker `/etc/gemini/bootlog-push` 已在 12:53 删除，A 这次开机是 12:22 的镜像 | 无需改代码，重启即可验证消失 |
+| `fstrim.service` 开机补跑 18 s | root 是 `rw,relatime`（无 discard），`fstrim.timer` 的 `Persistent=true` 在开机补做全盘 trim | overlay 加 `/etc/systemd/system/fstrim.timer.d/50-gemini.conf` → `[Timer] Persistent=false`（仍按 weekly 定时跑） |
+| `archlinux-keyring-wkd-sync` 128 s | 静态单元，每次开机联网刷 WKD | mask `archlinux-keyring-wkd-sync.service` + `.timer`（需要时 `pacman -Sy` 会按需做） |
+| 三个硬件 oneshot 串在后面 ~16 s | `gemini-cpufreq`(After=a72-online) / `gemini-config-apply`(After=firstboot-resize) / `gemini-wifi` | 先测改完后的 critical-chain，再决定是否挪到 `graphical.target` 之后 |
+
+**结果（设备 A 实测，改后重启一次）**：`Startup finished in 1.678s (kernel) + 13.414s (userspace) = 15.093s`，
+`multi-user.target reached after 13.406s`（改前分别是 44.040 s / 42.374 s）。`archlinux-keyring-wkd-sync`
+两个单元 `is-enabled` = masked，本次开机 `ActiveEnterTimestamp` 为空；`fstrim.service` 本次也没有启动
+（`Persistent=no` 生效），桌面正常（plasmashell/kwin 各起一份，`running`、0 failed）。
+
+改动落在 overlay（会进镜像）：`etc/systemd/system/fstrim.timer.d/50-gemini.conf`（`Persistent=false`）
++ `archlinux-keyring-wkd-sync.{service,timer}` → `/dev/null`（mask）。
+
+**仍可选的下一步**：现在 blame 前几名是 `gemini-cpufreq` 6.7 s、`gemini-config-apply` 5.4 s、
+`gemini-gpu-freq` 4.1 s、`gemini-wifi` 4.1 s（它们并行，但都在 `multi-user.target` 之前）。
+把这几个改挂到 `graphical.target` 之后能再省 4–5 s，代价是桌面头一秒用默认 CPU/GPU 频率——留作备选，未做。
+
+## 2. ⬜ 实用件补齐（零风险）
+
+| 缺 | 后果 | 包 |
+| --- | --- | --- |
+| `exfatprogs`、`ntfs-3g` | **U 盘/移动硬盘插上挂不了**（udisks2 依赖） | `pacman -S exfatprogs ntfs-3g` |
+| `gst-plugins-good`、`gst-plugins-bad` | 镜像里写了 `GST_PLUGIN_FEATURE_RANK=jpegdec:MAX,v4l2jpegenc:MAX…`，但插件不在 → **这套选路配置是死的**；gst 应用连 JPEG 都解不了 | `pacman -S gst-plugins-good gst-plugins-bad` |
+| `krdp`（已装未启） | `app-org.kde.krdpserver` disabled、3389 无监听 | enable 该用户单元（客户端记得关 NLA） |
+| 浏览器 | 一个都没有 | 按用户意愿装 firefox / falkon |
+
+## 3. ⬜ 内存再省 100–150 MB
+
+- `kded6` 101 MB：按 `kded5rc` 关掉用不到的模块（NextKDE 做过 32→17，省 60+ MB）；
+- `ksecretd` 61 MB：没有保存密码需求时可 mask（KWallet 守护）；
+- `Xwayland` 72 MB：**用户明确要求保留**，不动。
+- 验证：`systemctl --user show-environment`/`ps -o rss` 前后对比 + 截图确认桌面正常。
+
+## 4. ⬜ 合盖省电（当前最大浪费）
+
+mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` → **合盖后屏幕常亮 + CPU 全速**。
+实验：合盖 → 背光写 0（或 1/1023）+ `gemini-cpufreq eco`，测能否真黑且可恢复；
+可行就做成默认策略（`lid-action` 钩子 + `gemini-config` 开关）。
+
+## 5. ⬜ FGADC 电流标度标定
+
+`current_now` 常报 −2 A，而库仑计只按 −76 mA 走（`UNIT_FGCURRENT` 与驱动 `_LSB_NA` 差 10 倍）。
+做法（纯软件，约 2 小时）：静置读 OCV → 固定负载放电 → 再静置读 OCV，用容量差反推标度；
+或直接对照 USB 功率计。影响电量百分比与续航估算。
+
+## 6. ⬜ `soc-thermal` 轮询 10 Hz（低位，需刷 boot.img）
+
+thermal kworker 常驻约 0.6% 单核；DT `polling-delay` 100 → 1000 可省下这点，
+但要刷 p22 且属安全权衡，低优先级。
+
+## 7. ⬜ GNSS 用户态协议（价值最高，卡点已收敛）
+
+传输层已 100% 通（boot 头 + 33 分片全 ACK、收包 map 与解扰已验证），只剩两块**数据**：
+
+1. 106 字节 `0xFE08` 头里"图像描述"字段的真值（现在用的是 mnld 里的 MT6759 模板改的）；
+2. 8 条 `0xFE05` setup 命令（`0x32 0x0A 0x32 0x36 0x2A 0x34 0x0F 0x15`）的参数字节。
+
+四条路线（细节见 `docs/PROGRESS-CN.md` 续十三）：
+① unicorn 跑 `0x34138` + 真 `mnl.prop` 配置；② LD_PRELOAD 抓 Gemian mnld（注意 vendor 版本要配套）；
+③ FOTA6 全套 ramdisk + system；④ 实验性试探（已排掉一堆负结果）。
+通了以后接 `geoclue` → KDE 定位可用。
+
+## 8. ⬜ 摄像头（大工程）
+
+树里有 `hi556.c` 且 `CONFIG_VIDEO_HI556=m`，DT 里 `camera_main@28` / `camera_sub@20` 电源、时钟、
+reset-GPIO 都齐；但 mainline **没有 MTK CSI/SENINF + ISP 框架**（无 `imgsensor`、无 `mtk-cam`）。
+另外 DT 把主副摄都写成 `hi556`（副摄大概率是 ov5670/imx258，需实物确认）。
+要做就得写 seninf 平台驱动或移植 vendor cam，属独立大项目。
+
+## 9. ⬜ 蜂窝基带 / 电话短信（大工程）
+
+DT 只有 `modem@10014000` 的"观察"节点，内核树**没有 CCCI**（`drivers/misc/mediatek/ccci` 不存在）。
+要做需 CCCI + modem 管理 + RIL/HAL 全套。
+
+## 10. ⬜ USB-C host / OTG（中）
+
+DT 有 `11271000.usb-role-switch`，但 `/sys/class/usb_role/` 为空 → role-switch 没绑上。
+接出 host 模式才能插 U 盘/键鼠/USB 网卡（可先用 `exfatprogs` 那套配 U 盘验证）。
+
+## 11. ⛔ 记录在案、暂不投入
+
+| 项 | 原因 |
+| --- | --- |
+| H.264/HEVC 硬解 | `CONFIG_VIDEO_MEDIATEK_VPU` 未开且**无 VPU 固件**；只有 JPEG 两条 M2M。1080p 软解约 10× 实时，能看但费电 |
+| cpuidle / suspend-to-RAM | PSCI 深睡要 SPM 程序；试 vendor `0x0010000` **直接挂死**（`docs/CPUIDLE-CN.md`）；sleep targets 现已 mask |
+| DPMS 息屏 | 面板驱动 DSI generic write 在 CRTC 重编程后不返回，改它要动 mtk-drm，风险大于收益；用"合盖降背光"替代（见第 4 项） |

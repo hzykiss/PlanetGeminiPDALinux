@@ -2578,3 +2578,30 @@ swapfile 细节：首次开机 `gemini-firstboot-resize` 先把 rootfs 长到整
 `编译并发数：4 路（MAKEFLAGS=-j4，1-10，TUI 主菜单可选）`、`apply` 在 state=4 时把
 makepkg 改成 `-j4`；TUI 用假 whiptail（结果必须写 **stderr**，因为脚本用的是
 `3>&1 1>&2 2>&3` 惯用法）驱动完整流转，选 5 → 三处变 5，再选 8 → 回到 8。
+
+### 2026-11-06 18:0x 体检得出的优化/移植清单 + 条目一（启动 44 s → 15 s）
+
+按用户要求把"还能优化什么、还要移植什么"整理成可勾选清单 `docs/OPTIMIZE-TODO-CN.md`
+（11 条，含基线实测数据、每条的验证方法、以及"记录在案暂不投入"的三项），之后逐条做、每做完一条
+就更新文档并推 GitHub。
+
+**条目一 = 启动时间**，两处纯浪费：
+
+| 问题 | 原因 | 处理 |
+| --- | --- | --- |
+| `fstrim.service` 开机跑 18.0 s | root 挂的是 `rw,relatime`（无 discard），Arch 的 `fstrim.timer` 是 `OnCalendar=weekly` + `Persistent=true`，镜像里没有 timer 时间戳 → 每次首启都"补做"全盘 trim，而它是 oneshot + `WantedBy=multi-user.target`，把桌面一起吊在后面 | overlay 加 `etc/systemd/system/fstrim.timer.d/50-gemini.conf` → `[Timer] Persistent=false`（仍按 weekly 定时跑） |
+| `archlinux-keyring-wkd-sync` 128 s | 静态单元，每次开机联网刷 WKD；刷机镜像里的 keyring 本来就是新的 | `archlinux-keyring-wkd-sync.{service,timer}` → `/dev/null`（mask） |
+| `gemini-bootlog-push` 25.5 s | 12:22 刷的镜像还带 marker，12:53 已删 | 不改代码，重启后自然消失（本次重启已验证） |
+
+实测（设备 A，重启一次）：
+
+```text
+改前：Startup finished in 1.664s (kernel) + 42.376s (userspace) = 44.040s
+改后：Startup finished in 1.678s (kernel) + 13.414s (userspace) = 15.093s
+      multi-user.target reached after 13.406s
+```
+
+`archlinux-keyring-wkd-sync` 两单元 `is-enabled`=masked 且本次开机没启动；`fstrim.service`
+本次没启动；系统 `running`、0 failed、桌面正常。剩余 blame 前四名（`gemini-cpufreq` 6.7 s、
+`gemini-config-apply` 5.4 s、`gemini-gpu-freq` 4.1 s、`gemini-wifi` 4.1 s）是并行的硬件初始化，
+要把它们挪到 `graphical.target` 之后才能再省 4–5 s，留作备选。

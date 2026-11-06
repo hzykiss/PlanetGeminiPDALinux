@@ -183,6 +183,17 @@
 - `lib-progress.sh`（stage/beat 进度输出，`lib.sh` 与 60-rootfs-inner 共用）
 - `lib.sh`
 
+### 7a. 开机时间相关的调整（不是 gemini-* 单元，故不进上面的可执行清单）
+
+| overlay 路径 | 作用 |
+| --- | --- |
+| `etc/systemd/system/fstrim.timer.d/50-gemini.conf` | `[Timer] Persistent=false`：不再在首次开机"补做"全盘 trim（实测省 18 s；仍按 weekly 定时跑） |
+| `etc/systemd/system/archlinux-keyring-wkd-sync.service` | 指向 `/dev/null` 的 mask：不再开机联网刷 WKD（实测省 128 s 后台时间） |
+| `etc/systemd/system/archlinux-keyring-wkd-sync.timer` | 同上 |
+
+> 这两个是**屏蔽**（symlink → `/dev/null`），所以只写进本表、不写进上面 `unit <名字>`
+> 的机器可读块——阶段 3 的 `[ -f ]` 检查会把 `/dev/null` 判成"镜像缺单元"。
+
 ## 7b. 宿主机侧的校验/运维工具（`tools/`）
 
 | 脚本 | 作用 |
