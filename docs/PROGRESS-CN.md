@@ -2554,3 +2554,26 @@ swapfile 细节：首次开机 `gemini-firstboot-resize` 先把 rootfs 长到整
 终端里 `grep -c DISABLE_GITSTATUS ~/.p10k.zsh` = 1。实测 `yay -S wiliwili` 前用
 `/usr/bin/time -v makepkg` 看 `Maximum resident set size`，改后不再出现 OOM kill
 （`journalctl -k | grep -c "Out of memory"` = 0）。
+
+### 2026-11-06 17:1x 编译并发数并入 gemini-config（默认 8，可 1-10）
+
+原来 `MAKEFLAGS` / `CMAKE_BUILD_PARALLEL_LEVEL` 是构建期写死的 `-j2`；现在收成一个用户可见的
+数值项，避免"想调快还得手改三个文件"：
+
+* TUI：主菜单新增 **6 编译并发数**（`whiptail --menu`，1-10，当前项标 `← 当前`，
+  回车即生效、不用重启）；`status` / `info` 里各有一行；
+* 非交互：`gemini-config nonint do_jobs 4` / `get_jobs`；越界（0、11）报用法错误；
+* 存储：`/etc/gemini-config/state.conf` 的 `jobs=N`；`apply`（开机 `gemini-config-apply`）
+  会按它重写三个文件，所以手改 `makepkg.conf` 不会造成状态漂移；
+* 兜底：`do_reset` 恢复默认 8；`scripts/rootfs/build.sh` 阶段 5 不再自己拼文件，改成调用
+  `gemini-config nonint do_jobs 8`（单一实现，镜像与设备一致）。
+
+顺带纠正一个我自己写错的东西：之前那份配置里的 `NINJAFLAGS=-j2` **无效**——ninja 二进制里
+没有这个变量（实测设了不改并发），ninja 只认命令行 `-j`；通过 `cmake --build` 驱动时由
+`CMAKE_BUILD_PARALLEL_LEVEL` 转交。已删掉这一行并写清边界。
+
+验证（device A 实机 + arm64 chroot）：
+`get_jobs`=8、`do_jobs 3/4/5` 三处文件同步变化、`do_jobs 0/11` 报错、`status` 显示
+`编译并发数：8 路（MAKEFLAGS=-j8，1-10，TUI 主菜单可选）`、`apply` 在 state=4 时把
+makepkg 改成 `-j4`；TUI 用假 whiptail（结果必须写 **stderr**，因为脚本用的是
+`3>&1 1>&2 2>&3` 惯用法）驱动完整流转，选 5 → 三处变 5，再选 8 → 回到 8。

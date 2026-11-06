@@ -16,10 +16,46 @@ sudo gemini-config
 │                 3 当前状态   列出全部开关与重启提示                      │
 │                 4 系统信息   内核 / 电池 / 网络                          │
 │                 5 恢复默认                                               │
+│                 6 编译并发数   当前 8 路（1-10，编 C++ 建议 2）          │
 │                 0 <完成>                                                 │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
+
+### 编译并发数（1-10，默认 8）
+
+一个数值项，不是 0/1 开关：主菜单 **6** 进去选 1-10 路，回车即生效（不用重启）。
+
+一次设置同时管三处，所以 `makepkg`/`yay`、`cmake --build`、`cargo` 都受约束：
+
+| 写入位置 | 内容 | 谁读 |
+| --- | --- | --- |
+| `/etc/makepkg.conf` | `MAKEFLAGS="-jN"` | GNU make（makepkg/yay 的全部构建） |
+| `/etc/environment.d/50-gemini-build.conf` | `MAKEFLAGS=-jN`、`CMAKE_BUILD_PARALLEL_LEVEL=N`、`CARGO_BUILD_JOBS=N` | systemd 用户会话 |
+| `/etc/profile.d/99-gemini-build-limits.sh` | 同上，`export` 形式 | 登录 shell（ssh / tty1 / Konsole） |
+
+为什么需要它：Gemini 是 **10 核但只有 3.6 GB 内存**，`makepkg.conf` 里
+`#MAKEFLAGS="-j2"` 默认是注释掉的 → 等于 `-j10`；编 C++（Qt 系，比如 wiliwili）
+时链接阶段单进程就要几百 MB，十路并行直接触发内核 OOM，编译器被杀，用户看到的是
+**"编译卡死"**。`-j10` 峰值约 5 GB，`-j2` 约 1.2 GB。
+
+> 默认给的是 **8**（用户指定）。3.6 GB 内存下编 C++/Qt 建议 **2**：
+> 8 路只在编小包时爽，大包链接仍可能被 OOM 杀掉（那样就把这个值调小）。
+
+```bash
+gemini-config nonint do_jobs 4      # 设 4 路（1-10）
+gemini-config nonint get_jobs        # 打印当前值
+gemini-config status | grep 编译并发  # 状态表里也有一行
+grep ^MAKEFLAGS /etc/makepkg.conf    # 落地结果
+```
+
+开机由 `gemini-config-apply.service` 按 `/etc/gemini-config/state.conf` 的
+`jobs=N` 再写一遍（幂等），所以手工改 `makepkg.conf` 也不会在下次开机后
+和 TUI 里显示的值不一致。
+
+注意：这些只是**默认值**——PKGBUILD 里显式写 `make -j8` / `cmake --build --parallel 8`
+/ `ninja -j8` 时命令行优先；`ninja` 本身没有"并发数"环境变量（`NINJAFLAGS` 实测无效），
+它只认 `-j`，通过 `cmake --build` 驱动时由 `CMAKE_BUILD_PARALLEL_LEVEL` 转交。
 
 ### touchpad：触摸屏当相对指针（触摸板模式）
 

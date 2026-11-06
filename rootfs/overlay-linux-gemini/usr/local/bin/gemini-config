@@ -8,6 +8,8 @@
 #   sudo gemini-config nonint do_ssh 0     non-interactive (0 = on, 1 = off)
 #        gemini-config nonint get_ssh      exit 0 = on, 1 = off
 #   sudo gemini-config set ssh on|off      alias: nonint do_ssh 0|1
+#   sudo gemini-config nonint do_jobs 4    set the build concurrency (1-10)
+#        gemini-config nonint get_jobs      print it
 #        gemini-config list | status | info
 #   sudo gemini-config apply               re-apply stored state (boot service)
 #
@@ -59,6 +61,19 @@ default_state() { # 0 = on, 1 = off (raspi-config convention)
 	esac
 }
 
+# --- 编译并发数（1-10）---------------------------------------------------
+# 机器是 10 核但只有 3.6 GB 内存：makepkg/cmake 默认按核心数并行，编 C++（Qt 等）
+# 时链接阶段会被 OOM 杀掉，表现为"yay 本地编译卡死"。这个值同时决定
+# MAKEFLAGS / CMAKE_BUILD_PARALLEL_LEVEL / CARGO_BUILD_JOBS。
+JOBS_MIN=1
+JOBS_MAX=10
+JOBS_DEFAULT=8
+jobs_default() { echo "$JOBS_DEFAULT"; }
+jobs_valid() {
+	case "${1:-}" in '' | *[!0-9]*) return 1 ;; esac
+	[ "$1" -ge "$JOBS_MIN" ] && [ "$1" -le "$JOBS_MAX" ]
+}
+
 need_conf() {
 	[ -f "$CONF" ] && return 0
 	mkdir -p "$(dirname "$CONF")" 2>/dev/null
@@ -67,6 +82,7 @@ need_conf() {
 		echo "# Applied at boot by gemini-config-apply.service."
 		echo "# Change it with: sudo gemini-config nonint do_<feature> 0|1"
 		for f in $FEATURES; do echo "$f=$(default_state "$f")"; done
+		echo "jobs=$(jobs_default)"
 	} > "$CONF"
 }
 
@@ -232,6 +248,52 @@ get_touchpad()   {
 	[ "$(cat /etc/gemini/touch-mode 2>/dev/null || echo rel)" = rel ]
 }
 
+get_jobs() {
+	need_conf
+	v=$(sed -n "s/^jobs=//p" "$CONF" 2>/dev/null | tail -1)
+	jobs_valid "${v:-}" || v=$(jobs_default)
+	echo "$v"
+}
+
+# do_jobs N: 把并发数写进 makepkg.conf / environment.d / profile.d
+do_jobs() {
+	jobs_valid "${1:-}" || return 1
+	n=$1
+	if [ -f /etc/makepkg.conf ]; then
+		line="MAKEFLAGS=\"-j$n\""
+		if grep -q '^MAKEFLAGS=' /etc/makepkg.conf; then
+			awk -v v="$line" '/^MAKEFLAGS=/{print v; next} {print}' \
+				/etc/makepkg.conf > /etc/makepkg.conf.gemini
+			cat /etc/makepkg.conf.gemini > /etc/makepkg.conf
+			rm -f /etc/makepkg.conf.gemini
+		else
+			{
+				echo ""
+				echo "# --- Gemini：编译并发数（sudo gemini-config → 编译并发数）---"
+				echo "$line"
+			} >> /etc/makepkg.conf
+		fi
+	fi
+	mkdir -p /etc/environment.d /etc/profile.d
+	cat > /etc/environment.d/50-gemini-build.conf <<ENVEOF
+# 由 gemini-config「编译并发数」写入（当前 $n 路，1-$JOBS_MAX）
+# MAKEFLAGS -> GNU make；CMAKE_BUILD_PARALLEL_LEVEL -> cmake --build（make/ninja 都认）；
+# CARGO_BUILD_JOBS -> cargo。ninja 没有并发数环境变量（只能用 -j 命令行）。
+MAKEFLAGS=-j$n
+CMAKE_BUILD_PARALLEL_LEVEL=$n
+CARGO_BUILD_JOBS=$n
+ENVEOF
+	cat > /etc/profile.d/99-gemini-build-limits.sh <<PROFEOF
+# 由 gemini-config「编译并发数」写入（当前 $n 路，1-$JOBS_MAX）
+export MAKEFLAGS=-j$n
+export CMAKE_BUILD_PARALLEL_LEVEL=$n
+export CARGO_BUILD_JOBS=$n
+PROFEOF
+	chmod 644 /etc/environment.d/50-gemini-build.conf \
+		/etc/profile.d/99-gemini-build-limits.sh
+	return 0
+}
+
 # --- do_<feature>: 0 = enable, 1 = disable --------------------------------
 do_ssh() {
 	if [ "$1" = 0 ]; then systemctl enable --now "$SSH_UNIT" >/dev/null 2>&1
@@ -314,6 +376,9 @@ apply_all() {
 		[ "$cur" = "$want" ] && continue
 		"do_$f" "$want" || echo "gemini-config: $f=$want 应用失败" >&2
 	done
+	# 编译并发数：开机重新写一遍（构建脚本/手工改过 makepkg.conf 都不会丢）
+	want=$(get_jobs)
+	do_jobs "$want" || echo "gemini-config: jobs=$want 应用失败" >&2
 }
 
 # --- whiptail UI ----------------------------------------------------------
@@ -421,6 +486,37 @@ $grp_hint
 	done
 }
 
+# 编译并发数的数值菜单（1-10，当前项用 ← 当前 标出）
+do_jobs_menu() {
+	cur=$(get_jobs)
+	set --
+	i=$JOBS_MIN
+	while [ "$i" -le "$JOBS_MAX" ]; do
+		label="$i 路"
+		[ "$i" = 1 ] && label="$label（最省内存，最慢）"
+		[ "$i" = 2 ] && label="$label（编 C++ / Qt 推荐）"
+		[ "$i" = "$cur" ] && label="$label  ← 当前"
+		set -- "$@" "$i" "$label"
+		i=$((i + 1))
+	done
+	sel=$($TUI --title "编译并发数" --default-item "$cur" --menu \
+		"同时运行的编译进程数（当前 $cur 路）。\n\n内存只有 3.6 GB：编 C++/Qt 用 2 路最稳；\n路子开大了会在链接阶段被 OOM 杀掉（表现为编译卡死）。" \
+		"$HEIGHT" "$WIDTH" "$LISTHEIGHT" "$@" 3>&1 1>&2 2>&3) || return 0
+	jobs_valid "${sel:-}" || return 0
+	[ "$sel" = "$cur" ] && return 0
+	if do_jobs "$sel" && set_config_var jobs "$sel"; then
+		OkBox "编译并发数" "已设为 $sel 路。
+
+MAKEFLAGS=-j$sel
+CMAKE_BUILD_PARALLEL_LEVEL=$sel
+CARGO_BUILD_JOBS=$sel
+
+新开的终端和新的编译立即生效，不需要重启。"
+	else
+		OkBox "编译并发数" "设置失败：$sel"
+	fi
+}
+
 # status_rows: the fixed-width table used by both the TUI box and `status`
 status_rows() {
 	# fixed columns: id (12) / short name (24) / state (right aligned)
@@ -435,6 +531,7 @@ status_rows() {
 		[ -n "$n" ] && notes="$notes
 "
 	done
+	printf '\n%s\n' "编译并发数：$(get_jobs) 路（MAKEFLAGS=-j$(get_jobs)，$JOBS_MIN-$JOBS_MAX，TUI 主菜单可选）"
 	[ -n "$notes" ] && {
 		printf '\n%s\n' "需要重启或重新登录才生效："
 		printf '%s' "$notes"
@@ -450,6 +547,7 @@ do_info() {
 内核      : $(uname -r) $(dmesg 2>/dev/null | grep -m1 -o '#[0-9]* SMP')
 传感器    : als=$(get_als 2>/dev/null && echo on || echo off) accel=$(get_accel 2>/dev/null && echo on || echo off)
 在线 CPU  : $(cat /sys/devices/system/cpu/online 2>/dev/null)
+编译并发  : $(get_jobs) 路
 电池      : $(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -1)%
 WiFi      : $(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p') $(ip -4 -br addr show wlan0 2>/dev/null | awk '{print $3}')
 USB gadget: $(ip -4 -br addr show usb0 2>/dev/null | awk '{print $3}')"
@@ -463,6 +561,7 @@ SSH/蓝牙/WiFi/校时/大核/CPU/GPU/音频唤醒 = 开；传感器/省电 = �
 		"do_$f" "$d" || true
 		set_config_var "$f" "$d"
 	done
+	do_jobs "$(jobs_default)" && set_config_var jobs "$(jobs_default)"
 	ASK_TO_REBOOT=1
 	OkBox "恢复默认" "已恢复默认设置。
 传感器和音频唤醒需要重启/重新登录后生效。"
@@ -486,6 +585,7 @@ do_menu() {
 			"3" "当前状态   列出全部开关与重启提示" \
 			"4" "系统信息   内核 / 电池 / 网络" \
 			"5" "恢复默认" \
+			"6" "编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）" \
 			"0" "<完成>" 3>&1 1>&2 2>&3) || do_finish
 		case "${choice:-}" in
 		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
@@ -493,6 +593,7 @@ do_menu() {
 		3) do_status ;;
 		4) do_info ;;
 		5) do_reset ;;
+		6) do_jobs_menu ;;
 		0|"") do_finish ;;
 		esac
 	done
@@ -503,6 +604,15 @@ nonint() {
 	cmd=${1:-}
 	[ -n "$cmd" ] || die "用法: gemini-config nonint <do_xxx 0|1 | get_xxx>"
 	case "$cmd" in
+	# 编译并发数是 1-10 的数值，不是 0/1 开关，先单独处理
+	get_jobs) get_jobs; exit 0 ;;
+	do_jobs)
+		jobs_valid "${2:-}" ||
+			die "用法: gemini-config nonint do_jobs $JOBS_MIN-$JOBS_MAX"
+		is_root || die "需要 root"
+		do_jobs "$2" || die "do_jobs $2 失败"
+		set_config_var jobs "$2"
+		exit 0 ;;
 	get_*)
 		f=${cmd#get_}
 		known_feature "$f" || die "未知开关: $f"
@@ -547,7 +657,8 @@ info)
 	echo "型号      : $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
 	echo "内核      : $(uname -r) $(dmesg 2>/dev/null | grep -m1 -o '#[0-9]* SMP')"
 	echo "传感器    : als=$(get_als 2>/dev/null && echo on || echo off) accel=$(get_accel 2>/dev/null && echo on || echo off)"
-	echo "在线 CPU  : $(cat /sys/devices/system/cpu/online 2>/dev/null)"
+	echo "在线 CPU  : $(cat /sys/devices/system/cpu/online 2>/dev/null)
+编译并发  : $(get_jobs) 路"
 	echo "电池      : $(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -1)%"
 	echo "WiFi      : $(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p') $(ip -4 -br addr show wlan0 2>/dev/null | awk '{print $3}')"
 	echo "USB gadget: $(ip -4 -br addr show usb0 2>/dev/null | awk '{print $3}')" ;;
@@ -560,6 +671,6 @@ set)
 	*)   die "用法: gemini-config set <id> on|off" ;;
 	esac ;;
 get) nonint "get_${2:-}" ;;
--h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+-h|--help|help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
 *) die "未知命令 '$1'（gemini-config --help）" ;;
 esac

@@ -305,33 +305,17 @@ alsactl restore >/dev/null 2>&1 || true
 systemctl enable getty@tty1.service >/dev/null 2>&1 || true
 
 # --- 本地编译的内存护栏 ---------------------------------------------------
-# Gemini 是 10 核 + 3.6 GB 内存：makepkg 默认 -j$(nproc)，yay 装 C++ 包
-# （wiliwili / qt 系）在链接阶段直接 OOM，表现为"编译卡死"。限到 -j2 并让
-# cmake/ninja/cargo 也守同一条线。makepkg.conf 是 bash，后面赋值覆盖前面。
-if [ -f /etc/makepkg.conf ] && ! grep -q '^# --- Gemini' /etc/makepkg.conf; then
-	cat >> /etc/makepkg.conf <<'MKCONF'
-
-# --- Gemini（3.6 GB RAM / 10 核）：默认并行度会在 yay 本地编译时 OOM ---
-MAKEFLAGS="-j2"
-MKCONF
+# Gemini 是 10 核 + 3.6 GB 内存：makepkg/cmake 默认按核心数并行，yay 装 C++
+# 包（wiliwili / qt 系）在链接阶段直接 OOM，表现为"编译卡死"。
+# 并发数由 gemini-config 统一管理（默认 8，可 1-10），它同时写
+#   /etc/makepkg.conf 的 MAKEFLAGS、/etc/environment.d 和 /etc/profile.d；
+# 开机由 gemini-config-apply.service 按 state.conf 再写一遍（幂等）。
+if [ -x /usr/local/bin/gemini-config ]; then
+	/usr/local/bin/gemini-config nonint do_jobs 8 >/dev/null 2>&1 ||
+		echo "[rootfs] WARNING: gemini-config do_jobs 8 失败（镜像不带宽带编译护栏）"
+else
+	echo "[rootfs] WARNING: 没有 gemini-config，跳过编译并发数设置" >&2
 fi
-install -d /etc/environment.d
-cat > /etc/environment.d/50-gemini-build.conf <<'BUILDENV'
-# 3.6 GB 内存 + 10 核：并行编译请在 2 路以内（yay/makepkg/cmake 都认这几个变量）
-MAKEFLAGS=-j2
-CMAKE_BUILD_PARALLEL_LEVEL=2
-NINJAFLAGS=-j2
-CARGO_BUILD_JOBS=2
-BUILDENV
-# /etc/environment.d 只对 systemd 用户管理器生效（且要等它重启），shell 里看不到；
-# 终端/ssh/su - 真正读的是 /etc/profile.d，所以两边都写。
-cat > /etc/profile.d/99-gemini-build-limits.sh <<'BUILDPROF'
-# 3.6 GB 内存 + 10 核：并行编译限制在 2 路（yay/makepkg/cmake/ninja/cargo 都认）
-export MAKEFLAGS=-j2
-export CMAKE_BUILD_PARALLEL_LEVEL=2
-export NINJAFLAGS=-j2
-export CARGO_BUILD_JOBS=2
-BUILDPROF
 EOS
 
 # --- 图形会话：tty1 自动登录后在登录 shell 里启动 ---------------------------
