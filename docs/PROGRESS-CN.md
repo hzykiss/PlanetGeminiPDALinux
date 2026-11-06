@@ -2477,3 +2477,38 @@ plasmashell 直接放弃整壳（壁纸、面板、桌面全没有）。窗口�
   必须 `systemd-run --no-block --unit=remote-reboot /usr/bin/systemctl reboot`。
 - 宿主机侧：设备每次重启后 gadget 重枚举会让 u5 丢 `10.15.20.1/24`，已把 NM 档案
   「有线连接 2」改成同时带 `10.15.19.1/24,10.15.20.1/24`（`never-default=yes`）。
+
+### 2026-11-06 14:0x 构建脚本按系统/桌面拆分 + 全量 KDE 重建验收
+
+用户要求：不同系统/桌面的构建各自独立，只有"通用问题"才动所有涉及的脚本，
+NextKDE 特有的改动只碰 NextKDE 的构建脚本。已按此重构（commit `daf9991`）：
+
+| 层 | 文件 | 说明 |
+| --- | --- | --- |
+| 宿主机驱动 | `scripts/60-rootfs.sh` | 起容器、传 env、挂载（新增 `scripts/rootfs` → `/scripts/rootfs` 只读）、归档 flavour 镜像 |
+| 容器入口 | `scripts/60-rootfs-inner.sh` | 只剩 `exec /scripts/rootfs/build.sh` |
+| 公共函数 | `scripts/rootfs/lib.sh` | `in_root`（正文写成镜像内脚本再 chroot，告别引号地狱）、`pacman_install(_list)`、`ln_wants`/`mask_user_unit`、`write_file`、`chown_gemini`、`hook` |
+| 公共流程 | `scripts/rootfs/build.sh` | 阶段 1..11，所有 Arch 镜像完全一致 |
+| 各桌面 | `scripts/rootfs/desktops/{kde,nextkde,niri,hyprland,xfce,none}.sh` | 只放该桌面的包/会话启动段/配置/单元；`common.sh` 放共用片段 |
+
+`tools/check-manifest.sh` 新增 `[6/6] 构建脚本分层`：每个 `desktops/*.sh` 必须
+`bash -n` 通过、必须有 `desktop_packages` 钩子、Makefile 必须有对应 `rootfs-<flavour>`
+目标、驱动必须挂载 `scripts/rootfs`、入口必须 exec `build.sh`。
+
+**全量重建验收（`make rootfs-kde`，28m44s，14:38 产出 6 GiB 镜像）**，与重构前基线逐项对比：
+
+| 检查 | 结果 |
+| --- | --- |
+| 包数量 | 792 → 792，一个不多一个不少 |
+| 文件清单 | 除 KDE 应用 26.08.2→26.08.3 的版本升级、以及被清掉的构建垃圾（emerge coredump、`/root/.config/yay`）外，**无真实差异** |
+| 关键文件哈希（pacman.conf / locale / .bash_profile / .zprofile / 50-pi.conf / bootlog-push 单元 / symbols/us / keyd / kxkbrc） | **11/11 与基线一致** |
+| KDE 掩码 / nextkde 标记 | 0 / 无（这次拆分的关键目标） |
+| 内核头 | 113M，`make -C …/build ARCH=arm64 kernelrelease` = `7.2.9-gemini-da921x-lkro`，Module.symvers / autoconf.h / build+source 链接齐全 |
+| 镜像级 | `sshd -t` rc=0、`empty.sshd` root:root 755、sudo 4755、pi 1.5.0、kwin 6.8.2、19 个 multi-user 单元 + gateway、`NoExtract` 6 条、zh_CN / Asia/Shanghai |
+| 门禁 | `make manifest-check` / `manifest-check-rootfs` / `tools/check-image-ownership.sh` 全绿 |
+
+过程中修掉自己引入的一个复制 bug：`cp -a /src/arch/arm64 "$HDR/"` 会拍平成
+`$HDR/arm64`（随后 `find "$HDR/arch"` 返回 1，被 `set -e` 静默杀掉整段），
+导致第一次重建的 headers 树不完整、`build`/`source` 链接没建；改成
+`install -d "$HDR/$(dirname "$item")"` + `cp -a /src/$item "$HDR/$item"` 后 111M 正常。
+另：`mke2fs` 之后的 `tar | zstd` 在 qemu 下要 ~8 分钟（以前实测 1 分钟），属仿真波动。
