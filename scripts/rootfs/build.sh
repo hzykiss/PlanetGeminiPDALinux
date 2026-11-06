@@ -1,0 +1,627 @@
+#!/bin/bash
+# scripts/rootfs/build.sh -- Arch Linux ARM 镜像的公共构建流程（在 arm64 容器里跑）。
+#
+#   scripts/60-rootfs-inner.sh  ->  source 本文件（容器内入口）
+#   scripts/60-rootfs.sh        ->  启动容器、传环境变量、挂载（宿主机驱动）
+#
+# 分层：
+#   scripts/rootfs/lib.sh              公共函数（stage/日志/in_root/pacman/单元/文件）
+#   scripts/rootfs/build.sh            公共阶段 1..11（本文件）：所有桌面都一样
+#   scripts/rootfs/desktops/<flavour>.sh  各桌面/系统的差异：包、会话启动、配置、单元
+#
+# 因此：改 KDE 只动 desktops/kde.sh，改 NextKDE 只动 desktops/nextkde.sh，
+# 只有"所有镜像都受影响"的改动才动 build.sh / lib.sh。
+# Kali 是另一套东西，走 scripts/64-build-kali-image.sh。
+set -euo pipefail
+
+# 容器自己需要有 e2fsprogs（mke2fs -d）和 libarchive（bsdtar）。
+if ! command -v mke2fs >/dev/null 2>&1; then
+	pacman -Sy --noconfirm --needed --disable-sandbox e2fsprogs libarchive >/dev/null
+fi
+
+. /scripts/rootfs/lib.sh
+
+TARBALL="/out/cache/${TARBALL_NAME:?TARBALL_NAME 未设置}"
+[ -s "$TARBALL" ] || die "missing tarball $TARBALL"
+
+FLAVOUR_SCRIPT="/scripts/rootfs/desktops/${DESKTOP}.sh"
+[ -f "$FLAVOUR_SCRIPT" ] || die "没有桌面脚本 $FLAVOUR_SCRIPT"
+# shellcheck source=/dev/null
+. "$FLAVOUR_SCRIPT"
+
+stage_total 11
+
+# ===========================================================================
+stage "解包 rootfs 骨架" 1
+say "extracting $TARBALL_NAME (desktop=${DESKTOP})"
+rm -rf "$ROOT"
+mkdir -p "$ROOT"
+bsdtar -xpf "$TARBALL" -C "$ROOT"
+
+# pacman 装包时的 post-install 脚本需要伪文件系统；把 $ROOT 绑到自身是为了让
+# pacman 认得出这是挂载点（否则 chroot 里会报"无法确定根分区挂载点"）。
+mount --bind "$ROOT" "$ROOT"
+mkdir -p "$ROOT/var/cache/pacman/pkg" /out/cache/pacman-pkg
+mount --bind /out/cache/pacman-pkg "$ROOT/var/cache/pacman/pkg"
+mount -t proc proc "$ROOT/proc" 2>/dev/null || true
+mount -t sysfs sysfs "$ROOT/sys" 2>/dev/null || true
+mount --bind /dev "$ROOT/dev" 2>/dev/null || true
+
+# ALARM 的 tarball 把 /etc/resolv.conf 做成指向 systemd-resolved 运行时文件的符号链接，
+# 那个文件还不存在 —— 先换成真文件，否则 pacman 连不上网。
+mkdir -p "$ROOT/run/systemd/resolve"
+rm -f "$ROOT/etc/resolv.conf"
+if ! cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null; then
+	printf 'nameserver 1.1.1.1\nnameserver 223.5.5.5\n' > "$ROOT/etc/resolv.conf"
+fi
+cp "$ROOT/etc/resolv.conf" "$ROOT/etc/resolv.conf.gemini"
+
+# ALARM 的镜像重定向器是负载均衡的，个别后端会回空响应，导致
+# "failed retrieving file 'extra.db' ... Empty reply from server" 中断整个构建。
+# 先钉一个可用镜像，redirector 作为兜底；ALARM_MIRROR=http://... 可覆盖。
+ALARM_MIRROR="${ALARM_MIRROR:-http://ca.us.mirror.archlinuxarm.org}"
+say "pacman mirror: $ALARM_MIRROR"
+cat > "$ROOT/etc/pacman.d/mirrorlist" <<EOF
+# written by scripts/rootfs/build.sh (override with ALARM_MIRROR=...)
+Server = ${ALARM_MIRROR}/\$arch/\$repo
+Server = http://mirror.archlinuxarm.org/\$arch/\$repo
+EOF
+
+if [ ! -f "$ROOT/etc/pacman.d/gnupg/pubring.gpg" ]; then
+	if [ -d /out/cache/gnupg ]; then
+		say "restoring cached pacman keyring"
+		cp -a /out/cache/gnupg "$ROOT/etc/pacman.d/"
+	else
+		say "initialising pacman keyring"
+		chroot "$ROOT" pacman-key --init
+		chroot "$ROOT" pacman-key --populate archlinuxarm
+		rm -rf /out/cache/gnupg
+		cp -a "$ROOT/etc/pacman.d/gnupg" /out/cache/gnupg
+	fi
+fi
+
+# ===========================================================================
+stage "pacman：基础系统 + 图形栈 + 桌面（qemu，最慢的一段）" 2
+beat_start "装包阶段"
+
+in_root <<'EOS'
+# 先卸掉官方内核和（暂时用不到的）firmware：免得 mkinitcpio 在 qemu 里跑，
+# 也让镜像小一点。
+pacman -Rdd --noconfirm --disable-sandbox linux-aarch64 || true
+pacman -Qq | grep ^linux-firmware | \
+	xargs -r pacman -Rdd --noconfirm --disable-sandbox || true
+
+retry() {
+	local n=0
+	until "$@"; do
+		n=$((n + 1))
+		[ "$n" -ge 6 ] && return 1
+		echo "retrying ($n/6): $*" >&2
+		sleep 5
+	done
+}
+retry pacman -Syu --noconfirm --needed --disable-download-timeout --disable-sandbox
+# 升级后 /etc/resolv.conf 可能被换成指向 systemd-resolved 的悬空链接，先恢复。
+cp /etc/resolv.conf.gemini /etc/resolv.conf 2>/dev/null || true
+EOS
+
+pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
+	sudo openssh vim nano htop less kbd terminus-font which \
+	i2c-tools usbutils pciutils evtest \
+	networkmanager dhcpcd zram-generator bash-completion \
+	wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
+	bluez bluez-utils alsa-utils
+
+if [ "${DESKTOP}" != none ]; then
+	pacman_install "图形栈（mesa/pipewire/字体/portal…）" \
+		mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk \
+		noto-fonts-emoji ttf-dejavu \
+		ttf-nerd-fonts-symbols ttf-nerd-fonts-symbols-mono \
+		pipewire pipewire-pulse wireplumber wlr-randr \
+		xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
+		rtkit keyd git sassc
+fi
+
+# noto-fonts-cjk 会装 7 个 Sans 字重 + 7 个 Serif（每个 TTC 16-27 MB），Qt 会把
+# 用到的整份 TTC 读进内存（实测 NextKDE 的 quickshell 因此占 215 MB RSS）。
+# 界面只用 Sans 的 Regular + Bold，其余删掉，并用 pacman 的 NoExtract 防止升级装回。
+in_root <<'EOS'
+if [ -d /usr/share/fonts/noto-cjk ]; then
+	find /usr/share/fonts/noto-cjk -name "NotoSansCJK-*.ttc" \
+		! -name "NotoSansCJK-Regular.ttc" ! -name "NotoSansCJK-Bold.ttc" -delete
+	rm -f /usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc
+	fc-cache -f >/dev/null 2>&1 || true
+	if ! grep -q "noto-cjk" /etc/pacman.conf; then
+		# NoExtract 是 [options] 段的指令；追加到文件末尾会落进最后一个仓库段
+		# （[aur]），pacman 每次调用都会警告。插在 [options] 后面。
+		{
+			echo "NoExtract = usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc"
+			for w in Black DemiLight Light Medium Thin; do
+				echo "NoExtract = usr/share/fonts/noto-cjk/NotoSansCJK-$w.ttc"
+			done
+		} > /tmp/noextract.conf
+		sed -i "/^\[options\]/r /tmp/noextract.conf" /etc/pacman.conf
+		rm -f /tmp/noextract.conf
+	fi
+fi
+EOS
+
+# 桌面包：完全由 desktops/<flavour>.sh 的 desktop_packages 决定。
+if [ "${DESKTOP}" != none ]; then
+	hook desktop_packages | pacman_install_list "桌面包：$DESKTOP"
+fi
+
+# 镜像里不需要官方内核。
+in_root <<'EOS'
+if pacman -Q linux-aarch64 >/dev/null 2>&1; then
+	pacman -Rdd --noconfirm --disable-sandbox linux-aarch64 || true
+fi
+EOS
+
+# 装完包后桌面自己的收尾（NextKDE 标记、XFCE 主题编译…）。
+hook desktop_in_root_setup
+
+beat_stop
+rm -f "$ROOT/etc/resolv.conf.gemini"
+# 构建容器会用自己的 resolv.conf 覆盖；镜像里放静态的，NetworkManager 起来后会覆盖。
+rm -f "$ROOT/etc/resolv.conf"
+printf 'nameserver 223.5.5.5\nnameserver 1.1.1.1\n' > "$ROOT/etc/resolv.conf"
+
+# ===========================================================================
+stage "overlay / 文档 / 内核模块" 3
+
+cp -a /overlay/. "$ROOT/"
+mkdir -p "$ROOT/usr/share/doc/gemini"
+cp -a /docs/. "$ROOT/usr/share/doc/gemini/"
+install -d "$ROOT/usr/lib/modules"
+rm -rf "$ROOT/usr/lib/modules/$KVER"
+cp -a "/out/modules/lib/modules/$KVER" "$ROOT/usr/lib/modules/"
+# modules_install 留下的 build/source 指向构建机的源码树（镜像里是悬空链接）。
+# 先删掉，等真正的 headers 树装好后再重建。
+rm -f "$ROOT/usr/lib/modules/$KVER/build" "$ROOT/usr/lib/modules/$KVER/source"
+chroot "$ROOT" depmod -a "$KVER" >/dev/null 2>&1 || true
+
+# --- 内核头文件 ------------------------------------------------------------
+# 每个镜像都带一个可用的 /usr/lib/modules/$KVER/build，这样设备上可以编外部模块。
+# 树由两半合并：
+#   * 源码半边（sources/linux-gemini 只读挂载在 /src）：Makefile、Kbuild、include、
+#     scripts、arch/arm64；
+#   * 生成半边（/out/kernel 这个 O= 目录）：.config、Module.symvers、
+#     include/generated、include/config、arch/arm64/include/generated。
+# 注意 /out/kernel 顶层没有 Kbuild（它是 O= 构建目录），早年只拷它会让
+# find "$HDR/arch" 返回 1，被 set -e 静默杀掉整个阶段。
+if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
+	stage "安装内核头（$KVER）" 4
+	HDR="$ROOT/usr/src/linux-gemini-headers-$KVER"
+	rm -rf "$HDR"
+	install -d "$HDR"
+	# 注意：`cp -a /src/arch/arm64 "$HDR/"` 会拍平成 $HDR/arm64（然后
+	# find "$HDR/arch" 返回 1，被 set -e 静默杀掉整个阶段）。必须先
+	# install -d "$HDR/$(dirname "$item")"，再拷到 "$HDR/$item"。
+	for item in Makefile Kbuild include scripts arch/arm64; do
+		if [ -e "/src/$item" ]; then
+			install -d "$HDR/$(dirname "$item")"
+			cp -a "/src/$item" "$HDR/$item" ||
+				warn "复制 /src/$item 进 headers 树失败"
+		else
+			warn "/src/$item 不存在（headers 树会缺东西）"
+		fi
+	done
+	cp -a /out/kernel/.config /out/kernel/Module.symvers "$HDR/" 2>/dev/null || true
+	for sub in include/generated include/config arch/arm64/include/generated; do
+		[ -d "/out/kernel/$sub" ] || continue
+		install -d "$HDR/$sub"
+		cp -a "/out/kernel/$sub/." "$HDR/$sub/" 2>/dev/null || true
+	done
+	# 构建机上编好的 kbuild 辅助程序是 x86-64 的，设备上不能执行（存在就删掉，
+	# 让设备 make modules_prepare 自己重建）。只清理 arch 下的对象文件。
+	rm -f "$HDR/scripts/basic/fixdep" "$HDR/scripts/mod/modpost" \
+		"$HDR/scripts/kconfig/conf" 2>/dev/null || true
+	if [ -d "$HDR/arch" ]; then
+		find "$HDR/arch" \( -name '*.o' -o -name '*.ko' -o -name '.*.cmd' \
+			-o -name '.tmp_*' \) -delete 2>/dev/null || true
+	fi
+	# include/config/auto.conf 碰一下时间戳，避免设备上误触发 kconfig 重生成。
+	install -d "$HDR/include/config"
+	touch "$HDR/include/config/auto.conf" 2>/dev/null || true
+	if [ -f "$HDR/Makefile" ] && [ -f "$HDR/arch/arm64/Makefile" ]; then
+		install -d "$ROOT/usr/lib/modules/$KVER"
+		ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/build"
+		ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/source"
+		say "kernel headers: $(du -sh "$HDR" | cut -f1) at /usr/src/linux-gemini-headers-$KVER"
+	else
+		warn "headers 树不完整（缺 Makefile 或 arch/arm64/Makefile）"
+	fi
+fi
+
+# 镜像里也留一份 boot 镜像，方便设备上 gemini-flash-boot 自己更新内核。
+install -d "$ROOT/boot"
+[ -f /out/gemini-boot.img ] && install -m 644 /out/gemini-boot.img "$ROOT/boot/gemini-boot.img"
+[ -f /out/boot/Image.gz ] && install -m 644 /out/boot/Image.gz "$ROOT/boot/Image.gz"
+[ -f "/out/boot/mt6797-gemini-pda.dtb" ] && \
+	install -m 644 /out/boot/mt6797-gemini-pda.dtb "$ROOT/boot/mt6797-gemini-pda.dtb"
+
+# --- ssh 主机密钥 ----------------------------------------------------------
+# openssh 10 不再隐式 ssh-keygen -A，没有 /etc/ssh/ssh_host_* 时 sshd 直接拒启动
+# （"no hostkeys available"），新刷的机器就完全不可达。现在生成一套，并 enable
+# sshdgenkeys.service 让设备上仍可轮换。
+if [ -x "$ROOT/usr/bin/ssh-keygen" ]; then
+	chroot "$ROOT" /usr/bin/ssh-keygen -A >/dev/null 2>&1 ||
+		echo "[rootfs] WARNING: ssh-keygen -A failed"
+	install -d "$ROOT/etc/systemd/system/sshd.service.wants"
+	[ -f "$ROOT/usr/lib/systemd/system/sshdgenkeys.service" ] &&
+		ln -sf /usr/lib/systemd/system/sshdgenkeys.service \
+			"$ROOT/etc/systemd/system/sshd.service.wants/sshdgenkeys.service"
+	say "ssh host keys: $(ls "$ROOT/etc/ssh/" 2>/dev/null | grep -c ssh_host)"
+fi
+
+# ===========================================================================
+stage "系统配置（用户、getty、policy、时区…）" 5
+
+in_root <<'EOS'
+# 时区：overlay 里给了 Asia/Shanghai，没有才退回 UTC。
+[ -e /etc/localtime ] || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+echo "gemini" > /etc/hostname
+printf "127.0.0.1 localhost\n::1 localhost\n127.0.1.1 gemini.localdomain gemini\n" > /etc/hosts
+echo "LANG=C.UTF-8" > /etc/locale.conf
+[ -f /etc/vconsole.conf ] || echo "KEYMAP=us" > /etc/vconsole.conf
+
+if ! id gemini >/dev/null 2>&1; then
+	useradd -m -G wheel,video,input,audio -s /bin/bash gemini
+fi
+# 镜像必须带目标用户的 uid/gid，而不是构建容器分配的那个。
+chown -R "$(id -u gemini):$(id -g gemini)" /home/gemini
+echo "gemini:gemini" | chpasswd
+echo "root:gemini" | chpasswd
+
+# SSH：bring-up 镜像允许 root 密码登录（overlay 里也有 drop-in，这里再写进主配置，
+# 免得某天 Include 没了就失效）。
+cat >> /etc/ssh/sshd_config <<SSHEOF
+
+# Gemini bring-up: root password login
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+SSHEOF
+mkdir -p /etc/systemd/system/multi-user.target.wants
+ln -sf /usr/lib/systemd/system/sshd.service /etc/systemd/system/multi-user.target.wants/sshd.service
+
+systemctl enable serial-getty@ttyS0.service >/dev/null
+systemctl enable NetworkManager.service >/dev/null
+if [ -f /etc/systemd/system/gemini-wifi.service ]; then
+	systemctl enable gemini-wifi.service >/dev/null
+fi
+systemctl enable systemd-timesyncd.service >/dev/null
+systemctl enable fstrim.timer >/dev/null
+# 网卡由 NetworkManager 管；systemd-networkd-wait-online 只会白等 120 s 再 failed，
+# 把整机标成 degraded。
+ln -sf /dev/null /etc/systemd/system/systemd-networkd-wait-online.service
+systemctl set-default multi-user.target >/dev/null
+# alsa-utils：开机恢复 AFE/DAPM 路由，否则 Speaker 开关是关的、每次播放都 EINVAL。
+systemctl enable alsa-restore.service >/dev/null 2>&1 || true
+alsactl restore >/dev/null 2>&1 || true
+
+# 面板是主控制台（没有 display manager），登录提示必须在 tty1 上。
+systemctl enable getty@tty1.service >/dev/null 2>&1 || true
+EOS
+
+# --- 图形会话：tty1 自动登录后在登录 shell 里启动 ---------------------------
+if [ "${DESKTOP}" != none ]; then
+	say "configuring $DESKTOP autologin on tty1"
+	install -d "$ROOT/etc/systemd/system/getty@tty1.service.d"
+	# StartLimitIntervalSec=0：自动登录的 shell 直接 exec 会话，会话一崩就退出；
+	# 没有这行 getty 5 次重启后 start-limit-hit，tty1 变成没有登录提示的死屏。
+	write_file /etc/systemd/system/getty@tty1.service.d/autologin.conf 644 <<'CONF'
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --noreset --noclear --autologin gemini %I $TERM
+CONF
+	: > "$ROOT/home/gemini/.bash_profile"
+	hook desktop_profile >> "$ROOT/home/gemini/.bash_profile"
+	chown_gemini .bash_profile
+fi
+
+# --- 键盘：Fn 层在 keyd，普通/Shift 修正在 XKB ------------------------------
+# Fn 键上报 KEY_LEFTMETA，XKB 的 level3 会把 Fn+X 变成 Super+X 被合成器吃掉，
+# 所以 Fn 层放在合成器下面的 keyd。XKB 只改三个与键帽不符的键。
+if [ -f /desktop-configs/keyd/default.conf ]; then
+	install -d "$ROOT/etc/keyd"
+	install -m644 /desktop-configs/keyd/*.conf "$ROOT/etc/keyd/"
+	ln_wants multi-user.target keyd.service
+fi
+
+# rtkit 给 PipeWire 实时优先级；不装的话每次开机都报 RTKit error: ServiceUnknown。
+ln_wants multi-user.target rtkit-daemon.service
+
+# mt6797 的 wifi 驱动在老内核里没有 CQM/roam 支持，靠这个 timer 主动换 AP。
+ln_wants_local timers.target gemini-wifi-bestap.timer
+
+# xkeyboard-config 的 /usr/share/X11/xkb 是符号链接，install -D 会失败（而且相对
+# 解析会写进构建主机），先解析成镜像里的真实目录。
+XKBROOT="$ROOT/usr/share/X11/xkb"
+if [ -L "$XKBROOT" ]; then
+	XKBROOT="$ROOT$(readlink "$XKBROOT")"
+fi
+if [ -f /desktop-configs/gemini-xkb-symbols ]; then
+	mkdir -p "$XKBROOT/symbols"
+	install -m644 /desktop-configs/gemini-xkb-symbols "$XKBROOT/symbols/gemini"
+
+	# Plasma 6 会话坚持用 stock "us" 布局（不管 kxkbrc 写什么都会改回 us），
+	# 所以四个键的覆盖直接打进 symbols/us 的 basic 段；symbols/gemini 仍安装，
+	# 终端里 / 系统设置里还能按名字选。
+	US_KEYS="$XKBROOT/symbols/us"
+	if [ -f "$US_KEYS" ]; then
+		awk '
+BEGIN {
+	want["BKSL"] = "key <BKSL> { [ bar, backslash ] };"
+	want["AB08"] = "key <AB08> { [ slash, comma ] };"
+	want["AB09"] = "key <AB09> { [ period, question ] };"
+	want["LSGT"] = "key <LSGT> { [ less, greater ] };"
+}
+{
+	line = $0
+	if (!done["BKSL"] && line ~ /^[ \t]*key <BKSL>/) { line = want["BKSL"]; done["BKSL"] = 1 }
+	if (!done["AB08"] && line ~ /^[ \t]*key <AB08>/) { line = want["AB08"]; done["AB08"] = 1 }
+	if (!done["AB09"] && line ~ /^[ \t]*key <AB09>/) { line = want["AB09"]; done["AB09"] = 1 }
+	if (!done["AB09"] && !done["LSGT"] && line ~ /^[ \t]*key <LSGT>/) {
+		line = want["LSGT"]; done["LSGT"] = 1
+	}
+	print line
+	if (done["AB09"] && !lsgt_added && !done["LSGT"]) {
+		print want["LSGT"]; done["LSGT"] = 1; lsgt_added = 1
+	}
+}
+END {
+	n = 0
+	for (k in done) n++
+	if (n < 4) printf("[rootfs] WARNING: symbols/us patched only %d of 4 keys\n", n) > "/dev/stderr"
+}
+' "$US_KEYS" > "$US_KEYS.new" && mv "$US_KEYS.new" "$US_KEYS"
+	fi
+
+	mkdir -p "$ROOT/home/gemini/.config"
+	write_file /home/gemini/.config/kxkbrc 644 <<'KX'
+[Layout]
+LayoutList=us
+Model=pc105
+Options=
+ResetOldOptions=true
+Use=true
+KX
+	chown_gemini .config/kxkbrc
+fi
+
+# 桌面自己的系统级配置（locale、单元、掩码…）
+hook desktop_system_units
+
+# --- 桌面配置文件（rootfs/desktop-configs/<flavour>） ----------------------
+if [ "${DESKTOP}" != none ]; then
+	stage "$DESKTOP 桌面配置" 6
+	install -d "$ROOT/home/gemini/.config" "$ROOT/home/gemini/Pictures/wallpapers"
+	if [ -d /desktop-configs/wallpapers ]; then
+		cp -a /desktop-configs/wallpapers/. "$ROOT/home/gemini/Pictures/wallpapers/"
+	fi
+	if [ -d "/desktop-configs/$DESKTOP" ]; then
+		cp -a "/desktop-configs/$DESKTOP/." "$ROOT/home/gemini/.config/"
+		# 不属于 ~/.config 的东西
+		rm -rf "$ROOT/home/gemini/.config/bin" \
+		       "$ROOT/home/gemini/.config/udev" \
+		       "$ROOT/home/gemini/.config/autostart.tmp" 2>/dev/null || true
+	fi
+	hook desktop_config
+	chown_gemini .config
+	chown_gemini Pictures
+fi
+
+# gpg-agent 的 socket 是运行期产物，不要进镜像。
+rm -f "$ROOT"/etc/pacman.d/gnupg/S.* 2>/dev/null || true
+
+# ===========================================================================
+# --- TouchpadEmulator：每个镜像都带（gemini-config 的 touchpad 开关要用）---
+# 相对触摸板模式用上游 CalcProgrammer1/TouchpadEmulator（C/GPL-2，钉提交），
+# 抓触摸屏、通过 /dev/uinput 喂虚拟鼠标（内核 CONFIG_INPUT_UINPUT=m）。
+stage "编译并安装 TouchpadEmulator" 7
+beat_start "TouchpadEmulator（chroot 里 make）"
+
+if in_root <<'EOS'
+pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+	gcc make pkgconf git dbus-glib >/dev/null
+rm -rf /tmp/TouchpadEmulator
+git clone -q https://github.com/CalcProgrammer1/TouchpadEmulator /tmp/TouchpadEmulator
+cd /tmp/TouchpadEmulator
+git checkout -q aa6a4871658177880dcb7f140d15563546c1a2d6
+make >/dev/null
+install -Dm755 TouchpadEmulator /usr/bin/TouchpadEmulator
+cd /
+rm -rf /tmp/TouchpadEmulator
+# 保持镜像精简：工具链只为上面这一次编译存在
+pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
+EOS
+then
+	say "TouchpadEmulator installed"
+else
+	warn "TouchpadEmulator build failed (touchpad switch will be hidden)"
+fi
+
+# ===========================================================================
+# --- yay + pi coding agent（每个 Arch 镜像默认都带） -----------------------
+# yay 让设备上不用先手工 bootstrap base-devel 就能用 AUR（yay-bin 是预编译包，
+# 构建时不需要 go）。pi 是本项目开发用的 agent，设备开箱即用；API key 从构建机
+# 的 secrets 目录（只读挂载在 /secrets）注入，绝不进仓库。
+beat_stop
+stage "安装 yay-bin + pi（npm，qemu 下较慢）" 8
+beat_start "yay + pi"
+
+if in_root <<'EOS'
+pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+	nodejs npm git base-devel >/dev/null
+# makepkg 不允许 root，而且镜像里 stock 的 nobody 账号是过期的
+# （su: 用户帐户已失效），所以用真正的用户 gemini 编译。
+rm -rf /tmp/yay-bin
+git clone -q https://aur.archlinux.org/yay-bin.git /tmp/yay-bin
+chown -R gemini:gemini /tmp/yay-bin
+su gemini -c "cd /tmp/yay-bin && makepkg -f --noconfirm --nodeps" >/dev/null
+pacman -U --noconfirm /tmp/yay-bin/*.pkg.tar.* >/dev/null
+rm -rf /tmp/yay-bin
+# npm 11+/12 去掉了 --unsafe-perm，直接装即可。
+npm install -g @earendil-works/pi-coding-agent >/dev/null
+EOS
+then
+	install -d "$ROOT/home/gemini/.pi/agent"
+	for f in settings.json models.json models-store.json; do
+		[ -f "/secrets/pi/$f" ] && install -m600 "/secrets/pi/$f" \
+			"$ROOT/home/gemini/.pi/agent/$f"
+	done
+	if [ -n "${PI_API_KEY_ENV:-}" ] && [ -f "/secrets/pi/${PI_API_KEY_ENV}.key" ]; then
+		KEY="$(cat "/secrets/pi/${PI_API_KEY_ENV}.key")"
+		install -d "$ROOT/home/gemini/.config/environment.d"
+		# environment.d 只认 KEY=value：带 "export " 前缀会被 systemd 判成
+		# invalid variable name 并整行丢掉（2026-11-06 在 A 机上实测过）。
+		printf '%s=%s\n' "$PI_API_KEY_ENV" "$KEY" \
+			> "$ROOT/home/gemini/.config/environment.d/50-pi.conf"
+		chmod 0600 "$ROOT/home/gemini/.config/environment.d/50-pi.conf"
+		say "pi API key installed as $PI_API_KEY_ENV"
+	else
+		say "NOTE: no pi API key found; pi will ask on first run"
+	fi
+	chown_gemini .pi
+	chown_gemini .config/environment.d
+	say "yay + pi installed"
+else
+	warn "yay/pi install failed (image ships without them)"
+fi
+
+# ===========================================================================
+# --- shell extras：zsh + powerlevel10k + 补全/高亮 + fastfetch + Nerd 字体 --
+# 两个坑：p10k 没打包（钉提交 clone）；zsh 成为 *登录* shell 之后桌面会话在
+# ~/.bash_profile 里的启动段就读不到了，必须复制成 ~/.zprofile，否则开机只有裸控制台
+# （2026-11-01 真机踩过）。
+if [ "${GEMINI_SHELL_EXTRAS:-1}" = 1 ]; then
+	beat_stop
+	stage "shell extras：zsh + p10k + 补全/高亮 + fastfetch + Nerd 字体" 9
+
+	if in_root <<'EOS'
+pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+	zsh git fastfetch ttf-meslo-nerd \
+	zsh-completions zsh-autosuggestions zsh-syntax-highlighting \
+	bash-completion >/dev/null
+fc-cache -f >/dev/null 2>&1 || true
+rm -rf /tmp/p10k
+git clone -q https://github.com/romkatv/powerlevel10k /tmp/p10k
+git -C /tmp/p10k checkout -q d05a1b00f9a61f9578bf9dc19b8451942dde8734
+rm -rf /usr/share/zsh-theme-powerlevel10k
+install -d /usr/share/zsh-theme-powerlevel10k
+cp -a /tmp/p10k/. /usr/share/zsh-theme-powerlevel10k/
+rm -rf /usr/share/zsh-theme-powerlevel10k/.git /tmp/p10k
+install -m644 /usr/share/zsh-theme-powerlevel10k/config/p10k-lean.zsh \
+	/home/gemini/.p10k.zsh
+install -d /etc/fonts/conf.d
+cat > /etc/fonts/conf.d/60-gemini-nerd-fonts.conf <<'FONTCONF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <!-- powerlevel10k 要的是 "MesloLGS NF"；Arch 包把同一族叫 "MesloLGS Nerd Font"。 -->
+  <alias binding="same">
+    <family>MesloLGS NF</family>
+    <prefer><family>MesloLGS Nerd Font</family></prefer>
+  </alias>
+  <!-- Meslo 缺的图标（devicons/font-awesome/天气…）由完整的 Nerd Font 符号集兜底。 -->
+  <match target="pattern">
+    <test name="family"><string>monospace</string></test>
+    <edit name="family" mode="append" binding="weak">
+      <string>Symbols Nerd Font</string>
+    </edit>
+  </match>
+  <match target="pattern">
+    <test name="family"><string>sans-serif</string></test>
+    <edit name="family" mode="append" binding="weak">
+      <string>Symbols Nerd Font</string>
+    </edit>
+  </match>
+</fontconfig>
+FONTCONF
+usermod -s /usr/bin/zsh gemini
+if [ -f /home/gemini/.bash_profile ]; then
+	cp -f /home/gemini/.bash_profile /home/gemini/.zprofile
+fi
+EOS
+	then
+		install -m644 /desktop-configs/shell/zshrc "$ROOT/home/gemini/.zshrc"
+		chown_gemini .zshrc
+		chown_gemini .p10k.zsh
+		chown_gemini .zprofile
+		say "shell extras installed (login shell: zsh)"
+	else
+		warn "shell extras failed; the image keeps bash"
+	fi
+fi
+
+# 桌面收尾钩子（可选）
+hook desktop_post
+
+# ===========================================================================
+beat_stop
+stage "清理 setuid / 伪文件系统" 10
+
+umount "$ROOT/proc" 2>/dev/null || true
+umount "$ROOT/sys" 2>/dev/null || true
+umount "$ROOT/dev" 2>/dev/null || true
+umount "$ROOT/var/cache/pacman/pkg" 2>/dev/null || true
+umount "$ROOT" 2>/dev/null || true
+
+# 从 overlay/host 拷进来的文件属主是构建用户；装好的系统必须是 root 所有
+# （sudoers、模块、docs…）。/home/gemini 由 useradd 建，不要动。
+#
+# chown 会清掉 setuid/setgid 位（曾导致 su/passwd/pkexec/mount 静默坏掉），
+# 所以先记下特殊位，改完属主再补回来。
+SETID_LIST=/tmp/gemini-setid.list
+( cd "$ROOT" && find etc usr boot var -xdev -type f \( -perm -4000 -o -perm -2000 \) -printf '%m %p\n' 2>/dev/null ) > "$SETID_LIST" || true
+chown -R 0:0 "$ROOT/etc" "$ROOT/usr" "$ROOT/boot" "$ROOT/var" 2>/dev/null || true
+if [ -s "$SETID_LIST" ]; then
+	while read -r mode path; do
+		[ -n "$mode" ] && [ -n "$path" ] && chmod "$mode" "$ROOT/$path" 2>/dev/null || true
+	done < "$SETID_LIST"
+	say "restored $(wc -l < "$SETID_LIST") setuid/setgid files"
+fi
+
+# 构建卫生：下面全是构建容器留下的状态，不该进镜像。/run 开机是 tmpfs，但里面的
+# faillock 计数会在首次登录前就被 pam_faillock 认账。
+rm -rf "$ROOT"/run/* "$ROOT"/run/.[!.]* 2>/dev/null || true
+rm -rf "$ROOT"/tmp/* "$ROOT"/tmp/.[!.]* 2>/dev/null || true
+chmod 1777 "$ROOT/tmp" 2>/dev/null || true
+rm -rf "$ROOT/root/.npm" "$ROOT/root/.cache" "$ROOT/root/.zsh_history" "$ROOT/root/.bash_history" 2>/dev/null || true
+rm -rf "$ROOT"/var/cache/pacman/pkg/* 2>/dev/null || true
+say "hygiene: /run, /tmp, npm cache and pacman cache emptied"
+
+stage "生成 ext4 镜像 + tar.zst（mke2fs，${ROOTFS_SIZE_MB} MiB）" 11
+beat_start "mke2fs / zstd"
+
+ROOTFS_IMG="/out/gemini-rootfs.img"
+rm -f "$ROOTFS_IMG"
+mke2fs -q -t ext4 -F -L "$ROOTFS_LABEL" \
+	-E root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0 \
+	-d "$ROOT" "$ROOTFS_IMG" "$((ROOTFS_SIZE_MB))M"
+
+e2fsck -f -y "$ROOTFS_IMG" >/dev/null 2>&1 || true
+
+tar -C "$ROOT" --numeric-owner -cf - . | zstd -f -T0 -6 -q -o /out/gemini-rootfs.tar.zst -
+
+# 结果要让非特权宿主用户能用（也能删）。这次 chown 同样会清 setuid/setgid，立刻补回；
+# 属主由 tools/fix-rootfs-ownership.sh 在打包（scripts/71）前统一校正成 root:root。
+chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOT" 2>/dev/null || true
+if [ -s "$SETID_LIST" ]; then
+	while read -r mode path; do
+		[ -n "$mode" ] && [ -n "$path" ] && chmod "$mode" "$ROOT/$path" 2>/dev/null || true
+	done < "$SETID_LIST"
+	say "re-applied $(wc -l < "$SETID_LIST") setuid/setgid modes after the host chown"
+fi
+chown "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst 2>/dev/null || true
+chown -R "${HOST_UID:-0}:${HOST_GID:-0}" /out/cache/pacman-pkg /out/cache/gnupg 2>/dev/null || true
+
+beat_stop
+progress_summary
+
+ls -lh "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst

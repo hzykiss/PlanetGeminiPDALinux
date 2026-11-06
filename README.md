@@ -235,6 +235,7 @@ DTS**，`20-prepare-kernel-gemini.sh` 在打完补丁后把它覆盖进内核树
 config.env                    # 版本/路径/命令行集中配置
 Makefile                      # 构建与刷机入口（make help）
 scripts/                      # 00-deps … 99-status，全部可单独运行
+scripts/rootfs/               # 镜像构建分层：build.sh（公共）+ desktops/<flavour>.sh（各桌面）
 initramfs/init                # watchdog / usb0 / netconsole / pstore / 找根分区
 patches/kernel/               # 32 个内核补丁（见上一节）
 patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
@@ -281,6 +282,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/HARDWARE.md](docs/HARDWARE.md) | 硬件与引导要点（分区、PMIC、键盘、面板） |
 | [docs/BOOT-TIME-CN.md](docs/BOOT-TIME-CN.md) | 46 s → 1.9 s 的完整分析、VT 日志开销、logo/console 细节 |
 | [docs/BT-BATTERY-CN.md](docs/BT-BATTERY-CN.md) | 蓝牙（含 BD 地址坑）、电池/充电/限压、音频、cpufreq、A72、5 GHz 现状 |
+| [docs/BUILD-LAYOUT-CN.md](docs/BUILD-LAYOUT-CN.md) | **构建脚本分层**：改一个桌面只动 `desktops/<flavour>.sh`；含"改哪里"决策表 |
 | [docs/DESKTOPS-CN.md](docs/DESKTOPS-CN.md) | 桌面环境构建：KDE / niri / Hyprland / XFCE（macOS 风格），`make rootfs-<桌面>` |
 | [docs/NEXTKDE-CN.md](docs/NEXTKDE-CN.md) | **NextKDE（Quickshell shell）**：在主机上交叉编译再装进镜像（clang + lld + rootfs 当 sysroot，约 5 分钟）、`make nextkde-bake`、kosctl 补丁与四个坑、复现清单 |
 | [docs/GEMINI-CONFIG-CN.md](docs/GEMINI-CONFIG-CN.md) | `gemini-config`：raspi-config 风格的 whiptail TUI（空格切换/回车应用/Esc 返回），开关 SSH/蓝牙/WiFi/自动校时/传感器/大核/CPU 全频段/GPU 高频/音频唤醒/触摸板模式；含 `gemini-time-sync` 的三层校时方案 |

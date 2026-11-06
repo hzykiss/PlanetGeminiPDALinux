@@ -148,8 +148,17 @@
 - `32-build-modules.sh`
 - `40-initramfs.sh`
 - `50-bootimg.sh`
-- `60-rootfs-inner.sh`
-- `60-rootfs.sh`
+- `60-rootfs-inner.sh`（容器内极薄入口，只 exec `rootfs/build.sh`）
+- `60-rootfs.sh`（宿主机驱动）
+- `rootfs/lib.sh`（容器内公共函数：`in_root`/`pacman_install`/单元/文件/hook）
+- `rootfs/build.sh`（公共阶段 1..11，所有 Arch 镜像一样）
+- `rootfs/desktops/kde.sh`（**KDE 专有**）
+- `rootfs/desktops/nextkde.sh`（**NextKDE 专有**）
+- `rootfs/desktops/niri.sh`
+- `rootfs/desktops/hyprland.sh`
+- `rootfs/desktops/xfce.sh`
+- `rootfs/desktops/none.sh`
+- `rootfs/desktops/common.sh`（多桌面共用片段）
 - `61-nextkde-bake.sh`
 - `64-build-kali-image.sh`
 - `65-kali-packages.sh`

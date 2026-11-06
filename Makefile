@@ -90,8 +90,10 @@ lk-gemini:
 lk-vanilla:
 	@bash scripts/90-build-gemini-lk.sh --vanilla
 
-# Desktop flavours: DESKTOP=<kde|niri|hyprland|xfce> is what 60-rootfs-inner.sh
-# switches on; the image size grows to 6 GiB automatically for a GUI desktop.
+# Desktop flavours: DESKTOP=<kde|niri|hyprland|xfce|nextkde|none> picks
+# scripts/rootfs/desktops/<flavour>.sh (the only file that carries that
+# desktop's packages/session/config); scripts/rootfs/build.sh is the shared
+# pipeline and scripts/rootfs/lib.sh its helpers.  Every image is 6 GiB.
 # Arch images ship zsh + powerlevel10k + Nerd Font icons + fastfetch by default
 # (GEMINI_SHELL_EXTRAS=0 opts out; Kali: scripts/69-shell-extras.sh).  WS_THEME=0
 # skips WhiteSur.  Every image also ships kernel headers, yay and pi -- see

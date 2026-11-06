@@ -27,6 +27,11 @@ KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || kernel_version)"
 mkdir -p "$ROOTFS_DIR"
 OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 
+# 桌面相关的差异都在 scripts/rootfs/desktops/<DESKTOP>.sh 里；build.sh 只放
+# "所有镜像共用"的流程。DESKTOP=none 时不装图形栈。
+[ -f "scripts/rootfs/desktops/${DESKTOP:-none}.sh" ] || \
+	die "没有桌面脚本 scripts/rootfs/desktops/${DESKTOP:-none}.sh（可用：$(ls scripts/rootfs/desktops | sed 's/\.sh$//' | grep -v common | tr '\n' ' ')）"
+
 log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
 beat_start "rootfs 构建中"
@@ -49,6 +54,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/rootfs/desktop-configs:/desktop-configs:ro" \
 	-v "$PWD/docs:/docs:ro" \
 	-v "$PWD/scripts/60-rootfs-inner.sh:/inner.sh:ro" \
+	-v "$PWD/scripts/rootfs:/scripts/rootfs:ro" \
 	-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
 	-v "$HOME/.pi/agent/.secrets/pi:/secrets/pi:ro" \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh

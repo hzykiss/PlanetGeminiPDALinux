@@ -492,7 +492,7 @@ rm -rf "$ROOT/home/$DESKTOP_USER/.local/state/kos/install-backups"
 # 壁纸：plasmashellrc 的 ShellPackage=org.kos.desktop 是个 LookAndFeel 包，plasmashell 因此
 # 拿不到桌面 containment —— 实测它连 appletsrc 都不建、一像素壁纸都不画（改成 stock 包名它
 # 立刻画壁纸，但同时冒出 Plasma 自己的面板）。所以壁纸交给 KOS 自己画，plasmashell 直接跳过
-# （见 60-rootfs-inner.sh 的 nextkde 分支），省掉一个 188 MB 的空转进程。
+# （见 scripts/rootfs/desktops/nextkde.sh），省掉一个 188 MB 的空转进程。
 # 壁纸用构建时缩好的 2160x1080（8.9 MB 纹理）；直接用 Breeze 的 7680x2160 原图是 66 MB。
 wini="$ROOT/home/$DESKTOP_USER/.local/state/quickshell/kos/wallpaper.ini"
 mkdir -p "$(dirname "$wini")"

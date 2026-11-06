@@ -235,8 +235,14 @@ rootfs/overlay-linux-gemini/etc/systemd/system/multi-user.target.wants/…
 
 ```
 config.env                                   DESKTOP + P29_SIZE 默认值
-scripts/60-rootfs.sh                         -e DESKTOP、挂载 rootfs/desktop-configs
-scripts/60-rootfs-inner.sh                   每个桌面的包列表、会话启动、配置安装
+scripts/60-rootfs.sh                         宿主机驱动：-e DESKTOP、挂载 desktop-configs/scripts/rootfs
+scripts/60-rootfs-inner.sh                   容器内极薄入口（只 exec scripts/rootfs/build.sh）
+scripts/rootfs/build.sh                      公共阶段 1..11（所有桌面共享）
+scripts/rootfs/lib.sh                        容器内公共函数（in_root/pacman/单元/文件/hook）
+scripts/rootfs/desktops/<flavour>.sh         单个桌面的包列表、会话启动段、配置、单元
+  ├─ kde.sh / nextkde.sh                     Plasma 两种形态（NextKDE 的掩码绝不能进 KDE）
+  ├─ niri.sh / hyprland.sh / xfce.sh         各自合成器/桌面（XFCE 含 WhiteSur 主题编译）
+  └─ common.sh                               多桌面共用片段（Plasma 启动段、zh_CN locale）
 rootfs/desktop-configs/{niri,hyprland,xfce}/ 各桌面的 ~/.config 模板
 rootfs/desktop-configs/xfce/xfce4/labwc/     XFCE 的 Wayland 会话：rc.xml/environment/autostart
 rootfs/desktop-configs/xfce/xfconf/          xsettings / xfce4-panel / xfce4-desktop 静态配置

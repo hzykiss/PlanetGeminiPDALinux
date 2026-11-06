@@ -48,7 +48,7 @@ err() { printf '  ✗ %s\n' "$*"; fail=$((fail + 1)); }
 ok()  { printf '  ✓ %s\n' "$*"; }
 
 # --- 1. manifest -> repository -------------------------------------------
-echo "[1/5] 清单 → 仓库输入"
+echo "[1/6] 清单 → 仓库输入"
 missing=0
 for c in "${CMDS[@]}"; do
 	[ -x "$OVERLAY/usr/local/bin/$c" ] || { err "命令缺失: $c"; missing=1; }
@@ -62,7 +62,7 @@ done
 [ "$missing" = 0 ] && ok "cmd ${#CMDS[@]} / unit ${#UNITS[@]} / patch ${#PATCHES[@]} 全部存在"
 
 # --- 2. repository -> manifest (the "did you register it?" direction) -----
-echo "[2/5] 仓库输入 → 清单（新增项有没有登记）"
+echo "[2/6] 仓库输入 → 清单（新增项有没有登记）"
 unregistered=0
 while read -r f; do
 	base=$(basename "$f")
@@ -80,7 +80,7 @@ done < <(find patches/kernel -maxdepth 1 -name '*.patch' -type f | sort)
 
 # --- 3. optional: verify a built rootfs tree -----------------------------
 if [ -n "$ROOTFS" ]; then
-	echo "[3/5] 已构建 rootfs：命令与单元 ($ROOTFS)"
+	echo "[3/6] 已构建 rootfs：命令与单元 ($ROOTFS)"
 	[ -d "$ROOTFS" ] || { echo "rootfs 目录不存在: $ROOTFS" >&2; exit 2; }
 	bad=0
 	for c in "${CMDS[@]}"; do
@@ -91,7 +91,7 @@ if [ -n "$ROOTFS" ]; then
 	done
 	[ "$bad" = 0 ] && ok "镜像里命令与单元齐全"
 
-	echo "[4/5] 已构建 rootfs：内核头 / 字体 / yay / pi / zsh"
+	echo "[4/6] 已构建 rootfs：内核头 / 字体 / yay / pi / zsh"
 	kv=$(cat "$ROOTFS/usr/lib/modules/"*/modules.dep 2>/dev/null >/dev/null; ls -1 "$ROOTFS/usr/lib/modules" 2>/dev/null | head -1)
 	# 镜像里的符号链接是绝对路径（/usr/lib/modules/KVER/build ->
 	# /usr/src/linux-gemini-headers-KVER），必须按 rootfs 根解析，不能交给宿主机。
@@ -137,7 +137,7 @@ if [ -n "$ROOTFS" ]; then
 	fi
 	ok "检查完成（细节见上面的 ✗ 行）"
 
-	echo "[5/5] 已构建 rootfs：桌面/会话配置与可选开关"
+	echo "[5/6] 已构建 rootfs：桌面/会话配置与可选开关"
 	for f in etc/gemini-config/state.conf etc/keyd/default.conf etc/keyd/pmic.conf; do
 		[ -e "$ROOTFS/$f" ] && ok "$f" || err "镜像缺 $f"
 	done
@@ -152,10 +152,41 @@ if [ -n "$ROOTFS" ]; then
 	grep -q '^touchpad=0' "$ROOTFS/etc/gemini-config/state.conf" 2>/dev/null &&
 		ok "touchpad 默认开" || err "state.conf 没有 touchpad=0"
 else
-	echo "[3/5] 跳过 rootfs 检查（未给 --rootfs）"
-	echo "[4/5] 跳过"
-	echo "[5/5] 跳过"
+	echo "[3/6] 跳过 rootfs 检查（未给 --rootfs）"
+	echo "[4/6] 跳过"
+	echo "[5/6] 跳过"
 fi
+
+# --- [6] 构建脚本分层（2026-11-06 重构后的约定）-----------------------------
+# 每个桌面一个 scripts/rootfs/desktops/<flavour>.sh，公共流程在 build.sh。
+# 这一阶段挡住两类退化：桌面脚本语法坏了没人发现；加了桌面但 Makefile 没目标。
+echo "[6/6] 构建脚本分层（scripts/rootfs）"
+for f in scripts/rootfs/lib.sh scripts/rootfs/build.sh scripts/rootfs/desktops/*.sh \
+	scripts/60-rootfs-inner.sh scripts/60-rootfs.sh; do
+	[ -f "$f" ] || { err "缺 $f"; continue; }
+	bash -n "$f" 2>/dev/null && ok "语法 $f" || err "语法错误 $f"
+done
+grep -q 'scripts/rootfs:/scripts/rootfs:ro' scripts/60-rootfs.sh &&
+	ok "驱动挂载 scripts/rootfs" || err "60-rootfs.sh 没有挂载 scripts/rootfs"
+grep -q '/scripts/rootfs/build.sh' scripts/60-rootfs-inner.sh &&
+	ok "容器入口 exec build.sh" || err "60-rootfs-inner.sh 没有 exec build.sh"
+for f in scripts/rootfs/desktops/*.sh; do
+	n=$(basename "$f" .sh)
+	[ "$n" = common ] && continue
+	if [ "$n" = none ]; then
+		# 无桌面就是默认目标（make rootfs / rootfs-gemini）。
+		grep -qE '^rootfs(-gemini)?:' Makefile && ok "Makefile 有默认 rootfs 目标" ||
+			err "Makefile 缺默认 rootfs 目标"
+	else
+		grep -q "^rootfs-$n:" Makefile && ok "Makefile 有 rootfs-$n 目标" ||
+			err "Makefile 缺 rootfs-$n 目标"
+	fi
+	if [ "$n" != none ]; then
+		grep -q '^desktop_packages' "$f" && ok "$n 定义 desktop_packages" ||
+			err "$n 缺 desktop_packages（它会装不出桌面）"
+	fi
+done
+
 
 echo
 if [ "$fail" -gt 0 ]; then
