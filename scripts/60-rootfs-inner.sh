@@ -116,7 +116,7 @@ chroot "$ROOT" /bin/bash -euo pipefail -c '
 			mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk \
 			noto-fonts-emoji ttf-dejavu \
 			ttf-nerd-fonts-symbols ttf-nerd-fonts-symbols-mono \
-			pipewire pipewire-pulse wireplumber \
+			pipewire pipewire-pulse wireplumber wlr-randr \
 			xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
 			rtkit keyd git sassc
 	fi
@@ -907,6 +907,19 @@ if [ -s "$SETID_LIST" ]; then
 	done < "$SETID_LIST"
 	echo "[rootfs] restored $(wc -l < "$SETID_LIST") setuid/setgid files"
 fi
+
+# Build hygiene: everything below is state the *build container* created and that
+# has no business in a shipped image.  2026-11-06 audit of the KDE image found
+# 82 MB of npm cache, a 5 MB node compile cache, /tmp/yay, pacman download dirs
+# and a populated /run (sudo timestamps, faillock, plasmalogin).  /run is a
+# tmpfs at boot so it only wastes space, but faillock tallies there would be
+# honoured by pam_faillock before the first login.
+rm -rf "$ROOT"/run/* "$ROOT"/run/.[!.]* 2>/dev/null || true
+rm -rf "$ROOT"/tmp/* "$ROOT"/tmp/.[!.]* 2>/dev/null || true
+chmod 1777 "$ROOT/tmp" 2>/dev/null || true
+rm -rf "$ROOT/root/.npm" "$ROOT/root/.cache" "$ROOT/root/.zsh_history" "$ROOT/root/.bash_history" 2>/dev/null || true
+rm -rf "$ROOT"/var/cache/pacman/pkg/* 2>/dev/null || true
+echo "[rootfs] hygiene: /run, /tmp, npm cache and pacman cache emptied"
 
 stage "生成 ext4 镜像 + tar.zst（mke2fs，6 GiB）" 11
 beat_start "mke2fs / zstd"

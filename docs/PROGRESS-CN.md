@@ -2404,3 +2404,30 @@ ixoo 的私有 params 里，或者存在于 libmnl 的运行期代码中——�
 2. 目标设备：长按电源 10 秒 → 按一下电源。
 3. 约 2.5 分钟后 `Download Succeeded`；起来后先 `tools/check-image-ownership.sh` 已在宿主机侧通过，
    设备侧确认 `systemctl is-system-running`、`sshd` 在跑、`sudo -v` 正常。
+
+### 2026-11-06 11:3x 镜像自检（KDE flavour，容器内 chroot 全项过一遍）
+
+检查对象：`out-gemini/rootfs` + `gemini-rootfs-kde.img`（11-06 11:36，`plasma-meta 6.8 / kwin 6.8.2`，
+无 `quickshell`/`kos-*` —— 确认是 **KDE** 而不是 NextKDE 那棵）。发现并修掉的：
+
+| 问题 | 证据 | 处理 |
+| --- | --- | --- |
+| `/tmp` 里带进构建垃圾 | `audit*.sh`、`node-compile-cache` 5.1 MB、`yay` 构建目录 | 清空；`60-rootfs-inner.sh` 新增 stage 11 前的 hygiene 步骤（`/run`、`/tmp`、`/root/.npm`、pacman 缓存） |
+| `/root/.npm` 82 MB | `du -sh` | 同上 |
+| `/run` 带进构建期状态 | `sudo/ts`、`faillock`、`plasmalogin`、`systemd` … | 同上（`faillock` 里的 tally 会被 `pam_faillock` 当真） |
+| `wlr-randr` 缺失但被辅助脚本依赖 | `gemini-display-daemon/-scale/-output-rotate` 都调它 | 加进图形栈包列表 + manifest，当前树已装（`/usr/sbin/wlr-randr`） |
+
+核对通过的（关键项）：`sshd -t` rc=0 + 4 个 host key；`sudo 1.9.17p2` 4755 root:root；`zh_CN.utf8` 已生成、
+`LANG=zh_CN.UTF-8`、时区 `Asia/Shanghai`、`plasma-localerc`/fcitx5 pinyin/`kwinrc InputMethod=fcitx` 齐；
+`/etc/xdg/powerdevilrc` AC+BAT 都不调暗不关屏不挂起 `LidAction=0`；`kscreenlockerrc Autolock=false`；
+内核与镜像同批（`wifi.ko` sha256 在 `out-gemini/modules` 与 rootfs 完全一致，vermagic `7.2.9-gemini-da921x-lkro`，
+`cqm` 符号在 = roaming 补丁进模块）；`gemini-boot.img` = `Image.gz` + padded dtb(`d00dfeed`, 96562) + initramfs；
+headers 111 MB + `build/source` 链接 + `Module.symvers` + `arch/arm64/Makefile` + `include/config/auto.conf`，
+且没有构建机的 `scripts/basic/fixdep`；`yay 13.1.0`、`pi 1.5.0`、node v26.13.0、`~/.pi/agent/*.json` 与
+`environment.d/50-pi.conf` 都是 600 gemini:gemini；zsh 5.9.2 + p10k + autosuggestions/syntax-highlighting；
+Symbols Nerd 2 face + Meslo 72 face；`keyd` + `pmic.conf`、touchpad 单元 enabled（`touch-mode` 缺省 = rel = 开）；
+41 个 `gemini-*` 命令、无坏 `ExecStart`、无悬空 wants、无世界可写文件、无 uid-1000 残留、`/root` 没有 authorized_keys。
+
+已知但不改：`clang/lld/llvm` 没装（`gemini-build-module` 会打印要装的包，1.2 GB 放不进 6 GiB 镜像）；
+镜像内剩余空间只有 ~550 MB（首次开机 `gemini-firstboot-resize` 会占满 57.5 G）；`/etc/gemini/bootlog-push`
+这一轮保留（开机 25 s 推诊断日志，验证完再关）。

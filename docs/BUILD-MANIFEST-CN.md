@@ -62,7 +62,7 @@
 | 层 | 包 |
 | --- | --- |
 | 基础 | `sudo openssh vim nano htop less kbd terminus-font which i2c-tools usbutils pciutils evtest networkmanager dhcpcd zram-generator bash-completion wpa_supplicant iw iproute2 wireless-regdb dialog libnewt bluez bluez-utils alsa-utils` |
-| 图形栈 | `mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk noto-fonts-emoji ttf-dejavu ttf-nerd-fonts-symbols ttf-nerd-fonts-symbols-mono pipewire pipewire-pulse wireplumber xdg-desktop-portal xdg-user-dirs polkit udisks2 upower rtkit keyd git sassc` |
+| 图形栈 | `mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk noto-fonts-emoji ttf-dejavu ttf-nerd-fonts-symbols ttf-nerd-fonts-symbols-mono pipewire pipewire-pulse wireplumber wlr-randr（`gemini-display-daemon/-scale/-output-rotate` 依赖） xdg-desktop-portal xdg-user-dirs polkit udisks2 upower rtkit keyd git sassc` |
 | KDE | `plasma-meta konsole dolphin xdg-desktop-portal-kde polkit-kde-agent fcitx5 fcitx5-qt fcitx5-gtk fcitx5-chinese-addons fcitx5-configtool` |
 | 内核头 | `/usr/src/linux-gemini-headers-$KVER`（`/usr/lib/modules/$KVER/` 的 `build`/`source` 指向它） |
 | 包管理/开发 | `nodejs npm git base-devel` + `yay-bin`（AUR 预编译）+ 全局 `@earendil-works/pi-coding-agent` |
