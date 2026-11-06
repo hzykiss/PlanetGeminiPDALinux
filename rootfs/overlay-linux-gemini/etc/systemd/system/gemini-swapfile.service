@@ -1,0 +1,16 @@
+[Unit]
+Description=Fallback swapfile (zram alone can OOM during yay/makepkg builds)
+Documentation=man:gemini-swapfile
+# 首次开机先把 rootfs 长到整块 p29，再建 2 GiB 文件；顺序反了会因为
+# 6 GiB 镜像只剩 ~550 MB 可用空间而失败。
+After=local-fs.target gemini-firstboot-resize.service
+ConditionPathExists=!/etc/gemini/no-swapfile
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 前面加 - ：磁盘满/没空间时只记日志，绝不让开机变 degraded
+ExecStart=-/usr/local/bin/gemini-swapfile
+
+[Install]
+WantedBy=multi-user.target

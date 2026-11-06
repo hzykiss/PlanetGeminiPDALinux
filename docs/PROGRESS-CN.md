@@ -2512,3 +2512,45 @@ NextKDE 特有的改动只碰 NextKDE 的构建脚本。已按此重构（commit
 导致第一次重建的 headers 树不完整、`build`/`source` 链接没建；改成
 `install -d "$HDR/$(dirname "$item")"` + `cp -a /src/$item "$HDR/$item"` 后 111M 正常。
 另：`mke2fs` 之后的 `tar | zstd` 在 qemu 下要 ~8 分钟（以前实测 1 分钟），属仿真波动。
+
+### 2026-11-06 15:2x 真机两个"日常难受"问题：每次开机刷 fetching gitstatusd、yay 本地编译卡死
+
+**1. 终端每次都打印 `fetching gitstatusd...`**
+
+p10k 的 `gitstatus` 加速器是一个**运行时从 GitHub 下载**的独立二进制；设备开机到桌面时常常
+还没网（USB 网关于是才刚起来），p10k 于是每次都尝试下载、失败、卡在提示符之前。
+固化做法（`scripts/rootfs/build.sh` 阶段 9，紧随 `.p10k.zsh` 安装之后）：
+
+```zsh
+typeset -g POWERLEVEL9K_DISABLE_GITSTATUS=true
+```
+
+关掉后端之后 p10k 走自带的慢速 git 状态路径，Gemini 的仓库规模完全够用，且**不再联网**。
+想恢复就删掉 `~/.p10k.zsh` 末尾那段。
+
+**2. yay 装软件本地编译"卡死"（其实是 OOM）**
+
+根因：10 核 + 3.6 GB 内存，`makepkg.conf` 里 `#MAKEFLAGS="-j2"` 是注释状态 →
+默认 `-j10`；C++ 包（wiliwili、qt6 系）在链接阶段单进程就要几百 MB，10 路并行直接触发
+内核 OOM，编译器被杀，用户看到的是"卡住/莫名退出"。Arch ARM 的 `OPTIONS` 默认已经是
+`!debug !lto`（不带 `-g`、不 LTO），所以调试信息不是这里的变量，**并行度才是**。
+
+三层固化（都可审计）：
+
+| 位置 | 内容 | 作用 |
+| --- | --- | --- |
+| `/etc/makepkg.conf` 末尾 | `MAKEFLAGS="-j2"` | makepkg/yay 的所有构建 |
+| `/etc/environment.d/50-gemini-build.conf` | `MAKEFLAGS=-j2`、`CMAKE_BUILD_PARALLEL_LEVEL=2`、`NINJAFLAGS=-j2`、`CARGO_BUILD_JOBS=2` | cmake/ninja/cargo 类包（PAM 会话即可见） |
+| `gemini-swapfile.service` + `/usr/local/bin/gemini-swapfile` | 4 GiB `/swapfile`，`pri=10`（低于 zram 默认 100） | zram 只有 ~1.8 GiB 且本身占内存，兜底防 OOM |
+
+swapfile 细节：首次开机 `gemini-firstboot-resize` 先把 rootfs 长到整块 p29，unit 用
+`After=gemini-firstboot-resize.service` 排在它之后；可用空间不足 `SIZE_MB+512` 时**只打日志
+不报错**（`ExecStart=-`），不会把开机标成 degraded。`/etc/gemini/no-swapfile` 关闭，
+`GEMINI_SWAP_MB=8192 gemini-swapfile` 可临时加大。
+
+验证：`swapon --show`（zram0 pri=100 + /swapfile pri=10）、
+`makepkg --printsrcinfo >/dev/null; grep ^MAKEFLAGS /etc/makepkg.conf`、
+`systemctl show -p Environment gemini@` 或 `show-environment | grep CMAKE`、
+终端里 `grep -c DISABLE_GITSTATUS ~/.p10k.zsh` = 1。实测 `yay -S wiliwili` 前用
+`/usr/bin/time -v makepkg` 看 `Maximum resident set size`，改后不再出现 OOM kill
+（`journalctl -k | grep -c "Out of memory"` = 0）。

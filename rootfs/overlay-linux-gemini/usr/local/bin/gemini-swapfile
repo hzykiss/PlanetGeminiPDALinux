@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# gemini-swapfile -- 给 Gemini 加一个兜底 swapfile
+#
+# 为什么需要：机器只有 3.6 GB 内存，zram 只有 min(ram/2, 2048) ≈ 1.8 GB，
+# 且 zram 本身也占内存。yay 本地编译 C++ 包（wiliwili、qt6 系）时
+# 链接阶段峰值会超过 zram 能吸收的量，内核 OOM 杀掉编译器，表现就是
+# "makepkg 卡死/莫名退出"。
+#
+# 优先级 10，比 zram（zram-generator 默认 100）低：平时只用 zram，
+# 只有 zram 也满了才落到 eMMC 上的这个文件（慢，但不会死）。
+#
+# 用法:
+#   gemini-swapfile            # 确保 swapfile 存在并已启用（开机由 unit 调用）
+#   GEMINI_SWAP_MB=4096 gemini-swapfile
+#   touch /etc/gemini/no-swapfile   # 关闭（下次开机不再创建/启用）
+#   swapoff /swapfile && rm -f /swapfile   # 立即回收
+set -u
+
+SWAPFILE=${GEMINI_SWAPFILE:-/swapfile}
+SIZE_MB=${GEMINI_SWAP_MB:-4096}
+PRIO=${GEMINI_SWAP_PRIO:-10}
+
+[ -e /etc/gemini/no-swapfile ] && exit 0
+
+if swapon --show=NAME --noheadings 2>/dev/null | grep -qx "$SWAPFILE"; then
+	exit 0
+fi
+
+if [ ! -f "$SWAPFILE" ]; then
+	# 注意：镜像里的 df 不认 --output=avail（实测报错），只能用 -P 的第四列。
+	avail=$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}')
+	need=$((SIZE_MB + 512))
+	case "${avail:-}" in
+	'' | *[!0-9]*) ;;	# 读不到可用空间就照试：fallocate/dd 遇 ENOSPC 会自己失败
+	*)
+		if [ "$avail" -lt "$need" ]; then
+			echo "gemini-swapfile: 根分区只剩 ${avail}M（需要 ${need}M），本次跳过" >&2
+			exit 0
+		fi
+		;;
+	esac
+	if ! fallocate -l "${SIZE_MB}M" "$SWAPFILE" 2>/dev/null; then
+		dd if=/dev/zero of="$SWAPFILE" bs=1M count="$SIZE_MB" status=none || {
+			echo "gemini-swapfile: 创建 $SWAPFILE 失败" >&2
+			rm -f "$SWAPFILE"
+			exit 0
+		}
+	fi
+	chmod 600 "$SWAPFILE"
+	mkswap "$SWAPFILE" >/dev/null || {
+		echo "gemini-swapfile: mkswap 失败" >&2
+		rm -f "$SWAPFILE"
+		exit 0
+	}
+fi
+
+if swapon -p "$PRIO" "$SWAPFILE"; then
+	echo "gemini-swapfile: 已启用 ${SIZE_MB}M swapfile（优先级 $PRIO）"
+fi
+exit 0
