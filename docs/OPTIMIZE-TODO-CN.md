@@ -648,3 +648,27 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 底栏 `50.9 → 41.6 s`。剩下的 5.8 s KWin 初始化 + 5.5 s plasmashell QML 初始化 +
 7-12 s 面板构建都是串行 CPU/驱动时间，只有"去掉 systemtray（省 ~6 s）"这一个
 大杠杆，属产品取舍（要丢托盘图标）。
+
+### 17. ✅ 这些优化怎么保证"以后每次构建都带上"（2026-11-08 全量验证）
+
+1. **机制**：所有改动都在 `rootfs/overlay-linux-gemini/` 或 `rootfs/desktop-configs/` 里，
+   构建时 `cp -a /overlay/. "$ROOT/"` 整棵树拷进镜像，不需要任何脚本配合。
+   早期那批 `gemini-config` / NM drop-in / udev-settle / boot-boost / KSplash 覆盖都在里面。
+2. **核对**：`docs/BUILD-MANIFEST-CN.md` 第 8 节新增 `cfg` 类别（6 个关键 drop-in /
+   D-Bus 服务覆盖），`tools/check-manifest.sh` 现在双向核对：仓库里必须有、
+   已构建 rootfs 里必须有、overlay 里新出现的必须登记。`make manifest-check`（仓库侧）
+   和 `make manifest-check-rootfs`（镜像侧）都必须过。
+3. **实测**：2026-11-08 00:10 起跑完整 `make rootfs-kde`（29m51s，844 包，产物
+   `out-gemini/gemini-rootfs-kde.img` 6 GiB），随后
+   `make manifest-check-rootfs` = **一致 ✓**；用 `debugfs` 抽查镜像 inode：
+   - `/home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service` → 1001:1001 0644
+   - `/etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf` → 0:0
+   - `/usr/bin/sudo` → 0:0 04755（setuid 没被打掉）
+   镜像里的 `gemini-config` 是修好的版本（无 `systemctl list-unit-files`），
+   `10-gemini-wifi.conf` 没有 `After=`，`gemini-gpu-freq.service` 是 `Type=exec`，
+   `multi-user.target.wants/gemini-boot-boost.service` 链接在，`kwinrc` 的
+   `InputMethod[$e]` 指向 fcitx5 的 `.desktop`，fcitx5 的 autostart 覆盖是 `Hidden=true`。
+
+> 注：宿主上的 `out-gemini/rootfs` 树被构建收尾 `chown` 成宿主 uid（为了产物可删），
+> 镜像里的属主是对的；`make rootfs-repack` 会经 `tools/fix-rootfs-ownership.sh`
+> 按 passwd 把 `/home/<user>` 还原成 1001，所以重打也不会错。
