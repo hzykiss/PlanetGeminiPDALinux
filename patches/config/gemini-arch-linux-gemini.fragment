@@ -110,3 +110,11 @@ CONFIG_BLK_DEV_SD=y
 CONFIG_CHR_DEV_SG=y
 CONFIG_USB_STORAGE=y
 CONFIG_USB_UAS=y
+
+# Removable media: with USB mass storage finally working (see above) the
+# filesystems people actually use have to exist too.  Neither exFAT nor NTFS
+# was enabled at all, so an exFAT stick could not be mounted and NTFS only had
+# the slow FUSE ntfs-3g path.  Built in so a boot.img flash is enough.
+CONFIG_EXFAT_FS=y
+CONFIG_NTFS3_FS=y
+CONFIG_NTFS3_LZX_XPRESS=y

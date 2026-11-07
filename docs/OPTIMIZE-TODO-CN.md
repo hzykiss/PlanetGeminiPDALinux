@@ -292,6 +292,37 @@ tools/gnss-analyze.py /tmp/raw-outdoor.log     # 应该能看到 0xfe2a/0xfe2b �
 应用立刻就能拿到位置。只有日志里出现 0xfe2a/0xfe2b 之后，写解算器（星历解码 + 伪距 + 最小二乘）才有可验证的目标；
 解算出来后再接 geoclue（NMEA 走 pty 或直接写 `/run/gemini-gnss/position`）。
 
+### 2026-11-07 13:1x 结论：USB-C host 全链路验证通过（含拓展坞/读卡器/SD 卡）
+
+**补的两处内核缺口**（`patches/config/gemini-arch-linux-gemini.fragment`，都是 built-in，
+只需刷 p22）：
+- `CONFIG_SCSI` 原本**根本没开**（`# CONFIG_SCSI is not set`）→ 存储设备能枚举却永远没有 `/dev/sda`。
+  现在 `CONFIG_SCSI=y`、`CONFIG_BLK_DEV_SD=y`、`CONFIG_CHR_DEV_SG=y`、`CONFIG_USB_STORAGE=y`、`CONFIG_USB_UAS=y`。
+- exFAT/NTFS 也都没开 → 现在 `CONFIG_EXFAT_FS=y`、`CONFIG_NTFS3_FS=y`（`CONFIG_NTFS3_LZX_XPRESS=y`）。
+  镜像里还有 `exfatprogs`（`mkfs.exfat`）和 `ntfs-3g`（FUSE 兜底）。
+
+**真机链路（走后口 → USB2.0 HUB → microSD 读卡器）**：
+```
+usb 1-1: Hub 214b:7250 (Huasheng USB2.0 HUB)
+usb 1-1.3: 14cd:1212 Super Top microSD card reader
+usb-storage 1-1.3:1.0 → scsi host0 → sg0 → sda 7.82 GB
+mount -o ro /dev/sda5 /mnt/usb  → 4.1G 数据可读，dd 8MB 6.8 MB/s
+```
+失败的两次（`Media removed` / `FAT read failed` / `hostbyte=0x07` 读最后扇区超时）都是**这张卡/读卡器
+本身不稳**（读卡器随后整机复位，重新 `unbind/bind usb-storage` 就又好了），不是口的问题。
+
+**exFAT / NTFS 实测**（不动用户的卡，用 /tmp 里的 64 MiB 循环镜像）：
+```
+mkfs.exfat  → mount -o loop  → exfat 挂载、新建文件 OK
+/proc/filesystems 里已有 exfat + ntfs3（NTFS 用 ntfs3，ntfs-3g 也在）
+```
+
+**两个使用注意**：
+- 从 ssh 里用 `udisksctl mount` 会失败（`NotAuthorizedCanObtain`，没有 logind 会话/agent）；
+  桌面会话里（KDE 设备通知器）是正常的，polkit 认的是"活动本地会话"。
+- 插着卡读的时候如果出现 `Media removed`，先 `echo 1-1.x:1.0 > /sys/bus/usb/drivers/usb-storage/unbind`
+  再 `bind` 重新探测，不必重启；读卡器本身复位会让 SCSI 实例消失。
+
 ### 7c. 2026-11-07 13:0x GeoClue 接入完成（等解算器写 position）
 - GeoClue 2.8.2 无本地串口 GPS 源，用 `[network-nmea] nmea-socket=/run/gemini-gnss/nmea.sock`；
   新增 `gemini-gnss-nmea`（position 文件 → `$GPRMC/$GPGGA` → socket）与 `gemini-gnss-nmea.service`；
@@ -316,7 +347,7 @@ DT 只有 `modem@10014000` 的"观察"节点，内核树**没有 CCCI**（`drive
 （原记录：`/sys/class/usb_role/` 为空 → role-switch 没绑上。**2026-11-07 复测已不成立**，
 USB1/MUSB 主机早已绑定并注册出 `usb1` 根集线器，见下节实测。）
 
-### 2026-11-07 实测：其实已经通了，只剩"插一个 U 盘"没试
+### 2026-11-07 实测：已完全打通（插拓展坞 + 读卡器 + SD 卡验证）
 
 早先记的「`/sys/class/usb_role/` 是空的、role switch 没绑定」已经不成立。设备 A 上现在的状态：
 
