@@ -155,13 +155,32 @@ mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕�
 拿不到"已知电流"的参考；而放电需要**物理拔掉充电器**（人不在家，做不到）。
 另外 `mt6351-fgadc` 是**内建**（没有 .ko），改 LSB/offset 必须刷 `boot.img`。
 
-**下一步（等人回来，约 1.5-2 小时）**
+### 标定步骤（镜像已带好工具，2026-11-07 起照这个走）
 
-1. 拔电，跑"静置 30 min → 记录 OCV → 固定负载放电到 5% → 静置 30 min → 记录 OCV"，
-   用容量差反推标度；或者用 USB 功率计直接读输入功率对照。
-2. 顺带确认充电时"表 255 mA vs 充电器输入 200 mA"的 1.27 倍是不是真实效率差
-   （bq25890 报的是 IBUS，按 5 V→4.3 V 的 buck 换算后 IBAT 约 210 mA，表的读数仍偏高 ~20%）。
-3. 改完要重刷 p22；已有 `~/p22-backup/p22-A-before-thermal-20261107.img.gz` 可回滚。
+镜像里已经有两个现成的东西：`gemini-fg-log`（1 Hz 采样，变化才写 + 30 s 心跳，
+`/var/log/gemini-fg.log`）和主机侧的 `tools/fgadc-calib.py`（分相统计 / 容量核验 / 电流标定）。
+
+1. **刷完先配好 WiFi**（拔掉 USB 之后还得能 ssh）：
+   `nmcli device wifi connect '<SSID>' password '<psk>'`，确认拿到地址再拔线。
+2. **开日志**：`systemctl enable --now gemini-fg-log`
+3. **静置 30 min 记 OCV**（此时插着充电器也无所谓，只要电流≈0），`grep st= /var/log/gemini-fg.log | tail -1` 看一眼。
+4. **拔充电器 + 拔 USB**，跑一个**固定负载**（建议 `stress-ng --cpu 0 -t 90m` 或循环播视频），
+   一直放到 `cap` ≈ 5 %（约 1.5–2 h）。期间不要去动设备。
+5. **静置 30 min**（放电结束后的 OCV 才可比）。
+6. 把日志拉回来：`scp root@<ip>:/var/log/gemini-fg.log .`，然后
+   ```
+   python3 tools/fgadc-calib.py gemini-fg.log --design-mah 4000
+   ```
+   看两件事：
+   - `∫i dt / Δcar` 是否 ≈ 1（不是 1 就说明 `current_now` 和库仑计不同标度）；
+   - `Δcar/Δcap` 反推的满容量对不对得上 DT 的 4000 mAh（B 是 4000 mAh 电池）。
+7. 如果有**外部真值**（USB 功率计读到的输入电流，或一台已知阻值的负载），加
+   `--ref-ua <µA>`，工具会直接给出新的 `MT6351_FGADC_CURRENT_LSB_NA`；
+   驱动是**内建**（没有 .ko），改完要 `make kernel-gemini bootimg-gemini` 再刷 `boot.img`（p22，14 s）。
+8. 改完复测：同样条件再跑一遍，`i` 应跟外部实测吻合；顺便看 `cap` 是否还能走到 0 % 而不是停在 6 %。
+
+> 提示：日志里的 `i` 是 **25 mA 桶**，标定要用稳定放电段（第 4 步）的均值；
+> `car` 和 `chg` 是 5 mAh 桶，跨相计算容量前先用 `--design-mah` 看一致性。
 
 ## 6. ✅ `soc-thermal` 轮询 10 Hz → 1 Hz（2026-11-07 00:4x 完成，已刷 p22）
 
