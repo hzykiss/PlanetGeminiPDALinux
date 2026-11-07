@@ -35,6 +35,7 @@
 | `gemini-gnssd` | GPS 守护进程：灌 DSP 镜像 + 每秒喂帧 + 解扰收测量（`gemini-gnss.service` 跑它） |
 | `firefox` | 默认浏览器（KDE 镜像自带，`desktops/kde.sh`） |
 | — | 打包前 `scripts/rootfs/build.sh` 的 `trim_junk` 清掉装机包自带的垃圾（locales 除 zh/en、man/info/doc、Oxygen 图标、AppStream），省 944 MiB |
+| `gemini-gnss-nmea` | 把 `/run/gemini-gnss/position` 变成 `$GPRMC/$GPGGA`，走 unix socket 喂给 GeoClue |
 | `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度** |
 | `gemini-nextkde` / `gemini-kos-wait` | KOS 桌面 |
 
@@ -257,6 +258,7 @@ cmd gemini-flash-boot
 cmd gemini-forward-early-log
 cmd gemini-gnss
 cmd gemini-gnssd
+cmd gemini-gnss-nmea
 cmd gemini-gnss-tray
 cmd gemini-gpu-freq
 cmd gemini-health
@@ -302,6 +304,7 @@ unit gemini-dvfsp-late-probe.timer
 unit gemini-early-log-forward.service
 unit gemini-fg-log.service
 unit gemini-firstboot-resize.service
+unit gemini-gnss-nmea.service
 unit gemini-gnss.service
 
 ### GPS（CONSYS/BORA DSP）的数据面与托盘图标（2026-11-07）

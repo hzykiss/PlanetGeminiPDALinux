@@ -99,3 +99,14 @@ CONFIG_CRYPTO_USER_API_AEAD=m
 # Hands-Free / headset profiles need RFCOMM; stock bluetoothd logs
 # "RFCOMM server failed for Hands-Free unit: Protocol not supported" without it.
 CONFIG_BT_RFCOMM=m
+
+# USB mass storage: the right-hand USB-C port is a working MUSB host (usb1), but
+# with SCSI disabled the kernel could enumerate a stick ("new high-speed USB
+# device ... aigo USB DISK") and never create /dev/sda - USB_STORAGE and
+# BLK_DEV_SD did not exist to bind.  Built in (not =m) so a boot.img flash is
+# enough and no module has to be shipped for removable media to work.
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_CHR_DEV_SG=y
+CONFIG_USB_STORAGE=y
+CONFIG_USB_UAS=y

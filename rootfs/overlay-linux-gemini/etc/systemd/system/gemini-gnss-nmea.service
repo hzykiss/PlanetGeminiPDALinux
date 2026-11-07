@@ -1,0 +1,18 @@
+[Unit]
+Description=GPS NMEA bridge for GeoClue (position file -> unix socket)
+Documentation=https://gitlab.freedesktop.org/geoclue/geoclue
+# 位置由解算器写 /run/gemini-gnss/position；这里只做"文件 -> NMEA -> unix socket"。
+# 没有解算结果时一个字节都不发（不伪造 fix），GeoClue 连上来等着即可。
+After=local-fs.target
+ConditionPathExists=!/etc/gemini/no-gnss-nmea
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-gnss-nmea
+Restart=always
+RestartSec=3
+# 只发 NMEA，几乎不吃 CPU/内存；给个上限防止意外
+MemoryMax=32M
+
+[Install]
+WantedBy=multi-user.target

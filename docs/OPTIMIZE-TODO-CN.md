@@ -288,8 +288,16 @@ ssh root@<ip> 'cat /var/log/gemini-gnss/raw.log' > /tmp/raw-outdoor.log
 tools/gnss-analyze.py /tmp/raw-outdoor.log     # 应该能看到 0xfe2a/0xfe2b 出现
 ```
 
-只有日志里出现 0xfe2a/0xfe2b 之后，写解算器（星历解码 + 伪距 + 最小二乘）才有可验证的目标；
+**GeoClue 那一半已经做完并实测通过**（见下节），所以解算器一写 `/run/gemini-gnss/position`，
+应用立刻就能拿到位置。只有日志里出现 0xfe2a/0xfe2b 之后，写解算器（星历解码 + 伪距 + 最小二乘）才有可验证的目标；
 解算出来后再接 geoclue（NMEA 走 pty 或直接写 `/run/gemini-gnss/position`）。
+
+### 7c. 2026-11-07 13:0x GeoClue 接入完成（等解算器写 position）
+- GeoClue 2.8.2 无本地串口 GPS 源，用 `[network-nmea] nmea-socket=/run/gemini-gnss/nmea.sock`；
+  新增 `gemini-gnss-nmea`（position 文件 → `$GPRMC/$GPGGA` → socket）与 `gemini-gnss-nmea.service`；
+  `geoclue` 包加入图形栈，配置由 `build.sh` 自动写。
+- 真机 E2E 通过：假位置 → `where-am-i` 打印 `Latitude 31.230400 / Longitude 121.473700 /
+  Altitude 12.3 / Description GPS GGA+RMC`。
 
 ## 8. ⬜ 摄像头（大工程）
 

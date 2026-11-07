@@ -2880,3 +2880,27 @@ Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
   左口（i2c1 `fusb301`）= USB3/MTU3 **gadget**，`port1` 实测 `[device]/[sink]`，我们的 RNDIS 在这个口。
 - VBUS 链路明确：`usb11_drvvbus`(GPIO94) → `usb11_vbus`(GPIO72) → `fusb301a` 的 `vbus-supply`；
   空载时两个 regulator 都是 `disabled`（正确）。剩下只有"物理插 U 盘"没试。
+
+### 2026-11-07 13:0x GeoClue 接好了（位置文件 → NMEA → unix socket → GeoClue）
+- GeoClue 2.8.2 **没有本地串口 GPS 源**，只有 `network-nmea`（avahi 或 `nmea-socket` unix socket）。
+  所以走 socket：`/etc/geoclue/geoclue.conf` 的 `[network-nmea]` 里
+  `nmea-socket=/run/gemini-gnss/nmea.sock`（构建期由 `build.sh` 自动写）。
+- 新程序 `gemini-gnss-nmea`（python3，`usr/local/bin`）：监听那个 unix socket，
+  每秒把 `/run/gemini-gnss/position`（`lat=`/`lon=`/`alt=`，将来由解算器写）转成
+  `$GPRMC` + `$GPGGA`（带校验和）。**没有位置时一个字节都不发**，不伪造 fix。
+  单元 `gemini-gnss-nmea.service`（`Restart=always`、`MemoryMax=32M`、`ConditionPathExists=!/etc/gemini/no-gnss-nmea`）。
+- 真机 A 上端到端验证（假位置 31.2304/121.4737/12.3 m）：
+
+```
+$ /usr/lib/geoclue-2.0/demos/where-am-i        # 另起 demos/agent 做授权
+New location:
+Latitude:    31.230400°
+Longitude:   121.473700°
+Accuracy:    0 meters
+Altitude:    12.300000 meters
+Description: GPS GGA+RMC
+```
+
+  即 GeoClue 正确解析了我们的 NMEA（描述字段就是它给 NMEA 源起的名字）。
+- 现在整条链路只差**解算器**：DSP 测量 → 解算 → 写 `/run/gemini-gnss/position` → 应用拿得到位置。
+  Firefox/KDE 等标准 GeoClue 客户端不需要任何改动；首次请求会由 agent（授权对话框）确认。

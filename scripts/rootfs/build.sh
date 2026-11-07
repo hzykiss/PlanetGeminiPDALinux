@@ -122,7 +122,7 @@ if [ "${DESKTOP}" != none ]; then
 		pipewire pipewire-pulse wireplumber wlr-randr \
 		xdg-desktop-portal xdg-user-dirs polkit udisks2 upower \
 		rtkit keyd git sassc \
-		gst-plugins-good gst-plugins-bad gst-libav
+		gst-plugins-good gst-plugins-bad gst-libav 		geoclue
 fi
 
 # noto-fonts-cjk 会装 7 个 Sans 字重 + 7 个 Serif（每个 TTC 16-27 MB），Qt 会把
@@ -276,6 +276,23 @@ if [ -f "$_gnss_img" ]; then
 else
 	warn "GNSS：构建机上没有 DSP 镜像（$HOME/gemini-gnss/dsp-image.bin），本次镜像不带数据面"
 fi
+
+# GeoClue2 2.8 没有"本地串口 GPS"源，只有 network-nmea（avahi 或 unix socket）。
+# 我们的 gemini-gnss-nmea 把解算结果写成 $GPRMC/$GPGGA 送到 unix socket，所以这里把
+# geoclue 的 nmea-socket 指过去（默认是被注释掉的 /var/run/gps-share.sock）。
+in_root <<'EOS'
+if [ -f /etc/geoclue/geoclue.conf ]; then
+	cfg=/etc/geoclue/geoclue.conf
+	if grep -q '^# nmea-socket=' "$cfg"; then
+		sed -i 's|^# nmea-socket=.*|nmea-socket=/run/gemini-gnss/nmea.sock|' "$cfg"
+	elif ! grep -q '^nmea-socket=' "$cfg"; then
+		sed -i '/^\[network-nmea\]/a nmea-socket=/run/gemini-gnss/nmea.sock' "$cfg"
+	fi
+	echo "[rootfs] geoclue nmea-socket: $(grep -m1 '^nmea-socket=' "$cfg")"
+else
+	echo "[rootfs] WARNING: 没装 geoclue，跳过 nmea-socket 配置"
+fi
+EOS
 
 stage "系统配置（用户、getty、policy、时区…）" 5
 
