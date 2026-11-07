@@ -17,7 +17,7 @@
 | 温度 | soc 52.8 °C |
 | 系统 | `running`，0 failed units，内核 error/fault 0 条，810 包，/ 用 9.4 G / 57 G |
 | 已通 | 键盘/Esc 电源键、触摸板模拟、Wi-Fi(WMM/HT + CQM 漫游)、蓝牙、扬声器、**麦克风（`parecord` 实测有声）**、JPEG 硬编解、fgadc、GPU 提频、pi/yay/zsh/nerd font |
-| 部分 | GNSS（协议已通，卡在内核/固件侧） |
+| 部分 | GNSS（DSP 数据已通、有开关和底栏图标；还缺**位置解算**与 geoclue） |
 | 未通 | 摄像头、蜂窝基带、H.264 硬解、DPMS 息屏、USB-C host/OTG |
 
 ---
@@ -194,11 +194,19 @@ DT `polling-delay` 100 → **1000**（`polling-delay-passive` 保持 40，真正
 （**默认关**）、以及底栏托盘图标 `gemini-gnss-tray`（开=跟随主题白色、关=灰色，
 尺寸对齐 Breeze 的 SD 卡图标；菜单里有 `状态` 与 `位置：经纬度` 一行）。
 
-剩余工作（产品化，非协议）：
-1. 把"头部 + 用户自备镜像（偏移/长度/sha256 校验）"固化进 `gemini-gnss`，开机自动灌；
-2. 把 `0xFE28/29/2C/30/37` 解扰 + 解析接成 NMEA/位置（收包 map 见 PROGRESS 续十三）；
-3. 接 `geoclue` → KDE 定位可用；
-4. 户外实测（ixoo 记录：首次定位 158 秒）。
+**剩余工作（2026-11-07 12:xx 更新）**
+
+| # | 状态 | 内容 |
+| --- | --- | --- |
+| 1 | ✅ | 头部 hex 内置、镜像从厂商 `libmnl.so` 按偏移/长度/sha256 提取（`gemini-gnss provision`），构建机有 `~/gemini-gnss/dsp-image.bin` 时烤进镜像；默认**关**，`gemini-config` 开关 + 底栏十字准星图标（已做完，见上） |
+| 2 | ⬜ | **位置解算**：把 `0xFE28/29/2C/30/37`（解扰后）算成经纬度/NMEA。需要星历（`0xFE2A/2B` GPS、`0xFE3A/3B` GLONASS、`0xFE4A/4B` 北斗）+ 伪距 → 最小二乘。**这是唯一的硬骨头** |
+| 3 | ⬜ | 解算结果写 `/run/gemini-gnss/position`（`lat=/lon=/alt=`，托盘与 `gemini-gnss status` 立刻显示），再转 NMEA 喂 `geoclue`/`gpsd` → KDE 定位（`geoclue` 目前**未安装**） |
+| 4 | ⬜ | 户外实测（ixoo 记录：首次定位 158 秒；室内只能证明链路和相位数据） |
+
+**室内实测数据（设备 A，2026-11-07 11:5x）**：`gemini-gnss on` 后 12 s 收 220~1300 帧；
+`0xFE03` 发空表时只有 epoch 帧、几乎不出 `0xFE29`，改成每秒发 GPS 1..32 候选星表
+（真机 mnld 也是这么发的）后测量稳定出现，托盘显示 `卫星：N 颗（PRN…）`。
+30 s 静置也有只出 61 帧（约 2/s）的情况——引擎输出是**突发式**的，别按固定帧率做判据。
 镜像属厂商固件，**仓库只存头部 hex 与坐标/哈希，不存镜像字节**。
 
 （历史记录保留）
