@@ -192,7 +192,10 @@ DT `polling-delay` 100 → **1000**（`polling-delay-passive` 保持 40，真正
 * 时序：第 1 条 setup 之后 mnld **等 DSP 先说话**，补 `0xFE2C` 才继续。
 
 **真机（A）按这些字节原样重放：头 + 28 分片全 ACK（0.23 s）、setup 全发、23 个 1 Hz 心跳，
-DSP 一个字节都不回。** 所以"协议缺参数"这个卡点已经不存在了，剩下的是**内核/固件侧**：
+DSP 一个字节都不回。**（2026-11-07 上午又排除了 EMI-MPU region 20：关掉
+（`gps_emi_mpu=0`，补丁 0042）结果一样；同时发现 ROM patch 的哈希是编进 Image 的、
+不在模块里，所以"只换 .ko 试别的 ROM patch"行不通。我们镜像里的 ROM patch 与 Gemian 一致，
+而 DSP 镜像目前只能从 FOTA6 那一对抓 → "固件版本 ↔ 镜像/头必须配套"是当前最强怀疑。） 所以"协议缺参数"这个卡点已经不存在了，剩下的是**内核/固件侧**：
 CONSYS/WMT 上电时序、ROM patch 是否真下发、AFE/co-clock、DSP 镜像加载后为何不跳转。
 对照实验：Gemian 那一对（mnld 171228 + libmnl 2411928）在沙箱里能绑 `@mtk_hal2mnl`、
 能收到 `0x65/0x66`，但**始终不 open `/dev/stpgps`**（原因要再instrument，见 PROGRESS-CN）。

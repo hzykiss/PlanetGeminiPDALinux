@@ -2742,3 +2742,33 @@ capture-fota6-frames.txt,README-CN.md}`（帧记录里**不含**镜像 payload�
 下一步（两条都便宜）：① 用 Gemian 那一对（mnld 171228 + libmnl 2411928）做同样抓包，
 看它选的镜像/头部字段和我们抓的是否不同——它才是真机上跑通的那一对；② 若相同，就转去查内核侧
 （WMT 上电时序、ROM patch 是否真的下发、AFE/co-clock 配置）。
+
+#### 续：条目七的内核侧排除与一个新发现（2026-11-07 上午）
+
+1. **EMI-MPU region 20 不是原因**。给 `mt6797-consys` 加了两个模块参数
+   （`gps_emi_mpu` / `gps_emi_zero`，见补丁 0042），用
+   `options mt6797_consys gps_emi_mpu=0` 关掉 region 20 后，日志确实出现
+   `GNSS EMI region 20 skipped (gps_emi_mpu=0)`，但重放结果**完全一样**：
+   头 + 28 分片全 ACK，DSP 依旧一字节不回。所以 0041 的 SMC 不是元凶（可以留着）。
+2. **ROM patch 的哈希是编进内核 Image 的，不在模块里**。`mt6797-consys-fw.c` 属于
+   `CONFIG_MTK_MT6797_CONSYS_FW_HANDOFF` → 编成 `mt6797-consys-fw-handoff.o` 进 vmlinux；
+   `mt6797-consys.ko` 里连 `ROMv3` 字符串都搜不到。所以"只换 .ko 测 FOTA6 固件"必然失败：
+   换完广播日志是 `error -EKEYREJECTED: failed to acquire verified firmware`
+   （probe -129）→ 没有 `/dev/gnss0`、CONSYS 整块不工作，必须把固件文件换回去再重启。
+   要试 FOTA6 的 ROM patch 得刷 boot.img（p22），这轮没做。
+3. **固件指纹对照**：我们镜像里的 `ROMv3_patch_1_0/1_1` 与 **Gemian** 的完全相同
+   （md5 `331f1678…` / `657bb059…`），FOTA6 的是 `7eba0b50…` / `35870859…`，
+   `WMT_SOC.cfg` 三者一致。也就是说内核侧固件站的是 Gemian 这一队，
+   而 DSP 镜像我们目前只能从 **FOTA6 那一对** 抓（Gemian 的 mnld 在沙箱里不 open
+   `/dev/stpgps`）。**"固件版本 ↔ DSP 镜像/头部必须配套"是当前最强的剩余怀疑。**
+4. **给 Gemian 的 mnld 预载任何拦 `open` 的垫片都会把它弄坏**：空垫片（只有 .init_array
+   打印）预载后它照样绑 `@mtk_hal2mnl`，而只拦 open/`__open_2` 的版本就不绑了
+   （日志显示它停在 `/dev/gps_emi` 之后）。所以要抓 Gemian 那一对，得换一种注入方式
+   （例如直接给它补一个假的 `mtk_agps_set_param_with_payload_len` 之类），
+   不能再用 LD_PRELOAD。
+5. 这个内核构建里**没有 `consys-rx` 调试钩子**了（重放期间 dmesg 只有 open 时的两行），
+   所以"传输期间有没有固件 assert"目前没有观测通道。
+
+结论：条目七的下一步是二选一 —— (a) 刷 boot.img 试 FOTA6 的 ROM patch + FOTA6 镜像/头部
+（配套假设的直接验证）；(b) 想办法抓到 Gemian 那一对的 DSP 镜像与头部，用它配我们现有的
+Gemian 固件。两者都比继续改用户态协议更有信息量。

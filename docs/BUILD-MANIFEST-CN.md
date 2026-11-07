@@ -10,7 +10,7 @@
 | --- | --- |
 | 补丁 | 41 个文件，`scripts/20-prepare-kernel-gemini.sh` 按序套用（实际用的是 `0001-netconsole-*`；未挂载的旧文件 `0001-clk-*` 待清理） |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
-| **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0027 bq25890 → 改了必须重跑 `make bootimg-gemini` |
+| **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0042 EMI 窗口开关、0027 bq25890 → 改了必须重跑 `make bootimg-gemini` |
 | **内建**补丁 | 0035 ASoC、0038 mtk-scpsys、0040 mtk-wmt → 随 Image 走 |
 
 ## 2. 命令（`rootfs/overlay-linux-gemini/usr/local/bin/`，38 个）
@@ -352,5 +352,6 @@ patch 0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch
 patch 0039-power-fgadc-bound-ir-correction.patch
 patch 0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch
 patch 0041-gnss-give-the-receiver-its-shared-emi-window.patch
+patch 0042-gnss-emi-window-module-params.patch
 
 <!-- MANIFEST-END -->

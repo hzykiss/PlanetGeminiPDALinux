@@ -1,0 +1,45 @@
+--- a/drivers/soc/mediatek/mt6797-consys.c
++++ b/drivers/soc/mediatek/mt6797-consys.c
+@@ -92,6 +92,20 @@
+ module_param_named(gps_afe, consys_gps_afe, bool, 0644);
+ MODULE_PARM_DESC(gps_afe, "Set the vendor GPS AFE bit (0x14 bit 12) at bring-up");
+ 
++/*
++ * The EMI-MPU region-20 programming and the 1 MiB window zeroing are our own
++ * additions (the vendor kernel builds GPS_EMI out, so its stack never does
++ * either).  Both are plausible ways to break a DSP that would otherwise boot,
++ * so keep them switchable for A/B tests on the device.
++ */
++static bool consys_gps_emi_mpu = true;
++module_param_named(gps_emi_mpu, consys_gps_emi_mpu, bool, 0644);
++MODULE_PARM_DESC(gps_emi_mpu, "Program EMI-MPU region 20 for the GNSS window");
++
++static bool consys_gps_emi_zero = true;
++module_param_named(gps_emi_zero, consys_gps_emi_zero, bool, 0644);
++MODULE_PARM_DESC(gps_emi_zero, "Zero the 1 MiB GNSS shared-EMI window at open");
++
+ /* Vendor mtk_wcn_consys_hw.c:459-482, without its optional GPS setting. */
+ static const struct mt6797_consys_afe_write mt6797_consys_afe_writes[] = {
+ 	{ 0x20, 0x180b0160 },
+@@ -799,7 +813,8 @@
+ 	if (!consys->gps_emi)
+ 		return -ENOMEM;
+ 
+-	memset_io(consys->gps_emi, 0, MT6797_CONSYS_GPS_EMI_SIZE);
++	if (consys_gps_emi_zero)
++		memset_io(consys->gps_emi, 0, MT6797_CONSYS_GPS_EMI_SIZE);
+ 	ret = request_firmware_direct(&firmware, "MNL.bin", consys->dev);
+ 	if (ret) {
+ 		dev_info(consys->dev,
+@@ -818,6 +833,11 @@
+ 		release_firmware(firmware);
+ 	}
+ 
++	if (!consys_gps_emi_mpu) {
++		dev_info(consys->dev, "GNSS EMI region 20 skipped (gps_emi_mpu=0)\n");
++		return 0;
++	}
++
+ 	arm_smccc_smc(MT6797_CONSYS_EMI_MPU_SMC_SET, start,
+ 		      start + MT6797_CONSYS_GPS_EMI_SIZE - 1,
+ 		      MT6797_CONSYS_EMI_GPS_PERMISSION |
