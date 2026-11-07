@@ -82,7 +82,7 @@ fi
 
 # ===========================================================================
 stage "pacman：基础系统 + 图形栈 + 桌面（qemu，最慢的一段）" 2
-beat_start "装包阶段"
+beat_start "装包阶段" 'echo "$(ls "$ROOT/var/lib/pacman/local" 2>/dev/null | wc -l) 个包"'
 
 in_root <<'EOS'
 # 先卸掉官方内核和（暂时用不到的）firmware：免得 mkinitcpio 在 qemu 里跑，
@@ -709,7 +709,7 @@ say "hygiene: /run, /tmp, npm cache and pacman cache emptied"
 trim_junk "$ROOT"
 
 stage "生成 ext4 镜像 + tar.zst（mke2fs，${ROOTFS_SIZE_MB} MiB）" 11
-beat_start "mke2fs / zstd"
+beat_start "mke2fs / zstd" 'echo "$(du -sm "$ROOT" 2>/dev/null | cut -f1) MB 树"'
 
 ROOTFS_IMG="/out/gemini-rootfs.img"
 rm -f "$ROOTFS_IMG"

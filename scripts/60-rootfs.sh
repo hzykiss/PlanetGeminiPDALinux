@@ -35,7 +35,8 @@ OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 : "${ROOTFS_SIZE_MB:=6144}"   # 与 scripts/rootfs/lib.sh 保持一致
 log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
-beat_start "rootfs 构建中"
+beat_start "rootfs 构建中（arm64 容器）" \
+	'echo "$(ls "$ROOTFS_DIR/var/lib/pacman/local" 2>/dev/null | wc -l) 个包"' 5
 # 厂商 DSP 固件不进仓库（授权问题），构建时从宿主家目录挂进去；没有就跳过。
 WIFI_MOUNT=""
 if compgen -G "$HOME/.pi/agent/.secrets/wifi/*.nmconnection" >/dev/null 2>&1; then

@@ -390,3 +390,12 @@ patch 0042-gnss-emi-window-module-params.patch
 patch 0043-wifi-mt6797-mac-override-param.patch
 
 <!-- MANIFEST-END -->
+
+### 构建进度（每 3 秒刷新）
+
+`scripts/lib-progress.sh` 的 `beat_start` 每 **3 秒**刷一次进度（`PROGRESS_BEAT_SEC` 可改）：
+终端里用 `\r` 原地刷新一行，重定向到日志时每 3 秒一行。一行里带：
+总耗时、当前阶段（容器内是 `[n/11] 阶段名`）、该阶段已用时、可选提示
+（装包阶段数已装包数、mke2fs/zstd 阶段数树大小）、`/proc/loadavg` 和可用内存。
+外层包住整个 arm64 容器的心跳用步长 5（每 15 秒一行），避免和容器内那层双倍刷屏。
+自测：`PROGRESS_BEAT_SEC=3 bash -c 'source scripts/lib-progress.sh; stage_total 2; stage 演示 1; beat_start 心跳 "echo 42 个包"; sleep 8; beat_stop'`
