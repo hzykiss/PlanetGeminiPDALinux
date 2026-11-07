@@ -1,0 +1,104 @@
+#!/bin/sh
+# gemini-wifi-mac —— 给这块板子钉一个固定的 WiFi 站地址
+#
+# 为什么需要：出厂 NVRAM 里没烧 WiFi MAC，CONSYS 固件每次上电都给一个随机 MAC
+# （驱动 radio.c 里是 is_valid_ether_addr(capability->mac_address) 那条路）。
+# 而 DHCP 的 client-id 就是 MAC（01:<mac>），于是路由器把每次开机当成新设备，
+# 每次发一个新地址 —— 这就是"重启后 IP 变了"的原因。
+#
+# 做法：算一个只属于这块板子的地址（优先用 eMMC 序列号派生，所以重刷镜像也不变；
+# 序列号读不到时退化成 /dev/urandom），写进 /var/lib/gemini/wifi-mac 固定下来，
+# 再通过 /etc/modprobe.d 的 mac_override 参数交给驱动。必须在 gemini-wifi.service
+# 第一次 modprobe 之前跑（单元里用 Before=gemini-wifi.service 保证）。
+#
+# 地址前缀固定 02：本地管理、单播，不会跟任何厂商 OUI 抢号；两台设备因为序列号
+# 不同（A=0x22da8f3a，B=0x5b3ff93b）得到的地址必然不同，不会冲突。
+#
+# 用法：
+#   gemini-wifi-mac            生成（或沿用）固定 MAC，写 modprobe 配置
+#   gemini-wifi-mac status     显示当前 / 模块里生效的值
+#   gemini-wifi-mac random     丢掉旧值、重新随机一个（需重启生效）
+set -eu
+
+STATE_DIR=/var/lib/gemini
+STATE="$STATE_DIR/wifi-mac"
+CONF=/etc/modprobe.d/10-gemini-wifi-mac.conf
+SERIAL_FILE=/sys/block/mmcblk0/device/serial
+MODULE=mt6797_wifi
+
+valid_mac() {
+	case "${1:-}" in
+	02:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+from_serial() {
+	serial="$(cat "$SERIAL_FILE" 2>/dev/null || true)"
+	[ -n "$serial" ] || return 1
+	h="$(printf 'gemini-wifi-mac:%s' "$serial" | sha256sum | cut -c1-10)"
+	set -- 02 "$(printf '%s' "$h" | cut -c1-2)" "$(printf '%s' "$h" | cut -c3-4)" \
+		"$(printf '%s' "$h" | cut -c5-6)" "$(printf '%s' "$h" | cut -c7-8)" \
+		"$(printf '%s' "$h" | cut -c9-10)"
+	printf '%s:%s:%s:%s:%s:%s\n' "$1" "$2" "$3" "$4" "$5" "$6"
+}
+
+from_random() {
+	h="$(head -c 5 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+	set -- "$(printf '%s' "$h" | cut -c1-2)" "$(printf '%s' "$h" | cut -c3-4)" \
+		"$(printf '%s' "$h" | cut -c5-6)" "$(printf '%s' "$h" | cut -c7-8)" \
+		"$(printf '%s' "$h" | cut -c9-10)"
+	printf '02:%s:%s:%s:%s:%s\n' "$1" "$2" "$3" "$4" "$5"
+}
+
+write_conf() {
+	mac="$1"
+	want="options $MODULE mac_override=$mac"
+	if [ -f "$CONF" ] && [ "$(cat "$CONF")" = "$want" ]; then
+		return 0
+	fi
+	printf '%s\n' "$want" > "$CONF"
+	echo "gemini-wifi-mac: $CONF -> mac_override=$mac"
+}
+
+cmd_status() {
+	echo "固定值（$STATE）: $(cat "$STATE" 2>/dev/null || echo '(还没有)')"
+	echo "modprobe 配置    : $(cat "$CONF" 2>/dev/null || echo '(还没有)')"
+	echo "模块参数生效值   : $(cat "/sys/module/$MODULE/parameters/mac_override" 2>/dev/null || echo '(模块未加载或参数为空)')"
+	echo "网卡当前 MAC     : $(cat /sys/class/net/wlan0/address 2>/dev/null || echo '(没有 wlan0)')"
+	echo "eMMC 序列号      : $(cat "$SERIAL_FILE" 2>/dev/null || echo '(读不到)')"
+}
+
+case "${1:-apply}" in
+status) cmd_status ;;
+random)
+	mkdir -p "$STATE_DIR"
+	mac="$(from_random)"
+	printf '%s\n' "$mac" > "$STATE"
+	write_conf "$mac"
+	echo "gemini-wifi-mac: 新的固定 MAC $mac（重启后生效）"
+	;;
+apply|'')
+	mkdir -p "$STATE_DIR"
+	mac="$(cat "$STATE" 2>/dev/null || true)"
+	if ! valid_mac "$mac"; then
+		if mac="$(from_serial)"; then
+			echo "gemini-wifi-mac: 由 eMMC 序列号派生 $mac"
+		else
+			mac="$(from_random)"
+			echo "gemini-wifi-mac: 读不到序列号，随机生成 $mac"
+		fi
+		printf '%s\n' "$mac" > "$STATE"
+	fi
+	write_conf "$mac"
+	# 模块已经用别的地址加载了？只能提示重启，不要在跑着的连接上折腾。
+	live="$(cat "/sys/module/$MODULE/parameters/mac_override" 2>/dev/null || true)"
+	if [ -d "/sys/module/$MODULE" ] && [ "$live" != "$mac" ]; then
+		echo "gemini-wifi-mac: 模块已用 '$live' 加载，重启后才会用 $mac" >&2
+	fi
+	;;
+*)
+	sed -n '2,20p' "$0"
+	exit 2
+	;;
+esac

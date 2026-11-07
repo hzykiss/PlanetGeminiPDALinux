@@ -63,6 +63,8 @@ install_bc_if_needed
 #             WMT GPS function comes up, the way vendor gps_emi.c does
 #   0042 consys: make that EMI window programmable (gps_emi_mpu / gps_emi_zero)
 #             so the two vendor-divergent steps can be A/B tested on hardware
+#   0043 wifi: mt6797: mac_override module param, because the firmware invents a
+#             random MAC每个 boot 导致 DHCP 每次发新地址
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
 # temporary file next to the target, so the DTS directory has to be writable
@@ -121,7 +123,8 @@ for p in \
 	patches/kernel/0039-power-fgadc-bound-ir-correction.patch \
 	patches/kernel/0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch \
 	patches/kernel/0041-gnss-give-the-receiver-its-shared-emi-window.patch \
-	patches/kernel/0042-gnss-emi-window-module-params.patch; do
+	patches/kernel/0042-gnss-emi-window-module-params.patch \
+	patches/kernel/0043-wifi-mt6797-mac-override-param.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

@@ -21,6 +21,7 @@
 | `gemini-cpufreq` / `gemini-gpu-freq` / `gemini-a72-online` / `gemini-dvfsp-late-probe` / `gemini-fg-log` | 频率、A72 上电、电池采样 |
 | `gemini-output-rotate` / `gemini-display-scale` / `gemini-display-daemon` / `gemini-kde-rotation` / `gemini-brightness` / `gemini-scale-guard` / `gemini-screenshot` | 显示与截图 |
 | `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-bt` / `gemini-usb-gateway` | 网络 |
+| `gemini-wifi-mac` | 钉死 WiFi 站地址（固件每次开机给随机 MAC → DHCP 每次发新 IP），由 `gemini-wifi-mac.service` 在 `gemini-wifi.service` 之前执行 |
 | `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
 | `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
@@ -287,6 +288,7 @@ cmd gemini-usb-gateway
 cmd gemini-wifi-bestap
 cmd gemini-wifi-power
 cmd gemini-wifi-start
+cmd gemini-wifi-mac
 unit cpufreq-dt-order.timer
 unit gemini-a72-online.service
 unit gemini-audio-route.service
@@ -336,6 +338,7 @@ unit gemini-usb-gateway.service
 unit gemini-touchpad.service
 unit gemini-verbose-on-shutdown.service
 unit gemini-wifi-bestap.service
+unit gemini-wifi-mac.service
 unit gemini-wifi-bestap.timer
 unit gemini-wifi.service
 patch 0001-clk-mediatek-mt6797-infracfg-reset.patch
@@ -380,5 +383,6 @@ patch 0039-power-fgadc-bound-ir-correction.patch
 patch 0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch
 patch 0041-gnss-give-the-receiver-its-shared-emi-window.patch
 patch 0042-gnss-emi-window-module-params.patch
+patch 0043-wifi-mt6797-mac-override-param.patch
 
 <!-- MANIFEST-END -->

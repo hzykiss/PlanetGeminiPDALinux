@@ -1,0 +1,15 @@
+[Unit]
+Description=Pin a stable WiFi MAC address (CONSYS firmware invents a random one each boot)
+Documentation=https://github.com/hzykiss/PlanetGeminiPDALinux
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target NetworkManager.service gemini-wifi.service
+ConditionPathExists=/sys/block/mmcblk0/device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-wifi-mac
+
+[Install]
+WantedBy=multi-user.target

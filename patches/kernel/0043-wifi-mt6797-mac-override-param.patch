@@ -1,0 +1,60 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] wifi: mt6797: allow forcing the station MAC from a module parameter
+
+The CONSYS firmware hands out a fresh random MAC on every boot when the
+factory NVRAM was never provisioned, which changes the DHCP client id and
+therefore the address the router leases.  Add mac_override so the boot-time
+helper can pin a per-device address before AIS initialisation, which is the
+only point where the firmware learns the station address.
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /* cfg80211 station interface and asynchronous, firmware-backed passive scan. */
+ #include <linux/etherdevice.h>
++#include <linux/hex.h>
+ #include <linux/ieee80211.h>
+ #include <linux/if_vlan.h>
+ #include <linux/math64.h>
+@@ -23,6 +24,14 @@
+ #include "scan_hif.h"
+ #include "tx_diag.h"
+ 
++/* 出厂 NVRAM 里没有烧 WiFi MAC 时，CONSYS 固件每次上电都给一个随机 MAC，
++ * DHCP 的 client-id 又正是这个 MAC，于是路由器每次重启都当成新设备、发一个新地址。
++ * 用 module 参数把站点地址钉死（gemini-wifi-mac.service 按 eMMC 序列号生成）。 */
++static char *mac_override;
++module_param(mac_override, charp, 0444);
++MODULE_PARM_DESC(mac_override,
++		 "Force station MAC address (aa:bb:cc:dd:ee:ff), ignoring the firmware one");
++
+ struct mt6797_radio_key {
+ 	u8 material[MT6797_WIFI_AIS_CCMP_KEY_LENGTH];
+ 	u8 receive_sequence[6];
+@@ -3325,6 +3334,8 @@
+ 		}
+ 		wiphy->bands[band] = supported;
+ 	}
++	u8 addr[ETH_ALEN];
++
+ 	radio->netdev = alloc_etherdev(0);
+ 	if (!radio->netdev) {
+ 		ret = -ENOMEM;
+@@ -3337,10 +3348,15 @@
+ 	radio->netdev->ieee80211_ptr = &radio->wdev;
+ 	radio->wdev.netdev = radio->netdev;
+ 	SET_NETDEV_DEV(radio->netdev, dev);
+-	if (is_valid_ether_addr(capability->mac_address))
++	/* 优先级：module 参数 > 固件上报 > 随机。覆盖后 AIS 也用它建帧、下发固件。 */
++	if (mac_override && mac_pton(mac_override, addr)) {
++		eth_hw_addr_set(radio->netdev, addr);
++		pr_info("mt6797-wifi: station MAC forced to %pM by mac_override\n", addr);
++	} else if (is_valid_ether_addr(capability->mac_address)) {
+ 		eth_hw_addr_set(radio->netdev, capability->mac_address);
+-	else
++	} else {
+ 		eth_hw_addr_random(radio->netdev);
++	}
+ 	/* AIS must use the same station address as this netdev, including fallback. */
+ 	ether_addr_copy(radio->capability.mac_address, radio->netdev->dev_addr);
+ 	ether_addr_copy(wiphy->perm_addr, radio->netdev->dev_addr);

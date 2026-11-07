@@ -2916,3 +2916,24 @@ Description: GPS GGA+RMC
 - 而且室内这 20 分钟只跟踪到**一颗**卫星 —— 室内根本没有 4 颗星，定不出位置；
   Android 的"室内定位"是 EPO/BEE 辅助 + WiFi/基站融合，不是室内 GNSS 解。
 - 结论：星历侧已不依赖天空；剩下的（字段标定 + 0xFE02 aiding）需要一次 5–10 分钟的强信号抓包。
+
+### 2026-11-07 14:4x WiFi 每次重启换 IP 的原因：固件每次给一个随机 MAC（已修）
+- 现象：每次重启后设备在局域网里换地址（192.168.88.155 → .171 → .137），必须重新扫网段。
+- 证据链：DHCP 租期 12 h、`dhcp_client_identifier = 01:12:6b:30:00:2a:b1` 用的就是 MAC；
+  而 wlan0 的 MAC 每次开机都不一样（早上是 `00:08:22:10:b3:fb`，后来是 `12:6b:30:00:2a:b1`），
+  `ip -d link` 里**没有 permaddr**（驱动没给固定地址）。
+- 根因在 `drivers/net/wireless/mediatek/mt6797/radio.c`：站点地址取自 CONSYS 固件的
+  capability（`capability->mac_address`），出厂 NVRAM 没烧 MAC 时固件每次上电自己编一个；
+  驱动又没有 `.ndo_set_mac_address`，所以 NM 想统一 MAC（日志里
+  `failed to set MAC address to BE:6F:... (scanning)`）也改不动。
+- 修法：`patches/kernel/0043` 给驱动加 `mac_override` module 参数（覆盖后再允许 AIS 用它建帧、
+  下发固件，所以要在探测阶段就定死）；用户态 `gemini-wifi-mac` 按 **eMMC 序列号派生** 一个
+  `02:xx:...`（本地管理/单播；两台序列号不同 → 地址必然不同，不会冲突；重刷镜像也不变），
+  存 `/var/lib/gemini/wifi-mac`，写 `/etc/modprobe.d/10-gemini-wifi-mac.conf`；
+  `gemini-wifi-mac.service`（`Before=gemini-wifi.service`）保证在第一次 modprobe 之前跑。
+- 实测（A 机，02:31:c4:4c:ff:8e）：第一次重启 MAC 变了、拿到新地址 .137；**第二次重启 MAC 与
+  IP 都不变**，`ping 1.1.1.1` 通，说明覆盖 MAC 之后数据面正常（AIS/固件都接受了新地址）。
+  B 机（序列号 0x5b3ff93b）派生出来是 02:7a:32:bd:bf:2c，天然不冲突。
+- 顺带修：`sudo gemini-config` 报"找不到命令"= 文件丢了执行位（644，手工 `cat >` 部署留下的），
+  `install -m755` 修好后正常；仓库里的 overlay 一直是 100755，`make manifest-check` 用 `[ -x ]`
+  校验，所以这类问题只会出现在手改过的设备上。
