@@ -7,7 +7,7 @@
 # 实测（A 机，plasmashell 重启、同一套面板配置）：壁纸->底栏 schedutil 8.4 s、
 # performance 5.5 s；整机开机实测壁纸从 42.2 s 提前到 38.5 s。
 #
-# 用法：gemini-boot-boost [--seconds N]（默认最长 100 s，由 gemini-boot-boost.service 调用）
+# 用法：gemini-boot-boost [--seconds N] [--force]（--force 忽略"plasmashell 已跑 25 s"，手动测试用）（默认最长 100 s，由 gemini-boot-boost.service 调用）
 #   * 每秒重扫 /sys/devices/system/cpu/cpufreq/policy*，晚出现的簇（A72 ~46 s）也会被钉住；
 #   * 收尾条件：plasmashell 已运行 25 s（底栏通常已画出）或到达 --seconds 上限；
 #   * 结束时 /usr/local/bin/gemini-cpufreq apply，回到 state.conf 里配置的 cpu 模式；
@@ -17,9 +17,11 @@
 set -u
 
 MAX=100
+FORCE=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--seconds) MAX="${2:-100}"; shift 2 ;;
+	--force) FORCE=1; shift ;;
 	-h | --help) sed -n '2,22p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
@@ -64,9 +66,10 @@ start=$(up)
 end=$((start + MAX))
 while [ "$(up)" -lt "$end" ]; do
 	pin_perf
-	age=$(shell_age) && [ "$age" -ge 25 ] && break
+	[ "$FORCE" = 1 ] || { age=$(shell_age) && [ "$age" -ge 25 ] && break; }
 	sleep 1
 done
 
 /usr/local/bin/gemini-cpufreq apply >/dev/null 2>&1 || true
-logger -t gemini-boot-boost "boost window closed after $(( $(up) - start ))s" || true
+govs=$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null | tr '\n' ' ')
+logger -t gemini-boot-boost "boost window closed after $(( $(up) - start ))s, governors now: $govs" || true
