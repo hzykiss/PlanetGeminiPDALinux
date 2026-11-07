@@ -33,7 +33,7 @@
 | `gemini-build-module` | 用镜像自带的内核头编译树外模块（自动 modules_prepare，LLVM=1） |
 | `gemini-gnss` | GPS（CONSYS/BORA DSP）开关/诊断：`on/off/toggle/status/probe/provision` |
 | `gemini-gnssd` | GPS 守护进程：灌 DSP 镜像 + 每秒喂帧 + 解扰收测量（`gemini-gnss.service` 跑它） |
-| `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点一下开/关，菜单里显示卫星数/**经纬度** |
+| `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度** |
 | `gemini-nextkde` / `gemini-kos-wait` | KOS 桌面 |
 
 ## 3. systemd 单元（overlay `etc/systemd/system/`，28 个）

@@ -39,7 +39,7 @@ do_status() {
 		sats=$(sed -n 's/^sats=//p' "$STA"); frames=$(sed -n 's/^frames=//p' "$STA")
 		note=$(sed -n 's/^note=//p' "$STA"); nsat=$(sed -n 's/^nsat=//p' "$STA")
 		printf '运行信息  : %s，已收 %s 帧\n' "${note:--}" "${frames:-0}"
-		printf '测到卫星  : %s 颗%s\n' "${nsat:-0}" "$( [ -n "${sats:-}" ] && echo "（${sats}）" )"
+		printf '当前卫星  : %s 颗%s\n' "${nsat:-0}" "$( [ -n "${sats:-}" ] && echo "（${sats}）" )"
 		local fix lat lon alt
 		fix=$(sed -n 's/^fix=//p' "$STA"); lat=$(sed -n 's/^lat=//p' "$STA")
 		lon=$(sed -n 's/^lon=//p' "$STA"); alt=$(sed -n 's/^alt=//p' "$STA")

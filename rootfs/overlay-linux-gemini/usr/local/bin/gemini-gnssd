@@ -28,6 +28,8 @@ FRAG      = 1400
 HEADER_HEX = ("1a0000000000c301a502000000000078008004807b002c000000000005009d006f3c8889a2"
               "040000dc00c10028005c4a1e00c53728005c4a8f65070000002800ff008000470064005000"
               "d8005000bb0003003c006f00890088000200fb000100000048494a4b4c4d4e4f")
+SATLIST = [] if os.environ.get("GEMINI_GNSS_EMPTY_SATLIST") in ("1", "true", "yes") \
+          else list(range(1, 33))
 SETUP = ["3200000100", "0a0000000000000000", "3200000000", "3600000000",
          "2a00000000", "3400000100", "0f0000e803", "1500000200"]
 
@@ -65,14 +67,20 @@ def unscramble(b):
 POSFILE = os.path.join(RUNDIR, "position")
 state = {"active": 0, "frames": 0, "sats": [], "con": "", "epoch": 0, "note": "启动中",
          "valid": 0, "fix": 0, "lat": "", "lon": "", "alt": ""}
+seen = {}          # prn -> 最后一次出现的时间（秒），用来做"当前星数"
+SEEN_TTL = 10      # 多久没再出现就不算"当前"
 state_lock = threading.Lock()
 
 def write_status():
+    now = time.time()
+    for k in [k for k, t in seen.items() if now - t > SEEN_TTL]:
+        seen.pop(k, None)
     with state_lock:
         d = dict(state)
-        d["updated"] = int(time.time())
-        d["sats"] = ",".join("%d" % n for n in d["sats"][:16])
-        d["nsat"] = len(d["sats"])
+        d["updated"] = int(now)
+        live = sorted(seen.keys())
+        d["sats"] = ",".join("%d" % n for n in live[:24])
+        d["nsat"] = len(live)
     # 位置：由外部解算器（或后续接的 gpsd/geoclue）写 /run/gemini-gnss/position，
     # 内容形如 lat=31.2304 / lon=121.4737 / alt=12.3。没有就显示"未定位"。
     try:
@@ -146,11 +154,12 @@ class Reader(threading.Thread):
                         except Exception:
                             pass
                     elif ident == 0xfe29 and len(d) >= 7:
+                        prn = d[1]
+                        if 1 <= prn <= 200:
+                            seen[prn] = time.time()
                         if d[6] & 0x40:
                             state["valid"] = min(99, state.get("valid", 0) + 1)
-                        prn, con = d[1], d[2]
-                        if 1 <= prn <= 64 and prn not in state["sats"] and len(state["sats"]) < 64:
-                            state["sats"].append(prn)
+                        con = d[2]
                         state["con"] = {1: "GPS", 16: "GLONASS",
                                         32: "BDS", 2: "SBAS"}.get(con, "?%d" % con)
 
@@ -258,7 +267,16 @@ def main():
             st[11] = (wk >> 16) & 0xff; st[12] = (wk >> 24) & 0xff
             st[13] = wk & 0xff;         st[14] = (wk >> 8) & 0xff
             write_all(fd, frame(0xfe01, bytes(st)), time.time() + 1)
-            write_all(fd, frame(0xfe03, b"\x00\x00"), time.time() + 1)
+            # 0xFE03 是"要搜的卫星表"（真机 mnld 每秒发一份 (卫星,星座) 对）。
+            # 我们默认先发 GPS 1..32 的候选表；个别环境想回退成空表就设
+            # GEMINI_GNSS_EMPTY_SATLIST=1。
+            if SATLIST:
+                pairs = bytearray()
+                for prn in SATLIST:
+                    pairs += bytes((prn & 0xff, 0x01))
+                write_all(fd, frame(0xfe03, bytes(pairs)), time.time() + 1)
+            else:
+                write_all(fd, frame(0xfe03, b"\x00\x00"), time.time() + 1)
             if not sent_04:
                 write_all(fd, frame(0xfe04, b"\xff" * 28), time.time() + 1); sent_04 = True
             write_all(fd, frame(0xfe08, bytes.fromhex("060010a8e803ffffffff")), time.time() + 1)

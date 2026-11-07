@@ -222,6 +222,19 @@ class Gnss(object):
             pass
         return True
 
+    def sats_text(self):
+        """卫星一行：当前搜到几颗、都是哪些。"""
+        if not self.active:
+            return "卫星：未启用"
+        if self.nsat:
+            t = "卫星：%d 颗" % self.nsat
+            if self.sats:
+                t += "（%s）" % self.sats.replace(",", " ")
+            return t
+        if self.valid:
+            return "卫星：正在搜（本秒 %d 个通道有测量）" % self.valid
+        return "卫星：还没搜到"
+
     def position_text(self):
         """位置一行：有解算结果就显示经纬度，没有就说清楚还在搜星。"""
         if self.fix and self.lat and self.lon:
@@ -242,7 +255,7 @@ class Gnss(object):
         if self.active:
             t = "GPS：已开启"
             if self.nsat:
-                t += "（测到 %d 颗卫星）" % self.nsat
+                t += "（%d 颗卫星）" % self.nsat
             elif self.note and self.note != "-":
                 t += "（%s）" % self.note
         else:
@@ -390,13 +403,12 @@ class Gnss(object):
 
     def menu_layout(self):
         state_label = ("已开启" if self.active else "已关闭")
-        if self.sats:
-            state_label += "，卫星 " + self.sats.replace(",", " ")
-        elif self.note and self.note != "-":
-            state_label += "，" + self.note
+        if self.note and self.note not in ("-", "镜像已灌入，运行中"):
+            state_label += "，" + self.note   # 只在有异常说明时才附在后面
         items = [
             self._item(1, "关闭 GPS" if self.active else "打开 GPS"),
             self._item(2, "状态：" + state_label, enabled=False),
+            self._item(6, self.sats_text(), enabled=False),
             self._item(5, self.position_text(), enabled=False),
             self._item(3, "", visible=False, item_type="separator"),
             self._item(4, "详情：终端运行 gemini-gnss status", enabled=False),
@@ -419,7 +431,7 @@ class Gnss(object):
         if method == "GetLayout":
             return self._ret(inv, GLib.Variant("(u(ia{sv}av))", (1, self.layout_tuple())))
         if method == "GetGroupProperties":
-            ids = list(params[0]) or [0, 1, 2, 3, 4, 5]
+            ids = list(params[0]) or [0, 1, 2, 3, 4, 5, 6]
             root = self.menu_layout()
             all_items = {0: root}
             for it in root[2]:

@@ -2825,8 +2825,10 @@ Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
 * **托盘图标**（`gemini-gnss-tray`，StatusNotifierItem + dbusmenu）：
   * 开=按面板前景色上色（浅色面板画深色、深色面板画白色），关=灰色，和 WiFi 断开时的置灰一致；
   * **图标尺寸已对齐 Breeze**（内容占画布 86%，和 SD 卡图标一样大；线宽 5）；
-  * 左键点图标弹菜单：`打开/关闭 GPS`、`状态：…`、**`位置：经纬度`（或"还没定位"）**、
-    `详情：终端运行 gemini-gnss status`；
+  * 左键点图标弹菜单：`打开/关闭 GPS`、`状态：…`、**`卫星：N 颗（编号…）`**、
+    **`位置：经纬度`（或"还没定位"）**、`详情：终端运行 gemini-gnss status`；
+  * 星数是"最近 10 秒还看得到"的实时值；0xFE03 我们每秒发 GPS 1..32 的候选星表
+    （真机 mnld 也每秒发一份），发了之后 `0xFE29` 测量才稳定出现；
   * Plasma 的两个坑：① `Status=Passive` 的项会被收进"隐藏项"，所以状态恒为 `Active`；
     ② `IconName` 非空时 Plasma 忽略 `IconPixmap` —— 想要跟随面板配色必须把 IconName 置空。
   * 权限：`/etc/polkit-1/rules.d/49-gemini-gnss.rules` 放行 wheel 组的 manage-units；
