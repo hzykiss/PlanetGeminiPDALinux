@@ -395,6 +395,7 @@ patch 0041-gnss-give-the-receiver-its-shared-emi-window.patch
 patch 0042-gnss-emi-window-module-params.patch
 patch 0043-wifi-mt6797-mac-override-param.patch
 patch 0044-power-gauge-ignore-charger-adc-zero.patch
+patch 0045-power-charger-log-empty-adc.patch
 
 <!-- MANIFEST-END -->
 

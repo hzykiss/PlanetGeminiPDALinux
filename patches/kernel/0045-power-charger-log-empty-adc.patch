@@ -1,0 +1,24 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: log when the charger ADC has no conversion
+
+The fuel gauge fix silently drops these samples, which is right for the model but
+leaves no way to tell a rare glitch from a permanent one.  Warn (rate limited) so
+a boot can be audited: the count in dmesg says how often the ADC came back empty
+while the capacity estimate stayed put.
+
+---
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -673,8 +673,11 @@
+ 		 * a row tripped its "empty" rule and it reported 0 % while the board
+ 		 * was still drawing 650 mA from a 3.6 V pack.
+ 		 */
+-		if (!ret)
++		if (!ret) {
++			dev_warn_ratelimited(bq->dev,
++					     "VBAT ADC has no conversion latched; ignoring the sample\n");
+ 			return -ENODATA;
++		}
+ 
+ 		/* converted_val = 2.304V + ADC_val * 20mV (table 10.3.15) */
+ 		val->intval = 2304000 + ret * 20000;
