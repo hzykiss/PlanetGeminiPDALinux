@@ -2855,3 +2855,28 @@ Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
 `scripts/rootfs/build.sh` 新增 `trim_junk "$ROOT"`（在打包前执行）：locale 只留 `zh*`/`en*`（-449 MiB）、
 `/usr/share/doc`（-168）、`man`+`info`（-128）、`Oxygen*` 图标（-157）、`swcatalog`（-29）。
 树 6059 → 5114 MiB，6 GiB 镜像余量 85 MiB → 828 MiB，firefox/桌面/GNSS/中文语言包全部仍可用。
+
+### 2026-11-07 12:3x GNSS 原始帧日志 + 室内实测证据（解算器的前置条件）
+- `gemini-gnssd` 新增 `GEMINI_GNSS_RAW=1`（或给路径）：把所有收到的帧记到
+  `/var/log/gemini-gnss/raw.log`（`<monotonic> <ident> <len> <加扰 payload hex>`，32 MiB 轮转），
+  抓包期间用 systemd drop-in 打开即可，正常镜像默认关闭。
+- 新工具 `tools/gnss-analyze.py`：ident 统计、缺失 ident 提示、按 PRN 汇总（条数/C/N0/
+  码相位范围/Doppler）、字段离散度体检，以及 `--dump <ident> N` 打印解扰后的原始字节。
+- 设备 A 室内 321 s 抓包（14084 帧）结论：`0xfe29` 8496 条测量、`0xfe28` 1400 条 epoch，
+  **完全没有 0xfe2a/0xfe2b 星历**（也没有 GLONASS/BeiDou 子帧）；每秒测量条数从 22 爬到 104
+  （陆续捕获通道），室内只稳定跟到 PRN 2（C/N0 最高 25 dB-Hz）。
+- 由此确认：**没有星历就没有位置**，室内不可能出 fix；同时厂商那张 0xfe29 字段表对本机固件
+  不完全成立（byte21 只有 0/6、byte25 只有 0..23、byte6 的 0x40"有效位"从未置起），
+  所以解算器必须先用开阔天空数据标定字段，再写星历解码 + 最小二乘。
+- 状态文件改成诚实的计数：去掉 `valid`（基于不存在的 0x40 位），改为 `meas`（本秒 0xfe29 条数）
+  和 `cno`（本秒最强 C/N0）；`gemini-gnss status` 多打印一行「本秒测量 : N 条，最强 C/N0 X dB-Hz」。
+
+### 2026-11-07 12:4x USB-C host：其实早就通了，只剩插一个 U 盘
+- 设备 A 实测 `11200000.usb -> musb-mtk`，MUSB HDRC 主机注册出 `usb1` 根集线器；原因是权威 DTS
+  第 2431-2443 行本来就 `&usb11_tphy` / `&usb11_u2`(force-a-session-valid) / `&usb11` 全 okay，
+  内核 `CONFIG_USB_MUSB_HDRC/HOST/MEDIATEK=y` 也齐。旧记录「/sys/class/usb_role/ 为空、没绑上」
+  已作废。
+- 两个口的分工：右口（i2c0 `fusb301a`）= USB1/MUSB **host**，`port0` 实测 `[host]/[source]`；
+  左口（i2c1 `fusb301`）= USB3/MTU3 **gadget**，`port1` 实测 `[device]/[sink]`，我们的 RNDIS 在这个口。
+- VBUS 链路明确：`usb11_drvvbus`(GPIO94) → `usb11_vbus`(GPIO72) → `fusb301a` 的 `vbus-supply`；
+  空载时两个 regulator 都是 `disabled`（正确）。剩下只有"物理插 U 盘"没试。

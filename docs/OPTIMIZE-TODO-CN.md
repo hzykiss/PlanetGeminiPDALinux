@@ -180,7 +180,7 @@ DT `polling-delay` 100 → **1000**（`polling-delay-passive` 保持 40，真正
 刷前的 p22 已备份：`~/p22-backup/p22-A-before-thermal-20261107.img.gz`（`dd` 出来的 16 MB 整分区，
 `gzip` 后 10 MB）。回滚 = 把这个 gz 解开、去掉尾部填充后 `81-spft-flash.sh -p boot` 再刷一次。
 
-## 7. 🚧→✅(核心已通) GNSS：DSP 已能在我们的内核上跑起来（2026-11-07 10:2x）
+## 7. ✅(核心已通，位置解算待开阔天空) GNSS：DSP 已能在我们的内核上跑起来（2026-11-07）
 
 **突破**：之前一直静默是因为用了**另一家厂商包**的镜像/头部（FOTA6 的 39192 字节那张图）。
 在真机 Gemian 上抓到的真货是：header 106B（byte15=`0x78` 120 页、byte20=`0x7b`、byte22=44 分片）+
@@ -248,6 +248,49 @@ CONSYS/WMT 上电时序、ROM patch 是否真下发、AFE/co-clock、DSP 镜像�
 ③ FOTA6 全套 ramdisk + system；④ 实验性试探（已排掉一堆负结果）。
 通了以后接 `geoclue` → KDE 定位可用。
 
+### 7b. 2026-11-07 12:3x 室内抓包：有测量、没星历 → 解算器只能等开阔天空
+
+给 `gemini-gnssd` 加了原始帧日志（`GEMINI_GNSS_RAW=1` → `/var/log/gemini-gnss/raw.log`，
+每行 `<monotonic> <ident> <len> <加扰 payload hex>`，32 MiB 自动轮转），在设备 A 室内连跑
+321 s，用新工具 `tools/gnss-analyze.py` 分析（14084 帧）：
+
+| ident | 帧数 | 含义 |
+| --- | --- | --- |
+| 0xfe29 | 8496 | 每通道测量记录（57 字节） |
+| 0xfe2c | 1401 | epoch 结束 |
+| 0xfe28 | 1400 | epoch 头（约 4.2 条/秒） |
+| 0xfe30 / 0xfe37 | 1400 / 1342 | 未映射的 57 / 61 字节记录 |
+| 0xfe32 / 0xfe31 | 44 / 1 | 分片/引导 ACK |
+
+**没有任何 0xfe2a / 0xfe2b**（GPS 子帧批头/子帧），也没有 GLONASS(0xfe3a/3b)、BeiDou(0xfe4a/4b)。
+没有星历就只有伪距、算不出卫星位置 → **室内永远不可能定位**，这解释了所有"有测量、无位置"的现象。
+
+另外两个必须记住的实测事实：
+
+1. 每秒 `0xfe29` 条数在爬升（22 → 49 → 62 → … → 104），说明接收机在逐个通道**捕获/跟踪**；
+   室内只稳定跟到 PRN 2（8422 条，最强 C/N0 25 dB-Hz）和零星 PRN 37。
+2. **厂商那张 0xfe29 字段表对本机固件不完全成立**：表里 byte21 是"1.5 s 单位的发射时刻"、
+   byte25 是"整码片数(0..1022)"，实测 byte21 只有 0/6 两个值、byte25 只有 0..23、byte6 的
+   0x40"有效位"在 8496 条里一次都没置过。所以解算器不能照抄字段表，必须先用**开阔天空 +
+   真值**（有了 0xfe2b 星历和 ≥4 颗卫星）标定字段位置，再写最小二乘。
+
+因此这一项现在的状态是：**链路/固件/驱动全部就绪，唯一缺口是"看得见天空的实测数据"**。
+户外自测步骤（一条命令跑完）：
+
+```bash
+# 设备上（机身朝上放在窗外/阳台，插电，Wi-Fi 可有可无）
+mkdir -p /etc/systemd/system/gemini-gnss.service.d
+printf "[Service]\nEnvironment=GEMINI_GNSS_RAW=1\n" > /etc/systemd/system/gemini-gnss.service.d/50-raw.conf
+systemctl daemon-reload && gemini-gnss on      # 至少跑 15 分钟（ixoo 记录首次定位 158 s）
+gemini-gnss status                             # 看"当前卫星"是否涨到 5 颗以上
+# 抓回来分析（主机上）
+ssh root@<ip> 'cat /var/log/gemini-gnss/raw.log' > /tmp/raw-outdoor.log
+tools/gnss-analyze.py /tmp/raw-outdoor.log     # 应该能看到 0xfe2a/0xfe2b 出现
+```
+
+只有日志里出现 0xfe2a/0xfe2b 之后，写解算器（星历解码 + 伪距 + 最小二乘）才有可验证的目标；
+解算出来后再接 geoclue（NMEA 走 pty 或直接写 `/run/gemini-gnss/position`）。
+
 ## 8. ⬜ 摄像头（大工程）
 
 树里有 `hi556.c` 且 `CONFIG_VIDEO_HI556=m`，DT 里 `camera_main@28` / `camera_sub@20` 电源、时钟、
@@ -260,10 +303,40 @@ reset-GPIO 都齐；但 mainline **没有 MTK CSI/SENINF + ISP 框架**（无 `i
 DT 只有 `modem@10014000` 的"观察"节点，内核树**没有 CCCI**（`drivers/misc/mediatek/ccci` 不存在）。
 要做需 CCCI + modem 管理 + RIL/HAL 全套。
 
-## 10. ⬜ USB-C host / OTG（中）
+## 10. ✅ USB-C host / OTG（已就绪，等插测）
 
-DT 有 `11271000.usb-role-switch`，但 `/sys/class/usb_role/` 为空 → role-switch 没绑上。
-接出 host 模式才能插 U 盘/键鼠/USB 网卡（可先用 `exfatprogs` 那套配 U 盘验证）。
+（原记录：`/sys/class/usb_role/` 为空 → role-switch 没绑上。**2026-11-07 复测已不成立**，
+USB1/MUSB 主机早已绑定并注册出 `usb1` 根集线器，见下节实测。）
+
+### 2026-11-07 实测：其实已经通了，只剩"插一个 U 盘"没试
+
+早先记的「`/sys/class/usb_role/` 是空的、role switch 没绑定」已经不成立。设备 A 上现在的状态：
+
+```
+11200000.usb -> /sys/bus/platform/drivers/musb-mtk        # USB1/MUSB 主机已绑定
+11271000.usb -> /sys/bus/platform/drivers/mtu3             # 左口 gadget（我们的网络）
+musb-hdrc musb-hdrc.4.auto: MUSB HDRC host driver          # 注册出了 usb1 根集线器
+usb1 -> /sys/devices/platform/11200000.usb/musb-hdrc.4.auto/usb1
+```
+
+原因是权威 DTS 里早就把 USB1 打开了（`patches/dts/mt6797-gemini-pda-linux-gemini.dts` 第 2431-2443 行）：
+`&usb11_tphy`/`&usb11_u2`（带 `mediatek,force-a-session-valid`）/`&usb11` 全部 `status = "okay"`。
+内核配置也齐：`CONFIG_USB_MUSB_HDRC=y`、`CONFIG_USB_MUSB_HOST=y`、`CONFIG_USB_MUSB_MEDIATEK=y`、`CONFIG_TYPEC_FUSB301=y`。
+
+两个 Type-C 口的分工（`/sys/class/typec/port0|port1`）：
+
+| 口 | 控制器 | DT 声明 | 实测 |
+| --- | --- | --- | --- |
+| 右（i2c0 @0x25, `fusb301a`） | USB1 / MUSB 主机 | `data-role = host`、`power-role = source` | `port0` = `[host]/[source]` |
+| 左（i2c1 @0x25, `fusb301`） | USB3 / MTU3 gadget | `data-role = device`、`power-role = sink` | `port1` = `[device]/[sink]`，我们的 RNDIS 就在这个口 |
+
+VBUS 链路也在 DTS 里且归属明确：`usb11_drvvbus`（GPIO94）→ `usb11_vbus`（GPIO72）→ 由 `fusb301a` 的
+`vbus-supply` 消费；空载时两者都是 `state=disabled`（正确）。存储侧 `exfatprogs`/`ntfs-3g` 已进基础包，
+U 盘/U 盘 exFAT 挂载不需要额外装东西。
+
+**剩下唯一一步**：物理插一个 U 盘到右口，确认 `lsusb`/`dmesg` 出设备、`/dev/sd*` 出现、udisks 自动挂载。
+插测时建议同时看 `journalctl -k | grep -iE "usb 1-1|musb|xhci"` 和 `cat /sys/class/regulator/regulator.*/name` 里
+`usb11-vbus` 是否变 `enabled`（插着设备时应该变）。
 
 ## 12. ✅ 镜像里的垃圾清理（2026-11-07 12:2x 完成，省 944 MiB）
 

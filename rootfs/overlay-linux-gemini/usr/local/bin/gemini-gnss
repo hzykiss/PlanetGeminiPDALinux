@@ -35,11 +35,13 @@ do_status() {
 		printf 'DSP 镜像  : 没有（先跑 sudo gemini-gnss provision <libmnl.so>）\n'
 	fi
 	if [ -r "$STA" ]; then
-		local sats frames note nsat
+		local sats frames note nsat meas cno
 		sats=$(sed -n 's/^sats=//p' "$STA"); frames=$(sed -n 's/^frames=//p' "$STA")
 		note=$(sed -n 's/^note=//p' "$STA"); nsat=$(sed -n 's/^nsat=//p' "$STA")
+		meas=$(sed -n 's/^meas=//p' "$STA"); cno=$(sed -n 's/^cno=//p' "$STA")
 		printf '运行信息  : %s，已收 %s 帧\n' "${note:--}" "${frames:-0}"
 		printf '当前卫星  : %s 颗%s\n' "${nsat:-0}" "$( [ -n "${sats:-}" ] && echo "（${sats}）" )"
+		printf '本秒测量  : %s 条，最强 C/N0 %s dB-Hz\n' "${meas:-0}" "${cno:-0}"
 		local fix lat lon alt
 		fix=$(sed -n 's/^fix=//p' "$STA"); lat=$(sed -n 's/^lat=//p' "$STA")
 		lon=$(sed -n 's/^lon=//p' "$STA"); alt=$(sed -n 's/^alt=//p' "$STA")

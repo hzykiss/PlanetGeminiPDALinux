@@ -66,7 +66,7 @@ def unscramble(b):
 # ---------- 状态 ----------
 POSFILE = os.path.join(RUNDIR, "position")
 state = {"active": 0, "frames": 0, "sats": [], "con": "", "epoch": 0, "note": "启动中",
-         "valid": 0, "fix": 0, "lat": "", "lon": "", "alt": ""}
+         "meas": 0, "cno": 0, "fix": 0, "lat": "", "lon": "", "alt": ""}
 seen = {}          # prn -> 最后一次出现的时间（秒），用来做"当前星数"
 SEEN_TTL = 10      # 多久没再出现就不算"当前"
 state_lock = threading.Lock()
@@ -138,6 +138,7 @@ class Reader(threading.Thread):
                 continue
             ident = struct.unpack_from("<H", body, 2)[0]
             payload = body[4:-2]
+            raw_log(ident, payload)
             if ident == 0xfe31:
                 self.got_header = True
             elif ident == 0xfe32 and len(payload) >= 2:
@@ -147,8 +148,9 @@ class Reader(threading.Thread):
                 if 0xfe00 <= ident <= 0xfe4f and len(payload) >= 4:
                     d = unscramble(payload)
                     if ident == 0xfe28 and len(d) >= 8:
-                        # 每秒一个 epoch 头：从这里开始重新数"本秒有效通道"
-                        state["valid"] = 0
+                        # epoch 头：从这里开始重新数"本秒收到多少条测量记录"
+                        state["meas"] = 0
+                        state["cno"] = 0
                         try:
                             state["epoch"] = struct.unpack_from("<I", d, 4)[0]
                         except Exception:
@@ -157,12 +159,50 @@ class Reader(threading.Thread):
                         prn = d[1]
                         if 1 <= prn <= 200:
                             seen[prn] = time.time()
-                        if d[6] & 0x40:
-                            state["valid"] = min(99, state.get("valid", 0) + 1)
+                        # 注意：早期文档说 d[6] & 0x40 是"测量有效"，但本机实测这个位
+                        # 从来没置过（8496 条记录里 0x40 出现 0 次），所以这里只做诚实的
+                        # 计数：本秒收到几条测量、最强 C/N0 多少（d[3]，dB-Hz）。
+                        state["meas"] = min(999, state.get("meas", 0) + 1)
+                        if d[3] > state.get("cno", 0):
+                            state["cno"] = d[3]
                         con = d[2]
                         state["con"] = {1: "GPS", 16: "GLONASS",
                                         32: "BDS", 2: "SBAS"}.get(con, "?%d" % con)
 
+
+# ---------- 原始帧日志（离线解算/抓包用） ----------
+# GEMINI_GNSS_RAW=1 或给一个路径就记：每行 "<t> <ident> <len> <加扰后的 payload hex>"。
+# 用于把真机收到的 0xFE29 测量 / 0xFE2B 星历存下来离线调解算器；默认关闭。
+RAW = os.environ.get("GEMINI_GNSS_RAW", "")
+RAW_PATH = (os.path.join("/var/log/gemini-gnss", "raw.log") if RAW in ("1", "true", "yes")
+            else RAW)
+RAW_MAX = 32 * 1024 * 1024
+_raw_fh = None
+_raw_size = 0
+
+def raw_log(ident, payload):
+    global _raw_fh, _raw_size, RAW_PATH
+    if not RAW_PATH:
+        return
+    try:
+        if _raw_fh is None:
+            os.makedirs(os.path.dirname(RAW_PATH), exist_ok=True)
+            _raw_fh = open(RAW_PATH, "a", buffering=1)
+            try:
+                _raw_size = os.path.getsize(RAW_PATH)
+            except OSError:
+                _raw_size = 0
+        if _raw_size > RAW_MAX:
+            _raw_fh.close(); _raw_fh = None
+            os.replace(RAW_PATH, RAW_PATH + ".1")
+            _raw_size = 0
+            return
+        line = "%.3f %04x %d %s\n" % (time.monotonic(), ident, len(payload), payload.hex())
+        _raw_fh.write(line)
+        _raw_size += len(line)
+    except Exception as e:      # 记日志绝不能把接收机搞挂
+        log("raw_log 失败: %s" % e)
+        RAW_PATH = ""
 
 def write_all(fd, data, deadline):
     while data:
