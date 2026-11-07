@@ -628,6 +628,29 @@ if [ -s "$SETID_LIST" ]; then
 	say "restored $(wc -l < "$SETID_LIST") setuid/setgid files"
 fi
 
+# 无害但占地方的"垃圾"：装机包里带着、这块板子永远用不到的东西。2026-11-07 实测
+# 清掉约 780 MiB（6.06G → 5.28G），所以要留的余量小得多。
+#
+#  * /usr/share/locale 493 MiB：KDE/Qt 的 80 多种翻译，只留中文和英文（zh_CN 10 MiB）；
+#  * /usr/share/man 115 MiB + /usr/share/info 13 MiB：机器上没人 man（也没有 man 命令）；
+#  * /usr/share/doc 168 MiB：KDE 帮助文档、ffmpeg/ImageMagick 的 HTML 手册；
+#    /usr/share/licenses 里才是许可证正本，必须留着；
+#  * /usr/share/icons/oxygen + Oxygen_* 157 MiB：Plasma 6 默认 Breeze，这套没人选；
+#  * /usr/share/swcatalog 29 MiB：AppStream 元数据，只有 Discover 软件中心用。
+trim_junk() {
+	local base="${1:?trim_junk 需要一个镜像根的路径}"
+	local loc="$base/usr/share/locale"
+	[ -d "$loc" ] && find "$loc" -mindepth 1 -maxdepth 1 -type d \
+		! -name 'zh*' ! -name 'en*' -exec rm -rf {} + 2>/dev/null || true
+	for d in man info doc; do
+		[ -d "$base/usr/share/$d" ] &&
+			find "$base/usr/share/$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+	done
+	rm -rf "$base/usr/share/icons/oxygen" "$base"/usr/share/icons/Oxygen_* \
+	       "$base/usr/share/swcatalog" 2>/dev/null || true
+	say "trimmed: locales(除 zh/en)/man/info/doc/Oxygen 图标/AppStream"
+}
+
 # 构建卫生：下面全是构建容器留下的状态，不该进镜像。/run 开机是 tmpfs，但里面的
 # faillock 计数会在首次登录前就被 pam_faillock 认账。
 rm -rf "$ROOT"/run/* "$ROOT"/run/.[!.]* 2>/dev/null || true
@@ -636,6 +659,9 @@ chmod 1777 "$ROOT/tmp" 2>/dev/null || true
 rm -rf "$ROOT/root/.npm" "$ROOT/root/.cache" "$ROOT/root/.zsh_history" "$ROOT/root/.bash_history" 2>/dev/null || true
 rm -rf "$ROOT"/var/cache/pacman/pkg/* 2>/dev/null || true
 say "hygiene: /run, /tmp, npm cache and pacman cache emptied"
+
+# 上面那段是构建容器卫生，这一段是"装机包自带但用不到的东西"——直接对镜像根操作
+trim_junk "$ROOT"
 
 stage "生成 ext4 镜像 + tar.zst（mke2fs，${ROOTFS_SIZE_MB} MiB）" 11
 beat_start "mke2fs / zstd"

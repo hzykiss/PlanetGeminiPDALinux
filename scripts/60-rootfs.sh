@@ -32,6 +32,7 @@ OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 [ -f "scripts/rootfs/desktops/${DESKTOP:-none}.sh" ] || \
 	die "没有桌面脚本 scripts/rootfs/desktops/${DESKTOP:-none}.sh（可用：$(ls scripts/rootfs/desktops | sed 's/\.sh$//' | grep -v common | tr '\n' ' ')）"
 
+: "${ROOTFS_SIZE_MB:=6144}"   # 与 scripts/rootfs/lib.sh 保持一致
 log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
 beat_start "rootfs 构建中"

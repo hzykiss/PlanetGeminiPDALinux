@@ -28,6 +28,7 @@ for d in proc dev sys; do
 	fi
 done
 
+: "${ROOTFS_SIZE_MB:=6144}"   # 与 scripts/rootfs/lib.sh 保持一致
 IMG="$OUT_DIR/gemini-rootfs.img"
 TAR="$OUT_DIR/gemini-rootfs.tar.zst"
 

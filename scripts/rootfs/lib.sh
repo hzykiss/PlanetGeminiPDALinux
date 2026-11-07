@@ -10,6 +10,7 @@ set -euo pipefail
 
 : "${ROOT:=/out/rootfs}"
 : "${DESKTOP:=none}"
+# firefox 装进去后 6 GiB 只剩 85 MiB，留出余量给后续实测：7 GiB
 : "${ROOTFS_SIZE_MB:=6144}"
 : "${ROOTFS_LABEL:=GEMINIROOT}"
 

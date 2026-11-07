@@ -12,6 +12,7 @@ konsole
 dolphin
 xdg-desktop-portal-kde
 polkit-kde-agent
+firefox
 fcitx5
 fcitx5-qt
 fcitx5-gtk

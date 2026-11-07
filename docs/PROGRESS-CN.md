@@ -2842,3 +2842,16 @@ Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
 但要真出坐标还需要把测量值解算成位置（下一步：`0xFE2A/2B` 星历 + 最小二乘，
 或找到 DSP 自己算好的位置报文）。接口已经留好：任何解算器把
 `lat=/lon=/alt=` 写进 `/run/gemini-gnss/position`，托盘与命令行立刻显示。
+
+### 2026-11-07 12:xx 浏览器进默认镜像 + 镜像尺寸 6 → 7 GiB
+- `scripts/rootfs/desktops/kde.sh` 的 `desktop_packages` 加 `firefox`（159.0.1，装完 282 MiB）；
+  ARM 仓库里有 aarch64 版，`make rootfs-kde` 直接带上，刷完就有浏览器。
+- 装完 firefox 后 6 GiB 镜像树只剩 **85 MiB**（5.5G → 6.06G），所以
+  `ROOTFS_SIZE_MB` 默认从 6144 提到 **7168**（`scripts/rootfs/lib.sh`、`60-rootfs.sh`、
+  `71-repack-rootfs.sh` 三处一致）。代价只是刷机多写 1 GiB（约 +40 s），
+  设备首启仍会自己长到 57 G。
+
+### 2026-11-07 12:2x 镜像瘦身：清掉 944 MiB 自带垃圾
+`scripts/rootfs/build.sh` 新增 `trim_junk "$ROOT"`（在打包前执行）：locale 只留 `zh*`/`en*`（-449 MiB）、
+`/usr/share/doc`（-168）、`man`+`info`（-128）、`Oxygen*` 图标（-157）、`swcatalog`（-29）。
+树 6059 → 5114 MiB，6 GiB 镜像余量 85 MiB → 828 MiB，firefox/桌面/GNSS/中文语言包全部仍可用。

@@ -265,6 +265,25 @@ DT 只有 `modem@10014000` 的"观察"节点，内核树**没有 CCCI**（`drive
 DT 有 `11271000.usb-role-switch`，但 `/sys/class/usb_role/` 为空 → role-switch 没绑上。
 接出 host 模式才能插 U 盘/键鼠/USB 网卡（可先用 `exfatprogs` 那套配 U 盘验证）。
 
+## 12. ✅ 镜像里的垃圾清理（2026-11-07 12:2x 完成，省 944 MiB）
+
+装 firefox（282 MiB）后 6 GiB 镜像只剩 85 MiB，于是一次性清掉"装机包自带、这块板子用不到"的东西：
+
+| 目录 | 清理前 | 关键判断 |
+| --- | --- | --- |
+| `/usr/share/locale` | 493 MiB | KDE/Qt 80 多种翻译，只留 `zh*` + `en*`（zh_CN 本身只有 10 MiB） |
+| `/usr/share/doc` | 168 MiB | 帮助文档/HTML 手册；**`/usr/share/licenses` 保留**（许可证正本） |
+| `/usr/share/man` + `/usr/share/info` | 128 MiB | 机器上连 `man` 命令都没有 |
+| `/usr/share/icons/oxygen` + `Oxygen_*` | 157 MiB | Plasma 6 默认 Breeze，这套没人选 |
+| `/usr/share/swcatalog` | 29 MiB | AppStream 元数据，只有 Discover 用 |
+
+**结果**：树 6059 MiB → 5114 MiB（-944 MiB）；6 GiB 镜像可用空间 85 MiB → **828 MiB**；
+`firefox`/`plasmashell`/`kwin_wayland`/GNSS 栈/`breeze` 图标/`zh_CN`/模块/内核头 全部完好，
+相对路径悬空链接只剩内核头树里 16 条（其它架构的 dts include，无害）。
+
+**刻意保留**：`/usr/include/{qt6,KF6,c++}`（74 MiB，设备上真要编东西时才用；删了会让
+`makepkg` 编 Qt 应用失败）、`tessdata` 18 MiB、`/usr/lib/node_modules` 175 MiB（pi 本体）。
+
 ## 11. ⛔ 记录在案、暂不投入
 
 | 项 | 原因 |
