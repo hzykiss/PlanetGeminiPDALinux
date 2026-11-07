@@ -2999,3 +2999,21 @@ enable_cnt=1，pm_genpd 域仍是 on），真 suspend 要 SPM，见 OPTIMIZE ite
 p29 rootfs / p32 hostkey）。镜像核对：合盖五项默认全开、`kwalletrc` 关钱包、
 `kwallet.portal.disabled`、krdp `Autostart=false` 且无 wants 链接、2 个 WiFi 档案、
 DSP 镜像 61440 字节、firefox 在。
+
+### 2026-11-07 19:4x 设备 B 刷上新镜像（第一次就成功）
+
+用户手动冷启动 B（长按电源 10 s 再按一下）→ `/tmp/flashB-new.sh` 的 SPFT 已经在扫 1-1 口，
+抓到了 preloader，**一轮就刷完**（166 s，boot 10487808 + linux 6.00G，`Download Succeeded`）。
+刷完自动退出 DA 模式，B 以 `0525:a4a2` 重新枚举，约 58 s 后 ssh 可用。
+
+验收（B，内核 `#133`，serial `0x5b3ff93b`）：`systemctl is-system-running` = running、
+0 failed、根分区长到 57G（46G 可用）、合盖五项默认全开、`gemini-config` 有"7 合盖省电"页、
+钱包关掉（`ksecretd` 0 个）、krdp `Autostart=false` 且 3389 不监听、2 个 WiFi 档案、
+DSP 镜像 61440 字节、firefox/触摸板/并发 4 全在。
+
+**首次开机就自动连上 WiFi**（B 从来没配过）：`BM_WIFI_5G` → `192.168.88.184`，
+MAC `02:7a:32:bd:bf:2c` = 由 eMMC 序列号派生并写进 `mac_override`，与 A 的
+`02:31:c4:4c:ff:8e` 不冲突 —— 这两件事（WiFi 档案烤入 + 稳定 MAC）第一次在"全新设备"上验证通过。
+
+B 上的合盖深省电也实测了一遍：合盖 → 亮度 0 / cpu8-9 offline（在线核 0-7）/ GPU 238 MHz /
+wlan0 down / bluetooth inactive；开盖全部恢复。
