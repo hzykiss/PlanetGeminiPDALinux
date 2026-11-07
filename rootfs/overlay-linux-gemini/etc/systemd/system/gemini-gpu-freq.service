@@ -5,10 +5,11 @@ After=systemd-modules-load.service
 ConditionPathExists=/sys/class/devfreq
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-# the helper itself waits (up to 45 s) for panfrost to leave deferred probe
-# leading dash: a GPU that never leaves deferred probe must not mark the boot degraded
+# Type=exec（不是 oneshot）：helper 会等 panfrost 离开 deferred probe（实测 ~4 s），
+# 作为 oneshot 它会一直把 multi-user.target 吊到写完 devfreq 为止（blame 4.26 s）。
+# 用 exec 时 job 在 execve 那一刻就结束，multi-user 不再等它，频率照旧在 ~4 s 应用。
+Type=exec
+# 带前导 -：GPU 永远出不来 deferred probe 时不要把启动标成 degraded
 ExecStart=-/usr/local/bin/gemini-gpu-freq apply
 
 [Install]

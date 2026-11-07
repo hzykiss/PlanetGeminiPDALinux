@@ -46,9 +46,14 @@ GROUP_IDS=""
 
 # Arch ships sshd.service, Debian/Kali ssh.service; the switches must follow the
 # unit this distro actually has.
+# Arch 的单元叫 sshd.service，Debian/Kali 叫 ssh.service。这里只看单元文件在不在：
+# 以前用 `systemctl list-unit-files` 判断，开机时它要枚举整个单元目录（实测在
+# gemini-config-apply 里占掉 4.1 s：strace 里是 ppoll(25 s) 才拿到结果），
+# 而这 4.1 s 直接压在 multi-user.target 的关键路径上。
 SSH_UNIT=sshd
-systemctl list-unit-files --type=service --no-legend 2>/dev/null |
-	grep -q '^ssh\.service' && SSH_UNIT=ssh
+if [ -e /usr/lib/systemd/system/ssh.service ] || [ -e /lib/systemd/system/ssh.service ]; then
+	SSH_UNIT=ssh
+fi
 
 # --- generic ---------------------------------------------------------------
 die() { echo "gemini-config: $*" >&2; exit 1; }
@@ -240,7 +245,13 @@ sensor_set() { # <compatible> 0|1
 # --- get_<feature>: exit 0 = on -------------------------------------------
 get_ssh()        { systemctl is-enabled --quiet "$SSH_UNIT" 2>/dev/null; }
 get_bt()         { lsmod 2>/dev/null | grep -q '^hci_mt6797'; }
-get_wifi()       { [ "$(nmcli -t -f WIFI radio 2>/dev/null | cut -d: -f2)" = enabled ]; }
+# NetworkManager 没起来时 nmcli 会走 D-Bus 激活并阻塞好几秒（开机时
+# gemini-config-apply 曾经因此占掉 5.9 s，直接拖慢 multi-user.target）；
+# 所以 NM 不在就直接当作"已启用"跳过，让 NM 按自己的连接档案自己开 radio。
+get_wifi() {
+	systemctl is-active --quiet NetworkManager 2>/dev/null || return 0
+	[ "$(nmcli --wait 2 -t -f WIFI radio 2>/dev/null | cut -d: -f2)" = enabled ]
+}
 get_wifips()     { [ "$(iw dev wlan0 get power_save 2>/dev/null | sed -n 's/.*: //p')" = on ]; }
 get_time()       { systemctl is-enabled --quiet gemini-time-sync.timer 2>/dev/null; }
 get_lidpower()   { systemctl is-enabled --quiet gemini-lid-power.service 2>/dev/null; }
@@ -329,7 +340,7 @@ do_bt() {
 		gemini-bt unload >/dev/null 2>&1
 	fi
 }
-do_wifi()    { if [ "$1" = 0 ]; then nmcli radio wifi on >/dev/null 2>&1; else nmcli radio wifi off >/dev/null 2>&1; fi; }
+do_wifi()    { if [ "$1" = 0 ]; then nmcli --wait 3 radio wifi on >/dev/null 2>&1; else nmcli --wait 3 radio wifi off >/dev/null 2>&1; fi; }
 do_wifips()  { if [ "$1" = 0 ]; then gemini-wifi-power on >/dev/null 2>&1; else gemini-wifi-power off >/dev/null 2>&1; fi; }
 do_time() {
 	if [ "$1" = 0 ]; then
@@ -389,8 +400,10 @@ do_cpu() {
 	else ( gemini-cpufreq eco >/dev/null 2>&1 & ); fi
 }
 do_gpu() {
-	if [ "$1" = 0 ]; then gemini-gpu-freq boost >/dev/null 2>&1
-	else gemini-gpu-freq stock >/dev/null 2>&1; fi
+	# 同 do_a72/do_cpu：gemini-gpu-freq 要等 panfrost 离开 deferred probe（约 4 s），
+	# 在 apply 里同步跑会把这 4 s 顶到 multi-user.target 上
+	if [ "$1" = 0 ]; then ( gemini-gpu-freq boost >/dev/null 2>&1 & )
+	else ( gemini-gpu-freq stock >/dev/null 2>&1 & ); fi
 }
 do_touchpad() {
 	mkdir -p /etc/gemini

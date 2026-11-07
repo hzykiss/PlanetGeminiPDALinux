@@ -1,7 +1,10 @@
 [Unit]
 Description=Gemini MT6797 WiFi firmware and wlan0 bring-up
+# 故意**不**写 Before=NetworkManager.service：固件下载要 1.6 s，而 NM 起来只用 0.8 s，
+# 串起来这两步就占掉 critical chain 2.4 s（实测 multi-user.target 因此晚 ~1.7 s）。
+# NM 完全能处理 wlan0 后出现（标准热插拔）；MAC 覆盖由 gemini-wifi-mac.service 在
+# modprobe 前完成，与 NM 何时启动无关。
 After=systemd-udevd.service
-Before=NetworkManager.service
 
 [Service]
 Type=oneshot

@@ -3,7 +3,11 @@ Description=Apply the switches saved by gemini-config
 Documentation=file:/usr/share/doc/gemini/GEMINI-CONFIG-CN.md
 # Must run before the desktop starts: the sensor switches decide whether
 # iio-sensor-proxy/KWin see an accelerometer at all.
-After=local-fs.target systemd-modules-load.service
+# NetworkManager 必须先在：wifi 开关走 nmcli，NM 没起来时 nmcli 会 D-Bus 激活
+# 并阻塞（实测让本单元从 ~1 s 变成 5.9 s，multi-user.target 因此晚 5 s）。
+# 只 After= 不 Requires=，NM 挂了也不会拖住这里。
+After=local-fs.target systemd-modules-load.service NetworkManager.service
+Wants=NetworkManager.service
 Before=graphical.target
 ConditionPathExists=/etc/gemini-config/state.conf
 
