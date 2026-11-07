@@ -17,7 +17,8 @@
 | 温度 | soc 52.8 °C |
 | 系统 | `running`，0 failed units，内核 error/fault 0 条，810 包，/ 用 9.4 G / 57 G |
 | 已通 | 键盘/Esc 电源键、触摸板模拟、Wi-Fi(WMM/HT + CQM 漫游)、蓝牙、扬声器、**麦克风（`parecord` 实测有声）**、JPEG 硬编解、fgadc、GPU 提频、pi/yay/zsh/nerd font |
-| 未通 | GNSS（协议缺参数）、摄像头、蜂窝基带、H.264 硬解、DPMS 息屏、USB-C host/OTG |
+| 部分 | GNSS（协议已通，卡在内核/固件侧） |
+| 未通 | 摄像头、蜂窝基带、H.264 硬解、DPMS 息屏、USB-C host/OTG |
 
 ---
 
@@ -179,7 +180,27 @@ DT `polling-delay` 100 → **1000**（`polling-delay-passive` 保持 40，真正
 刷前的 p22 已备份：`~/p22-backup/p22-A-before-thermal-20261107.img.gz`（`dd` 出来的 16 MB 整分区，
 `gzip` 后 10 MB）。回滚 = 把这个 gz 解开、去掉尾部填充后 `81-spft-flash.sh -p boot` 再刷一次。
 
-## 7. ⬜ GNSS 用户态协议（价值最高，卡点已收敛）
+## 7. 🚧 GNSS 用户态协议（协议已抓全，瓶颈转到内核/固件侧）
+
+**2026-11-07：主机侧协议已经 100% 与厂商一致**，靠的是在主机上跑真 mnld
+（qemu-arm + PID 命名空间 + 假 DSP，见 `tools/gnss-capture/harness/README-CN.md`）：
+
+* 真 boot 头：106 字节，byte22=`0x1c`=**28 分片**，byte15=`0x4c`=**76 页**（76×512+8=38920）；
+* 真镜像：stock libmnl **偏移 2209901、长度 39192**（不是 2525408/45064）；
+* 8 条 `0xFE05` setup 的真参数 + 每秒帧全表（含 66 字节卫星表），见
+  `tools/gnss-capture/harness/capture-fota6-frames.txt`；
+* 时序：第 1 条 setup 之后 mnld **等 DSP 先说话**，补 `0xFE2C` 才继续。
+
+**真机（A）按这些字节原样重放：头 + 28 分片全 ACK（0.23 s）、setup 全发、23 个 1 Hz 心跳，
+DSP 一个字节都不回。** 所以"协议缺参数"这个卡点已经不存在了，剩下的是**内核/固件侧**：
+CONSYS/WMT 上电时序、ROM patch 是否真下发、AFE/co-clock、DSP 镜像加载后为何不跳转。
+对照实验：Gemian 那一对（mnld 171228 + libmnl 2411928）在沙箱里能绑 `@mtk_hal2mnl`、
+能收到 `0x65/0x66`，但**始终不 open `/dev/stpgps`**（原因要再instrument，见 PROGRESS-CN）。
+通了以后接 `geoclue` → KDE 定位可用。
+
+旧记录（保留）：传输层早已通，收包 map 与解扰（ror3 ^ 0x59）已验证；过去猜的四条路线里，
+② LD_PRELOAD 抓 mnld 已经做成（`tools/gnss-capture/harness/`），①③④ 不再必要。
+
 
 传输层已 100% 通（boot 头 + 33 分片全 ACK、收包 map 与解扰已验证），只剩两块**数据**：
 
