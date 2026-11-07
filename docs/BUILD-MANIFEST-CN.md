@@ -309,8 +309,8 @@ unit gemini-gnss.service
   会烤进 `/etc/gemini/gnss/dsp-image.bin`；设备上也可以
   `sudo gemini-gnss provision <你的厂商 libmnl.so>` 自己配。
 * 默认**关**：`/etc/gemini-config/state.conf` 里 `gnss=1`（0=开/1=关，和其它开关一致）。
-* 托盘图标：`/usr/share/icons/hicolor/scalable/apps/gemini-gnss.svg`（开，跟随面板前景色）
-  与 `gemini-gnss-off.svg`（关，灰色）；`gemini-gnss-tray` 自己把 SVG 渲成 ARGB pixmap
+* 托盘图标：`/usr/share/icons/hicolor/scalable/apps/gemini-gnss.svg`（**十字准星**：开=跟随面板前景色，关=灰色；
+  同目录 `gemini-gnss-off.svg`）；`gemini-gnss-tray` 自己把 SVG 渲成 ARGB pixmap
   再上色，并以 `IconName=""` + `IconPixmap` 交给 Plasma（IconName 非空时 Plasma 会忽略 pixmap）。
 * 权限：`/etc/polkit-1/rules.d/49-gemini-gnss.rules` 只放行 wheel 组对
   `gemini-gnss.service` 的 **manage-units**（start/stop）。enable/disable 需要

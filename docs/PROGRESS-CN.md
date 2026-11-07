@@ -2823,7 +2823,8 @@ Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
 * **默认关**：`state.conf` 里 `gnss=1`（0=开/1=关）。`gemini-config` 的硬件开关组、
   `nonint do_gnss/get_gnss` 都走 `gemini-gnss on|off`。
 * **托盘图标**（`gemini-gnss-tray`，StatusNotifierItem + dbusmenu）：
-  * 开=按面板前景色上色（浅色面板画深色、深色面板画白色），关=灰色，和 WiFi 断开时的置灰一致；
+  * 图标是**十字准星**（圆+十字+中心点，线条少，22px 也认得出）；开=按面板前景色上色
+    （浅色面板画深色、深色面板画白色），关=灰色，和 WiFi 断开时的置灰一致；
   * **图标尺寸已对齐 Breeze**（内容占画布 86%，和 SD 卡图标一样大；线宽 5）；
   * 左键点图标弹菜单：`打开/关闭 GPS`、`状态：…`、**`卫星：N 颗（编号…）`**、
     **`位置：经纬度`（或"还没定位"）**、`详情：终端运行 gemini-gnss status`；
