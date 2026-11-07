@@ -790,6 +790,92 @@ def cmd_doppler(path, nav_path, lat, lon, alt, sow_hint):
     return 2
 
 
+
+def cmd_ident(path, nav_path, lat, lon, alt, boot_unix):
+    """猜"这条 0xfe29 记录是哪颗星"：把每个候选字段跟可见星的预测多普勒做相关。
+
+    室内只有一颗星在跟踪时，卫星号字段又不可信，就只能用这种几何相关性来反推。
+    顺便它也是字段标定的第一步：相关系数接近 1 的那个 (偏移, 类型) 就是多普勒字段。
+    """
+    import struct
+    ephs, nav = load_nav(nav_path)
+    rx = lla_to_ecef(lat, lon, alt)
+
+    def sow(t):
+        return (boot_unix + t - GPS_UTC_LEAP - GPS_EPOCH_UNIX) % WEEK
+
+    recs = []
+    for t, ident, data in read_raw(path):
+        if ident == 0xFE29:
+            recs.append((t, descramble(data)))
+    if len(recs) < 20:
+        print("0xfe29 记录太少（%d 条）" % len(recs))
+        return 1
+    sub = recs[:: max(1, len(recs) // 300)][:300]
+    print("0xfe29 %d 条，SOW %.0f..%.0f" % (len(recs), sow(recs[0][0]), sow(recs[-1][0])))
+
+    # 采集时刻在水平面以上的星
+    cands = {}
+    for prn, e in ephs.items():
+        ups = []
+        for t, _p in sub[:5]:
+            sat, _c, _e = e.sat_state(sow(t))
+            dx, dy, dz = [sat[i] - rx[i] for i in range(3)]
+            sla, cla = math.sin(math.radians(lat)), math.cos(math.radians(lat))
+            slo, clo = math.sin(math.radians(lon)), math.cos(math.radians(lon))
+            ups.append(cla * clo * dx + cla * slo * dy + sla * dz)
+        if max(ups) > 0:
+            cands[prn] = [doppler_pred(e, sow(t), rx) for t, _p in sub]
+    print("此刻可见 %d 颗: %s" % (len(cands), sorted(cands)))
+
+    def field(p, o, kind):
+        if kind == "i16le":
+            return struct.unpack_from("<h", p, o)[0]
+        if kind == "i16be":
+            return struct.unpack_from(">h", p, o)[0]
+        if kind == "u16le":
+            return struct.unpack_from("<H", p, o)[0]
+        if kind == "i32le/65536":
+            return struct.unpack_from("<i", p, o)[0] / 65536.0
+        return struct.unpack_from("<i", p, o)[0] / 1024.0
+
+    rows = []
+    for kind in ("i16le", "i16be", "u16le", "i32le/65536", "i32le/1024"):
+        span = 38 if kind.startswith("i32") else 52
+        for o in range(0, span):
+            try:
+                vals = [field(p, o, kind) for _t, p in sub]
+            except Exception:
+                continue
+            if max(vals) - min(vals) == 0:
+                continue
+            mv = sum(vals) / len(vals)
+            sv = math.sqrt(sum((v - mv) ** 2 for v in vals))
+            for prn, pred in cands.items():
+                pm = sum(pred) / len(pred)
+                sp = math.sqrt(sum((q - pm) ** 2 for q in pred))
+                if sv == 0 or sp == 0:
+                    continue
+                r = sum((v - mv) * (q - pm) for v, q in zip(vals, pred)) / (sv * sp)
+                rows.append((abs(r), r, prn, o, kind, min(vals), max(vals)))
+    if not rows:
+        print("没有可用的候选字段")
+        return 1
+    rows.sort(reverse=True)
+    print("\n相关性最高的 8 个（字段 vs 预测多普勒）：")
+    for a, r, prn, o, kind, lo, hi in rows[:8]:
+        print("  |r|=%.3f r=%+.3f  PRN %-3d off=%2d %-12s 范围 %.1f..%.1f"
+              % (a, r, prn, o, kind, lo, hi))
+    if rows[0][0] > 0.8:
+        print("\n→ 找到了：off=%d %s 对应 PRN %d 的多普勒，字段映射可以据此标定。"
+              % (rows[0][3], rows[0][4], rows[0][2]))
+        return 0
+    print("\n→ 没有字段和任何一颗可见星对得上（最高 |r|=%.2f）。" % rows[0][0])
+    print("  三种可能：卫星号字段不可信且跟踪的星不在这 10 颗里 / 时间映射偏了 /")
+    print("  这个固件的 0xfe29 布局与已有记录不同。需要一次强信号抓包才能定位。")
+    return 2
+
+
 def cmd_scan(path):
     counts = {}
     eph_frames = 0
@@ -907,6 +993,15 @@ def main(argv=None):
     p.add_argument("--sow", type=float, default=None,
                    help="日志最后一行对应的 GPS 周内秒（不给就搜索 ±1h）")
 
+    p = sub.add_parser("ident", help="用几何相关性猜 0xfe29 记录属于哪颗星")
+    p.add_argument("log")
+    p.add_argument("--nav", required=True)
+    p.add_argument("--lat", type=float, required=True)
+    p.add_argument("--lon", type=float, required=True)
+    p.add_argument("--alt", type=float, default=25.0)
+    p.add_argument("--boot-unix", type=float, required=True,
+                   help="设备开机时刻的 unix 秒（date +%%s 减 /proc/uptime）")
+
     p = sub.add_parser("scan", help="扫描抓包里的星历/测量帧")
     p.add_argument("log")
 
@@ -922,6 +1017,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "selftest":
         return selftest(a.verbose)
+    if a.cmd == "ident":
+        return cmd_ident(a.log, a.nav, a.lat, a.lon, a.alt, a.boot_unix)
     if a.cmd == "doppler":
         return cmd_doppler(a.log, a.nav, a.lat, a.lon, a.alt, a.sow)
     if a.cmd == "scan":
