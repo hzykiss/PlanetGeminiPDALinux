@@ -574,3 +574,34 @@ U 盘/U 盘 exFAT 挂载不需要额外装东西。
   - 只删 7 个用不到的托盘图标：无变化（见上表）。
 - **想再快只能这样（需要用户拍板）**：去掉 systemtray（面板提前 ~7 s，但没有音量/
   网络/电池/亮度/GNSS 图标）；或者接受现状。**NextKDE 是 KOS/quickshell 面板，不适用本项。**
+
+## 16. ✅ 开机链路深挖第二轮：multi-user 13.3 → **9.95 s**、桌面 27.8 → 24.4 s（2026-11-07 23:xx）
+
+第一轮（第 1 项）把 systemd 报到 multi-user 压到 15 s 左右，但"进桌面"仍要 30 s 上下。
+这轮用 `strace -f -tt -T` + `/proc` 20 ms 采样（`boottrace.py`，只记关心的进程名）
+逐段拆开：**0→7.4 s 内核+sysinit**、**7.4→9.9 s multi-user**、9.9→12.2 s login/PAM、
+12.2→24.4 s 用户会话（其中 startplasma 3.4 s、KWin DRM 初始化 3.2 s、plasmashell 6 s）。
+
+**找到并修掉的 5 处（都在 critical chain 上）**：
+
+| 问题 | 证据 | 修法 | 收益 |
+| --- | --- | --- | --- |
+| `gemini-config` 每次启动都跑 `systemctl list-unit-files` 判断 ssh 单元名 | strace 里是一次 `ppoll(25 s)` 等了 **4.13 s** | 改成看 `/usr/lib/systemd/system/ssh.service` 在不在 | 4.1 s |
+| `gemini-config-apply` 里 `nmcli` 在 NM 起来之前调用（D-Bus 激活 + 失败重试） | apply 5.9 s，日志 `wifi=0 应用失败` | `After=/Wants=NetworkManager`，`nmcli --wait 2/3`，NM 没起来就直接跳过 | 与上一条合计 5.9 → 1.5 s |
+| `do_gpu` 在 apply 里**同步**跑 `gemini-gpu-freq`（要等 panfrost 离开 deferred probe） | blame `gemini-gpu-freq.service` 4.26 s | 像 do_a72/do_cpu 一样丢后台；单元改 `Type=exec`（job 在 execve 就结束，不再吊着 multi-user） | 4.2 s |
+| NM 被 `After=gemini-wifi.service` 挡住（固件下载 1.65 s 后才起 NM） | critical-chain: basic → wifi 1.65 → NM 0.77 → apply | drop-in 改成只 `Wants=`，让 wifi 与 NM 并行（NM 处理 wlan0 热插拔） | 1.7 s |
+| `systemd-udev-settle` 每次开机都白等 1 s（只有首启扩分区需要它） | blame 992 ms | 给它和 `gemini-firstboot-resize` 同一把条件开关 | ~1 s（并行 I/O） |
+
+**结果（A 机，连刷 4 次重启）**：boot `15.07 s → 11.68 s`，multi-user.target
+`13.32 → 9.95 s`，`Started KDE Plasma Workspace` `27.84 → 24.44 s`；
+WiFi 照旧自动连上（`wlan0 … 192.168.88.137`，MAC 固定 → 租约不变）。
+
+**还剩的（按性价比排序，未做）**：
+- `dev-mmcblk0p29.device` 2.7 s + `systemd-udev-trigger` 1.6 s（30 个分区的冷插拔），
+  想动要收窄 udev 规则或砍分区；
+- 用户会话里 15.6→19.6 s 那 4 s：`startplasma-wayland` 先触发一次 user manager
+  `daemon-reload`（日志 `Reload requested from client PID … startplasma-way`），
+  再等 systemd 起 KWin；`kbuildsycoca6` 已排除（实测 0.2 s）；
+- KWin 19.8→23.1 s 是 DRM/后端初始化（`No backend specified…`、`Could not find edid for DSI-1`），
+  之后还有 9 条 `Failed to create framebuffer: 无效的参数`（不影响出图）；
+- plasmashell 起来后到面板出现仍是第 15 项那 8-12 s（systemtray 容器）。
