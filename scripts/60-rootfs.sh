@@ -36,6 +36,16 @@ OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
 beat_start "rootfs 构建中"
+# 厂商 DSP 固件不进仓库（授权问题），构建时从宿主家目录挂进去；没有就跳过。
+GNSS_MOUNT="" GNSS_ENV=""
+if [ -f "$HOME/gemini-gnss/dsp-image.bin" ]; then
+	GNSS_MOUNT="-v $HOME/gemini-gnss:/gnss:ro"
+	GNSS_ENV="-e GNSS_IMAGE=/gnss/dsp-image.bin"
+	log "GNSS：把 $HOME/gemini-gnss/dsp-image.bin 一起烤进镜像"
+else
+	log "GNSS：宿主没有 ~/gemini-gnss/dsp-image.bin，镜像不带数据面（gemini-gnss provision 可补）"
+fi
+
 docker run --rm --privileged --platform linux/arm64 \
 	-e KVER="$KVER" \
 	-e HOST_UID="$(id -u)" \
@@ -58,6 +68,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/scripts/rootfs:/scripts/rootfs:ro" \
 	-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
 	-v "$HOME/.pi/agent/.secrets/pi:/secrets/pi:ro" \
+	${GNSS_MOUNT} ${GNSS_ENV} \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
 _rc=$?
 beat_stop
