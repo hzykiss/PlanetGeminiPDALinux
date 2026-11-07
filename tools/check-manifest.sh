@@ -180,7 +180,8 @@ fi
 # 这一阶段挡住两类退化：桌面脚本语法坏了没人发现；加了桌面但 Makefile 没目标。
 echo "[6/6] 构建脚本分层（scripts/rootfs）"
 for f in scripts/rootfs/lib.sh scripts/rootfs/build.sh scripts/rootfs/desktops/*.sh \
-	scripts/60-rootfs-inner.sh scripts/60-rootfs.sh; do
+	scripts/60-rootfs-inner.sh scripts/60-rootfs.sh \
+	scripts/71-repack-rootfs.sh scripts/72-pack-rootfs.sh; do
 	[ -f "$f" ] || { err "缺 $f"; continue; }
 	bash -n "$f" 2>/dev/null && ok "语法 $f" || err "语法错误 $f"
 done
@@ -188,6 +189,15 @@ grep -q 'scripts/rootfs:/scripts/rootfs:ro' scripts/60-rootfs.sh &&
 	ok "驱动挂载 scripts/rootfs" || err "60-rootfs.sh 没有挂载 scripts/rootfs"
 grep -q '/scripts/rootfs/build.sh' scripts/60-rootfs-inner.sh &&
 	ok "容器入口 exec build.sh" || err "60-rootfs-inner.sh 没有 exec build.sh"
+# 打包层：71 只做委派，真正的打包在 72（原生 x86_64 容器，见 docs/OPTIMIZE-TODO-CN.md §18）
+[ -x scripts/72-pack-rootfs.sh ] && ok "scripts/72-pack-rootfs.sh 存在" ||
+	err "缺 scripts/72-pack-rootfs.sh（打包搬不到原生容器，会慢 4-5 倍）"
+grep -q '72-pack-rootfs.sh' scripts/71-repack-rootfs.sh &&
+	ok "71-repack 委派给 72" || err "71-repack-rootfs.sh 没有委派给 scripts/72-pack-rootfs.sh"
+grep -q 'ROOTFS_REUSE' scripts/rootfs/build.sh && grep -q 'ROOTFS_REUSE' scripts/60-rootfs.sh &&
+	ok "增量构建（REUSE=1）接线齐全" || err "ROOTFS_REUSE 没有接进 60-rootfs.sh / build.sh"
+grep -q 'PACK_ON_HOST' scripts/rootfs/build.sh && grep -q 'PACK_ON_HOST' scripts/60-rootfs.sh &&
+	ok "打包交给宿主（PACK_ON_HOST）接线齐全" || err "PACK_ON_HOST 没有接进 60-rootfs.sh / build.sh"
 for f in scripts/rootfs/desktops/*.sh; do
 	n=$(basename "$f" .sh)
 	[ "$n" = common ] && continue

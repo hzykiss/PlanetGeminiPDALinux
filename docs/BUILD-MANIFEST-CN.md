@@ -240,6 +240,8 @@
 | `tools/gnss-analyze.py` | 离线分析 `gemini-gnssd` 的原始帧日志（ident 统计、按 PRN 汇总、`--dump`） |
 | `tools/gemini-bootlog-listen.sh` | 接收设备开机推来的诊断日志（6667） |
 | `tools/check-manifest.sh` | 本清单与仓库输入的双向核对（`make manifest-check[-rootfs]`） |
+| `scripts/72-pack-rootfs.sh` | 把树打成 ext4 镜像 + tar.zst：在**原生 x86_64** 的一次性 alpine 容器（`gemini-packer:latest`）里跑 `fix-rootfs-ownership` + `mke2fs -d` + `tar\|zstd`。同一棵树 qemu 里 371 s、原生 ~85 s；不需要宿主 sudo。`scripts/71-repack-rootfs.sh` 只是 `exec` 它 |
+| `out-gemini/cache/rootfs-base-<flavour>.tar.zst`（+ `.meta`） | 增量构建（`make rootfs-<flavour> REUSE=1`）的起点：全量构建的成品树存档，`.meta` 里是 `KVER + desktops/*.sh + build.sh + lib.sh` 的 sha256，对不上就强制全量 |
 
 ## 7c. overlay 里的 systemd drop-in / D-Bus 服务覆盖
 

@@ -22,7 +22,35 @@ fi
 . /scripts/rootfs/lib.sh
 
 TARBALL="/out/cache/${TARBALL_NAME:?TARBALL_NAME 未设置}"
-[ -s "$TARBALL" ] || die "missing tarball $TARBALL"
+
+# ---------------------------------------------------------------------------
+# 增量构建：ROOTFS_REUSE=1（= `make rootfs-kde REUSE=1`）
+#
+# 上一次**全量**构建除了出镜像，还会把成品 tar.zst 存档成
+#   /out/cache/rootfs-base-<DESKTOP>.tar.zst   （带正确的属主与 setuid 位）
+#   /out/cache/rootfs-base-<DESKTOP>.meta      （下面这个 hash）
+# 增量构建直接解这份存档当起点，于是跳过"解官方 tarball + pacman -Syu + 装 844 个包"
+# （实测 955 s，占整次构建 1791 s 的一半）以及 TouchpadEmulator 编译、yay/npm 安装
+# （321 s）。overlay / 内核模块 / 内核头 / 系统配置 / 桌面配置 / 清理 / mke2fs 仍然
+# 完整重跑，所以"改 overlay、单元、桌面配置、内核模块"用这一条就够了。
+#
+# 安全阀：把决定"镜像里装了什么"的输入（KVER + desktops/*.sh + build.sh + lib.sh）
+# 做 hash 写进 .meta，对不上就 die —— 改了包列表却复用，会得到一个"少装了包"的镜像，
+# 那是最难查的一类错。确实只是注释改动时用 ROOTFS_REUSE_FORCE=1 强行复用。
+REUSE="${ROOTFS_REUSE:-0}"
+BASE_TAR="/out/cache/rootfs-base-${DESKTOP}.tar.zst"
+BASE_META="/out/cache/rootfs-base-${DESKTOP}.meta"
+build_inputs_hash() {
+	{
+		echo "kver $KVER"
+		echo "desktop $DESKTOP"
+		cat /scripts/rootfs/desktops/*.sh
+		cat /scripts/rootfs/build.sh /scripts/rootfs/lib.sh
+	} | sha256sum | cut -d' ' -f1
+}
+if [ "$REUSE" != 1 ]; then
+	[ -s "$TARBALL" ] || die "missing tarball $TARBALL"
+fi
 
 FLAVOUR_SCRIPT="/scripts/rootfs/desktops/${DESKTOP}.sh"
 [ -f "$FLAVOUR_SCRIPT" ] || die "没有桌面脚本 $FLAVOUR_SCRIPT"
@@ -33,10 +61,24 @@ stage_total 11
 
 # ===========================================================================
 stage "解包 rootfs 骨架" 1
-say "extracting $TARBALL_NAME (desktop=${DESKTOP})"
 rm -rf "$ROOT"
 mkdir -p "$ROOT"
-bsdtar -xpf "$TARBALL" -C "$ROOT"
+if [ "$REUSE" = 1 ]; then
+	[ -s "$BASE_TAR" ] || die "REUSE=1 但没有 $BASE_TAR：先跑一次全量 make rootfs-$DESKTOP"
+	want="$(build_inputs_hash)"
+	got="$(cat "$BASE_META" 2>/dev/null || true)"
+	if [ "$got" != "$want" ] && [ "${ROOTFS_REUSE_FORCE:-0}" != 1 ]; then
+		die "缓存基础镜像与当前构建输入不一致（${got:-<无 meta>} != $want）：改过 desktops/*.sh 或 build.sh 必须全量构建（只是注释/文档改动可 ROOTFS_REUSE_FORCE=1）"
+	fi
+	say "复用 $BASE_TAR（$(du -h "$BASE_TAR" | cut -f1)）：跳过官方 tarball 与 pacman 装包"
+	zstd -dc "$BASE_TAR" | tar -C "$ROOT" --numeric-owner -xpf -
+	# 给 chroot 里的脚本看的标记：装了的东西都在，别重编/重装
+	: > "$ROOT/.gemini-reuse"
+	stage "pacman：复用上次的包树（跳过 -Syu 与装包）" 2
+else
+	say "extracting $TARBALL_NAME (desktop=${DESKTOP})"
+	bsdtar -xpf "$TARBALL" -C "$ROOT"
+fi
 
 # pacman 装包时的 post-install 脚本需要伪文件系统；把 $ROOT 绑到自身是为了让
 # pacman 认得出这是挂载点（否则 chroot 里会报"无法确定根分区挂载点"）。
@@ -84,6 +126,9 @@ fi
 stage "pacman：基础系统 + 图形栈 + 桌面（qemu，最慢的一段）" 2
 beat_start "装包阶段" 'echo "$(ls "$ROOT/var/lib/pacman/local" 2>/dev/null | wc -l) 个包"'
 
+if [ "$REUSE" = 1 ]; then
+	say "复用：不跑 pacman -Syu、不装基础/图形/桌面包、不跑 desktop_in_root_setup"
+else
 in_root <<'EOS'
 # 先卸掉官方内核和（暂时用不到的）firmware：免得 mkinitcpio 在 qemu 里跑，
 # 也让镜像小一点。
@@ -163,6 +208,7 @@ EOS
 
 # 装完包后桌面自己的收尾（NextKDE 标记、XFCE 主题编译…）。
 hook desktop_in_root_setup
+fi
 
 beat_stop
 rm -f "$ROOT/etc/resolv.conf.gemini"
@@ -506,6 +552,8 @@ stage "编译并安装 TouchpadEmulator" 7
 beat_start "TouchpadEmulator（chroot 里 make）"
 
 if in_root <<'EOS'
+# 增量构建：上次已经编译装好了就跳过（gcc 装/卸 + clone + make，qemu 下 38 s）
+[ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	gcc make pkgconf git dbus-glib >/dev/null
 rm -rf /tmp/TouchpadEmulator
@@ -535,6 +583,9 @@ stage "安装 yay-bin + pi（npm，qemu 下较慢）" 8
 beat_start "yay + pi"
 
 if in_root <<'EOS'
+# 增量构建：yay 与 pi 都在就跳过（makepkg + npm，qemu 下 283 s）；
+# 下面的 ~/.pi 配置和 API key 仍然会刷新。
+[ -e /.gemini-reuse ] && [ -x /usr/bin/yay ] && [ -x /usr/bin/pi ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	nodejs npm git base-devel >/dev/null
 # makepkg 不允许 root，而且镜像里 stock 的 nobody 账号是过期的
@@ -583,6 +634,8 @@ if [ "${GEMINI_SHELL_EXTRAS:-1}" = 1 ]; then
 	stage "shell extras：zsh + p10k + 补全/高亮 + fastfetch + Nerd 字体" 9
 
 	if in_root <<'EOS'
+# 增量构建：zsh/p10k/fastfetch 都在就跳过 pacman 与 clone（模板仍在下面重写）
+[ -e /.gemini-reuse ] && [ -x /usr/bin/zsh ] && [ -d /usr/share/zsh-theme-powerlevel10k ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	zsh git fastfetch ttf-meslo-nerd \
 	zsh-completions zsh-autosuggestions zsh-syntax-highlighting \
@@ -652,6 +705,9 @@ hook desktop_post
 beat_stop
 stage "清理 setuid / 伪文件系统" 10
 
+# 增量构建用的标记文件绝不能进镜像
+rm -f "$ROOT/.gemini-reuse"
+
 umount "$ROOT/proc" 2>/dev/null || true
 umount "$ROOT/sys" 2>/dev/null || true
 umount "$ROOT/dev" 2>/dev/null || true
@@ -709,6 +765,17 @@ say "hygiene: /run, /tmp, npm cache and pacman cache emptied"
 trim_junk "$ROOT"
 
 stage "生成 ext4 镜像 + tar.zst（mke2fs，${ROOTFS_SIZE_MB} MiB）" 11
+
+# 打包跟体系结构无关（只是往镜像文件里写 inode + 数据），放在 qemu 容器里跑白白
+# 慢 4-5 倍（371 s vs 宿主原生 70 s，2026-11-08 实测）。默认交给
+# scripts/72-pack-rootfs.sh 在一次性的原生 alpine 容器里做；ROOTFS_PACK=container
+# 可回退到老行为（容器内打包，不需要 docker 里再起容器）。
+if [ "${PACK_ON_HOST:-0}" = 1 ]; then
+	say "打包交给宿主：scripts/72-pack-rootfs.sh（原生 x86_64 容器，mke2fs + zstd）"
+	beat_stop
+	progress_summary
+	exit 0
+fi
 beat_start "mke2fs / zstd" 'echo "$(du -sm "$ROOT" 2>/dev/null | cut -f1) MB 树"'
 
 ROOTFS_IMG="/out/gemini-rootfs.img"
@@ -721,6 +788,13 @@ e2fsck -f -y "$ROOTFS_IMG" >/dev/null 2>&1 || true
 
 tar -C "$ROOT" --numeric-owner -cf - . | zstd -f -T0 -6 -q -o /out/gemini-rootfs.tar.zst -
 
+# 全量构建才更新"增量构建的起点"（tar 里带正确属主与 setuid 位，解出来就能直接用）。
+if [ "$REUSE" != 1 ]; then
+	cp -f /out/gemini-rootfs.tar.zst "$BASE_TAR"
+	build_inputs_hash > "$BASE_META"
+	say "增量构建缓存：$BASE_TAR（$(du -h "$BASE_TAR" | cut -f1)）"
+fi
+
 # 结果要让非特权宿主用户能用（也能删）。这次 chown 同样会清 setuid/setgid，立刻补回；
 # 属主由 tools/fix-rootfs-ownership.sh 在打包（scripts/71）前统一校正成 root:root。
 chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOT" 2>/dev/null || true
@@ -732,6 +806,7 @@ if [ -s "$SETID_LIST" ]; then
 fi
 chown "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst 2>/dev/null || true
 chown -R "${HOST_UID:-0}:${HOST_GID:-0}" /out/cache/pacman-pkg /out/cache/gnupg 2>/dev/null || true
+chown "${HOST_UID:-0}:${HOST_GID:-0}" "$BASE_TAR" "$BASE_META" 2>/dev/null || true
 
 beat_stop
 progress_summary

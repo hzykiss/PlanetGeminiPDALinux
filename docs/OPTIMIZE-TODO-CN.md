@@ -672,3 +672,56 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 > 注：宿主上的 `out-gemini/rootfs` 树被构建收尾 `chown` 成宿主 uid（为了产物可删），
 > 镜像里的属主是对的；`make rootfs-repack` 会经 `tools/fix-rootfs-ownership.sh`
 > 按 passwd 把 `/home/<user>` 还原成 1001，所以重打也不会错。
+
+### 18. ✅ 构建提速：增量构建 + 原生打包（30 min → 25 / 3.7 / 1.5 min，2026-11-08）
+
+来由：一次全量 `make rootfs-kde` 30 分钟，而绝大多数改动只是 overlay / 单元 /
+桌面配置 / 内核模块。原来每次都要"解包官方 tarball + pacman -Syu + 装 844 个包 +
+编 TouchpadEmulator + 装 yay/npm + 在 qemu 里 mke2fs/tar"。改完是三档：
+
+| 场景 | 命令 | 实测 |
+| --- | --- | --- |
+| 全量（系统包、桌面脚本、内核变化） | `make rootfs-kde` | **25 min**（原 30 min） |
+| 增量（overlay / 单元 / 桌面配置 / 模块） | `make rootfs-kde REUSE=1` | **3 min 42 s** |
+| 只重打包（树已经改好） | `make rootfs-repack` | **1 min 24 s**（原 ~6 min，且不再需要 sudo） |
+
+#### 全量构建的时间去哪了（2026-11-08 00:10 那次 1791 s）
+
+| 阶段 | 时间 | 处理 |
+| --- | --- | --- |
+| [2/11] pacman 装 844 个包（qemu） | 955 s | 增量构建整段跳过 |
+| [8/11] yay-bin + npm 装 pi | 283 s | 增量构建跳过（已装就不重装） |
+| [11/11] mke2fs + tar\|zstd | 371 s | **搬到原生 x86_64 容器** → ~85 s |
+| [7/11] TouchpadEmulator 编译 | 38 s | 增量构建跳过 |
+| 其余（解包/overlay/内核头/系统配置/桌面配置/清理） | ~140 s | 保留（本来就是"改的东西"） |
+
+#### 1）增量构建 `REUSE=1`
+
+* 全量构建成功后会顺手把成品树存档成 `out-gemini/cache/rootfs-base-<flavour>.tar.zst`
+  （就是 `gemini-rootfs.tar.zst` 的副本，**tar 里带着正确的属主和 setuid 位**，所以解出来
+  就能直接当起点，不需要再修属主）。
+* `REUSE=1` 时 stage 1 改成解这份存档（≈40 s），stage 2 整段跳过，stage 7/8/9 在
+  `/.gemini-reuse` 标记存在且目标已装好时直接跳过；overlay / 内核模块 / 内核头 /
+  系统配置 / 桌面配置 / 清理 / 打包照常完整跑 —— 所以"改的东西"一定会体现在镜像里。
+* **安全阀**：`rootfs-base-<flavour>.meta` 存着 `KVER + desktops/*.sh + build.sh + lib.sh`
+  的 sha256。对不上就 die —— 改了包列表还复用会得到"少装了包"的镜像，那是最难查的一类错。
+  只是注释/文档改动要复用就 `ROOTFS_REUSE_FORCE=1`。
+* 语义：`REUSE=1` **不会** `pacman -Syu`，所以想要最新系统包要靠全量构建。
+
+#### 2）打包搬出 qemu（`scripts/72-pack-rootfs.sh`）
+
+打包（`mke2fs -d` 5 GB / 90 万文件 + `tar | zstd -6 -T0`）跟体系结构无关，纯粹是往
+镜像文件里写 inode 和数据，但在 arm64 容器里每个文件都要过一遍 qemu-user 的 syscall
+翻译：**371 s vs 宿主原生 70 s**。现在固定在一个一次性 x86_64 alpine 容器里做
+（`gemini-packer:latest`，`alpine` + e2fsprogs/zstd/GNU tar/findutils，23 MB，只建一次）：
+
+* 容器内以 root 跑 `tools/fix-rootfs-ownership.sh`，所以**不再需要宿主 sudo**；
+* `mke2fs`/`e2fsck`/`tar|zstd` 与以前完全相同的参数，产物不变；
+* 打完由宿主 `tools/check-image-ownership.sh` 复核属主/setuid；
+* `make rootfs-repack`（`scripts/71`）现在就是 `exec scripts/72-pack-rootfs.sh`；
+  `ROOTFS_PACK=container` 可回退到容器内打包。
+
+⚠️ **坑**：`docker build/run` 必须显式 `--platform linux/amd64`。本机同时装着
+`arm64v8/alpine`，而 `alpine:latest` 这个标签曾被 arm64 变体占住（binfmt 自检时会拉
+arm64 变体），不指定平台就会悄悄用 arm64 镜像 → 打包又跑回 qemu，慢回 371 s。
+

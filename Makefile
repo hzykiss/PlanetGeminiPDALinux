@@ -98,6 +98,10 @@ lk-vanilla:
 # (GEMINI_SHELL_EXTRAS=0 opts out; Kali: scripts/69-shell-extras.sh).  WS_THEME=0
 # skips WhiteSur.  Every image also ships kernel headers, yay and pi -- see
 # docs/BUILD-MANIFEST-CN.md and `make manifest-check`.
+#
+# 增量构建（~4 分钟）：复用上一次全量构建的包树，只重跑 overlay / 内核模块 / 配置 +
+# 打包；不会 pacman -Syu，改了包列表或 desktops/*.sh 会被 .meta 里的 hash 挡下。
+#   make rootfs-kde REUSE=1
 rootfs-kde:
 	@DESKTOP=kde $(MAKE) --no-print-directory rootfs-gemini
 rootfs-niri:
@@ -123,7 +127,8 @@ manifest-check:
 manifest-check-rootfs:
 	@bash tools/check-manifest.sh --rootfs out-gemini/rootfs
 
-# 只把 out-gemini/rootfs 重打成 ext4 镜像 + tar（rootfs 里改过东西之后用）
+# 只把 out-gemini/rootfs 重打成 ext4 镜像 + tar（rootfs 里改过东西之后用）。
+# 2026-11-08 起在原生 x86_64 容器里打包（scripts/72），约 1.5 分钟，且不再需要 sudo。
 rootfs-repack:
 	@$(GEMINI_ARCH_ENV) bash scripts/71-repack-rootfs.sh
 

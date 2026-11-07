@@ -33,6 +33,9 @@ OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 	die "没有桌面脚本 scripts/rootfs/desktops/${DESKTOP:-none}.sh（可用：$(ls scripts/rootfs/desktops | sed 's/\.sh$//' | grep -v common | tr '\n' ' ')）"
 
 : "${ROOTFS_SIZE_MB:=6144}"   # 与 scripts/rootfs/lib.sh 保持一致
+if [ "${ROOTFS_REUSE:-${REUSE:-0}}" = 1 ]; then
+	log "增量构建：复用 $OUT_DIR/cache/rootfs-base-${DESKTOP:-none}.tar.zst（跳过 pacman 装包 / TouchpadEmulator / yay+pi）"
+fi
 log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
 beat_start "rootfs 构建中（arm64 容器）" \
@@ -66,6 +69,9 @@ docker run --rm --privileged --platform linux/arm64 \
 	-e ALARM_MIRROR="${ALARM_MIRROR:-}" \
 	-e WS_THEME="${WS_THEME:-1}" \
 	-e GEMINI_SHELL_EXTRAS="${GEMINI_SHELL_EXTRAS:-1}" \
+	-e ROOTFS_REUSE="${ROOTFS_REUSE:-${REUSE:-0}}" \
+	-e PACK_ON_HOST="$([ "${ROOTFS_PACK:-host}" = container ] && echo 0 || echo 1)" \
+	-e ROOTFS_REUSE_FORCE="${ROOTFS_REUSE_FORCE:-0}" \
 	-e PI_API_KEY_ENV="${PI_API_KEY_ENV:-DEEPSEEK_API_KEY}" \
 	-e TARBALL_NAME="$(basename "$TARBALL")" \
 	-v "$PWD/$OUT_DIR:/out" \
@@ -82,6 +88,17 @@ docker run --rm --privileged --platform linux/arm64 \
 _rc=$?
 beat_stop
 [ "$_rc" = 0 ] || die "rootfs 构建失败（退出码 $_rc）"
+
+# 打包（mke2fs + tar.zst）默认在原生 x86_64 容器里做：同样一棵树，qemu 里 371 s，
+# 宿主原生 ~70 s。ROOTFS_PACK=container 时容器内已经打好了，这里跳过。
+if [ "${ROOTFS_PACK:-host}" != container ]; then
+	stage "宿主打原生打包（mke2fs + tar.zst）"
+	beat_start "原生打包" 'echo "rootfs $(du -sm "$ROOTFS_DIR" 2>/dev/null | cut -f1) MB"'
+	DESKTOP="${DESKTOP:-none}" \
+		ROOTFS_UPDATE_BASE="$([ "${ROOTFS_REUSE:-${REUSE:-0}}" = 1 ] && echo 0 || echo 1)" \
+		bash scripts/72-pack-rootfs.sh
+	beat_stop
+fi
 
 # Keep one image per desktop flavour: every build overwrites the generic
 # gemini-rootfs.img, and rebuilding a flavour takes ~30 min (qemu + mke2fs), so
