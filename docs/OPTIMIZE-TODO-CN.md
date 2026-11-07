@@ -17,8 +17,8 @@
 | 温度 | soc 52.8 °C |
 | 系统 | `running`，0 failed units，内核 error/fault 0 条，810 包，/ 用 9.4 G / 57 G |
 | 已通 | 键盘/Esc 电源键、触摸板模拟、Wi-Fi(WMM/HT + CQM 漫游)、蓝牙、扬声器、**麦克风（`parecord` 实测有声）**、JPEG 硬编解、fgadc、GPU 提频、pi/yay/zsh/nerd font |
-| 部分 | GNSS（DSP 数据已通、有开关和底栏图标；还缺**位置解算**与 geoclue） |
-| 未通 | 摄像头、蜂窝基带、H.264 硬解、DPMS 息屏、USB-C host/OTG |
+| 部分 | GPS（DSP 协议/星历/GeoClue/托盘都通了；还缺 `0xfe29` 字段标定和**位置解算**，需一次强信号抓包） |
+| 未通 | 摄像头、蜂窝基带、H.264 硬解、DPMS 息屏 |
 
 ---
 
@@ -95,6 +95,10 @@
 `3389` 在听，spectacle 截图 1.41 MB（桌面正常）。
 
 `ksecretd`（68 MB）没动：KWallet 虽在自动登录下解不开，但 KDE 组件会读它，动了容易出对话框。
+
+> ⚠️ 口径提醒：RSS 求和**不是**可回收内存的估计。单独把 baloo(37 MB) + kaccess(61 MB) 两个进程杀掉，
+> `free -m` 的 used 只降了约 30 MB（1297 → 1267）。所以上面的 190 MB 里含"开机单元调整 + 测量时机"的成分，
+> 任何再优化都用 `used/available`（重启后）来度量，不要用 RSS 相加。
 
 ## 4. ✅ 合盖省电（自研 lid 守护 + 救生定时器，2026-11-06 22:2x 完成）
 
@@ -428,3 +432,18 @@ U 盘/U 盘 exFAT 挂载不需要额外装东西。
 | H.264/HEVC 硬解 | `CONFIG_VIDEO_MEDIATEK_VPU` 未开且**无 VPU 固件**；只有 JPEG 两条 M2M。1080p 软解约 10× 实时，能看但费电 |
 | cpuidle / suspend-to-RAM | PSCI 深睡要 SPM 程序；试 vendor `0x0010000` **直接挂死**（`docs/CPUIDLE-CN.md`）；sleep targets 现已 mask |
 | DPMS 息屏 | 面板驱动 DSI generic write 在 CRTC 重编程后不返回，改它要动 mtk-drm，风险大于收益；用"合盖降背光"替代（见第 4 项） |
+
+## 13. ✅ WiFi 每次重启换 IP（2026-11-07 14:4x，已修并进镜像）
+
+- **现象**：重启后设备在局域网换地址（.155 → .171 → .137），每次都得重扫网段。
+- **根因**：出厂 NVRAM 没烧 WiFi MAC，CONSYS 固件**每次上电自己编一个**；
+  `radio.c` 直接采用 `capability->mac_address`，而 DHCP 的 client-id 就是 `01:<MAC>`
+  → 路由器每次都当新设备发新租约。驱动没有 `.ndo_set_mac_address`，NM 也改不动
+  （日志 `failed to set MAC address to BE:6F:… (scanning)`）。
+- **修法**：`patches/kernel/0043` 加 `mac_override` module 参数（探测阶段覆盖，
+  这是固件唯一会学到站点地址的时机）+ `gemini-wifi-mac` 按 **eMMC 序列号派生** `02:xx:…`
+  （存 `/var/lib/gemini/wifi-mac`，写 `/etc/modprobe.d/10-gemini-wifi-mac.conf`）
+  + `gemini-wifi-mac.service`（`Before=gemini-wifi.service`）。
+- **为什么不会冲突**：地址只由序列号决定 → A=`02:31:c4:4c:ff:8e`、B=`02:7a:32:bd:bf:2c`；
+  重刷镜像也不变（不想固定可用 `gemini-wifi-mac random`）。
+- **实测**：第 1 次重启 MAC 变、拿到 .137；第 2 次重启 **MAC 与 IP 都不变**，`ping 1.1.1.1` 通。
