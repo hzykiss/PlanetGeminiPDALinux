@@ -421,6 +421,7 @@ patch 0042-gnss-emi-window-module-params.patch
 patch 0043-wifi-mt6797-mac-override-param.patch
 patch 0044-power-gauge-ignore-charger-adc-zero.patch
 patch 0045-power-charger-log-empty-adc.patch
+patch 0046-power-publish-filtered-current.patch
 
 <!-- MANIFEST-END -->
 

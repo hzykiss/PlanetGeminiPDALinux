@@ -66,6 +66,8 @@ install_bc_if_needed
 #   0044 power: a zero charger ADC field is not 2.304 V, and a sub-3.0 V sample
 #        must never reach the "pack is empty" rule (it published 0 % while the
 #        board was still drawing 650 mA)
+#   0046 power: publish a median-filtered battery current, so one bad latch cannot
+#        make UPower show the pack as discharging (the icon flicker)
 #   0045 power: log (rate limited) when the charger ADC has no conversion latched,
 #        so a boot can be audited for the glitch 0044 now hides
 #   0043 wifi: mt6797: mac_override module param, because the firmware invents a
@@ -131,7 +133,8 @@ for p in \
 	patches/kernel/0042-gnss-emi-window-module-params.patch \
 	patches/kernel/0043-wifi-mt6797-mac-override-param.patch \
 	patches/kernel/0044-power-gauge-ignore-charger-adc-zero.patch \
-	patches/kernel/0045-power-charger-log-empty-adc.patch; do
+	patches/kernel/0045-power-charger-log-empty-adc.patch \
+	patches/kernel/0046-power-publish-filtered-current.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

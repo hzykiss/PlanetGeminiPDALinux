@@ -1,0 +1,48 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: publish a filtered battery current
+
+A single FGADC latch reading as a discharge while the charger is pushing 400 mA
+in is enough for UPower to show the pack as discharging for its whole 30 s poll,
+and that is the battery icon flickering between charging and not charging.  The
+model already keeps a 5-sample median for its own use; publish it (before the IR
+clamp, which is meant to bound the OCV correction, not the reading).
+
+---
+--- a/drivers/power/supply/mt6351-fgadc-model.h
++++ b/drivers/power/supply/mt6351-fgadc-model.h
+@@ -74,6 +74,14 @@
+ 	int window_count;
+ 	int window_index;
+ 	int empty_samples;
++	/*
++	 * Median of the current window before any IR clamp.  This is what the
++	 * driver publishes as CURRENT_NOW: the latch drops a sample every so
++	 * often (it reads as if the pack were being discharged while the charger
++	 * is pushing 400 mA in), and a single such sample is enough to make
++	 * UPower flip the battery to "discharging" for its next 30 second poll.
++	 */
++	int filtered_current_ua;
+ };
+ 
+ /* All callers interpolate inside validated, nonempty table bounds. */
+--- a/drivers/power/supply/mt6351-fgadc.c
++++ b/drivers/power/supply/mt6351-fgadc.c
+@@ -732,7 +732,17 @@
+ 			POWER_SUPPLY_STATUS_NOT_CHARGING;
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+-		val->intval = current_ua;
++		/*
++		 * Publish the median of the last few samples rather than this one
++		 * latch.  A single sample that reads as a discharge while the
++		 * charger pushes current in is enough for UPower to show the pack as
++		 * discharging for a whole poll interval, which is the battery icon
++		 * flickering between "charging" and "not charging".
++		 */
++		if (fg->estimate.initialized)
++			val->intval = fg->estimate.filtered_current_ua;
++		else
++			val->intval = current_ua;
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+ 		val->intval = charge_counter_uah;
