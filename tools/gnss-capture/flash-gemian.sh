@@ -126,6 +126,12 @@ if [ -n "$expect_port" ]; then
 	for d in /sys/bus/usb/devices/*; do
 		[ -f "$d/idVendor" ] || continue
 		[ "$(cat "$d/idVendor" 2>/dev/null)" = "0e8d" ] || continue
+		# 只看 SPFT 真能抓到的阶段：BROM(0003) / preloader(2000)。
+		# 2001 是 DA 模式，SPFT 不会认领它，没必要因此拒绝别的板子。
+		case "$(cat "$d/idProduct" 2>/dev/null)" in
+		0003|2000) : ;;
+		*) continue ;;
+		esac
 		name="$(basename "$d")"
 		found="$found $name"
 		if [ "$name" != "$expect_port" ]; then
@@ -215,7 +221,11 @@ if [ "$rc" -eq 0 ]; then
 	for d in /sys/bus/usb/devices/*; do
 		[ -f "$d/idVendor" ] || continue
 		[ "$(cat "$d/idVendor")" = "0e8d" ] || continue
-		log "re-enumerating $d to leave DA mode"
+		# 只动我们自己刷的那台：另一台如果正好也卡在 DA 模式，别去碰它的端口
+		if [ -n "$expect_port" ] && [ "$(basename "$d")" != "$expect_port" ]; then
+			continue
+		fi
+		log "re-enumerating $(basename "$d") to leave DA mode"
 		{ cat "$SUDO_PASS_FILE"; echo 0; } | sudo -S -p '' tee "$d/authorized" >/dev/null 2>&1
 		sleep 2
 		{ cat "$SUDO_PASS_FILE"; echo 1; } | sudo -S -p '' tee "$d/authorized" >/dev/null 2>&1
