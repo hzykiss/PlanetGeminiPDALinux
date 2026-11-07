@@ -2977,3 +2977,25 @@ mask `plasma-kwallet-pam.service`（自动登录没有密码可解锁）。实�
 现在默认关：不建 `plasma-workspace.target.wants` 链接、`krdpserverrc` 里 `Autostart=false`，
 证书生成 drop-in 保留。实测 `gemini-rdp on` → 3389 立刻在听；`gemini-rdp off` → 停掉并取消自启，
 `status` 会多打一行"默认关闭"的提示。
+
+## 2026-11-07 19:0x-19:3x 进度刷成 3 秒 / 合盖深省电开关页 / 全量重构建
+
+**进度**：`scripts/lib-progress.sh` 的心跳从 10 秒改成 **3 秒**（`PROGRESS_BEAT_SEC` 可改），
+终端里用 `\r` 原地刷新一行、写日志时每 3 秒一行；带总耗时、当前阶段 `[n/11 名字 Xs]`、
+提示（装包阶段数已装包数、mke2fs/zstd 数树大小）、负载和可用内存。外层包住 docker 的心跳
+用步长 5（15 秒一行）避免和容器内那层双倍刷屏；当前阶段通过 `/tmp/.gemini-build-progress`
+传给心跳子 shell（子 shell 看不到主 shell 后来改的变量）。
+
+**合盖深省电**：`gemini-config` 新增主菜单 **7 合盖省电**（`lidpower lidgpu lidwifi lidbt
+lidcpuoff` 一页 checklist，默认全开）。合盖时除了背光 0 + CPU eco，还会把 GPU 钉 238 MHz、
+`nmcli radio wifi off`、`systemctl stop bluetooth`、cpu8/9 offline；开盖全部恢复。
+实测：合盖 → 亮度 0 / cpu8/9 offline（在线核 0-7）/ wlan0 down / bluetooth inactive /
+GPU 238 MHz；开盖 → 全恢复。**没有硬件断电**（DSI/OVL 那 14 个显示时钟合盖时还是
+enable_cnt=1，pm_genpd 域仍是 on），真 suspend 要 SPM，见 OPTIMIZE item 11。
+
+**全量构建**：`DESKTOP=kde make arch-x25-spflash` 32m45s 完成，
+`out-gemini/gemini-rootfs-kde.img`（6.0G，4.7G 已用 / 894M 可用）+
+`out-gemini/gemini-archlinux-x25-wifi-spflash.zip`（1.87G，含 p22 boot 10487808 /
+p29 rootfs / p32 hostkey）。镜像核对：合盖五项默认全开、`kwalletrc` 关钱包、
+`kwallet.portal.disabled`、krdp `Autostart=false` 且无 wants 链接、2 个 WiFi 档案、
+DSP 镜像 61440 字节、firefox 在。

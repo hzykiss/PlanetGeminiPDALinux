@@ -32,6 +32,9 @@ _BEAT_HINT=
 _BEAT_T0=0
 _PROG_TTY=0
 [ -t 2 ] && _PROG_TTY=1
+# 心跳跑在后台子 shell 里，看不到主 shell 后来更新的 _PROG_NAME/_PROG_IDX，
+# 所以当前阶段同时写一份到文件，tick 里读它（否则阶段切换后心跳还报上一阶段）。
+_PROG_FILE=${PROGRESS_STATE_FILE:-/tmp/.gemini-build-progress}
 
 # 把秒数格式化成 12m05s / 1h02m03s
 _prog_elapsed() {
@@ -70,11 +73,19 @@ stage() {
 		printf '\n\033[1;35m[%s%s]\033[0m \033[1m%s\033[0m\n' \
 			"$_PROG_IDX" "${_PROG_TOTAL:+/$_PROG_TOTAL}" "$name" >&2
 	fi
+	# 给心跳子 shell 用（它看不到这里更新过的变量）；时间是 epoch，和 tick 的 now 同源
+	printf '%s|%s|%s|%s\n' "$_PROG_IDX" "$_PROG_TOTAL" "$name" "$(date +%s)" \
+		> "$_PROG_FILE" 2>/dev/null || true
 }
 
 # 一行进度：⏳ 12m05s [2/11 装包] 431 个包 · 负载 3.2 · 可用 7.9G
 _prog_line() {
-	local now el msg hint load avail
+	local now el msg hint load avail st
+	# 当前阶段以文件为准（子 shell 里的变量是 beat_start 那一刻的快照）
+	if [ -r "$_PROG_FILE" ]; then
+		IFS='|' read -r st_idx st_total st_name st_t0 < "$_PROG_FILE" 2>/dev/null || true
+		[ -n "${st_name:-}" ] && { _PROG_IDX=$st_idx; _PROG_TOTAL=$st_total; _PROG_NAME=$st_name; _PROG_T0=$st_t0; }
+	fi
 	now=$(date +%s)
 	el=$((now - PROGRESS_EPOCH))
 	msg="$( [ $((now % 6)) -lt 3 ] && echo '⏳' || echo '⌛' ) $(_prog_elapsed "$el")"
@@ -83,9 +94,9 @@ _prog_line() {
 	fi
 	if [ -n "${_PROG_NAME:-}" ] && [ "${_PROG_IDX:-0}" -gt 0 ] 2>/dev/null; then
 		if [ "${_PROG_TOTAL:-0}" -gt 0 ] 2>/dev/null; then
-			msg="$msg ［${_PROG_IDX}/${_PROG_TOTAL} ${_PROG_NAME} $((SECONDS - _PROG_T0))s］"
+			msg="$msg ［${_PROG_IDX}/${_PROG_TOTAL} ${_PROG_NAME} $((now - _PROG_T0))s］"
 		else
-			msg="$msg ［${_PROG_NAME} $((SECONDS - _PROG_T0))s］"
+			msg="$msg ［${_PROG_NAME} $((now - _PROG_T0))s］"
 		fi
 	fi
 	if [ -n "${_BEAT_HINT:-}" ]; then
