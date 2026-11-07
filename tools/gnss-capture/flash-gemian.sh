@@ -26,6 +26,7 @@ WAIT_SECONDS="${WAIT_SECONDS:-300}"
 
 reboot_host=""
 expect_serial="${EXPECT_SERIAL:-}"
+expect_port="${EXPECT_PORT:-}"
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--reboot) reboot_host="$2"; shift 2 ;;
@@ -35,6 +36,8 @@ while [ $# -gt 0 ]; do
 	# was raced by A and the "wrong" board got the image.
 	# A = 0x22da8f3a, B = 0x5b3ff93b; read it with
 	#   ssh root@<ip> cat /sys/block/mmcblk0/device/serial
+	# 冷启动时 preloader 落在哪个 USB 口才是可靠的区分手段（序列号阶段读不到）
+	--expect-port) expect_port="$2"; shift 2 ;;
 	--expect-serial) expect_serial="$2"; shift 2 ;;
 	*) die "unknown option $1" ;;
 	esac
@@ -112,6 +115,27 @@ if [ -n "$expect_serial" ]; then
 			die "$reboot_host 的 eMMC 序列号是 '${got:-读不到}'，期望 '$expect_serial'：拒绝刷机"
 		fi
 		log "目标确认：$reboot_host eMMC 序列号 $got"
+	fi
+fi
+
+# --- preloader port guard -------------------------------------------------
+# 两台板子的 preloader VID/PID、序列号字符串完全相同，而 preloader 阶段读不到
+# eMMC 序列号 —— 冷启动时唯一可靠的区分手段是 USB 口。调用方点名 B 所在的口。
+if [ -n "$expect_port" ]; then
+	found=""
+	for d in /sys/bus/usb/devices/*; do
+		[ -f "$d/idVendor" ] || continue
+		[ "$(cat "$d/idVendor" 2>/dev/null)" = "0e8d" ] || continue
+		name="$(basename "$d")"
+		found="$found $name"
+		if [ "$name" != "$expect_port" ]; then
+			die "preloader 出现在 $name，但期望 $expect_port：可能是另一台板子，拒绝刷机"
+		fi
+	done
+	if [ -n "$found" ]; then
+		log "preloader 端口确认：$found（期望 $expect_port）"
+	else
+		log "还没看到 preloader；SPFT 会自己扫，等 $expect_port 那台开机"
 	fi
 fi
 
