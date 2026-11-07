@@ -1,73 +1,97 @@
 #!/bin/bash
-# gemini-gnss — CONSYS/BORA GNSS 接收机的开关与诊断
+# gemini-gnss — CONSYS/BORA GNSS 接收机（DSP）开关与诊断
 #
-# 现状（2026-11-05）：主线驱动把 STP task 2 当字节管道用是通的，但 DSP 起来后
-# 不发数据。已知两条结论：
-#   1. GFNS(A5) 启动序列（0x13→0x14→0x44→0x83→0x40）发过去零回应，
-#      和 ixoo 项目的 T3 结论一致（他们那边直接触发固件异常）。
-#   2. 原厂真正的 boot 是 `AA F0 … AA 0F` 帧 + 从 libmnl.so 里取 DSP 镜像，
-#      并且整套协议在用户态（内核只是管道）。移植方案见 docs/PROGRESS-CN.md 续十三。
-# 因此本脚本目前只做状态检查和回归探测；等 minihost 移植完成，
-# 它的 daemon 就挂在 start/stop 里。
+#   sudo gemini-gnss on|off|toggle   开关（= systemctl enable/disable --now gemini-gnss.service）
+#   sudo gemini-gnss status          状态（单元 + 设备节点 + /run/gemini-gnss/status）
+#   sudo gemini-gnss provision FILE  用**你自己**的厂商 libmnl.so 配好 DSP 镜像
+#   sudo gemini-gnss probe           只做一次状态/驱动检查，不开 DSP
 #
-# 用法：gemini-gnss status|probe|start|stop
+# 镜像属厂商固件，仓库里没有：必须在一台有厂商 libmnl.so 的机器上 provision 一次。
+# 真机 Gemian 用的那份在 libmnl.so 偏移 2008669、长度 61440，
+# sha256 898a5cca5aa3011d119a7c92a1c74720753a2b1c03e253cfd88bad4f8966f603。
 set -u
 
+UNIT=gemini-gnss.service
 DEV=/dev/gnss0
+DIR=/etc/gemini/gnss
+IMG="$DIR/dsp-image.bin"
+STA=/run/gemini-gnss/status
+SHA=898a5cca5aa3011d119a7c92a1c74720753a2b1c03e253cfd88bad4f8966f603
+OFF=2008669
+LEN=61440
 
-status() {
-	echo "设备节点："
-	if [ -e "$DEV" ]; then
-		echo "  $DEV 存在（$(stat -c '%A %U:%G' "$DEV" 2>/dev/null)）"
-		grep -q gnss /proc/devices && echo "  已注册的 gnss 主设备：$(grep -w gnss /proc/devices)"
+say() { echo "$@"; }
+
+do_status() {
+	local en act
+	en=$(systemctl is-enabled "$UNIT" 2>/dev/null || true)
+	act=$(systemctl is-active "$UNIT" 2>/dev/null || true)
+	printf '开关      : %s（%s）\n' "$( [ "$en" = enabled ] && echo 开 || echo 关 )" "${en:-unknown}"
+	printf '服务      : %s\n' "${act:-unknown}"
+	printf '设备节点  : %s\n' "$( [ -e "$DEV" ] && echo "$DEV 存在" || echo "$DEV 缺失" )"
+	if [ -f "$IMG" ]; then
+		printf 'DSP 镜像  : %s（%s 字节）\n' "$IMG" "$(stat -c %s "$IMG")"
 	else
-		echo "  $DEV 不存在 —— 没有 gnss 驱动（主线需要 CONFIG_GNSS=y + mt6797 的会话实现）"
+		printf 'DSP 镜像  : 没有（先跑 sudo gemini-gnss provision <libmnl.so>）\n'
 	fi
-	echo "模块："
-	lsmod 2>/dev/null | grep -E "^(gnss|mt6797_consys|hci_mt6797|mt6797_wifi)" | sed 's/^/  /' || true
-	echo "开关状态："
-	printf '  gemini-gnss.service: %s / %s\n' \
-		"$(systemctl is-enabled gemini-gnss.service 2>/dev/null || echo disabled)" \
-		"$(systemctl is-active gemini-gnss.service 2>/dev/null || echo inactive)"
-	echo "内核最近关于 GNSS/CONSYS 的记录："
-	journalctl -k -b --no-pager 2>/dev/null | grep -iE "gnss|consys.*(gps|fw)|bora" | tail -5 | sed 's/^/  /' || true
-	echo
-	echo "提示：真正能出数据的方案是 AA F0 的 DSP 镜像加载（续十三），GFNS 已知不行。"
+	if [ -r "$STA" ]; then
+		local sats frames note nsat
+		sats=$(sed -n 's/^sats=//p' "$STA"); frames=$(sed -n 's/^frames=//p' "$STA")
+		note=$(sed -n 's/^note=//p' "$STA"); nsat=$(sed -n 's/^nsat=//p' "$STA")
+		printf '运行信息  : %s，已收 %s 帧\n' "${note:--}" "${frames:-0}"
+		printf '测到卫星  : %s 颗%s\n' "${nsat:-0}" "$( [ -n "${sats:-}" ] && echo "（${sats}）" )"
+		local fix lat lon alt
+		fix=$(sed -n 's/^fix=//p' "$STA"); lat=$(sed -n 's/^lat=//p' "$STA")
+		lon=$(sed -n 's/^lon=//p' "$STA"); alt=$(sed -n 's/^alt=//p' "$STA")
+		if [ "${fix:-0}" = 1 ] && [ -n "$lat" ] && [ -n "$lon" ]; then
+			printf '位置      : %s, %s%s\n' "$lat" "$lon" "$( [ -n "$alt" ] && echo "（海拔 ${alt} m）" )"
+		else
+			printf '位置      : 还没定位（正在搜星）\n'
+		fi
+	fi
 }
 
-# 已知无效，但留作回归：GFNS 启动序列（A5 帧，见 docs/PROGRESS-CN.md 续十二）
-probe() {
-	[ -e "$DEV" ] || { echo "没有 $DEV"; return 1; }
-	exec 3<>"$DEV" || { echo "打不开 $DEV"; return 1; }
-	local Z='\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
-	local CFG='\x01\x00\x00\x02\x00\x64\x00\x00\xff\xd0\x07\x80\xba\x8c\x01\x00\xc2\x01\x00\xe8\x03\x00\x00\x00\xf0\x00\x00\x80\x97\x67\xff\xff\x02'"$Z"
-	local Y M D h m s
-	read -r Y M D h m s < <(date -u '+%Y %m %d %H %M %S')
-	u() { printf '\\x%02x' $(( $1 & 255 )); }
-	local UTC
-	UTC="$(u $((Y-1900)))$(u $((10#$M-1)))$(u $((10#$D)))$(u $((10#$h)))$(u $((10#$m)))$(u $((10#$s)))"'\x00\x00\x00\x00\x00\x00'
-	frame() {
-		local t=$1 p=$2 n=$3 lh=$(( $3 >> 8 )) ll=$(( $3 & 255 ))
-		local cs=$(( (0 + $1 + lh + ll) & 255 ))
-		printf '%b' "\xa5\x00$(printf '\\x%02x' $t)$(printf '\\x%02x' $lh)$(printf '\\x%02x' $ll)$(printf '\\x%02x' $cs)$p\xa3" >&3
-	}
-	echo "发送 GFNS 启动序列（0x13 0x14 0x44 0x83 0x40）"
-	frame 0x13 "" 0; frame 0x14 "$CFG" 49; frame 0x44 '\x00\x00\x00\x00' 4
-	frame 0x83 "$UTC" 12; frame 0x40 "" 0
-	echo "监听 10 s（预期：零字节，证明 GFNS 不是那条路）"
-	timeout 10 od -An -tx1 -w32 <&3 | head -20
-	exec 3<&-
+do_probe() {
+	[ -e "$DEV" ] || { say "没有 $DEV：gnss/CONSYS 驱动没起来"; return 1; }
+	say "设备节点: $(stat -c '%A %U:%G' "$DEV")"
+	lsmod | grep -E "^(gnss_mtk_consys|mt6797_consys|hci_mt6797|mt6797_wifi)" | sed 's/^/模块 /'
+	journalctl -k -b -o cat 2>/dev/null | grep -iE "consys|gnss" | tail -3 | sed 's/^/内核 /'
 }
 
-start() {
-	status | sed 's/^/gemini-gnss: /'
-	# 移植 minihost 后：这里 exec 出 daemon（或用 Type=simple 的独立单元）
-	echo "gemini-gnss: DSP 镜像加载方案尚未落地（docs/PROGRESS-CN.md 续十三），服务仅占位"
+do_provision() {
+	local src=${1:-}
+	[ -n "$src" ] && [ -r "$src" ] || { say "用法: gemini-gnss provision <libmnl.so>"; return 2; }
+	install -d -m 755 "$DIR"
+	python3 - "$src" "$IMG" "$OFF" "$LEN" "$SHA" <<'PY'
+import hashlib, sys
+src, dst, off, ln, want = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+data = open(src, "rb").read()
+img = data[off:off+ln]
+if len(img) != ln:
+    sys.exit("文件太短：%s 只有 %d 字节" % (src, len(data)))
+got = hashlib.sha256(img).hexdigest()
+if got != want:
+    sys.exit("偏移 %d/%d 处不是那份镜像（sha256 %s…，期望 %s…）\n"
+             "说明这个 libmnl.so 不是真机 Gemian 那版，找不到就不要硬灌"
+             % (off, ln, got[:16], want[:16]))
+open(dst, "wb").write(img)
+print("已写入 %s（%d 字节，sha256 校验通过）" % (dst, ln))
+PY
+	chmod 644 "$IMG"
+	# 头部也落一份（可读、可改；缺省值在 gemini-gnssd 里）
+	if [ ! -f "$DIR/header.hex" ]; then
+		printf '%s\n' "1a0000000000c301a502000000000078008004807b002c000000000005009d006f3c8889a2040000dc00c10028005c4a1e00c53728005c4a8f65070000002800ff008000470064005000d8005000bb0003003c006f00890088000200fb000100000048494a4b4c4d4e4f" > "$DIR/header.hex"
+		chmod 644 "$DIR/header.hex"
+	fi
 }
-
-stop() { echo "gemini-gnss: 停止"; }
 
 case "${1:-status}" in
-	status|probe|start|stop) "$1" ;;
-	*) echo "用法: gemini-gnss status|probe|start|stop" >&2; exit 2 ;;
+	on)      systemctl enable --now "$UNIT" && say "GPS 已开启" || say "打开失败（看 journalctl -u $UNIT）" ;;
+	off)     systemctl disable --now "$UNIT" && say "GPS 已关闭" || say "关闭失败" ;;
+	toggle)  if systemctl is-active --quiet "$UNIT"; then exec "$0" off; else exec "$0" on; fi ;;
+	restart) systemctl restart "$UNIT" && say "已重启" ;;
+	status)  do_status ;;
+	probe)   do_probe ;;
+	provision) shift; do_provision "${1:-}" ;;
+	*) say "用法: gemini-gnss on|off|toggle|restart|status|probe|provision <libmnl.so>"; exit 2 ;;
 esac

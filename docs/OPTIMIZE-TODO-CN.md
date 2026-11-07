@@ -189,6 +189,11 @@ DT `polling-delay` 100 → **1000**（`polling-delay-passive` 保持 40，真正
 （`0xfe29` 902 / `0xfe2c` 373 / `0xfe28` 372 / `0xfe30` 372 / `0xfe37` 373 / `0xfe14` 18），
 `0xfe29` 解扰后是 GPS PRN/载噪比。抓法：`liblogw.c`（只拦 write）+ `hal110`（110 字节抽象地址触发）。
 
+**2026-11-07 11:xx 已完成的部分**：做成了可用功能——`gemini-gnssd`（灌镜像 + 每秒喂帧 +
+解扰统计）、`gemini-gnss`（on/off/status/provision）、`gemini-config` 里的 GPS 开关
+（**默认关**）、以及底栏托盘图标 `gemini-gnss-tray`（开=跟随主题白色、关=灰色，
+尺寸对齐 Breeze 的 SD 卡图标；菜单里有 `状态` 与 `位置：经纬度` 一行）。
+
 剩余工作（产品化，非协议）：
 1. 把"头部 + 用户自备镜像（偏移/长度/sha256 校验）"固化进 `gemini-gnss`，开机自动灌；
 2. 把 `0xFE28/29/2C/30/37` 解扰 + 解析接成 NMEA/位置（收包 map 见 PROGRESS 续十三）；

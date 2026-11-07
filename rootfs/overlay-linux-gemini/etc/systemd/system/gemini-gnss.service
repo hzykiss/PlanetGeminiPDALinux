@@ -1,16 +1,16 @@
 [Unit]
-Description=Gemini GNSS receiver (CONSYS/BORA, experimental)
+Description=Gemini GNSS receiver (CONSYS/BORA DSP, host-side AA F0 protocol)
 Documentation=file:/usr/share/doc/gemini/PROGRESS-CN.md
-# 不写 After=multi-user.target：那是 ordering cycle 的老坑（Kali 上踩过，
-# systemd 会静默丢掉 job）。
 ConditionPathExists=/dev/gnss0
+After=dev-gnss0.device
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/bin/gemini-gnss start
-ExecStop=/usr/local/bin/gemini-gnss stop
-TimeoutStartSec=30
+Type=simple
+ExecStart=/usr/local/bin/gemini-gnssd
+Restart=on-failure
+RestartSec=5
+# 镜像缺失/驱动没起来时不要反复重启打日志
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target

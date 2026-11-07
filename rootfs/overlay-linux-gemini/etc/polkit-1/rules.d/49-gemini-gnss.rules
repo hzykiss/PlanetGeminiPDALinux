@@ -1,0 +1,14 @@
+// 托盘图标（以桌面用户身份运行）开关 GNSS 时不要弹密码框。
+// 只放行 wheel 组对 gemini-gnss.service 的启停/启用停用，其它单元一概不放行。
+// 不要求 subject.local/active：这台机器只有一个桌面用户，且 GNSS 开关本身无害；
+// 要求 local 会让"从 ssh 里启动的托盘"拿不到权限（实测 polkit 直接拒）。
+polkit.addRule(function (action, subject) {
+    if (!subject.isInGroup("wheel"))
+        return null;
+    if (action.id != "org.freedesktop.systemd1.manage-units" &&
+        action.id != "org.freedesktop.systemd1.manage-unit-files")
+        return null;
+    if (action.lookup("unit") === "gemini-gnss.service")
+        return polkit.Result.YES;
+    return null;
+});

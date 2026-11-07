@@ -31,7 +31,10 @@
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
 | `gemini-remote-exec` | 应急命令通道：`gemini-remote-exec.socket` 在 2222 监听但只允许 10.15.0.0/16（USB 线侧），每连接一个 `gemini-remote-exec@.service`；每行一条 `bash -c`，`__END__ rc=n` 结束。sshd 起不来时仍能进设备（`tools/gemini-remote.sh`），`/etc/gemini/no-remote-exec` 可关闭 |
 | `gemini-build-module` | 用镜像自带的内核头编译树外模块（自动 modules_prepare，LLVM=1） |
-| `gemini-gnss` / `gemini-nextkde` / `gemini-kos-wait` | 实验性 GNSS、KOS 桌面 |
+| `gemini-gnss` | GPS（CONSYS/BORA DSP）开关/诊断：`on/off/toggle/status/probe/provision` |
+| `gemini-gnssd` | GPS 守护进程：灌 DSP 镜像 + 每秒喂帧 + 解扰收测量（`gemini-gnss.service` 跑它） |
+| `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点一下开/关，菜单里显示卫星数/**经纬度** |
+| `gemini-nextkde` / `gemini-kos-wait` | KOS 桌面 |
 
 ## 3. systemd 单元（overlay `etc/systemd/system/`，28 个）
 - `cpufreq-dt-order.timer`
@@ -250,6 +253,8 @@ cmd gemini-firstboot-resize
 cmd gemini-flash-boot
 cmd gemini-forward-early-log
 cmd gemini-gnss
+cmd gemini-gnssd
+cmd gemini-gnss-tray
 cmd gemini-gpu-freq
 cmd gemini-health
 cmd gemini-info
@@ -295,6 +300,22 @@ unit gemini-early-log-forward.service
 unit gemini-fg-log.service
 unit gemini-firstboot-resize.service
 unit gemini-gnss.service
+
+### GPS（CONSYS/BORA DSP）的数据面与托盘图标（2026-11-07）
+
+* `gemini-gnss.service` = `Type=simple` 跑 `/usr/local/bin/gemini-gnssd`；`ConditionPathExists=/dev/gnss0`。
+* **DSP 镜像不在仓库里**（厂商固件）：构建时如果 `~/gemini-gnss/dsp-image.bin`
+  （或 `$GNSS_IMAGE`）存在且 sha256 = `898a5cca…`（61440 字节），`scripts/rootfs/build.sh`
+  会烤进 `/etc/gemini/gnss/dsp-image.bin`；设备上也可以
+  `sudo gemini-gnss provision <你的厂商 libmnl.so>` 自己配。
+* 默认**关**：`/etc/gemini-config/state.conf` 里 `gnss=1`（0=开/1=关，和其它开关一致）。
+* 托盘图标：`/usr/share/icons/hicolor/scalable/apps/gemini-gnss.svg`（开，跟随面板前景色）
+  与 `gemini-gnss-off.svg`（关，灰色）；`gemini-gnss-tray` 自己把 SVG 渲成 ARGB pixmap
+  再上色，并以 `IconName=""` + `IconPixmap` 交给 Plasma（IconName 非空时 Plasma 会忽略 pixmap）。
+* 权限：`/etc/polkit-1/rules.d/49-gemini-gnss.rules` 只放行 wheel 组对
+  `gemini-gnss.service` 的 **manage-units**（start/stop）。enable/disable 需要
+  manage-unit-files，polkit 默认拒 → 托盘因此只用 start/stop，开机是否自启看 `state.conf`。
+* 自启动：`rootfs/desktop-configs/kde/autostart/gemini-gnss-tray.desktop`。
 unit gemini-gpu-freq.service
 unit gemini-nextkde-install.service
 unit gemini-pstore-forward.service

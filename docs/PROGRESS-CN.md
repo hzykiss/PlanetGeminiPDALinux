@@ -2810,3 +2810,32 @@ Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
 结论：**协议、分片、pacing、内核驱动全部 OK**；之前两周的静默纯粹是因为镜像/头部来自另一家
 厂商包（FOTA6 的 39192 字节那张图在我们这颗 CONSYS 上就是起不来）。
 剩下的是产品化：把这一对（用户自备镜像 + 抓到的头部）固化进 `gemini-gnss`，接 NMEA/位置输出。
+
+### ★★ 2026-11-07 11:xx GPS 做成了可用功能：gemini-config 开关 + 托盘图标
+
+真机验证（设备 A，Arch KDE）已跑通：
+
+* **守护进程** `gemini-gnssd`：开机/手动 `systemctl start gemini-gnss` 后灌 44 个分片
+  （逐片等 ACK）→ 8 条 `0xFE05` setup → 每秒 `0xFE00/01/03/04/08/1C/05 29`；
+  接收线程把 `0xFE2x` 解扰（ror3 ^ 0x59），统计帧数、卫星号、有效通道，
+  状态写到 `/run/gemini-gnss/status`（key=value，托盘与 `gemini-gnss status` 都读它）。
+  实测 12 秒收 220~1300 帧，`sats`/`epoch` 都有值。
+* **默认关**：`state.conf` 里 `gnss=1`（0=开/1=关）。`gemini-config` 的硬件开关组、
+  `nonint do_gnss/get_gnss` 都走 `gemini-gnss on|off`。
+* **托盘图标**（`gemini-gnss-tray`，StatusNotifierItem + dbusmenu）：
+  * 开=按面板前景色上色（浅色面板画深色、深色面板画白色），关=灰色，和 WiFi 断开时的置灰一致；
+  * **图标尺寸已对齐 Breeze**（内容占画布 86%，和 SD 卡图标一样大；线宽 5）；
+  * 左键点图标弹菜单：`打开/关闭 GPS`、`状态：…`、**`位置：经纬度`（或"还没定位"）**、
+    `详情：终端运行 gemini-gnss status`；
+  * Plasma 的两个坑：① `Status=Passive` 的项会被收进"隐藏项"，所以状态恒为 `Active`；
+    ② `IconName` 非空时 Plasma 忽略 `IconPixmap` —— 想要跟随面板配色必须把 IconName 置空。
+  * 权限：`/etc/polkit-1/rules.d/49-gemini-gnss.rules` 放行 wheel 组的 manage-units；
+    enable/disable（manage-unit-files）polkit 拒，所以托盘只用 start/stop。
+* **镜像里带不带 DSP 镜像**：仓库不存厂商固件；构建机上若有 `~/gemini-gnss/dsp-image.bin`
+  （sha256 `898a5cca…`、61440 字节）就烤进 `/etc/gemini/gnss/dsp-image.bin`，
+  否则设备上 `sudo gemini-gnss provision <厂商 libmnl.so>` 自己配。
+
+**还没做的**：经纬度那一行现在恒显示"还没定位"——DSP 已经在吐 `0xFE29` 测量值，
+但要真出坐标还需要把测量值解算成位置（下一步：`0xFE2A/2B` 星历 + 最小二乘，
+或找到 DSP 自己算好的位置报文）。接口已经留好：任何解算器把
+`lat=/lon=/alt=` 写进 `/run/gemini-gnss/position`，托盘与命令行立刻显示。

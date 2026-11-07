@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GPS 托盘图标
+Comment=底栏里的 GPS 开关（StatusNotifierItem）
+Exec=/usr/local/bin/gemini-gnss-tray
+Icon=gps
+Terminal=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=KDE;

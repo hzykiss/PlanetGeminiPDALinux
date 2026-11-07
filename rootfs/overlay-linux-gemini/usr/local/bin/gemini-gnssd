@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""gemini-gnssd — 把 CONSYS/BORA 里的 GNSS 接收机（DSP）真正启动起来并常驻。
+
+背景（详见 docs/PROGRESS-CN.md）：MT6797 的 GPS 是 CONSYS 里的 BORA 核 + MNL 引擎，
+内核驱动只负责把 STP task 2 当字节管道（AA F0 帧进、帧出）。所以：
+  1. 从 /dev/gnss0 写一张**厂商 DSP 镜像**（44 个 1400 字节分片，逐片等 ACK）；
+  2. 再发 8 条 0xFE05 setup；
+  3. 之后每秒发一小组帧（0xFE00/01/03/04/08/1C/05），接收机才持续吐测量值。
+镜像和头部必须配对：真机 Gemian 用的是 libmnl 偏移 2008669、长度 61440 那一张，
+头部 byte15=0x78（120 页）、byte20=0x7b、byte22=0x2c（44 分片）。
+用别的厂商包（例如 FOTA6 那张 39192 字节的）只会 ACK 分片然后彻底静默。
+
+收到的帧是加扰的：每个字节先循环右移 3 位再异或 0x59。
+
+状态写到 /run/gemini-gnss/status（key=value），供 gemini-gnss status 和托盘图标读。
+收到 SIGTERM 时发 0xFE05 04 00 收尾再退出。
+"""
+import hashlib, os, select, signal, struct, sys, threading, time
+
+DEV      = os.environ.get("GEMINI_GNSS_DEV", "/dev/gnss0")
+IMGDIR   = os.environ.get("GEMINI_GNSS_DIR", "/etc/gemini/gnss")
+IMAGE    = os.path.join(IMGDIR, "dsp-image.bin")
+RUNDIR   = os.environ.get("GEMINI_GNSS_RUN", "/run/gemini-gnss")
+STATUS   = os.path.join(RUNDIR, "status")
+IMAGE_SHA = "898a5cca5aa3011d119a7c92a1c74720753a2b1c03e253cfd88bad4f8966f603"
+FRAG      = 1400
+HEADER_HEX = ("1a0000000000c301a502000000000078008004807b002c000000000005009d006f3c8889a2"
+              "040000dc00c10028005c4a1e00c53728005c4a8f65070000002800ff008000470064005000"
+              "d8005000bb0003003c006f00890088000200fb000100000048494a4b4c4d4e4f")
+SETUP = ["3200000100", "0a0000000000000000", "3200000000", "3600000000",
+         "2a00000000", "3400000100", "0f0000e803", "1500000200"]
+
+def log(msg):
+    sys.stderr.write("gemini-gnssd: %s\n" % msg); sys.stderr.flush()
+
+# ---------- AA F0 帧 ----------
+def stuff(b):
+    out = bytearray()
+    for x in b:
+        if x == 0xaa:   out += b"\xde\xdf"
+        elif x == 0xde: out += b"\xde\xe0"
+        else:           out.append(x)
+    return bytes(out)
+
+def unstuff(b):
+    out = bytearray(); i = 0
+    while i < len(b):
+        if b[i] == 0xde and i + 1 < len(b):
+            out.append(0xaa if b[i+1] == 0xdf else 0xde); i += 2
+        else:
+            out.append(b[i]); i += 1
+    return bytes(out)
+
+def frame(ident, payload):
+    head = struct.pack("<HH", (len(payload) + 4) & 0x0fff, ident)
+    body = head + payload
+    ck = sum(body) & 0xffff
+    return b"\xaa\xf0" + stuff(body) + struct.pack("<H", ck) + b"\xaa\x0f"
+
+def unscramble(b):
+    return bytes((((x >> 3) | ((x & 7) << 5)) ^ 0x59) for x in b)
+
+# ---------- 状态 ----------
+POSFILE = os.path.join(RUNDIR, "position")
+state = {"active": 0, "frames": 0, "sats": [], "con": "", "epoch": 0, "note": "启动中",
+         "valid": 0, "fix": 0, "lat": "", "lon": "", "alt": ""}
+state_lock = threading.Lock()
+
+def write_status():
+    with state_lock:
+        d = dict(state)
+        d["updated"] = int(time.time())
+        d["sats"] = ",".join("%d" % n for n in d["sats"][:16])
+        d["nsat"] = len(d["sats"])
+    # 位置：由外部解算器（或后续接的 gpsd/geoclue）写 /run/gemini-gnss/position，
+    # 内容形如 lat=31.2304 / lon=121.4737 / alt=12.3。没有就显示"未定位"。
+    try:
+        with open(POSFILE) as f:
+            pos = dict(l.strip().split("=", 1) for l in f if "=" in l)
+        with state_lock:
+            d["lat"] = pos.get("lat", ""); d["lon"] = pos.get("lon", "")
+            d["alt"] = pos.get("alt", "")
+            d["fix"] = 1 if (d["lat"] and d["lon"]) else 0
+    except OSError:
+        with state_lock:
+            d["fix"] = 0
+    os.makedirs(RUNDIR, exist_ok=True)
+    tmp = STATUS + ".tmp"
+    with open(tmp, "w") as f:
+        for k, v in d.items():
+            f.write("%s=%s\n" % (k, v))
+    os.replace(tmp, STATUS)
+
+# ---------- 读线程（厂商驱动的 select 不可靠，read 可能永久阻塞） ----------
+class Reader(threading.Thread):
+    """读 /dev/gnss0 的所有帧：明文 ACK 直接认，测量帧先解扰再取值。
+
+    厂商驱动的 select 不靠谱（说可读时 read 会永久阻塞），所以用独立线程一直 read。
+    """
+    def __init__(self, fd):
+        threading.Thread.__init__(self, daemon=True)
+        self.fd = fd; self.buf = b""; self.stop = False
+        self.acks = {}; self.got_header = False
+
+    def run(self):
+        while not self.stop:
+            try:
+                chunk = os.read(self.fd, 8192)
+            except OSError:
+                break
+            if not chunk:
+                time.sleep(0.05); continue
+            self.buf += chunk
+            self.parse()
+
+    def parse(self):
+        while True:
+            a = self.buf.find(b"\xaa\xf0")
+            if a < 0:
+                self.buf = self.buf[-1:] if self.buf.endswith(b"\xaa") else b""
+                return
+            b = self.buf.find(b"\xaa\x0f", a + 2)
+            if b < 0:
+                self.buf = self.buf[a:]
+                return
+            body = unstuff(self.buf[a+2:b])
+            self.buf = self.buf[b+2:]
+            if len(body) < 8:
+                continue
+            ident = struct.unpack_from("<H", body, 2)[0]
+            payload = body[4:-2]
+            if ident == 0xfe31:
+                self.got_header = True
+            elif ident == 0xfe32 and len(payload) >= 2:
+                self.acks[int.from_bytes(payload[:2], "little")] = True
+            with state_lock:
+                state["frames"] += 1
+                if 0xfe00 <= ident <= 0xfe4f and len(payload) >= 4:
+                    d = unscramble(payload)
+                    if ident == 0xfe28 and len(d) >= 8:
+                        # 每秒一个 epoch 头：从这里开始重新数"本秒有效通道"
+                        state["valid"] = 0
+                        try:
+                            state["epoch"] = struct.unpack_from("<I", d, 4)[0]
+                        except Exception:
+                            pass
+                    elif ident == 0xfe29 and len(d) >= 7:
+                        if d[6] & 0x40:
+                            state["valid"] = min(99, state.get("valid", 0) + 1)
+                        prn, con = d[1], d[2]
+                        if 1 <= prn <= 64 and prn not in state["sats"] and len(state["sats"]) < 64:
+                            state["sats"].append(prn)
+                        state["con"] = {1: "GPS", 16: "GLONASS",
+                                        32: "BDS", 2: "SBAS"}.get(con, "?%d" % con)
+
+
+def write_all(fd, data, deadline):
+    while data:
+        try:
+            n = os.write(fd, data)
+            data = data[n:]
+        except OSError as e:
+            if e.errno != 28:            # ENOSPC：STP 窗口满，等一会儿
+                raise
+            if time.time() > deadline:
+                raise
+            time.sleep(0.01)
+
+def main():
+    if not os.path.exists(DEV):
+        state["note"] = "没有 %s（gnss 驱动没起来？）" % DEV; write_status()
+        log("找不到 %s" % DEV); return 1
+
+    hdr_hex = HEADER_HEX
+    hp = os.path.join(IMGDIR, "header.hex")
+    if os.path.exists(hp):
+        hdr_hex = open(hp).read().strip().replace(" ", "")
+    header = bytes.fromhex(hdr_hex)
+    try:
+        img = open(IMAGE, "rb").read()
+    except OSError:
+        state["note"] = "缺少 DSP 镜像：%s（用 gemini-gnss provision 配好）" % IMAGE; write_status()
+        log("缺少镜像 %s" % IMAGE); return 1
+    got = hashlib.sha256(img).hexdigest()
+    if got != IMAGE_SHA:
+        state["note"] = "镜像哈希不符（%s…），拒绝加载" % got[:12]; write_status()
+        log("镜像 sha256 不符"); return 1
+
+    stop = {"flag": False}
+    def on_term(signum, frm):
+        stop["flag"] = True
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+
+    # open 会走一次 WMT 的 GPS function-on；如果上一次会话被打断（例如被外部 timeout 杀），
+    # CONSYS 会停在 OWNER_ERROR，open 返回 EIO 直到重启。重试几次再放弃，并写清原因。
+    fd = None
+    for attempt in range(4):
+        try:
+            fd = os.open(DEV, os.O_RDWR)
+            break
+        except OSError as e:
+            if attempt == 3:
+                state["note"] = "打不开 %s（%s）：CONSYS 停在上次中断的状态，重启后可恢复" % (DEV, e.strerror)
+                write_status()
+                log("open 失败 %s（重启后恢复）" % e)
+                return 1
+            time.sleep(1.0)
+    rd = Reader(fd)
+    rd.start()
+    time.sleep(0.3)
+
+    state["note"] = "正在灌镜像"; write_status()
+    write_all(fd, frame(0xfe08, header), time.time() + 5)
+    for _ in range(50):
+        if rd.got_header: break
+        time.sleep(0.1)
+    if not rd.got_header:
+        state["note"] = "DSP 没有回应 boot header（0xFE31）"; write_status()
+        log("boot header 无回应"); os.close(fd); return 1
+
+    nfrag = (len(img) + FRAG - 1) // FRAG
+    for i in range(nfrag):
+        seq = i + 1
+        part = img[i*FRAG:(i+1)*FRAG]
+        pl = struct.pack("<H", seq) + part
+        ok = False
+        for _ in range(5):
+            write_all(fd, frame(0xfe0c, pl), time.time() + 2)
+            t0 = time.time()
+            while time.time() - t0 < 1.5:
+                if rd.acks.get(seq): ok = True; break
+                time.sleep(0.004)
+            if ok: break
+        if not ok:
+            state["note"] = "分片 %d/%d 没有 ACK" % (seq, nfrag); write_status()
+            log("分片 %d 失败" % seq); os.close(fd); return 1
+    state["note"] = "镜像已灌入，运行中"; state["active"] = 1; write_status()
+
+    for h in SETUP:
+        write_all(fd, frame(0xfe05, bytes.fromhex(h)), time.time() + 2)
+
+    millis0 = int(time.time() * 1000) & 0xffffffff
+    sent_04 = False
+    tick = 0
+    while not stop["flag"]:
+        tick += 1
+        if not os.path.exists(DEV):                 # 驱动被卸载/设备消失
+            state["note"] = "设备节点消失"; step = 1
+            break
+        millis = (millis0 + tick * 1000) & 0xffffffff
+        try:
+            write_all(fd, frame(0xfe00, struct.pack("<I", millis)), time.time() + 1)
+            # 0xFE01：17 字节，bytes 11..14 = UTC 时刻（1.5 秒单位，高半字在前）
+            wk = int((time.time() - 315964800 + 18) % 604800 / 1.5) & 0xffffffff
+            st = bytearray(17)
+            st[11] = (wk >> 16) & 0xff; st[12] = (wk >> 24) & 0xff
+            st[13] = wk & 0xff;         st[14] = (wk >> 8) & 0xff
+            write_all(fd, frame(0xfe01, bytes(st)), time.time() + 1)
+            write_all(fd, frame(0xfe03, b"\x00\x00"), time.time() + 1)
+            if not sent_04:
+                write_all(fd, frame(0xfe04, b"\xff" * 28), time.time() + 1); sent_04 = True
+            write_all(fd, frame(0xfe08, bytes.fromhex("060010a8e803ffffffff")), time.time() + 1)
+            write_all(fd, frame(0xfe1c, b""), time.time() + 1)
+            write_all(fd, frame(0xfe05, b"\x29\x00"), time.time() + 1)
+        except OSError as e:
+            state["note"] = "写入失败：%s" % e; write_status()
+            log("写失败 %s" % e); break
+        if tick % 5 == 0:
+            write_status()
+        time.sleep(1.0)
+
+    # 收尾：发 stop 命令，然后立刻 _exit —— 不要 os.close(fd)：
+    # 读线程可能正阻塞在 read() 上，close 与驱动 release() 里的 WMT 事务撞车会得到 -512，
+    # 把 CONSYS 留在 OWNER_ERROR（之后 open 就一直 EIO，只能重启）。
+    try:
+        write_all(fd, frame(0xfe05, b"\x04\x00"), time.time() + 2)
+        time.sleep(0.3)
+    except OSError:
+        pass
+    state["active"] = 0; state["note"] = "已停止"; write_status()
+    log("退出（共收 %d 帧）" % state["frames"])
+    sys.stdout.flush(); sys.stderr.flush()
+    os._exit(0)
+
+if __name__ == "__main__":
+    sys.exit(main())

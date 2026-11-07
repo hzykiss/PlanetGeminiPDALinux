@@ -111,7 +111,8 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	networkmanager dhcpcd zram-generator bash-completion \
 	wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
 	bluez bluez-utils alsa-utils \
-	exfatprogs ntfs-3g
+	exfatprogs ntfs-3g \
+	python3 python-gobject
 
 if [ "${DESKTOP}" != none ]; then
 	pacman_install "图形栈（mesa/pipewire/字体/portal…）" \
@@ -258,6 +259,24 @@ if [ -x "$ROOT/usr/bin/ssh-keygen" ]; then
 fi
 
 # ===========================================================================
+# GNSS 的 DSP 镜像（厂商固件）：仓库里不存，但构建机上有就烤进镜像，
+# 这样 gemini-gnss 开箱即用。来源：$GNSS_IMAGE 或 ~/gemini-gnss/dsp-image.bin。
+# 校验长度与 sha256，不符就不装（宁可缺，也不要装错图）。
+_gnss_img="${GNSS_IMAGE:-$HOME/gemini-gnss/dsp-image.bin}"
+if [ -f "$_gnss_img" ]; then
+	install -d -m 755 "$ROOT/etc/gemini/gnss"
+	install -m 644 "$_gnss_img" "$ROOT/etc/gemini/gnss/dsp-image.bin"
+	if [ "$(sha256sum "$ROOT/etc/gemini/gnss/dsp-image.bin" | cut -d" " -f1)" = \
+	     "898a5cca5aa3011d119a7c92a1c74720753a2b1c03e253cfd88bad4f8966f603" ]; then
+		say "GNSS：已烤入 DSP 镜像（$(stat -c %s "$ROOT/etc/gemini/gnss/dsp-image.bin") 字节）"
+	else
+		warn "GNSS：$_gnss_img 不是那份镜像，已从镜像里删除"
+		rm -f "$ROOT/etc/gemini/gnss/dsp-image.bin"
+	fi
+else
+	warn "GNSS：构建机上没有 DSP 镜像（$HOME/gemini-gnss/dsp-image.bin），本次镜像不带数据面"
+fi
+
 stage "系统配置（用户、getty、policy、时区…）" 5
 
 in_root <<'EOS'
