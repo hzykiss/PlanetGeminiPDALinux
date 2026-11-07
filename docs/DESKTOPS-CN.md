@@ -477,9 +477,24 @@ pacman -S --needed fcitx5 fcitx5-chinese-addons fcitx5-configtool fcitx5-gtk fci
 用户侧配置（`gemini`）：
 
 ```ini
-# ~/.config/kwinrc  —— Plasma 6 Wayland 把 text-input 交给 fcitx5
+# ~/.config/kwinrc  —— Plasma 6 Wayland 下 fcitx5 必须由 KWin 启动
+# 这个键是 .desktop 文件的**绝对路径**（kwin.kcfg 里 type="Path"），KWin 用
+# readPathEntry 读它、再取该 .desktop 的 Exec 当命令，并通过 WAYLAND_SOCKET
+# 把 input-method 连接交给这个子进程。
 [Wayland]
-InputMethod=fcitx
+InputMethod[$e]=/usr/share/applications/org.fcitx.Fcitx5.desktop
+```
+
+```ini
+# ~/.config/autostart/org.fcitx.Fcitx5.desktop —— 必须屏蔽 XDG autostart 那一份
+# 否则它会先启动并占住 org.fcitx.Fcitx5，KWin 拉起的实例报
+# "Failed to create addon: dbus ... Is there another fcitx already running?" 退出，
+# 而活下来的那个实例只有 "Using Wayland native input method protocol: 0"（打不出中文）。
+[Desktop Entry]
+Type=Application
+Name=Fcitx 5 (started by KWin as input method)
+Exec=/usr/bin/fcitx5
+Hidden=true
 ```
 
 ```ini
@@ -519,8 +534,10 @@ XMODIFIERS=@im=fcitx
 grep -E '^(LANG|LANGUAGE)' /proc/$(pgrep -x plasmashell)/environ   # LANG=zh_CN.UTF-8 / LANGUAGE=zh_CN
 ls /usr/share/locale/zh_CN/LC_MESSAGES/ | grep -c plasma           # 139 份等离子翻译
 pgrep -af fcitx5                                                   # /usr/bin/fcitx5（用户 gemini）
-kreadconfig6 --file kwinrc --group Wayland --key InputMethod        # fcitx
+kreadconfig6 --file kwinrc --group Wayland --key InputMethod        # /usr/share/applications/org.fcitx.Fcitx5.desktop
 fcitx5-diagnose | grep -E 'DefaultIM|wayland'                      # DefaultIM=pinyin
+journalctl -b -t fcitx5 | grep -m1 'input method protocol'         # 必须是 : 1（: 0 = 没接上 KWin）
+cat /proc/$(pgrep -x fcitx5)/cgroup | head -1                      # 应落在 plasma-kwin_wayland.service
 ```
 
 使用：`Ctrl+Space` 切换中英（fcitx5 默认），托盘里也有 fcitx5 图标；

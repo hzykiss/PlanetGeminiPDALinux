@@ -104,6 +104,7 @@
 - `kali/xfce4/labwc/lock`
 - `kali/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml`
 - `kali/xorg.conf.d/20-gemini.conf`
+- `kde/autostart/org.fcitx.Fcitx5.desktop`
 - `kde/autostart/org.kde.discover.notifier.desktop`
 - `kde/environment.d/50-fcitx5.conf`
 - `kde/fcitx5/profile`
@@ -112,6 +113,7 @@
 - `kde/plasma-localerc`
 - `keyd/default.conf`
 - `keyd/pmic.conf`
+- `nextkde/autostart/org.fcitx.Fcitx5.desktop`
 - `nextkde/environment.d/50-fcitx5.conf`
 - `nextkde/fcitx5/profile`
 - `nextkde/kwinrc`
@@ -221,6 +223,7 @@
 | `exfatprogs`、`ntfs-3g` | `scripts/rootfs/build.sh` 基础包 | U 盘/移动硬盘能被 udisks2 挂上（loop 文件实测 exfat、ntfs 均可挂载） |
 | `gst-plugins-good`、`gst-plugins-bad`、`gst-libav` | 同上，图形栈 | 没有它们 `/etc/environment.d/50-gemini-codecs.conf` 的 `GST_PLUGIN_FEATURE_RANK`（`jpegdec:MAX,v4l2jpegdec:0,jpegenc:0,v4l2jpegenc:MAX`）是死配置：`v4l2jpegdec`/`v4l2jpegenc`（mtk-jpeg，rank 257）要到这时才注册 |
 | krdp（`app-org.kde.krdpserver`） | `scripts/rootfs/desktops/kde.sh` | 写 `~/.config/krdpserverrc`（`SystemUserEnabled=true` + 证书路径 + `Autostart=false`）、给用户单元挂 `ExecStartPre=-/usr/local/bin/gemini-rdp-certgen`，**故意不建 enable 链接** → 刷完 3389 不监听；`sudo gemini-rdp on` 才开（本机无防火墙、初始密码 gemini，默认开等于把机器交给局域网） |
+| 输入法（KDE / NextKDE，两者都跑 KWin） | `rootfs/desktop-configs/{kde,nextkde}/kwinrc` + `rootfs/desktop-configs/{kde,nextkde}/autostart/org.fcitx.Fcitx5.desktop` | Wayland 下 fcitx5 必须由 KWin 以 input-method 协议启动：`kwinrc [Wayland] InputMethod[$e]=<.desktop 绝对路径>`（裸名 `fcitx` 解析不出 Exec），并屏蔽 `/etc/xdg/autostart/org.fcitx.Fcitx5.desktop`（否则它先占住 D-Bus 名，KWin 拉起的实例报 `Is there another fcitx already running?` 直接退出）。判据：`waylandmodule.cpp ... Using Wayland native input method protocol: 1`、`fcitx5-remote -t` 状态在 1/2 间切换 |
 | KWallet / `ksecretd` | `scripts/rootfs/desktops/kde.sh` + `rootfs/desktop-configs/kde/kwalletrc` | 自动登录解不开钱包，`ksecretd` 白占 70 MB RSS：`kwalletrc` 关掉、`kde-portals.conf` 的 Secret 行注释、`portals/kwallet.portal` 改名 `.disabled`（只注释那一行不够，门户会回落到它）、mask `plasma-wallet-pam`/`plasma-kwallet-pam`。重启后 `ksecretd` 0 个，used 1316→1279 MB |
 
 ## 7b. 宿主机侧的校验/运维工具（`tools/`）

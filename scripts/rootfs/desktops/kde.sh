@@ -5,6 +5,12 @@
 # 改 KDE 特有的东西只改这个文件，不动 build.sh / 其他桌面。
 . /scripts/rootfs/desktops/common.sh
 
+# 输入法（中文）：fcitx5 由 **KWin 启动**，不是 XDG autostart 启动的 ——
+#   ~/.config/kwinrc  [Wayland] InputMethod[$e]=/usr/share/applications/org.fcitx.Fcitx5.desktop
+#   ~/.config/autostart/org.fcitx.Fcitx5.desktop  Hidden=true（屏蔽 /etc/xdg/autostart 那条）
+# 两者缺一就会坏：裸名字 "fcitx" KWin 解析不出 Exec；谁抢先 autostart 谁占住
+# org.fcitx.Fcitx5，KWin 拉起的那个实例会以 "Is there another fcitx already running?" 退出，
+# 活下来的实例只有 "Using Wayland native input method protocol: 0"（按键打不进候选窗口）。
 desktop_packages() {
 	cat <<'EOF'
 plasma-meta

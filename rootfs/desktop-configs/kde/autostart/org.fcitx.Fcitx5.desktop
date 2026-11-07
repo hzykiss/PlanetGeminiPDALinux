@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Fcitx 5 (started by KWin as input method)
+Exec=/usr/bin/fcitx5
+Comment=Do not autostart fcitx5 from XDG autostart: on Plasma/Wayland KWin has to be the one that starts it (it passes the input-method wayland socket via WAYLAND_SOCKET). An autostarted fcitx5 grabs org.fcitx.Fcitx5 first, KWin's own copy then dies with "Failed to create addon: dbus ... Is there another fcitx already running?" and the surviving instance only reports "Using Wayland native input method protocol: 0" - no IME in any Wayland client.
+Hidden=true

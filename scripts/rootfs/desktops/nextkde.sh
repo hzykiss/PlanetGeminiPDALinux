@@ -14,6 +14,14 @@
 # 镜像里只带运行环境，不带 gcc/go/cmake（省 ~1.5 GB）。
 . /scripts/rootfs/desktops/common.sh
 
+# 输入法（中文）：与 stock KDE 同一套机制 —— fcitx5 必须由 **KWin 启动**（Wayland 下
+# KWin 通过 WAYLAND_SOCKET 把 input-method 连接交给子进程），所以：
+#   ~/.config/kwinrc  [Wayland] InputMethod[$e]=/usr/share/applications/org.fcitx.Fcitx5.desktop
+#   ~/.config/autostart/org.fcitx.Fcitx5.desktop  Hidden=true（屏蔽 /etc/xdg/autostart 那条）
+# 裸名字 "fcitx" KWin 解析不出 Exec；谁抢先 autostart 谁占住 org.fcitx.Fcitx5，
+# KWin 拉起的那个实例会以 "Is there another fcitx already running?" 退出，
+# 活下来的实例只有 "Using Wayland native input method protocol: 0"。
+
 desktop_packages() {
 	cat <<'EOF'
 kwin

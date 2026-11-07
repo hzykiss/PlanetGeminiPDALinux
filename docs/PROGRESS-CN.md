@@ -2418,7 +2418,8 @@ ixoo 的私有 params 里，或者存在于 libmnl 的运行期代码中——�
 | `wlr-randr` 缺失但被辅助脚本依赖 | `gemini-display-daemon/-scale/-output-rotate` 都调它 | 加进图形栈包列表 + manifest，当前树已装（`/usr/sbin/wlr-randr`） |
 
 核对通过的（关键项）：`sshd -t` rc=0 + 4 个 host key；`sudo 1.9.17p2` 4755 root:root；`zh_CN.utf8` 已生成、
-`LANG=zh_CN.UTF-8`、时区 `Asia/Shanghai`、`plasma-localerc`/fcitx5 pinyin/`kwinrc InputMethod=fcitx` 齐；
+`LANG=zh_CN.UTF-8`、时区 `Asia/Shanghai`、`plasma-localerc`/fcitx5 pinyin/`kwinrc InputMethod` 齐（⚠️ 当时写的是裸名 `fcitx`，这是个 bug，
+2026-11-07 更正为 `.desktop` 绝对路径 + 屏蔽 XDG autostart，见 `DESKTOPS-CN.md`）；
 `/etc/xdg/powerdevilrc` AC+BAT 都不调暗不关屏不挂起 `LidAction=0`；`kscreenlockerrc Autolock=false`；
 内核与镜像同批（`wifi.ko` sha256 在 `out-gemini/modules` 与 rootfs 完全一致，vermagic `7.2.9-gemini-da921x-lkro`，
 `cqm` 符号在 = roaming 补丁进模块）；`gemini-boot.img` = `Image.gz` + padded dtb(`d00dfeed`, 96562) + initramfs；

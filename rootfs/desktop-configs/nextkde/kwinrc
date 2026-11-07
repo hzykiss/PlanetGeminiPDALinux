@@ -1,2 +1,10 @@
+; KWin 负责启动输入法：Wayland 下 fcitx5 只有被 KWin 以 input-method 协议拉起才能用
+; （KWin 通过 WAYLAND_SOCKET 把 zwp_input_method_v1 连接直接交给子进程）。
+; 这个键是 **.desktop 文件的绝对路径**（kwin.kcfg 里 type="Path"），KWin 用
+; readPathEntry 读它、再取该 .desktop 的 Exec 当命令
+; （kwin/src/main_wayland.cpp: refreshSettings()）。写成裸名字 "fcitx" 会解析失败，
+; 结果就是 fcitx5 起来了却 "Using Wayland native input method protocol: 0"，按键
+; 进不了候选窗口。KWin 只在启动时读这个键，改完必须重开会话（不是只 reconfigure）。
+; 与 stock KDE 镜像同一处修复，见 desktop-configs/kde/kwinrc。
 [Wayland]
-InputMethod=fcitx
+InputMethod[$e]=/usr/share/applications/org.fcitx.Fcitx5.desktop
