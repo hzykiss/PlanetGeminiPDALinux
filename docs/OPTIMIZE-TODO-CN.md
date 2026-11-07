@@ -673,7 +673,7 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 > 镜像里的属主是对的；`make rootfs-repack` 会经 `tools/fix-rootfs-ownership.sh`
 > 按 passwd 把 `/home/<user>` 还原成 1001，所以重打也不会错。
 
-### 18. ✅ 构建提速：增量构建 + 原生打包（30 min → 25 / 3.7 / 1.5 min，2026-11-08）
+### 18. ✅ 构建提速：增量构建 + 原生打包（30 min → 26 / 3.7 / 1.5 min，2026-11-08）
 
 来由：一次全量 `make rootfs-kde` 30 分钟，而绝大多数改动只是 overlay / 单元 /
 桌面配置 / 内核模块。原来每次都要"解包官方 tarball + pacman -Syu + 装 844 个包 +
@@ -681,7 +681,7 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 
 | 场景 | 命令 | 实测 |
 | --- | --- | --- |
-| 全量（系统包、桌面脚本、内核变化） | `make rootfs-kde` | **25 min**（原 30 min） |
+| 全量（系统包、桌面脚本、内核变化） | `make rootfs-kde` | **26 min**（原 30 min） |
 | 增量（overlay / 单元 / 桌面配置 / 模块） | `make rootfs-kde REUSE=1` | **3 min 42 s** |
 | 只重打包（树已经改好） | `make rootfs-repack` | **1 min 24 s**（原 ~6 min，且不再需要 sudo） |
 
@@ -691,7 +691,7 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 | --- | --- | --- |
 | [2/11] pacman 装 844 个包（qemu） | 955 s | 增量构建整段跳过 |
 | [8/11] yay-bin + npm 装 pi | 283 s | 增量构建跳过（已装就不重装） |
-| [11/11] mke2fs + tar\|zstd | 371 s | **搬到原生 x86_64 容器** → ~85 s |
+| [11/11] mke2fs + tar\|zstd | 371 s → **109 s** | **搬到原生 x86_64 容器** → ~85 s |
 | [7/11] TouchpadEmulator 编译 | 38 s | 增量构建跳过 |
 | 其余（解包/overlay/内核头/系统配置/桌面配置/清理） | ~140 s | 保留（本来就是"改的东西"） |
 
