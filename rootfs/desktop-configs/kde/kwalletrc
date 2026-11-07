@@ -1,0 +1,6 @@
+[Wallet]
+# 自动登录拿不到 PAM 密码，KWallet 无法解锁：留着只会每次开机弹"输入钱包密码"，
+# 而且 ksecretd 常驻 ~70 MB RSS。这里彻底关掉；要用钱包就把 Enabled 改回 true
+# 并把 /usr/share/xdg-desktop-portal/kde-portals.conf.dist 里的 Secret 行恢复。
+Enabled=false
+First Use=false

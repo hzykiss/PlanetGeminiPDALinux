@@ -75,7 +75,7 @@
 **实测（设备 A）**：`gemini-rdp on` → `active`、`3389/tcp` 在听、`openssl s_client` 能握手；
 `off` → 端口消失；`on` → 又回来。exfat/ntfs 用 loop 文件实测可挂载。
 
-## 3. ✅ 内存：实测 used 1441 → 1251 MB（含新开的 RDP，2026-11-06 19:1x）
+## 3. ✅ 内存：1441 → **1279 MB**（KWallet/ksecretd 关掉后，2026-11-07 18:2x）
 
 - `kded6` 101 MB：按 `kded5rc` 关掉用不到的模块（NextKDE 做过 32→17，省 60+ MB）；
 - `ksecretd` 61 MB：没有保存密码需求时可 mask（KWallet 守护）；
@@ -101,6 +101,23 @@
 > ⚠️ 口径提醒：RSS 求和**不是**可回收内存的估计。单独把 baloo(37 MB) + kaccess(61 MB) 两个进程杀掉，
 > `free -m` 的 used 只降了约 30 MB（1297 → 1267）。所以上面的 190 MB 里含"开机单元调整 + 测量时机"的成分，
 > 任何再优化都用 `used/available`（重启后）来度量，不要用 RSS 相加。
+
+### 2026-11-07 18:2x：KWallet / ksecretd（第三轮）
+
+- 现象：`ksecretd` 常驻 **70 MB RSS**，是 D-Bus 激活的
+  `dbus-:1.2-org.freedesktop.impl.portal.desktop.kwallet@0.service`（门户拉起，不是 Plasma 直接起）。
+  自动登录拿不到 PAM 密码，钱包**本来就解不开**，所以它只是在白占内存 + 每次开机被拉起一次又退出。
+- 修法（都在 `scripts/rootfs/desktops/kde.sh`，配置在 `rootfs/desktop-configs/kde/kwalletrc`）：
+  1. `~/.config/kwalletrc`：`[Wallet] Enabled=false` / `First Use=false`；
+  2. `kde-portals.conf` 里 `org.freedesktop.impl.portal.Secret=kwallet` 注释掉（留 `.dist` 备份）；
+  3. **`portals/kwallet.portal` 改名 `.disabled`** —— 只做第 2 步不够：门户发现"没人认领 Secret"
+     会回落到任何声明了该接口的 `.portal` 文件，kwallet 后端照样被拉起、然后 `status=255` 退出
+     （每次开机 ~1.3 s CPU、21 MB 峰值、一串 journal 噪音）；
+  4. 掩码 `plasma-kwallet-pam.service`（自动登录没有密码可解锁，只剩一行无意义日志）。
+- 实测（A，重启后）：`ksecretd` 0 个、钱包相关日志 1 行（掩码后应归零）、
+  `used 1279 / avail 2408 MB`（改前 1316/2371）、启动 14.80 s、`failed=0`。
+- 恢复钱包：删 `kwalletrc` 的 `Enabled=false`、还原 `kde-portals.conf` 的 Secret 行、
+  把 `kwallet.portal.disabled` 改回来、删掉两个 mask 链接。
 
 ## 4. ✅ 合盖省电（自研 lid 守护 + 救生定时器，2026-11-06 22:2x 完成）
 

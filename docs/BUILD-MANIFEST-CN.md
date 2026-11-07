@@ -24,7 +24,7 @@
 | `gemini-wifi-mac` | 钉死 WiFi 站地址（固件每次开机给随机 MAC → DHCP 每次发新 IP），由 `gemini-wifi-mac.service` 在 `gemini-wifi.service` 之前执行 |
 | `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
-| `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
+| `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。**默认是关的**：镜像不建 enable 链接、`krdpserverrc` 里 `Autostart=false`，要远程桌面得显式 `sudo gemini-rdp on`；开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
 | `gemini-rdp-certgen` | 给 krdp 生成自签 TLS 证书（`~/.local/share/krdpserver/krdp.{crt,key}`，幂等）。krdpserver **自己不会生成**，缺证书会直接退出；由用户单元的 `ExecStartPre=-` 和 `gemini-rdp on` 调用 |
 | `gemini-lid-power` | 合盖省电本体：`closed`（记住亮度→写 0→`gemini-cpufreq eco`）、`opened`（恢复→`full`）、`status`、`test [秒]`、`toggle`。每次合盖都会 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器，到点无条件点亮；无记录亮度时不乱改亮度 |
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
@@ -220,7 +220,8 @@
 | --- | --- | --- |
 | `exfatprogs`、`ntfs-3g` | `scripts/rootfs/build.sh` 基础包 | U 盘/移动硬盘能被 udisks2 挂上（loop 文件实测 exfat、ntfs 均可挂载） |
 | `gst-plugins-good`、`gst-plugins-bad`、`gst-libav` | 同上，图形栈 | 没有它们 `/etc/environment.d/50-gemini-codecs.conf` 的 `GST_PLUGIN_FEATURE_RANK`（`jpegdec:MAX,v4l2jpegdec:0,jpegenc:0,v4l2jpegenc:MAX`）是死配置：`v4l2jpegdec`/`v4l2jpegenc`（mtk-jpeg，rank 257）要到这时才注册 |
-| krdp（`app-org.kde.krdpserver`） | `scripts/rootfs/desktops/kde.sh` | 写 `~/.config/krdpserverrc`（`SystemUserEnabled=true` + 证书路径）、给用户单元挂 `ExecStartPre=-/usr/local/bin/gemini-rdp-certgen`、建 `plasma-workspace.target.wants/` 的 enable 链接 → **KDE 镜像刷完 3389 就在听**；`sudo gemini-rdp off` 可关 |
+| krdp（`app-org.kde.krdpserver`） | `scripts/rootfs/desktops/kde.sh` | 写 `~/.config/krdpserverrc`（`SystemUserEnabled=true` + 证书路径 + `Autostart=false`）、给用户单元挂 `ExecStartPre=-/usr/local/bin/gemini-rdp-certgen`，**故意不建 enable 链接** → 刷完 3389 不监听；`sudo gemini-rdp on` 才开（本机无防火墙、初始密码 gemini，默认开等于把机器交给局域网） |
+| KWallet / `ksecretd` | `scripts/rootfs/desktops/kde.sh` + `rootfs/desktop-configs/kde/kwalletrc` | 自动登录解不开钱包，`ksecretd` 白占 70 MB RSS：`kwalletrc` 关掉、`kde-portals.conf` 的 Secret 行注释、`portals/kwallet.portal` 改名 `.disabled`（只注释那一行不够，门户会回落到它）、mask `plasma-wallet-pam`/`plasma-kwallet-pam`。重启后 `ksecretd` 0 个，used 1316→1279 MB |
 
 ## 7b. 宿主机侧的校验/运维工具（`tools/`）
 

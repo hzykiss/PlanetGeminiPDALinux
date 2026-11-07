@@ -2962,3 +2962,18 @@ Description: GPS GGA+RMC
 
 **换密码/换网络**：`sudo tools/nm-export-wifi.sh [SSID档案名…]` 重新导出，再 `make rootfs-<flavour>`（或走
 apply+repack 的快速循环）即可。
+
+## 2026-11-07 18:2x 关掉 KWallet/ksecretd（省 70 MB RSS）＋ RDP 默认改成关
+
+**内存**：`ksecretd` 是 D-Bus 激活的（`dbus-:1.2-...portal.desktop.kwallet@0.service`），
+不是 Plasma 直接拉起的；自动登录拿不到 PAM 密码 → 钱包本来解不开，它只是常驻 70 MB。
+四处一起改才干净：`kwalletrc` 里 `Enabled=false`；`kde-portals.conf` 注释掉
+`Secret=kwallet`；**`portals/kwallet.portal` 改名 `.disabled`**（只注释那一行时，门户会回落到
+这个声明了 Secret 接口的 `.portal`，后端照样被拉起再以 255 退出，每次开机 1.3 s CPU / 21 MB 峰值）；
+mask `plasma-kwallet-pam.service`（自动登录没有密码可解锁）。实测 A 重启后：
+`ksecretd` 0 个、内存 `used 1279 / avail 2408`（改前 1316/2371）、启动 14.80 s、0 failed。
+
+**RDP**：`gemini-rdp` 说明里一直写着"本机没有防火墙、密码是 gemini"，但镜像过去是**默认开着**的。
+现在默认关：不建 `plasma-workspace.target.wants` 链接、`krdpserverrc` 里 `Autostart=false`，
+证书生成 drop-in 保留。实测 `gemini-rdp on` → 3389 立刻在听；`gemini-rdp off` → 停掉并取消自启，
+`status` 会多打一行"默认关闭"的提示。

@@ -1,7 +1,8 @@
 #!/bin/sh
 # gemini-rdp — 开/关 Gemini 上的 RDP 服务端（KDE krdp）
 #
-# krdp 随 plasma 一起装好（/usr/bin/krdpserver），但它的用户单元默认不启用。
+# krdp 随 plasma 一起装好（/usr/bin/krdpserver），但**默认不启用**：本机没有防火墙，
+# 3389 开了就是整个局域网可连（还带系统账号密码）。要远程桌面时 sudo gemini-rdp on。
 # 开起来之后 Windows mstsc / xfreerdp3 就能连这块屏（镜像是当前已登录的会话，
 # 不是新开一个 X 会话）。
 #
@@ -82,6 +83,9 @@ status)
 		printf '端口       : %s/tcp 没在听\n' "$PORT"
 	fi
 	printf '二进制     : %s\n' "$(command -v krdpserver 2>/dev/null || echo '未安装(krdp)')"
+	if [ "$en" != "enabled" ]; then
+		printf '提示       : 默认关闭；要远程桌面就 sudo gemini-rdp on（无防火墙，只在可信网络开）\n'
+	fi
 	;;
 -h|--help|help)
 	usage
