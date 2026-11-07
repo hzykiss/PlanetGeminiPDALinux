@@ -2772,3 +2772,20 @@ capture-fota6-frames.txt,README-CN.md}`（帧记录里**不含**镜像 payload�
 结论：条目七的下一步是二选一 —— (a) 刷 boot.img 试 FOTA6 的 ROM patch + FOTA6 镜像/头部
 （配套假设的直接验证）；(b) 想办法抓到 Gemian 那一对的 DSP 镜像与头部，用它配我们现有的
 Gemian 固件。两者都比继续改用户态协议更有信息量。
+
+#### 续：ROM patch 与 DSP 镜像"必须配套"的假设已被否证（2026-11-07 09:10）
+
+做法：把 `mt6797-consys-fw.c` 的固件指纹临时切成 **FOTA6**（1_0 `d8586420…`/211908 字节，
+1_1 `8982bba2…`）→ `make bootimg-gemini` → 刷 p22（14 s，脚本自动重启）→ 设备上把
+`/lib/firmware/ROMv3_patch_1_*` 换成 FOTA6 的两份。结果：
+
+* 内核接受 FOTA6 的补丁（无 `EKEYREJECTED`），日志 `firmware patched`，
+  `/dev/gnss0` 正常出现 → **FOTA6 的 ROM patch 与我们的 WMT 驱动兼容**；
+* 再用 **FOTA6 那一对的原始字节**重放（header 106B byte22=28 + libmnl 偏移 2209901/39192 +
+  8 条 setup + 17 个 1 Hz 心跳）：头与 28 分片全 ACK，**DSP 依旧零回应**。
+
+到这里，"固件版本 ↔ DSP 镜像/头部必须配套"这条假设也被排除了。已经控制过的变量：
+header 全部字段、镜像坐标/长度、setup 参数、每秒帧、EMI region 20、ROM patch 版本。
+剩下没控制过的只有内核侧行为本身（WMT 上电/STP 会话的细节）和"镜像到底有没有被跳转执行"。
+设备已回滚：`fw.c` 复原成 Gemian 指纹、刷回 `boot-gemianfw.img`、`/lib/firmware` 恢复
+Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
