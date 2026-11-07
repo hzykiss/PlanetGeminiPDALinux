@@ -40,6 +40,7 @@ C_LIGHT = 299792458.0           # m/s
 MU = 3.986005e14                # WGS-84 引力常数
 OMEGA_E = 7.2921151467e-5       # 地球自转角速度 rad/s
 F_REL = -4.442807633e-10        # 相对论改正系数
+F_L1 = 1575.42e6                 # L1 载频 Hz（多普勒换算要用）
 GPS_EPOCH_UNIX = 315964800      # 1980-01-06 00:00:00 UTC
 GPS_UTC_LEAP = 18               # 2026 年仍是 18 s
 
@@ -442,6 +443,39 @@ def lla_to_ecef(lat_deg, lon_deg, h):
 
 # ---------------------------------------------------------------- 最小二乘
 
+def sat_velocity(eph, t_sow, h=5e-4):
+    """有限差分求卫星 ECEF 速度（m/s）。"""
+    p1, _c1, _e1 = eph.sat_state(t_sow - h)
+    p2, _c2, _e2 = eph.sat_state(t_sow + h)
+    return ((p2[0] - p1[0]) / (2 * h), (p2[1] - p1[1]) / (2 * h),
+            (p2[2] - p1[2]) / (2 * h))
+
+
+def doppler_pred(eph, t_sow, rx, h=5e-4):
+    """静态接收机的预测多普勒（Hz）：f_d = -(1/λ) * dρ/dt。
+
+    正负号约定各家不同，调用方两边都试一遍再定。
+    """
+    sat1, _c, _e = eph.sat_state(t_sow - h)
+    sat2, _c2, _e2 = eph.sat_state(t_sow + h)
+    r1, _s1 = range_sagnac(sat1, rx, 0.075)
+    r2, _s2 = range_sagnac(sat2, rx, 0.075)
+    rho_dot = (r2 - r1) / (2 * h)
+    return -rho_dot / C_LIGHT * F_L1
+
+
+def load_nav(path):
+    """读 gnss-rinex.py 生成的 JSON → {prn: Ephemeris}。"""
+    import json
+    nav = json.load(open(path))
+    out = {}
+    for prn, d in nav["satellites"].items():
+        if d.get("stale"):
+            continue
+        out[int(prn)] = Ephemeris(d)
+    return out, nav
+
+
 class Measurement:
     """一条伪距观测。t_tx 是发射时刻（周内秒），pr 是伪距（米）。"""
 
@@ -670,6 +704,92 @@ def read_raw(path):
             yield t, ident, data
 
 
+def fe29_fields(plain: bytes):
+    """从解扰后的 0xfe29 载荷取几个候选字段（偏移都还要用真值复核）。"""
+    d = {"prn": plain[1] if len(plain) > 1 else 0,
+         "cno": plain[3] if len(plain) > 3 else 0,
+         "doppler": None}
+    if len(plain) >= 35:
+        v = plain[31] | (plain[32] << 8) | (plain[33] << 16) | (plain[34] << 24)
+        if v & 0x80000000:
+            v -= 1 << 32
+        d["doppler"] = v / 65536.0
+    return d
+
+
+def cmd_doppler(path, nav_path, lat, lon, alt, sow_hint):
+    """用 RINEX 星历预测多普勒，跟 0xfe29 里那条字段对比。
+
+    目的：在没有星历解码能力的情况下，验证「星历管道 + 多普勒字段」是否对得上。
+    观测多普勒和预测多普勒之间还差一个未知的时间偏移，所以这里做一次偏移搜索。
+    """
+    ephs, nav = load_nav(nav_path)
+    rx = lla_to_ecef(lat, lon, alt)
+    recs = []
+    for t, ident, data in read_raw(path):
+        if ident != 0xFE29:
+            continue
+        f = fe29_fields(descramble(data))
+        if f["doppler"] is None:
+            continue
+        recs.append((t, f))
+    if not recs:
+        print("日志里没有 0xfe29")
+        return 1
+    # 取记录最多、C/N0 最高的那颗星做校验
+    by_prn = {}
+    for t, f in recs:
+        if f["prn"] in ephs and 1 <= f["prn"] <= 32:
+            by_prn.setdefault(f["prn"], []).append((t, f))
+    if not by_prn:
+        print("0xfe29 里的 PRN 都不在星历表里（PRN 字段可能不是 1..32）")
+        print("  看到过的值: %s" % sorted({f["prn"] for _t, f in recs})[:12])
+        return 1
+    prn = max(by_prn, key=lambda k: len(by_prn[k]))
+    series = by_prn[prn][:400]
+    eph = ephs[prn]
+    t_end = series[-1][0]
+    print("用 PRN %d 的 %d 条记录做校验（星历 toe=%.0f，i0=%.2f°）"
+          % (prn, len(series), eph.toe, math.degrees(eph.i0)))
+
+    base = (sow_hint if sow_hint is not None else nav["reference_sow"]) - t_end
+    if sow_hint is not None:
+        offsets = [base + k * 5.0 for k in range(-24, 25)]
+        step_note = "±120 s / 5 s"
+    else:
+        offsets = [base + k * 30.0 for k in range(-120, 121)]
+        step_note = "±1 h / 30 s（没给 --sow，靠搜索）"
+    print("时间偏移搜索范围：%s" % step_note)
+
+    best = None
+    for off in offsets:
+        for sign in (+1, -1):
+            acc = 0.0
+            n = 0
+            for t, f in series:
+                pred = doppler_pred(eph, t + off, rx)
+                acc += (f["doppler"] - sign * pred) ** 2
+                n += 1
+            rms = math.sqrt(acc / n)
+            if best is None or rms < best[0]:
+                best = (rms, off, sign)
+    rms, off, sign = best
+    print("最佳：日志末行 ≈ GPS 周内秒 %.1f（偏移 %+.0f s），符号 %+d，RMS %.1f Hz"
+          % (t_end + off, off, sign, rms))
+    print("  采样对比（measured / predicted）：")
+    for t, f in series[:: max(1, len(series) // 6)][:6]:
+        pred = sign * doppler_pred(eph, t + off, rx)
+        print("    t_m=%10.3f  meas=%9.2f Hz  pred=%9.2f Hz  diff=%7.2f  C/N0=%d"
+              % (t, f["doppler"], pred, f["doppler"] - pred, f["cno"]))
+    if rms < 200:
+        print("→ 星历管道和 0xfe29 的多普勒字段对上了（RMS %.1f Hz），"
+              "可以把多普勒用于定轨/测速。" % rms)
+        return 0
+    print("→ 对不上（RMS %.1f Hz）：可能是近似位置差太远、时间偏移搜索没覆盖到，"
+          "或者 PRN 字段并不是真正的 GPS PRN。" % rms)
+    return 2
+
+
 def cmd_scan(path):
     counts = {}
     eph_frames = 0
@@ -778,6 +898,15 @@ def main(argv=None):
     p = sub.add_parser("selftest", help="合成数据自测")
     p.add_argument("--verbose", action="store_true")
 
+    p = sub.add_parser("doppler", help="用 RINEX 星历验证 0xfe29 的多普勒字段")
+    p.add_argument("log")
+    p.add_argument("--nav", required=True, help="gnss-rinex.py 生成的 JSON")
+    p.add_argument("--lat", type=float, default=31.23)
+    p.add_argument("--lon", type=float, default=121.47)
+    p.add_argument("--alt", type=float, default=10.0)
+    p.add_argument("--sow", type=float, default=None,
+                   help="日志最后一行对应的 GPS 周内秒（不给就搜索 ±1h）")
+
     p = sub.add_parser("scan", help="扫描抓包里的星历/测量帧")
     p.add_argument("log")
 
@@ -793,6 +922,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "selftest":
         return selftest(a.verbose)
+    if a.cmd == "doppler":
+        return cmd_doppler(a.log, a.nav, a.lat, a.lon, a.alt, a.sow)
     if a.cmd == "scan":
         return cmd_scan(a.log)
     if a.cmd == "solve":
