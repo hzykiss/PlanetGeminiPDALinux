@@ -37,6 +37,14 @@ log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
 beat_start "rootfs 构建中"
 # 厂商 DSP 固件不进仓库（授权问题），构建时从宿主家目录挂进去；没有就跳过。
+WIFI_MOUNT=""
+if compgen -G "$HOME/.pi/agent/.secrets/wifi/*.nmconnection" >/dev/null 2>&1; then
+	WIFI_MOUNT="-v $HOME/.pi/agent/.secrets/wifi:/secrets/wifi:ro"
+	log "WiFi：把 ~/.pi/agent/.secrets/wifi 里的 $(ls "$HOME/.pi/agent/.secrets/wifi"/*.nmconnection | wc -l) 个档案烤进镜像"
+else
+	log "WiFi：没有 ~/.pi/agent/.secrets/wifi 档案，镜像不含 WiFi 密码"
+fi
+
 GNSS_MOUNT="" GNSS_ENV=""
 if [ -f "$HOME/gemini-gnss/dsp-image.bin" ]; then
 	GNSS_MOUNT="-v $HOME/gemini-gnss:/gnss:ro"
@@ -68,7 +76,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/scripts/rootfs:/scripts/rootfs:ro" \
 	-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
 	-v "$HOME/.pi/agent/.secrets/pi:/secrets/pi:ro" \
-	${GNSS_MOUNT} ${GNSS_ENV} \
+	${GNSS_MOUNT} ${GNSS_ENV} ${WIFI_MOUNT} \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
 _rc=$?
 beat_stop

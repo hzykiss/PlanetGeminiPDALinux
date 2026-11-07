@@ -229,6 +229,7 @@
 | `tools/fix-rootfs-ownership.sh` | 打包前把 rootfs 树的属主校正成 `root:root`（`/home/*` 与 passwd 里的非 root 用户除外），并从 pacman `mtree` 恢复所有 setuid/setgid 位；校验失败退出 1 |
 | `tools/check-image-ownership.sh` | 用 `debugfs` 直接读镜像 inode，断言 `empty.sshd/sshd/sudo/su/passwd/mount/shadow/passwd` 的属主与模式 —— 属主错了的镜像刷上去 sshd 必然起不来 |
 | `tools/gemini-remote.sh` | 走 `gemini-remote-exec`（2222，仅 USB 线侧）的应急命令通道，sshd 坏掉时仍能进设备 |
+| `tools/nm-export-wifi.sh` | 主机侧（root）：把家里的 WiFi 档案导到 `~/.pi/agent/.secrets/wifi/`（700/600），构建时以只读挂进容器并去掉 `interface-name`/`bssid`，刷完开机即自动连；PSK 永不进仓库 |
 | `tools/gnss-capture/flash-watch.sh` | 盯一个 USB 口等 `0e8d:2000` 自动刷机（口是唯一可靠的机器区分手段）；`flash-gemian.sh --expect-port` 负责拒绝刷错 |
 | `tools/fgadc-calib.py` | 主机侧：把 `gemini-fg-log` 的日志做分相统计、容量核验和电流标定（`--ref-ua` 给出建议的 `CURRENT_LSB_NA`） |
 | `tools/gnss-analyze.py` | 离线分析 `gemini-gnssd` 的原始帧日志（ident 统计、按 PRN 汇总、`--dump`） |

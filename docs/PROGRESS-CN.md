@@ -2937,3 +2937,28 @@ Description: GPS GGA+RMC
 - 顺带修：`sudo gemini-config` 报"找不到命令"= 文件丢了执行位（644，手工 `cat >` 部署留下的），
   `install -m755` 修好后正常；仓库里的 overlay 一直是 100755，`make manifest-check` 用 `[ -x ]`
   校验，所以这类问题只会出现在手改过的设备上。
+
+## 2026-11-07 17:0x 刷完就自动连家里 WiFi（PSK 不进仓库）
+
+问题：每次刷完机器都是"没网"状态，得从 gadget 手动 `nmcli device wifi connect` 一次；
+用 B 做放电标定时又必须拔掉 USB 线（USB 也在供电），于是"先连 WiFi 再拔线"成了固定动作。
+
+做法（三层，PSK 只存在于宿主一个目录）：
+
+1. `tools/nm-export-wifi.sh`（root）把 `/etc/NetworkManager/system-connections/*.nmconnection`
+   里带 `psk=` 的 WiFi 档案复制到 `~/.pi/agent/.secrets/wifi/`（目录 700、文件 600）。
+2. `scripts/60-rootfs.sh` 若发现这个目录，就以只读挂到容器的 `/secrets/wifi`；
+   `scripts/rootfs/build.sh` 在 stage 5 之前把它们净化后写进
+   `/etc/NetworkManager/system-connections/`（600 root:root，NM 权限不对会直接忽略档案）：
+   去掉 `interface-name=`（宿主是 `wlp2s0`，设备是 `wlan0`）、`bssid=`（会把设备钉死在某个 AP 上、
+   影响漫游）、`timestamp=`/`permissions=`，并强制 `autoconnect=true`，
+   名字里带 5G 的给 `autoconnect-priority=10`（2.4G 是 0），所以优先 5G、5G 没了自动落 2.4G。
+3. 没有这个目录就只打一行日志、镜像不含 WiFi 密码 —— 仓库里从来没有 PSK
+   （`git ls-files | grep -c nmconnection` = 0）。
+
+真机验证（A，新档案从镜像里取出后装进 `/etc` 再重启，完全不手动干预）：
+`wlan0 192.168.88.137/24, ssid BM_WIFI_5G, 活动连接 BM_WIFI_5G:wlan0, 默认路由 via 192.168.88.1 metric 600`，
+启动 1.676s + 13.012s = 14.688s。因为 WiFi MAC 已经是序列号派生的固定值，租约也还是 `.137`。
+
+**换密码/换网络**：`sudo tools/nm-export-wifi.sh [SSID档案名…]` 重新导出，再 `make rootfs-<flavour>`（或走
+apply+repack 的快速循环）即可。

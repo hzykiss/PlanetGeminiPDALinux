@@ -294,6 +294,34 @@ else
 fi
 EOS
 
+# --- 家里的 WiFi 档案（可选，从宿主私密目录挂进来，仓库里没有 PSK）------------
+# 目标：刷完开机就自己连上 WiFi，不用再手动 nmcli。档案来自
+#   sudo tools/nm-export-wifi.sh        →  ~/.pi/agent/.secrets/wifi/*.nmconnection
+# 60-rootfs.sh 把它挂到 /secrets/wifi（只读）。这里做三件事：
+#   1) 去掉 interface-name / bssid / timestamp（前者是宿主网卡名，后者会把设备钉死在某个 AP 上）
+#   2) 强制 autoconnect=true，5G 给更高优先级
+#   3) 600 root:root —— NM 看权限不对会直接忽略档案
+NM_DIR=/etc/NetworkManager/system-connections
+if compgen -G "/secrets/wifi/*.nmconnection" >/dev/null 2>&1; then
+	install -d -m 755 "$ROOT$NM_DIR"
+	_n=0
+	for f in /secrets/wifi/*.nmconnection; do
+		base="$(basename "$f")"
+		prio=0
+		case "$base" in *5G*|*5g*) prio=10 ;; esac
+		awk -v prio="$prio" '
+			/^\[connection\]/ { print; print "autoconnect=true"; print "autoconnect-priority=" prio; next }
+			/^(interface-name|bssid|timestamp|permissions|autoconnect|autoconnect-priority)=/ { next }
+			{ print }
+		' "$f" > "$ROOT$NM_DIR/$base"
+		chmod 600 "$ROOT$NM_DIR/$base"
+		_n=$((_n + 1))
+	done
+	say "WiFi：已烤入 $_n 个 NetworkManager 档案（600 root:root，开机自动连）"
+else
+	say "WiFi：宿主 ~/.pi/agent/.secrets/wifi 里没有档案，镜像不含 WiFi 密码"
+fi
+
 stage "系统配置（用户、getty、policy、时区…）" 5
 
 in_root <<'EOS'
