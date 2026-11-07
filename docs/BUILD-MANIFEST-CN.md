@@ -241,12 +241,35 @@
 | `tools/gemini-bootlog-listen.sh` | 接收设备开机推来的诊断日志（6667） |
 | `tools/check-manifest.sh` | 本清单与仓库输入的双向核对（`make manifest-check[-rootfs]`） |
 
+## 7c. overlay 里的 systemd drop-in / D-Bus 服务覆盖
+
+`rootfs/overlay-linux-gemini/` 是被 `cp -a /overlay/. "$ROOT/"` **整棵树**拷进镜像的，
+所以放在这里的东西不需要任何构建脚本配合。但恰恰因为"什么都不用做"，以前加过
+drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-07 的
+`systemd-udev-settle.service.d/`），或者生成了却没人核对它在镜像里。下列文件现在由
+`tools/check-manifest.sh` 的 `cfg` 类别双向核对（仓库里存在 + 已构建的 rootfs 里存在）。
+
+| 路径（相对 overlay） | 作用 |
+| --- | --- |
+| `etc/systemd/system/NetworkManager.service.d/10-gemini-wifi.conf` | 只 `Wants=gemini-wifi.service`，**不能写 `After=`**：写了就把 WiFi 固件（~1.6 s）串到 NM（~0.8 s）前面，直接落在 multi-user 关键路径上（2026-11-07 实测 -1.7 s） |
+| `etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf` | `ConditionPathExists=!/var/lib/gemini/firstboot-resize.done` —— 首启扩容之后再没人需要 udev-settle，省 ~1 s |
+| `etc/systemd/system/getty@.service.d/10-keep-boot-logo.conf` | 控制台不因 getty 启动而滚屏（保留开机信息） |
+| `etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf` | sshd 的诊断参数（日志级别/存活） |
+| `etc/systemd/system/fstrim.timer.d/50-gemini.conf` | `Persistent=false`：首启不再补做全盘 trim（省 18 s） |
+| `home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service` | 把 `plasma-workspace` 的 `org.kde.KSplash`（= `plasma_waitforname`）换成 `Exec=/bin/true`：镜像不开机动画（`ksplashrc Engine=none`），没人认领这个名字，原来每次开机要干等 60 s 才超时失败 |
+
 ## 8. 机器可读清单
 `tools/check-manifest.sh`（`make manifest-check` / `make manifest-check-rootfs`）解析下面这段：`cmd` = overlay 里的命令，`unit` = 单元文件，
-`patch` = `patches/kernel/` 里的补丁。
+`patch` = `patches/kernel/` 里的补丁，`cfg` = 必须随镜像一起进设备的 overlay 配置（drop-in / D-Bus 服务覆盖）。
 
 <!-- MANIFEST-BEGIN (machine readable; tools/check-manifest.sh parses this) -->
 
+cfg etc/systemd/system/NetworkManager.service.d/10-gemini-wifi.conf
+cfg etc/systemd/system/getty@.service.d/10-keep-boot-logo.conf
+cfg etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf
+cfg etc/systemd/system/fstrim.timer.d/50-gemini.conf
+cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
+cfg home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audit

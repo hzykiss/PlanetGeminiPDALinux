@@ -29,17 +29,19 @@ done
 [ -f "$MANIFEST" ] || { echo "missing $MANIFEST" >&2; exit 2; }
 
 # --- parse the machine-readable block -------------------------------------
-block=$(sed -n '/MANIFEST-BEGIN/,/MANIFEST-END/p' "$MANIFEST" | grep -E '^(cmd|unit|patch) ')
+block=$(sed -n '/MANIFEST-BEGIN/,/MANIFEST-END/p' "$MANIFEST" | grep -E '^(cmd|unit|patch|cfg) ')
 [ -n "$block" ] || { echo "no machine-readable block in $MANIFEST" >&2; exit 2; }
 
 mapfile -t CMDS  < <(printf '%s\n' "$block" | awk '$1=="cmd"{print $2}')
 mapfile -t UNITS < <(printf '%s\n' "$block" | awk '$1=="unit"{print $2}')
 mapfile -t PATCHES < <(printf '%s\n' "$block" | awk '$1=="patch"{print $2}')
+mapfile -t CFGS   < <(printf '%s\n' "$block" | awk '$1=="cfg"{print $2}')
 
 if [ "$LIST" = 1 ]; then
 	printf 'cmd (%d): %s\n\n' "${#CMDS[@]}" "${CMDS[*]}"
 	printf 'unit (%d): %s\n\n' "${#UNITS[@]}" "${UNITS[*]}"
 	printf 'patch (%d): %s\n' "${#PATCHES[@]}" "${PATCHES[*]}"
+	printf 'cfg (%d): %s\n' "${#CFGS[@]}" "${CFGS[*]}"
 	exit 0
 fi
 
@@ -59,7 +61,10 @@ done
 for p in "${PATCHES[@]}"; do
 	[ -f "patches/kernel/$p" ] || { err "补丁缺失: $p"; missing=1; }
 done
-[ "$missing" = 0 ] && ok "cmd ${#CMDS[@]} / unit ${#UNITS[@]} / patch ${#PATCHES[@]} 全部存在"
+for c in "${CFGS[@]}"; do
+	[ -f "$OVERLAY/$c" ] || { err "配置缺失: $c"; missing=1; }
+done
+[ "$missing" = 0 ] && ok "cmd ${#CMDS[@]} / unit ${#UNITS[@]} / patch ${#PATCHES[@]} / cfg ${#CFGS[@]} 全部存在"
 
 # --- 2. repository -> manifest (the "did you register it?" direction) -----
 echo "[2/6] 仓库输入 → 清单（新增项有没有登记）"
@@ -76,11 +81,21 @@ while read -r f; do
 	base=$(basename "$f")
 	printf '%s\n' "${PATCHES[@]}" | grep -qx -- "$base" || { err "未登记的补丁: $base"; unregistered=1; }
 done < <(find patches/kernel -maxdepth 1 -name '*.patch' -type f | sort)
+# overlay 里的 drop-in 和 D-Bus 服务覆盖最容易"加了却没人发现"（2026-11-07 就有一次
+# 因为宿主机上 .d 目录不存在而根本没生成），所以这两类也强制登记。
+while read -r f; do
+	rel=${f#"$OVERLAY"/}
+	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
+done < <(find "$OVERLAY/etc/systemd/system" -path '*.d/*.conf' -type f | sort)
+while read -r f; do
+	rel=${f#"$OVERLAY"/}
+	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
+done < <(find "$OVERLAY/home" -path '*/dbus-1/services/*.service' -type f 2>/dev/null | sort)
 [ "$unregistered" = 0 ] && ok "overlay / patches 里没有未登记的文件"
 
 # --- 3. optional: verify a built rootfs tree -----------------------------
 if [ -n "$ROOTFS" ]; then
-	echo "[3/6] 已构建 rootfs：命令与单元 ($ROOTFS)"
+	echo "[3/6] 已构建 rootfs：命令、单元与 overlay 配置 ($ROOTFS)"
 	[ -d "$ROOTFS" ] || { echo "rootfs 目录不存在: $ROOTFS" >&2; exit 2; }
 	bad=0
 	for c in "${CMDS[@]}"; do
@@ -89,7 +104,10 @@ if [ -n "$ROOTFS" ]; then
 	for u in "${UNITS[@]}"; do
 		[ -f "$ROOTFS/etc/systemd/system/$u" ] || { err "镜像缺单元: $u"; bad=1; }
 	done
-	[ "$bad" = 0 ] && ok "镜像里命令与单元齐全"
+	for c in "${CFGS[@]}"; do
+		[ -f "$ROOTFS/$c" ] || { err "镜像缺配置: $c"; bad=1; }
+	done
+	[ "$bad" = 0 ] && ok "镜像里命令、单元与 overlay 配置齐全"
 
 	echo "[4/6] 已构建 rootfs：内核头 / 字体 / yay / pi / zsh"
 	kv=$(cat "$ROOTFS/usr/lib/modules/"*/modules.dep 2>/dev/null >/dev/null; ls -1 "$ROOTFS/usr/lib/modules" 2>/dev/null | head -1)
