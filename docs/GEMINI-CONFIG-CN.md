@@ -16,7 +16,8 @@ sudo gemini-config
 │                 3 当前状态   列出全部开关与重启提示                      │
 │                 4 系统信息   内核 / 电池 / 网络                          │
 │                 5 恢复默认                                               │
-│                 6 编译并发数   当前 4 路（1-10，编 C++ 建议 2）          │
+│                 6 编译并发数   当前 4 路（1-10，编 C++ 建议 2）
+7 合盖省电   背光/GPU/大核/关 WiFi/停蓝牙[*]          │
 │                 0 <完成>                                                 │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -292,3 +293,29 @@ scripts/60-rootfs-inner.sh            # +libnewt（whiptail）
 
 整套东西在 rootfs overlay 里，所以**任何用本工程编出来的镜像都自带**
 （`make rootfs-gemini` / SP Flash 包 / SD 卡镜像都一样）。
+
+## 合盖省电（主菜单 7，2026-11-07 加）
+
+这台机器**没有真 suspend**：内核没有 cpuidle 状态，SPM/SODI 没移植，
+`echo mem > /sys/power/state` 会把机器挂死（vendor PSCI 的 `0x0010000` 直接卡在 BL31）。
+所以合盖省电只能是"把能停的停掉"，五个开关（`0` = 开/执行，`1` = 不执行）：
+
+| 开关 id | 名称 | 默认 | 合盖时做什么 |
+|---|---|---|---|
+| `lidpower` | 合盖省电（总开关） | 开 | 背光归 0 + CPU 走 `gemini-cpufreq eco`；每次合盖 arm 一个救生定时器 |
+| `lidgpu` | 合盖时 GPU 降到最低档 | 开 | GPU 钉 238 MHz（空闲时 `simple_ondemand` 会停在 442.5 MHz）；开盖按进入前的 min/max/调速器还原 |
+| `lidwifi` | 合盖时关 WiFi | 开 | `nmcli radio wifi off`，开盖自动开回来 |
+| `lidbt` | 合盖时停蓝牙 | 开 | `systemctl stop bluetooth`，开盖启回来（蓝牙键鼠重连 1-2 秒） |
+| `lidcpuoff` | 合盖时把 A72 大核下线 | 开 | 关时只把 policy8 压到最低 OPP 338 MHz；开=把 cpu8/9 直接 offline |
+
+- 前四个值写在 `/etc/gemini/lid-power.conf`（`LID_GPU_PARK` / `LID_WIFI` / `LID_BT` /
+  `LID_CPU_PARK=offline|cap`），`gemini-config` 只是**写这个文件**的界面；
+  `state.conf` 里存同样的五个 0/1 供开机 `gemini-config-apply` 重放。
+- ⚠️ `lidwifi` 默认开 = **合盖后 ssh / RDP 都连不上**（15 分钟救生定时器到点会自动开回来）。
+  要合盖后仍能远程，把这一项关掉。
+- 手工恢复任何时候都可以：`sudo gemini-lid-power opened`。
+- 实测顺序（A 机，`gemini-lid-power test 40`）：合盖 → 亮度 0、cpu8/9 offline（在线核 0-7）、
+  WiFi disabled / wlan0 down、bluetooth inactive、GPU 238 MHz；开盖 → 亮度回 1023、
+  在线核 0-9、wlan0 up、bluetooth active。
+- **没有"断电"**：`/sys/kernel/debug/clk/clk_summary` 里 DSI/OVL/RDMA 那 14 个显示管线时钟
+  在合盖期间仍是 enable_cnt=1（325 MHz），pm_genpd 的域也还是 on。真要断电得上 SPM + suspend。

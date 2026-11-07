@@ -156,6 +156,30 @@ mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕�
 定时器 active，**49 秒自动恢复**并取消定时器；uinput 模拟合盖 `logind LidClosed=true`、
 亮度 0 + eco + 900 s 定时器，模拟开盖亮度回到 1023、频率回全频段。
 
+### 2026-11-07 18:5x：深省电三件 + 一个真 bug
+
+合盖原来只做"背光 0 + CPU eco"，实测合盖后 GPU 仍停在 442.5 MHz、A72 两个大核照常供电。
+现在 `gemini-lid-power` 的 `deep_on()/deep_off()` 再加三件（都有开关，
+`sudo gemini-config` → 7 合盖省电，默认全开）：GPU 钉 238 MHz、关 WiFi、停蓝牙、cpu8/9 下线。
+
+**踩到的真 bug**：`scaling_available_frequencies` 的内容首字符就是空格
+（`" 338000 676000 ..."`），`tr ' ' '\n' | sort -n | head -1` 于是第一行是空串、
+`sort -n` 把空行当 0 排最前 → 取到的"最小 OPP"是空值，写 `scaling_max_freq` 静默失败，
+日志里连一行都不多（第一版对 policy8 就是这么不生效的）。改用 awk 扫 NF 取最小值。
+
+**实测**（A，`gemini-lid-power test 40`，走 USB gadget 通道，因为合盖会关 WiFi）：
+
+| 状态 | 亮度 | cpu8/9 | 在线核 | WiFi | 蓝牙 | GPU max/cur |
+|---|---|---|---|---|---|---|
+| 开盖 | 1023 | 1/1 | 0-9 | enabled | active | 442.5 / 442.5 MHz |
+| 合盖 | 0 | 0/0 | 0-7 | disabled（wlan0 down） | inactive | 238 / 238 MHz |
+| 恢复 | 1023 | 1/1 | 0-9 | enabled（wlan0 up） | active | 442.5 / 238 MHz |
+
+- 离线再上线这条路**是通的**（A72 集群掉电/上电没有挂），所以默认就用 `offline`。
+- **但没有任何硬件断电**：`clk_summary` 里 DSI/OVL/RDMA 等 14 个显示管线时钟合盖期间
+  仍是 `enable_cnt=1`（325 MHz），`pm_genpd_summary` 的域也全是 on。想真省电必须写 SPM
+  （SODI/DeepIdle）+ `suspend_ops`，那是独立的大项目，见 item 11。
+
 ## 5. 🚧 FGADC 电流标度标定（工具已就绪，**卡在物理条件：必须拔掉充电器放电**）
 
 `current_now` 在放电时常报 −2 A 量级（3.6 V × 2 A ≈ 7 W，明显偏大）。

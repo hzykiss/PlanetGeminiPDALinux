@@ -21,6 +21,16 @@
 #   gemini-lid-power status                  # 当前状态
 #   gemini-lid-power toggle                  # 反转当前状态
 #
+# 合盖时除了背光 0 + eco，还会做三件"深省电"（见 /etc/gemini/lid-power.conf）：
+#   LID_DEEP=1          总开关
+#   LID_GPU_PARK=1      GPU 钉在最低 OPP（238 MHz）——空闲时 simple_ondemand 会停在
+#                       442.5 MHz，纯烧电；开盖按进入前的 min/max/governor 原样还原
+#   LID_CPU_PARK=cap    大核（policy8）压到最低 OPP；=offline 则把 cpu8/9 直接下线
+#                       （更省，但 A72 集群的掉电/上电在 mainline 没验证过，默认 cap）
+#   LID_RADIO=0         1 = 合盖时关掉 WiFi + 蓝牙（最大续航，但合盖后就远程连不上了）
+# 没有真 suspend：这台机器没有 cpuidle、SPM 没移植，`echo mem > /sys/power/state`
+# 会把机器挂死（vendor PSCI 的 0x0010000 直接卡在 BL31）。所以上面只是"把能关的关掉"。
+#
 # 开关：`sudo gemini-config nonint do_lidpower 0|1`（0 = 开），或
 #       `systemctl enable|disable --now gemini-lid-power`。
 
@@ -34,6 +44,17 @@ LOG_TAG=gemini-lid-power
 
 MAX_DARK_SEC=3600
 ECO=1
+LID_DEEP=1
+LID_GPU_PARK=1
+LID_CPU_PARK=cap
+LID_WIFI=0
+LID_BT=0
+GPU_DEV=/sys/class/devfreq/13040000.gpu
+# 老版本只有一个 LID_RADIO 总开关，保留兼容
+[ "${LID_RADIO:-0}" = 1 ] && LID_WIFI=1 && LID_BT=1
+LID_WIFI=${LID_WIFI:-0}
+LID_BT=${LID_BT:-0}
+DEEP_STATE=/run/gemini-lid-power.deep
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 
@@ -63,6 +84,92 @@ cpu_mode() {
 	[ "$ECO" = 1 ] || return 0
 	command -v gemini-cpufreq >/dev/null 2>&1 || return 0
 	gemini-cpufreq "$1" >/dev/null 2>&1 || log "gemini-cpufreq $1 失败"
+}
+
+# 最小 OPP：cpufreq/devfreq 的 available_frequencies 首字符是空格（实测
+# " 338000 676000 ..."），用 tr+sort 时第一行会是空串、`sort -n` 把它当 0 排最前，
+# 于是 lo 变成空 —— 这就是第一版深省电对 policy8 静默不生效的原因。用 awk 数数。
+min_opp() { # <频率列表文件>
+	awk '{for (i = 1; i <= NF; i++) { v = $i + 0; if (v > 0 && (min == "" || v < min)) min = v }}
+	     END { if (min != "") print min }' "$1" 2>/dev/null
+}
+
+# ---- 深省电：GPU 停低频档 / 大核压底或下线 / 可选关无线 -------------------
+deep_on() {
+	[ "$LID_DEEP" = 1 ] || return 0
+	: > "$DEEP_STATE"
+	# GPU：记住进入前的状态，然后钉在最低 OPP
+	if [ "$LID_GPU_PARK" = 1 ] && [ -w "$GPU_DEV/max_freq" ]; then
+		printf 'gpu_min=%s\ngpu_max=%s\ngpu_gov=%s\n' \
+			"$(cat "$GPU_DEV/min_freq" 2>/dev/null)" \
+			"$(cat "$GPU_DEV/max_freq" 2>/dev/null)" \
+			"$(cat "$GPU_DEV/governor" 2>/dev/null)" >> "$DEEP_STATE"
+		lo=$(min_opp "$GPU_DEV/available_frequencies")
+		if [ -n "${lo:-}" ]; then
+			echo "$lo" > "$GPU_DEV/max_freq" 2>/dev/null
+			echo "$lo" > "$GPU_DEV/min_freq" 2>/dev/null
+			log "深省电：GPU 钉在 $lo Hz"
+		fi
+	fi
+	# 大核
+	if [ "${LID_CPU_PARK:-cap}" = offline ]; then
+		for c in 9 8; do
+			[ -w "/sys/devices/system/cpu/cpu$c/online" ] || continue
+			if echo 0 > "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null; then
+				echo "cpu$c=offline" >> "$DEEP_STATE"
+				log "深省电：cpu$c 已下线"
+			fi
+		done
+	else
+		p=/sys/devices/system/cpu/cpufreq/policy8
+		if [ -w "$p/scaling_max_freq" ]; then
+			lo=$(min_opp "$p/scaling_available_frequencies")
+			if [ -n "${lo:-}" ]; then
+				echo "$lo" > "$p/scaling_max_freq" 2>/dev/null
+				echo "$lo" > "$p/scaling_min_freq" 2>/dev/null || true
+				log "深省电：A72 压到 $lo kHz"
+			fi
+		fi
+	fi
+	# 无线（默认都不动，否则合盖后就没法远程进去了）
+	if [ "$LID_WIFI" = 1 ]; then
+		if command -v nmcli >/dev/null 2>&1; then
+			nmcli radio wifi off >/dev/null 2>&1 && echo "wifi=off" >> "$DEEP_STATE" \
+				&& log "深省电：WiFi 已关"
+		fi
+	fi
+	if [ "$LID_BT" = 1 ] && systemctl is-active --quiet bluetooth 2>/dev/null; then
+		systemctl stop bluetooth >/dev/null 2>&1 && echo "bt=stopped" >> "$DEEP_STATE" \
+			&& log "深省电：蓝牙已停"
+	fi
+}
+
+deep_off() {
+	[ -f "$DEEP_STATE" ] || return 0
+	local min max gov
+	min=$(sed -n 's/^gpu_min=//p' "$DEEP_STATE" | tail -1)
+	max=$(sed -n 's/^gpu_max=//p' "$DEEP_STATE" | tail -1)
+	gov=$(sed -n 's/^gpu_gov=//p' "$DEEP_STATE" | tail -1)
+	if [ -n "${min:-}" ] && [ -w "$GPU_DEV/min_freq" ]; then
+		[ -n "${max:-}" ] && echo "$max" > "$GPU_DEV/max_freq" 2>/dev/null
+		echo "$min" > "$GPU_DEV/min_freq" 2>/dev/null
+		[ -n "${gov:-}" ] && echo "$gov" > "$GPU_DEV/governor" 2>/dev/null
+		log "开盖：GPU 恢复 min=${min} max=${max:-?} gov=${gov:-?}"
+	fi
+	if grep -q '^cpu[89]=offline' "$DEEP_STATE"; then
+		for c in 8 9; do
+			[ -w "/sys/devices/system/cpu/cpu$c/online" ] || continue
+			echo 1 > "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null || log "警告：cpu$c 上电失败"
+		done
+		log "开盖：大核已重新上线"
+	fi
+	if grep -q '^wifi=off' "$DEEP_STATE"; then
+		command -v nmcli >/dev/null 2>&1 && nmcli radio wifi on >/dev/null 2>&1 && log "开盖：WiFi 已开"
+	fi
+	if grep -q '^bt=stopped' "$DEEP_STATE"; then
+		systemctl start bluetooth >/dev/null 2>&1 && log "开盖：蓝牙已启"
+	fi
+	rm -f "$DEEP_STATE"
 }
 
 arm_restore() {
@@ -108,6 +215,7 @@ do_closed() {
 		log "合盖：找不到可写背光，跳过亮度"
 	fi
 	cpu_mode eco
+	deep_on
 	# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
 	arm_restore "$max_dark"
 }
@@ -124,6 +232,7 @@ do_opened() {
 		# 没有记录就不要瞎猜（曾经把亮度直接拉到最大 1023）；只恢复频率。
 		log "开盖：没有记录的亮度，保持当前亮度不动"
 	fi
+	deep_off
 	cpu_mode full
 	cancel_restore
 }
@@ -149,6 +258,11 @@ status)
 	echo "恢复定时 : $(systemctl is-active "${RESTORE_UNIT}.timer" 2>/dev/null || echo inactive)"
 	echo "守护进程 : $(systemctl is-active gemini-lid-power.service 2>/dev/null || echo inactive)"
 	echo "最长黑屏 : ${MAX_DARK_SEC}s（$CONF）"
+	echo "深省电   : $([ "$LID_DEEP" = 1 ] && echo "开 (GPU=$LID_GPU_PARK 大核=$LID_CPU_PARK 关WiFi=$LID_WIFI 关蓝牙=$LID_BT)" || echo 关)"
+	if [ -f "$DEEP_STATE" ]; then
+		echo "深省电状态: $(tr '\n' ' ' < "$DEEP_STATE")"
+	fi
+	echo "GPU      : $(cat "$GPU_DEV/cur_freq" 2>/dev/null) / max=$(cat "$GPU_DEV/max_freq" 2>/dev/null)"
 	echo "CPU      : $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
 	;;
 *) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
