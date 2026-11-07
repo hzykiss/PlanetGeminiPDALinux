@@ -2789,3 +2789,24 @@ header 全部字段、镜像坐标/长度、setup 参数、每秒帧、EMI regio
 剩下没控制过的只有内核侧行为本身（WMT 上电/STP 会话的细节）和"镜像到底有没有被跳转执行"。
 设备已回滚：`fw.c` 复原成 Gemian 指纹、刷回 `boot-gemianfw.img`、`/lib/firmware` 恢复
 Gemian 两份（`patched=1, EKEY=0, gnss0=1, state=running`）。
+
+### ★★ 2026-11-07 10:2x 条目七突破：DSP 在我们的内核上跑起来了
+
+问题一直是"用错了厂商对"。真机 Gemian 上跑的 mnld/libmnl 与 FOTA6 那对不同，
+它选的镜像和头部也不同。抓法（不再拦 open，只拦 write）：
+
+* 垫片 `tools/gnss-capture/liblogw.c`（只导出 `write`，其余透传）→ mnld 正常打开真
+  `/dev/stpgps`、正常把数据发给真 DSP，我们只把发出的字节抄到 `/data/misc/gps/wr.log`；
+* 触发用 `tools/gnss-capture/harness/hal110.c`（abstract `@mtk_hal2mnl`，长度 **110**）发
+  `{1,0x65}`、`{1,0x66}`；
+* 真机抓到的：header 106B / byte15=`0x78`（120 页）/ byte20=`0x7b` / byte22=`0x2c`=44 分片；
+  镜像在 **Gemian** libmnl **偏移 2008669、长度 61440**，sha256 `898a5cca…`；
+  8 条 setup 与 FOTA6 那对完全相同。
+
+**把这一对拿到我们的 Arch 内核（7.2.9-gemini）上重放：DSP 立刻出数据。**
+15 秒 2410 帧：`0xfe29` 902、`0xfe2c` 373、`0xfe28` 372、`0xfe30` 372、`0xfe37` 373、`0xfe14` 18；
+`0xfe29` 解扰（ror3 ^ 0x59）后是 PRN/星座码 1（GPS）/载噪比字段。
+
+结论：**协议、分片、pacing、内核驱动全部 OK**；之前两周的静默纯粹是因为镜像/头部来自另一家
+厂商包（FOTA6 的 39192 字节那张图在我们这颗 CONSYS 上就是起不来）。
+剩下的是产品化：把这一对（用户自备镜像 + 抓到的头部）固化进 `gemini-gnss`，接 NMEA/位置输出。

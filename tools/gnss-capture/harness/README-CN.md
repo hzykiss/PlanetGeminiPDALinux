@@ -90,3 +90,28 @@ tx header → rx fe31 ✓
 **内核/固件侧**（CONSYS/WMT 上电、ROM patch、AFE/co-clock、DSP 镜像加载位置等），
 不再是协议问题。下一步应该拿 Gemian 那一对（mnld 171228 + libmnl 2411928）做同样的抓包，
 对比它选的镜像/头部字段是否不同。
+
+## 五、真机抓包（2026-11-07 成功，这才是决定性的一步）
+
+前面在 qemu 里抓 FOTA6 那一对虽然成功，但那对**不是真机在用的**。真机的抓法换个思路：
+
+* **不要拦 `open`**（会让 Gemian 的 mnld 直接不干活）；用 `liblogw.c` **只拦 `write()`** ——
+  mnld 照常打开真 `/dev/stpgps`、照常把数据发给真 DSP，我们只抄一份到
+  `/data/misc/gps/wr.log`。
+* 触发用 `hal110`（abstract `@mtk_hal2mnl`，`sockaddr` 长度必须是 **110**）发 `{1,0x65}`、`{1,0x66}`。
+* 注入方式沿用 pre-start.sh（把 `liblogw.so` 拷进容器并 `setenv LD_PRELOAD`），
+  但**只拷 write 垫片**，否则 mnld 不绑 hal2mnl。
+
+**抓到的东西（真机 Gemian，DSP 正在工作）**
+
+| 项 | 值 |
+| --- | --- |
+| header | 106B，byte15=`0x78`（120 页 = 61440），byte20=`0x7b`，byte22=`0x2c`=**44 分片** |
+| 镜像 | Gemian libmnl **偏移 2008669、长度 61440**，sha256 `898a5cca…`（FOTA6 的 libmnl 里没有这份） |
+| setup | 8 条命令与 FOTA6 那对**完全一致** |
+| DSP 回报 | `0xFE28/0xFE29/0xFE2C/0xFE30/0xFE37` 全都有，`0xFE29` 解扰后是 GPS 卫星号/星座/载噪比 |
+
+**决定性验证**：把这一对（header + 61440 字节镜像）在我们自己的 Arch 内核上重放，
+DSP 立刻开始出数据 —— 15 秒收到 **2410 帧**（`0xfe29` 902、`0xfe2c` 373、`0xfe28` 372、
+`0xfe30` 372、`0xfe37` 373、`0xfe14` 18），`0xfe29` 解扰后是 PRN 1..N、星座码 1（GPS）。
+也就是说：**协议和内核驱动都没问题，之前一直静默只是因为用了另一家的镜像/头部。**
