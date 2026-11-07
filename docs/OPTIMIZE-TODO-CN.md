@@ -1,6 +1,7 @@
 # Arch + KDE 待优化 / 待移植清单
 
-> 2026-11-06 依据设备 A（10.15.19.82，`7.2.9-gemini-da921x #127`）实测结果整理。
+> 2026-11-07 依据设备 A（WiFi `192.168.88.137`，`7.2.9-gemini-da921x #133`）复测后刷新；
+> 早期数据取自 2026-11-06 的 #127（见下方基线表）。
 > 每一项做完就把状态改成 ✅ 并补一行"实测数据"，同时更新 `docs/PROGRESS-CN.md`。
 >
 > 状态：⬜ 待做 ｜ 🚧 进行中 ｜ ✅ 完成 ｜ ⛔ 不做（写明原因）
@@ -16,9 +17,10 @@
 | CPU/GPU | 10 核 schedutil（policy0 1.547 / policy8 2.587 GHz）；GPU 238 / 365 / 442.5 MHz，simple_ondemand |
 | 温度 | soc 52.8 °C |
 | 系统 | `running`，0 failed units，内核 error/fault 0 条，810 包，/ 用 9.4 G / 57 G |
-| 已通 | 键盘/Esc 电源键、触摸板模拟、Wi-Fi(WMM/HT + CQM 漫游)、蓝牙、扬声器、**麦克风（`parecord` 实测有声）**、JPEG 硬编解、fgadc、GPU 提频、pi/yay/zsh/nerd font |
-| 部分 | GPS（DSP 协议/星历/GeoClue/托盘都通了；还缺 `0xfe29` 字段标定和**位置解算**，需一次强信号抓包） |
-| 未通 | 摄像头、蜂窝基带、H.264 硬解、DPMS 息屏 |
+| 已通 | 键盘/Esc 电源键、触摸板模拟、Wi-Fi(WMM/HT + CQM 漫游 + **固定 MAC** + **刷完自动连**)、蓝牙、扬声器、**麦克风（`parecord` 实测有声）**、JPEG 硬编解、fgadc、GPU 238/365/442.5 提频、**USB-C host（真 U 盘 sda/exFAT/NTFS）**、RDP、合盖省电、pi/yay/zsh/nerd font |
+| 部分 | GPS（DSP 协议、星历、NMEA→GeoClue、托盘、默认关开关全通；**还缺位置解算**——`0xfe29` 字段要一次开阔天空抓包才能标定） |
+| 未通 | 摄像头（有 DT、没 CSI/ISP 驱动）、蜂窝基带（没有 ccci 驱动）、H.264/HEVC 硬解（没有 VPU 驱动/固件）、DPMS 真息屏 |
+| 不投入 | cpuidle / suspend-to-RAM（要 SPM，vendor PSCI 直接挂） |
 
 ---
 
@@ -137,7 +139,7 @@ mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕�
 定时器 active，**49 秒自动恢复**并取消定时器；uinput 模拟合盖 `logind LidClosed=true`、
 亮度 0 + eco + 900 s 定时器，模拟开盖亮度回到 1023、频率回全频段。
 
-## 5. 🚧 FGADC 电流标度标定（**卡在物理条件：必须拔掉充电器**）
+## 5. 🚧 FGADC 电流标度标定（工具已就绪，**卡在物理条件：必须拔掉充电器放电**）
 
 `current_now` 在放电时常报 −2 A 量级（3.6 V × 2 A ≈ 7 W，明显偏大）。
 
@@ -223,7 +225,7 @@ DT `polling-delay` 100 → **1000**（`polling-delay-passive` 保持 40，真正
 | --- | --- | --- |
 | 1 | ✅ | 头部 hex 内置、镜像从厂商 `libmnl.so` 按偏移/长度/sha256 提取（`gemini-gnss provision`），构建机有 `~/gemini-gnss/dsp-image.bin` 时烤进镜像；默认**关**，`gemini-config` 开关 + 底栏十字准星图标（已做完，见上） |
 | 2 | ⬜ | **位置解算**：把 `0xFE28/29/2C/30/37`（解扰后）算成经纬度/NMEA。需要星历（`0xFE2A/2B` GPS、`0xFE3A/3B` GLONASS、`0xFE4A/4B` 北斗）+ 伪距 → 最小二乘。**这是唯一的硬骨头** |
-| 3 | ⬜ | 解算结果写 `/run/gemini-gnss/position`（`lat=/lon=/alt=`，托盘与 `gemini-gnss status` 立刻显示），再转 NMEA 喂 `geoclue`/`gpsd` → KDE 定位（`geoclue` 目前**未安装**） |
+| 3 | ✅ | 写 `/run/gemini-gnss/position` → `gemini-gnss-nmea` 出 `$GPRMC/$GPGGA`（unix socket `/run/gemini-gnss/nmea.sock`）→ `geoclue 2.8.2`（`[network-nmea] nmea-socket=`）→ D-Bus 定位。2026-11-07 已用合成坐标端到端验证：`where-am-i` 打出 31.230400/121.473700，`Description GPS GGA+RMC`。现在只等第 2 行把真坐标算出来 |
 | 4 | ⬜ | 户外实测（ixoo 记录：首次定位 158 秒；室内只能证明链路和相位数据） |
 
 **室内实测数据（设备 A，2026-11-07 11:5x）**：`gemini-gnss on` 后 12 s 收 220~1300 帧；
@@ -390,7 +392,7 @@ reset-GPIO 都齐；但 mainline **没有 MTK CSI/SENINF + ISP 框架**（无 `i
 DT 只有 `modem@10014000` 的"观察"节点，内核树**没有 CCCI**（`drivers/misc/mediatek/ccci` 不存在）。
 要做需 CCCI + modem 管理 + RIL/HAL 全套。
 
-## 10. ✅ USB-C host / OTG（已就绪，等插测）
+## 10. ✅ USB-C host / OTG（真 U 盘已验：sda/sda5 挂载 + exFAT/NTFS 内建）
 
 （原记录：`/sys/class/usb_role/` 为空 → role-switch 没绑上。**2026-11-07 复测已不成立**，
 USB1/MUSB 主机早已绑定并注册出 `usb1` 根集线器，见下节实测。）
@@ -466,3 +468,12 @@ U 盘/U 盘 exFAT 挂载不需要额外装东西。
 - **为什么不会冲突**：地址只由序列号决定 → A=`02:31:c4:4c:ff:8e`、B=`02:7a:32:bd:bf:2c`；
   重刷镜像也不变（不想固定可用 `gemini-wifi-mac random`）。
 - **实测**：第 1 次重启 MAC 变、拿到 .137；第 2 次重启 **MAC 与 IP 都不变**，`ping 1.1.1.1` 通。
+
+## 14. ✅ 刷完自动连家里 WiFi（2026-11-07 17:0x）
+
+`sudo tools/nm-export-wifi.sh` 把宿主 WiFi 档案导到 `~/.pi/agent/.secrets/wifi/`（700/600），
+构建时只读挂进容器，`scripts/rootfs/build.sh` 净化（去 `interface-name`/`bssid`/`timestamp`、
+强制 `autoconnect=true`、5G 给 `priority=10`）后写进镜像的
+`/etc/NetworkManager/system-connections/`（600 root:root）。PSK 永不进仓库。
+
+真机验证：A 重启后零干预连上 `BM_WIFI_5G`，IP 仍是 `.137`（MAC 固定 → 租约不变），启动 14.688 s。
