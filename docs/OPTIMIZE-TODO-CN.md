@@ -605,3 +605,46 @@ WiFi 照旧自动连上（`wlan0 … 192.168.88.137`，MAC 固定 → 租约不�
 - KWin 19.8→23.1 s 是 DRM/后端初始化（`No backend specified…`、`Could not find edid for DSI-1`），
   之后还有 9 条 `Failed to create framebuffer: 无效的参数`（不影响出图）；
 - plasmashell 起来后到面板出现仍是第 15 项那 8-12 s（systemtray 容器）。
+
+### 16b. 会话启动段（startplasma + KWin）逐段拆解（2026-11-07 23:4x）
+
+用 `/proc` 20 ms 采样（记录进程 comm **变化**，因为 fork 后 exec 才改名）+ 给
+`plasma-kwin_wayland.service` 加一次性 `QT_LOGGING_RULES=kwin_core.debug=true`，
+拿到这一段（A 机，进程名叫 `startplasma-way` 的那个二进制）：
+
+| 时刻 | 事件 | 与上一段间隔 |
+| --- | --- | --- |
+| 14.26 | 登录 shell zsh 开始跑 `.zprofile` | — |
+| 15.09 | `startplasma-wayland` 起来（`gemini-scale-guard --start` 用掉 0.8 s） | 0.8 s |
+| 16.53 | 用户 D-Bus（dbus-broker）就绪（user manager 初始化 + environment generators） | 1.4 s |
+| 17.85 | `Reload requested from client PID 860 ('startplasma-way')`（user manager daemon-reload） | 1.3 s |
+| 18.37 | `kwin_wayland_wrapper` 启动 | 0.5 s |
+| 18.55 | `kwin_wayland` 进程 | 0.2 s |
+| 19.58 | KWin 第一条日志（**1.03 s 全在动态链接**：libkwin/Qt6/KF6/Mesa） | 1.0 s |
+| 20.22 | `No backend specified, automatically choosing drm` | 0.6 s |
+| 21.70 | `Added render device /dev/dri/renderD128` → 21.96 `card0`（两块 DRM 设备枚举） | **1.5 s** |
+| 22.32 | `OpenGL compositing has been successfully initialized`（libinput 22.10） | 0.4 s |
+| 22.74 | `Read mode 1080x2160@57097` | 0.4 s |
+| 23.41-23.47 | 17 个插件特效全部加载完 | 0.17 s（很快，不值得裁） |
+| 23.60-24.21 | **9 条 `Failed to create framebuffer: 无效的参数`** | 0.6 s |
+| 18.99 / 24.44 | plasmashell 进程 / 拿到 `org.kde.plasmashell`（Type=dbus，= 外壳初始化完） | 5.45 s（QML/containment，和第 15 项同源） |
+
+**结论：这一段不是 I/O 也不是"可以并行"的问题**——顺手验证了三个候选，全部排除：
+- 冷读 `libgallium-26.2.6.so`（51 MB，panfrost 的 gallium 驱动）**只要 0.19 s**（288 MB/s），
+  所以"把 GPU 库提前预热"没有收益（`gemini-libs-preload` 也就不必加 `/usr/lib/dri`）；
+- 29 个 KWin 特效（17 插件 + 12 scripted）总共只花 0.17 s，裁特效省不到什么；
+- flatpak 的 user-environment-generator 每次 0.08 s，不是它。
+
+**实际修掉的一处**：`org.kde.KSplash` 的 D-Bus 激活。镜像故意不开机动画
+（`ksplashrc Engine=none`），所以每次都没人认领这个名字，但 `startplasma` 仍会
+D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退出：
+`18.16 Created slice … dbus-:1.2-org.kde.KSplash` / `78.00 WaitForName: … timeout` /
+`78.01 … Failed with result 'exit-code'`。现在用同名的**用户级**服务文件
+`~/.local/share/dbus-1/services/org.kde.KSplash.service`（内容 `Exec=/bin/true`，
+`$XDG_DATA_HOME` 优先级高于 `/usr/share`，升级 plasma-workspace 也不会被覆盖）把它换掉：
+激活立刻成功、进程秒退，journal 里只剩 3 行正常日志，`systemctl --failed` 干净。
+
+**端到端（A 机，同一套面板配置）**：`boot 15.07 → 11.48 s`、壁纸 `42.2 → 29.4 s`、
+底栏 `50.9 → 41.6 s`。剩下的 5.8 s KWin 初始化 + 5.5 s plasmashell QML 初始化 +
+7-12 s 面板构建都是串行 CPU/驱动时间，只有"去掉 systemtray（省 ~6 s）"这一个
+大杠杆，属产品取舍（要丢托盘图标）。

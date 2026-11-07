@@ -1,0 +1,15 @@
+# 屏蔽 plasma-workspace 自带的 KSplash D-Bus 服务
+# （/usr/share/dbus-1/services/org.kde.KSplash.service = plasma_waitforname）。
+#
+# 本镜像故意不开开机动画（~/.config/ksplashrc: Engine=none，面板要等合成器旋转完
+# 才能正确摆放），所以从来不会有进程去认领 org.kde.KSplash。可是 startplasma 每次
+# 仍然会 D-Bus 激活它 → plasma_waitforname 一直等到 60 s 超时才失败退出：
+#   18.16 s  Created slice Slice /app/dbus-:1.2-org.kde.KSplash
+#   78.00 s  WaitForName: Service was not registered within timeout
+#   78.01 s  dbus-:1.2-org.kde.KSplash@0.service: Failed with result 'exit-code'
+# 这里用同名的**用户级**服务文件（$XDG_DATA_HOME 优先级高于 /usr/share）把它换掉：
+# 激活立刻"成功"（进程秒退），不再有 60 s 的等待进程，也不再往 journal 里写 FAILURE。
+# 升级 plasma-workspace 不会覆盖这里。
+[D-BUS Service]
+Name=org.kde.KSplash
+Exec=/bin/true
