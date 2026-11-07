@@ -1,0 +1,16 @@
+[Unit]
+Description=Pin every CPU cluster at performance until the Plasma panel is up
+Documentation=file:///usr/local/bin/gemini-boot-boost
+# 故意不写 After=multi-user.target：那和 WantedBy=multi-user.target 会构成 ordering
+# cycle（systemd 会丢掉这个 job，镜像里踩过 —— 见 gemini-dvfsp-late-probe）。
+# Type=simple 不阻塞任何目标，脚本自己按时间/plasmashell 年龄收尾。
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-boot-boost
+TimeoutStartSec=300
+# 脚本每秒重扫一次 sysfs，别让它被调度饿着
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

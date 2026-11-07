@@ -28,6 +28,7 @@
 | `gemini-rdp-certgen` | 给 krdp 生成自签 TLS 证书（`~/.local/share/krdpserver/krdp.{crt,key}`，幂等）。krdpserver **自己不会生成**，缺证书会直接退出；由用户单元的 `ExecStartPre=-` 和 `gemini-rdp on` 调用 |
 | `gemini-lid-power` | 合盖省电本体：`closed`（记住亮度→写 0→`gemini-cpufreq eco`）、`opened`（恢复→`full`）、`status`、`test [秒]`、`toggle`。每次合盖都会 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器，到点无条件点亮；无记录亮度时不乱改亮度 |
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
+| `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
 | `gemini-remote-exec` | 应急命令通道：`gemini-remote-exec.socket` 在 2222 监听但只允许 10.15.0.0/16（USB 线侧），每连接一个 `gemini-remote-exec@.service`；每行一条 `bash -c`，`__END__ rc=n` 结束。sshd 起不来时仍能进设备（`tools/gemini-remote.sh`），`/etc/gemini/no-remote-exec` 可关闭 |
@@ -252,6 +253,7 @@ cmd gemini-audit
 cmd gemini-battery
 cmd gemini-brightness
 cmd gemini-bootlog-push
+cmd gemini-boot-boost
 cmd gemini-remote-exec
 cmd gemini-build-module
 cmd gemini-bt
@@ -302,6 +304,7 @@ unit gemini-audio-route.service
 unit gemini-bootlog-push.service
 unit gemini-remote-exec.socket
 unit gemini-remote-exec@.service
+unit gemini-boot-boost.service
 unit gemini-bt-load.service
 unit gemini-bt-load.timer
 unit gemini-config-apply.service

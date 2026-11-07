@@ -518,3 +518,59 @@ U 盘/U 盘 exFAT 挂载不需要额外装东西。
 `/etc/NetworkManager/system-connections/`（600 root:root）。PSK 永不进仓库。
 
 真机验证：A 重启后零干预连上 `BM_WIFI_5G`，IP 仍是 `.137`（MAC 固定 → 租约不变），启动 14.688 s。
+
+## 15. ✅ 开机后底栏（Plasma 面板）很久才出现（2026-11-07 23:xx）
+
+**现象**：开机后壁纸先出来，底部面板要再过 10 s 左右才出现。
+
+**测量方法**（本机没有 grim，KWin 也没有 `zwlr_screencopy_manager_v1`；spectacle 太重，
+每秒一次会拖慢被测对象）：用 KWin 的 `org.kde.KWin.ScreenShot2.CaptureArea`
+只抓底部 60 px（2160×60，518 KB，约 60 ms/次），算中间 30 % 宽度那一段的均值/标准差
+——壁纸是 `mean≈492`，面板背景是 `mean≈631`。采样 0.6 s 一次，profiler 自身开销可忽略。
+系统栈用 `eu-stack`/`gdb` 采样（A 机有 elfutils）。
+
+**实测时间线（A 机，KDE 镜像，26 个 plasmoid 的面板）**：
+
+| 阶段 | 时间（uptime） | 说明 |
+| --- | --- | --- |
+| multi-user.target | 13.2 s | 已优化过，见第 1 项 |
+| getty@tty1 → login → 用户管理器 | 15.4 → 22.8 s | 其中 `systemd-logind` 自己 4.1 s（枚举输入设备） |
+| KWin 起来 | 26.1 s | |
+| plasmashell 启动 | 31.8 s | |
+| 壁纸出现 | 37.6-42.2 s | |
+| 底栏出现 | 43.9-52.0 s | **壁纸→底栏 = 7-13 s，就是用户感知的"很久"** |
+
+**根因（逐项二分，同一台机器、只改面板配置重启 plasmashell）**：单核 CPU，
+`gdb` 栈 30 个采样全部落在 `libQt6Qml`（`QQmlTypeLoader::load` 等待 loader 线程 +
+`dlopen` 插件），是 **QML 求值 + 插件动态加载的纯 CPU 时间**，不是 I/O：
+
+| 面板内容 | 壁纸→底栏 |
+| --- | --- |
+| 只有一个数字时钟 | 1.4 s |
+| + kickoff（应用菜单） | 2.8 s（≈+1.4） |
+| + icontasks（任务栏） | 2.2 s（≈+0.8） |
+| + pager/showdesktop/marginsseparator | 2.1 s（≈+0.7） |
+| + systemtray（空） | 4.9 s（≈+3.5） |
+| + systemtray 的 18 个图标（全部） | 4.9 s（图标本身几乎免费） |
+| 全部（当前配置） | 8.4 s |
+
+开机时同一套配置是 12-13 s（比热重启慢一倍），而**把 systemtray 整个去掉**后开机
+只要 7.1 s → 面板里最贵的是 **systemtray 容器本身（开机约 6 s）**，而且**删掉 7 个
+用不到的图标（printmanager/vault/cameraindicator/dwellclicker/keyboardindicator/weather/kup）
+一点也没快**（13.6 s）。也就是说这份代价是固定的，只有"没有 systemtray"才能省掉。
+
+**已落地**：
+- `gemini-boot-boost`（新命令 + `gemini-boot-boost.service`，`WantedBy=multi-user.target`，
+  `Type=simple` 不阻塞目标）：开机就把三个簇钉到 `performance`（A72 在 ~46 s 才上线，
+  脚本每秒重扫 `policy*` 所以晚出现的簇也会被钉住），等 plasmashell 跑满 25 s 或到
+  100 s 上限后用 `gemini-cpufreq apply` 交回 state.conf 里的模式。
+  实测**壁纸从 42.2 s 提前到 37.6-38.5 s（-4 s）**，底栏基本不变（它不是在等 CPU）。
+  `touch /etc/gemini/no-boot-boost` 可关。
+- **试过但没用**（别重复）：
+  - `QML_DISK_CACHE=qmlc` + `QML_DISK_CACHE_PATH=~/.cache/qmlcache`：确实写出了 4.7 MB /
+    311 个 `.qmlc`，但第二次启动的底栏时间没变（瓶颈是 `dlopen` 不是 QML 编译）；
+  - 把 `gemini-libs-preload` 提前成系统级 unit（`basic.target` 后、`Type=simple`、
+    nice 10 / ionice idle，20.9 s 就预热完，早于 plasmashell）：底栏时间无变化 → 不是冷 I/O；
+  - 只删 7 个用不到的托盘图标：无变化（见上表）。
+- **想再快只能这样（需要用户拍板）**：去掉 systemtray（面板提前 ~7 s，但没有音量/
+  网络/电池/亮度/GNSS 图标）；或者接受现状。**NextKDE 是 KOS/quickshell 面板，不适用本项。**
