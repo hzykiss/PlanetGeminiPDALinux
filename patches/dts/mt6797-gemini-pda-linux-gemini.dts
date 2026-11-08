@@ -2211,11 +2211,12 @@
 		 * 事件，等于键盘彻底失灵（当时是靠 poll_override 才救回来）。
 		 * ixoo 的 experiments/2026-10-31-keyboard-eint10 在他们的 mainline 树上
 		 * 能用，我们这套 vendor 派生的 pinctrl/aw9523 上不行，原因未查明。
-		 * 想再试可以不必刷机：运行时装回去
-		 *   echo -1 > /sys/module/matrix_keypad/parameters/poll_override
-		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/unbind
-		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/bind
-		 * 恢复轮询同理，把 poll_override 写成 20 即可。
+		 * 注意 poll_override 只有在这个 IRQ 域**存在**时才能当开关用：上面这几行
+		 * 一旦 #if 0 掉，往 poll_override 写 -1 会让 probe 直接失败
+		 * （`Unable to convert GPIO line 0 to irq: -6` = ENXIO，没有 irq domain），
+		 * 设备绑不上 = 键盘死，而且 -1 会存下来让之后每次 bind 都失败，
+		 * 必须写回 20 才能救。所以要再试中断模式，得先把这几行放回去并刷 boot。
+		 * 恢复轮询：echo 20 > …/parameters/poll_override + unbind/bind。
 		 */
 #if 0
 		interrupt-parent = <&pio>;
