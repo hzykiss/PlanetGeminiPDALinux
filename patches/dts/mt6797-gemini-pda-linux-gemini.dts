@@ -2295,7 +2295,13 @@
 		ti,thermal-regulation-threshold = <120>;
 		ti,ibatcomp-micro-ohms = <80000>;
 		ti,ibatcomp-clamp-microvolt = <224000>;
-		ti,use-ilim-pin;
+		/*
+		 * Do NOT enable the ILIM pin: the board's resistor limits the input
+		 * to ~500 mA, which caps charging at 0.39 A even on a 2 A charger
+		 * (measured 2026-11-08: 0.39 A with the pin, 1.89 A without it at a
+		 * 3.25 A software limit).  The IINLIM register plus the port-type
+		 * clamp in the driver is the limit instead.
+		 */
 		/* Days-long charging must not be stopped by the 12 h safety timer. */
 		ti,reset-safety-timer;
 		/*

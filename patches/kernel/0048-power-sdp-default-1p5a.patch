@@ -1,0 +1,21 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: give an SDP port 1.5 A by default
+
+Device B's wall charger identifies as an SDP (D+/D- are not shorted) yet it
+delivers close to 1.9 A, and at a 1 A limit the pack charges at 0.39 A - the same
+rate the ILIM pin used to force on every charger.  A PC port will simply drop VBUS
+and let the chip's DPM handle it, so 1.5 A is the better default; the parameter
+stays writable at runtime for a port that really is an SDP.
+
+---
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -852,7 +852,7 @@
+  * rather than taken from the spec, and 0 disables the clamp for that type so the
+  * configured limit stays in charge.
+  */
+-static int iinlim_sdp_ua = 1000000;
++static int iinlim_sdp_ua = 1500000;
+ module_param(iinlim_sdp_ua, int, 0644);
+ MODULE_PARM_DESC(iinlim_sdp_ua, "Input limit for a port reported as SDP, in uA (0: leave alone)");
+ 

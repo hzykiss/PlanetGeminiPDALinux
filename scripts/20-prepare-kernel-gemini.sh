@@ -139,6 +139,7 @@ for p in \
 	patches/kernel/0045-power-charger-log-empty-adc.patch \
 	patches/kernel/0046-power-publish-filtered-current.patch \
 	patches/kernel/0047-power-clamp-input-current-to-port-type.patch \
+	patches/kernel/0048-power-sdp-default-1p5a.patch \
 	patches/kernel/0048-input-matrix-keypad-adaptive-poll.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
