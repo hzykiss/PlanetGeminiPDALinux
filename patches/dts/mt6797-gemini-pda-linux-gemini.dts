@@ -2204,26 +2204,23 @@
 		#gpio-cells = <2>;
 		gpio-ranges = <&aw9523 0 0 16>;
 		/*
-		 * 行中断模式在本机不可用（2026-11-08 实测）：把这个 IRQ 域发布出去、
-		 * 去掉 keypad 的 poll-interval 之后，驱动进入 "row interrupt mode"，
-		 * 但按任何键都不会产生中断 —— AW9523 的 INT(GPIO87/EINT10) 始终不动，
-		 * 行 IRQ 232-239 / 键盘 i2c(223) / mt-eint 全部冻结，keyd 收不到任何
-		 * 事件，等于键盘彻底失灵（当时是靠 poll_override 才救回来）。
-		 * ixoo 的 experiments/2026-10-31-keyboard-eint10 在他们的 mainline 树上
-		 * 能用，我们这套 vendor 派生的 pinctrl/aw9523 上不行，原因未查明。
-		 * 注意 poll_override 只有在这个 IRQ 域**存在**时才能当开关用：上面这几行
-		 * 一旦 #if 0 掉，往 poll_override 写 -1 会让 probe 直接失败
-		 * （`Unable to convert GPIO line 0 to irq: -6` = ENXIO，没有 irq domain），
-		 * 设备绑不上 = 键盘死，而且 -1 会存下来让之后每次 bind 都失败，
-		 * 必须写回 20 才能救。所以要再试中断模式，得先把这几行放回去并刷 boot。
-		 * 恢复轮询：echo 20 > …/parameters/poll_override + unbind/bind。
+		 * 行中断：AW9523 的 INT 引脚在 GPIO87 上，但 SoC 侧的 EINT 通道是
+		 * **EINT10**（`keyboard_soc_pins` 里 GPIO87 复用成 FUNC_EINT10）。
+		 * 2026-11-08 第一版这里错写成 <87 ...>（等于把 GPIO 号当 EINT 号），
+		 * mt-eint 于是去监听另一个引脚，按键永远不产生中断，行 IRQ 232-239 /
+		 * i2c(223) / mt-eint 全冻结，键盘彻底失灵。改正后中断域重新发布。
+		 * （同一个坑在同文件 FUSB301A 组的注释里也记着：GPIO64 是 EINT3。）
+		 *
+		 * 安全网：keypad 的 poll-interval 仍然保留 20 ms，所以即使中断这条路
+		 * 又不通，开机也是好的（只是多花 ~940 次 i2c/秒）。切换方式是
+		 *   echo -1 > /sys/module/matrix_keypad/parameters/poll_override  # 行中断
+		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override  # 回轮询
+		 * 再 unbind/bind keyboard-matrix，一次开机内可反复试，不需要重启。
 		 */
-#if 0
 		interrupt-parent = <&pio>;
-		interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
+		interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
-#endif
 		reset-gpios = <&pio 58 GPIO_ACTIVE_HIGH>;
 		status = "okay";
 

@@ -201,11 +201,26 @@ SPECTRUM = os.path.expanduser("~/.config/gemini-radio/spectrum.json")
 THEME = os.path.expanduser("~/.config/gemini-radio/theme.json")
 # 两块"屏幕"的默认底色（黑白界面里唯一的彩色区域，用户可改）
 DEFAULT_THEME = {"lcd": "#b9e34d", "meter": "#deddd6", "ui": "dark",
-                "scope": "bars"}
+                "scope": "bars", "squelch": -92.0, "gain": 24.0, "spec": "line"}
 SCOPE_STYLES = (("bars", "柱状"), ("wave", "波纹"), ("static", "静态"))
+# 射频频谱的画法：曲线 = SDR++ 那种趋势线（填充 + 峰值保持），柱状 = 频谱仪
+SPEC_STYLES = (("line", "曲线"), ("bars", "柱状"))
 FINE = 10            # 微调步进：10 kHz = 0.01 MHz（驱动的最小可信步长）
 SETTLE = 0.13        # 搜台每一步的驻留时间（秒）
 SCAN_THR_MIN = 14000  # 信号下限（65535 满格），低于它的频点一律不算可用台
+
+# 驱动 radio-mt6797 的 g_tuner 把 dBm 线性映射到 0..65535：
+#   signal = clamp(dbm + 111, 0, 60) * 65535 / 60
+# 所以这两个互换算才能把频谱画成真正的 dB 刻度（SDR++ 那种）。
+DBM_MIN, DBM_MAX = -111.0, -51.0
+
+
+def sig_dbm(sig):
+    return sig / 65535.0 * 60.0 - 111.0
+
+
+def dbm_sig(dbm):
+    return max(0.0, min(65535.0, (dbm + 111.0) / 60.0 * 65535.0))
 
 
 def clean(text):
@@ -310,6 +325,14 @@ window.dialog button, dialog button {
     border: 1px solid %(line)s; border-radius: 6px; }
 window.dialog button:hover, dialog button:hover { background-color: %(btn_hover)s; }
 combobox button { font-size: 16px; min-height: 44px; color: %(dim)s; }
+list, listbox, row { background-color: %(panel)s; color: %(ink)s; }
+listbox row { border-bottom: 1px solid %(line)s; }
+listbox row:hover { background-color: %(btn_hover)s; }
+listbox row:selected { background-color: %(btn_on)s; color: %(btn_on_ink)s; }
+.stfreq { font-family: monospace; font-size: 21px; font-weight: bold; color: %(ink)s; }
+.gval { font-family: monospace; font-size: 20px; font-weight: bold; color: %(ink)s; }
+.stname { font-family: monospace; font-size: 15px; color: %(dim)s; }
+listbox row.cur .stfreq { color: %(btn_on_ink)s; }
 """ % p
 
 
@@ -419,7 +442,7 @@ class SMeter(Gtk.DrawingArea):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.set_size_request(-1, 236)
+        self.set_size_request(-1, 186)
         self.connect("draw", self.on_draw)
 
     def on_draw(self, _w, cr):
@@ -486,7 +509,7 @@ class Knob(Gtk.DrawingArea):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.set_size_request(-1, 210)
+        self.set_size_request(-1, 168)
         self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self.connect("draw", self.on_draw)
         self.connect("button-press-event", self.on_click)
@@ -631,6 +654,42 @@ class Spectrum(Gtk.DrawingArea):
             self.app.tune(max(FMIN, min(FMAX, khz)))
         return True
 
+    @staticmethod
+    def _trace_path(cr, seg):
+        """用二次贝塞尔把折线抹平，像 SDR++ 的频谱轨迹。"""
+        n = len(seg)
+        cr.move_to(seg[0][0], seg[0][1])
+        if n == 2:
+            cr.line_to(seg[1][0], seg[1][1])
+            return
+        for i in range(1, n - 1):
+            cx, cy = seg[i]
+            nx, ny = seg[i + 1]
+            cr.curve_to(cx, cy, cx, cy, (cx + nx) / 2, (cy + ny) / 2)
+        cr.line_to(seg[-1][0], seg[-1][1])
+
+    def _draw_trace(self, cr, seg, bot, strong, a):
+        """一段趋势线：先填到底部，再描线。strong=False 时用很淡的颜色。"""
+        if strong:
+            col = a.pal_hex("ink")
+            fill_a = 0.16
+            line_a = 0.92
+        else:
+            col = a.pal_hex("dim")
+            fill_a = 0.05
+            line_a = 0.28
+        cr.set_source_rgba(col[0], col[1], col[2], fill_a)
+        cr.move_to(seg[0][0], bot)
+        cr.line_to(seg[0][0], seg[0][1])
+        self._trace_path(cr, seg)
+        cr.line_to(seg[-1][0], bot)
+        cr.close_path()
+        cr.fill()
+        cr.set_source_rgba(col[0], col[1], col[2], line_a)
+        cr.set_line_width(2.0 if strong else 1.2)
+        self._trace_path(cr, seg)
+        cr.stroke()
+
     # ---- 绘制
     def on_draw(self, _w, cr):
         a = self.app
@@ -671,29 +730,78 @@ class Spectrum(Gtk.DrawingArea):
                          a.pal_hex("dim"), weight=1, anchor="center")
             f += tick
 
-        # 频谱柱状图（每个采样一根竖条，和频谱仪一致）
+        # 频谱柱状图（dB 刻度：底 = 显示下限，顶 = -51 dBm）
         pts = sorted((fr, sig) for fr, sig in a.spectrum.items()
                      if lo - 200 <= fr <= hi + 200)
+        fl = a.display_floor()          # 显示下限 dBm（由"增益"决定）
+        sq = a.squelch_db()             # 门限 dBm
+        vspan = max(1.0, DBM_MAX - fl)
+
+        def y_of(dbm):
+            frac = (dbm - fl) / vspan
+            return bot - max(0.0, min(1.0, frac)) * (bot - top)
+
         if pts:
-            bw = max(1.5, (W - 2 * pad) / max(1, len(pts)) * 0.86)
-            b = a.pal("bar")
-            cr.set_source_rgba(b[0], b[1], b[2], 0.85)
-            for fr, sig in pts:
-                x = self.x_of(fr, W) + pad
-                h = (sig / 65535.0) * (bot - top)
-                cr.rectangle(x - bw / 2, bot - h, bw, h)
-            cr.fill()
-            # 顶部一条细亮线，标出包络
-            k = a.pal_hex("ink")
-            cr.set_source_rgba(k[0], k[1], k[2], 0.55)
-            cr.set_line_width(1)
-            first = True
-            for fr, sig in pts:
-                x = self.x_of(fr, W) + pad
-                y = bot - (sig / 65535.0) * (bot - top)
-                cr.move_to(x, y) if first else cr.line_to(x, y)
-                first = False
-            cr.stroke()
+            style = a.theme.get("spec", "line")
+            if style == "bars":
+                bw = max(1.5, (W - 2 * pad) / max(1, len(pts)) * 0.86)
+                b = a.pal("bar")
+                for strong in (False, True):
+                    for fr, sig in pts:
+                        dbm = sig_dbm(sig)
+                        if (dbm >= sq) != strong:
+                            continue
+                        cr.set_source_rgba(b[0], b[1], b[2], 0.88 if strong else 0.10)
+                        x = self.x_of(fr, W) + pad
+                        y = y_of(dbm)
+                        cr.rectangle(x - bw / 2, y, bw, bot - y)
+                    cr.fill()
+            else:
+                # SDR++ 风格：趋势线 + 底部渐变填充 + 峰值保持
+                xy = [(self.x_of(fr, W) + pad, y_of(sig_dbm(sig))) for fr, sig in pts]
+                # 门限以下先整段淡画一遍，让噪声底有形状但不抢眼
+                cr.set_source_rgba(*a.pal_hex("dim"), 0.30)
+                cr.set_line_width(1.4)
+                self._trace_path(cr, xy)
+                cr.stroke()
+                # 门限以上：填充 + 亮线
+                for strong in (False, True):
+                    seg = []
+                    for (fr, sig), (x, y) in zip(pts, xy):
+                        if (sig_dbm(sig) >= sq) == strong:
+                            seg.append((x, y))
+                        else:
+                            if len(seg) > 1:
+                                self._draw_trace(cr, seg, bot, strong, a)
+                            seg = []
+                    if len(seg) > 1:
+                        self._draw_trace(cr, seg, bot, strong, a)
+                # 峰值保持（慢慢衰减的细线）
+                peak = getattr(a, "peak", None)
+                if peak:
+                    pk = [(self.x_of(fr, W) + pad, y_of(sig_dbm(peak[fr])))
+                          for fr, _sig in pts if fr in peak]
+                    if len(pk) > 1:
+                        cr.set_source_rgba(*a.pal_hex("ink"), 0.45)
+                        cr.set_line_width(1.2)
+                        cr.set_dash([4, 4])
+                        cr.move_to(pk[0][0], pk[0][1])
+                        for x, y in pk[1:]:
+                            cr.line_to(x, y)
+                        cr.stroke()
+                        cr.set_dash([])
+
+        # 门限线（SDR++ 的 squelch 线）
+        sy = y_of(sq)
+        cr.set_source_rgba(1.0, 0.85, 0.25, 0.75)
+        cr.set_line_width(1.5)
+        cr.set_dash([6, 5])
+        cr.move_to(pad, sy)
+        cr.line_to(W - pad, sy)
+        cr.stroke()
+        cr.set_dash([])
+        text(cr, "门限 %.0f" % sq, W - pad - 4, sy - 6, 12,
+             (1.0, 0.85, 0.25), weight=1, anchor="right")
 
         # 可用频道的小旗标
         for st in a.stations:
@@ -722,6 +830,8 @@ class Spectrum(Gtk.DrawingArea):
         text(cr, "MHz", 8, top - 2, 13, a.pal_hex("dim"), weight=1)
         text(cr, "%.1f–%.1f" % (lo / 1000.0, hi / 1000.0), 8, bot - 14, 12,
              a.pal_hex("dim"), weight=1)
+        text(cr, "-51", 8, top + 12, 11, a.pal_hex("dim"), weight=1)
+        text(cr, "%.0f" % a.display_floor(), 8, bot - 30, 11, a.pal_hex("dim"), weight=1)
         if not pts:
             text(cr, "还没有频谱数据，点“扫描存台”", W / 2, (top + bot) / 2 - 8, 16,
                  a.pal_hex("dim"), weight=1, anchor="center")
@@ -773,7 +883,7 @@ class AudioScope(Gtk.DrawingArea):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.set_size_request(-1, 190)
+        self.set_size_request(-1, 110)
         self.bins = [0.0] * self.BARS
         self.level = 0.0
         self.running = False
@@ -979,6 +1089,7 @@ class App(Gtk.Window):
         self.hint = ""
         self.stations = self.load_stations()
         self.spectrum = self.load_spectrum()
+        self.peak = dict(self.spectrum)      # 峰值保持（慢慢衰减）
         self.theme = dict(DEFAULT_THEME)
         self.theme.update(load_json(THEME, {}))
         self.span = [FMIN, FMAX]
@@ -1010,8 +1121,11 @@ class App(Gtk.Window):
         self.lcd = LCD(self)
         left.pack_start(self.lcd, False, False, 0)
 
+        spec_row = Gtk.Box(spacing=10)
         self.spectrum_view = Spectrum(self)
-        left.pack_start(self.spectrum_view, False, False, 0)
+        spec_row.pack_start(self.spectrum_view, True, True, 0)
+        spec_row.pack_start(self.build_gainbox(), False, False, 0)
+        left.pack_start(spec_row, False, False, 0)
 
         zrow = Gtk.Box(spacing=8)
         tag = Gtk.Label(label="缩放")
@@ -1086,7 +1200,7 @@ class App(Gtk.Window):
         right.pack_start(self.meter, False, False, 0)
         self.knob = Knob(self)
         right.pack_start(self.knob, False, False, 0)
-        right.pack_start(self.build_keypad(), True, True, 0)
+        right.pack_start(self.build_stationlist(), True, True, 0)
 
         self.update_output_label()
         self.connect("destroy", self.on_destroy)
@@ -1094,30 +1208,132 @@ class App(Gtk.Window):
         self.connect("map-event", lambda *_: (self.scope.start(), False)[1])
         GLib.timeout_add(400, self.tick)
 
-    # ------------------------------------------------------------ 键盘
-    def build_keypad(self):
-        grid = Gtk.Grid(row_spacing=8, column_spacing=8)
-        grid.set_row_homogeneous(True)
-        grid.set_column_homogeneous(True)
-        for i in range(9):
-            b = Gtk.Button(label=str(i + 1))
-            b.set_tooltip_text("跳到可用频道第 %d 台" % (i + 1))
-            b.connect("clicked", lambda _b, n=i + 1: self.recall(n))
-            grid.attach(b, i % 3, i // 3, 1, 1)
-        prev_b = Gtk.Button(label="◀◀")
+    # ------------------------------------------------------------ 门限 / 增益
+    def squelch_db(self):
+        """门限（dBm）：低于它的信号在频谱上变淡、搜台时直接丢掉。"""
+        try:
+            return float(self.theme.get("squelch", DEFAULT_THEME["squelch"]))
+        except (TypeError, ValueError):
+            return float(DEFAULT_THEME["squelch"])
+
+    def display_floor(self):
+        """频谱显示下限 dBm：由"增益"决定，增益越大看到越弱的信号。"""
+        try:
+            gain = float(self.theme.get("gain", DEFAULT_THEME["gain"]))
+        except (TypeError, ValueError):
+            gain = float(DEFAULT_THEME["gain"])
+        gain = max(0.0, min(36.0, gain))
+        return DBM_MIN + (36.0 - gain)
+
+    def set_squelch(self, dbm):
+        self.theme["squelch"] = max(DBM_MIN, min(DBM_MAX - 1.0, float(dbm)))
+        self.save_theme()
+        self.sync_gainbox()
+        self.queue_draws()
+
+    def set_gain(self, db):
+        self.theme["gain"] = max(0.0, min(36.0, float(db)))
+        self.save_theme()
+        self.sync_gainbox()
+        self.queue_draws()
+
+    def build_gainbox(self):
+        """频谱右侧的控制框：门限（滤掉弱台/干扰）+ 增益（显示范围）。"""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_size_request(132, -1)
+
+        def row(title, tooltip):
+            lbl = Gtk.Label(label=title)
+            lbl.get_style_context().add_class("tag")
+            lbl.set_tooltip_text(tooltip)
+            box.pack_start(lbl, False, False, 0)
+            val = Gtk.Label(label="")
+            val.get_style_context().add_class("gval")
+            box.pack_start(val, False, False, 0)
+            ctl = Gtk.Box(spacing=4)
+            ctl.set_homogeneous(True)
+            return val, ctl
+
+        self.sq_label, sq_ctl = row("门限 dBm", "低于门限的信号不算台：可以滤掉干扰/弱信号")
+        self.sq_minus = Gtk.Button(label="−")
+        self.sq_minus.get_style_context().add_class("fn")
+        self.sq_minus.set_size_request(56, 40)
+        self.sq_minus.connect("clicked", lambda *_: self.set_squelch(self.squelch_db() - 2))
+        self.sq_plus = Gtk.Button(label="+")
+        self.sq_plus.get_style_context().add_class("fn")
+        self.sq_plus.set_size_request(56, 40)
+        self.sq_plus.connect("clicked", lambda *_: self.set_squelch(self.squelch_db() + 2))
+        sq_ctl.pack_start(self.sq_minus, True, True, 0)
+        sq_ctl.pack_start(self.sq_plus, True, True, 0)
+        box.pack_start(sq_ctl, False, False, 0)
+
+        self.gn_label, gn_ctl = row("增益 dB", "调大 = 显示更弱的信号；调小 = 只看强台")
+        self.gn_minus = Gtk.Button(label="−")
+        self.gn_minus.get_style_context().add_class("fn")
+        self.gn_minus.set_size_request(56, 40)
+        self.gn_minus.connect("clicked", lambda *_: self.set_gain(self.theme.get("gain", 30.0) - 4))
+        self.gn_plus = Gtk.Button(label="+")
+        self.gn_plus.get_style_context().add_class("fn")
+        self.gn_plus.set_size_request(56, 40)
+        self.gn_plus.connect("clicked", lambda *_: self.set_gain(self.theme.get("gain", 30.0) + 4))
+        gn_ctl.pack_start(self.gn_minus, True, True, 0)
+        gn_ctl.pack_start(self.gn_plus, True, True, 0)
+        box.pack_start(gn_ctl, False, False, 0)
+
+        rescan = Gtk.Button(label="按门限重筛")
+        rescan.get_style_context().add_class("fn")
+        rescan.set_tooltip_text("用当前门限把已存的频道重新过滤一遍")
+        rescan.connect("clicked", lambda *_: self.refilter_stations())
+        box.pack_start(rescan, False, False, 0)
+
+        self.sync_gainbox()
+        return box
+
+    def sync_gainbox(self):
+        if not hasattr(self, "sq_label"):
+            return
+        self.sq_label.set_markup("<b>%.0f</b>" % self.squelch_db())
+        self.gn_label.set_markup("<b>%.0f</b>" % float(self.theme.get("gain", 30.0)))
+        self.spectrum_view.queue_draw()
+
+    # ------------------------------------------------------------ 频道列表
+    def build_stationlist(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        head = Gtk.Box(spacing=8)
+        lbl = Gtk.Label(label="可用频道")
+        lbl.get_style_context().add_class("tag")
+        lbl.set_xalign(0)
+        head.pack_start(lbl, True, True, 0)
+        self.count_label = Gtk.Label(label="")
+        self.count_label.get_style_context().add_class("tag")
+        head.pack_end(self.count_label, False, False, 0)
+        box.pack_start(head, False, False, 0)
+
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_shadow_type(Gtk.ShadowType.NONE)
+        sw.set_min_content_height(140)
+        self.station_list = Gtk.ListBox()
+        self.station_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.station_list.set_activate_on_single_click(True)
+        self.station_list.connect("row-activated", self.on_station_activated)
+        sw.add(self.station_list)
+        box.pack_start(sw, True, True, 0)
+
+        r1 = Gtk.Box(spacing=8)
+        r1.set_homogeneous(True)
+        prev_b = Gtk.Button(label="◀◀ 上一台")
         prev_b.get_style_context().add_class("fn")
-        prev_b.set_tooltip_text("上一个可用频道")
         prev_b.connect("clicked", lambda *_: self.jump(-1))
-        nxt_b = Gtk.Button(label="▶▶")
+        nxt_b = Gtk.Button(label="下一台 ▶▶")
         nxt_b.get_style_context().add_class("fn")
-        nxt_b.set_tooltip_text("下一个可用频道")
         nxt_b.connect("clicked", lambda *_: self.jump(+1))
-        zero = Gtk.Button(label="0")
-        zero.set_tooltip_text("跳到可用频道第 10 台")
-        zero.connect("clicked", lambda *_: self.recall(10))
-        grid.attach(prev_b, 0, 3, 1, 1)
-        grid.attach(zero, 1, 3, 1, 1)
-        grid.attach(nxt_b, 2, 3, 1, 1)
+        r1.pack_start(prev_b, True, True, 0)
+        r1.pack_start(nxt_b, True, True, 0)
+        box.pack_start(r1, False, False, 0)
+
+        r2 = Gtk.Box(spacing=8)
+        r2.set_homogeneous(True)
         minus = Gtk.Button(label="微调 −")
         minus.get_style_context().add_class("fn")
         minus.connect("clicked", lambda *_: self.fine(-1))
@@ -1126,12 +1342,137 @@ class App(Gtk.Window):
         plus.connect("clicked", lambda *_: self.fine(+1))
         store = Gtk.Button(label="存台")
         store.get_style_context().add_class("fn")
-        store.set_tooltip_text("把当前频率加进可用频道列表")
+        store.set_tooltip_text("把当前频率存进列表")
         store.connect("clicked", lambda *_: self.store_current())
-        grid.attach(minus, 0, 4, 1, 1)
-        grid.attach(store, 1, 4, 1, 1)
-        grid.attach(plus, 2, 4, 1, 1)
-        return grid
+        r2.pack_start(minus, True, True, 0)
+        r2.pack_start(store, True, True, 0)
+        r2.pack_start(plus, True, True, 0)
+        box.pack_start(r2, False, False, 0)
+
+        r3 = Gtk.Box(spacing=8)
+        r3.set_homogeneous(True)
+        ren = Gtk.Button(label="改别名")
+        ren.get_style_context().add_class("fn")
+        ren.set_tooltip_text("给选中的频道起个名字（也可以双击频道）")
+        ren.connect("clicked", lambda *_: self.rename_selected())
+        dele = Gtk.Button(label="删除")
+        dele.get_style_context().add_class("fn")
+        dele.connect("clicked", lambda *_: self.delete_selected())
+        r3.pack_start(ren, True, True, 0)
+        r3.pack_start(dele, True, True, 0)
+        box.pack_start(r3, False, False, 0)
+
+        self._list_freq = None
+        self.refresh_station_list()
+        return box
+
+    def station_title(self, st):
+        name = (st.get("name") or "").strip()
+        if name:
+            return name
+        ps = clean(st.get("ps", "") or "")
+        return ps
+
+    def refresh_station_list(self):
+        if not hasattr(self, "station_list"):
+            return
+        for child in self.station_list.get_children():
+            self.station_list.remove(child)
+        cur = self.radio.freq if hasattr(self, "radio") else 0
+        for st in self.stations:
+            row = Gtk.ListBoxRow()
+            row.freq = st["freq"]
+            hb = Gtk.Box(spacing=10)
+            hb.set_border_width(6)
+            fl = Gtk.Label(label=mhz(st["freq"]))
+            fl.get_style_context().add_class("stfreq")
+            fl.set_xalign(0)
+            hb.pack_start(fl, False, False, 0)
+            title = self.station_title(st)
+            if title:
+                tl = Gtk.Label(label=title)
+                tl.get_style_context().add_class("stname")
+                tl.set_ellipsize(3)
+                tl.set_xalign(0)
+                hb.pack_start(tl, True, True, 0)
+            else:
+                hb.pack_start(Gtk.Label(label=""), True, True, 0)
+            sl = Gtk.Label(label="%d%%" % int(st.get("signal", 0) * 100 / 65535))
+            sl.get_style_context().add_class("tag")
+            hb.pack_end(sl, False, False, 0)
+            if abs(st["freq"] - cur) < 40:
+                hb.get_style_context().add_class("cur")
+            row.add(hb)
+            self.station_list.add(row)
+        self.station_list.show_all()
+        self.count_label.set_text("%d 台" % len(self.stations))
+        self._list_freq = cur
+
+    def on_station_activated(self, _lb, row):
+        if getattr(row, "freq", None):
+            self.tune(row.freq)
+
+    def selected_station(self):
+        row = self.station_list.get_selected_row()
+        if row is None or not getattr(row, "freq", None):
+            return None
+        for st in self.stations:
+            if st["freq"] == row.freq:
+                return st
+        return None
+
+    def rename_selected(self):
+        st = self.selected_station()
+        if st is None:
+            self.hint = "先在列表里选一个频道"
+            self.queue_draws()
+            return
+        dlg = Gtk.Dialog(title="改别名 · " + mhz(st["freq"]), transient_for=self, modal=True)
+        dlg.add_button("取消", Gtk.ResponseType.CANCEL)
+        dlg.add_button("保存", Gtk.ResponseType.OK)
+        area = dlg.get_content_area()
+        area.set_border_width(16)
+        area.set_spacing(10)
+        lbl = Gtk.Label(label="给 %s MHz 起个名字（留空则显示电台 PS）" % mhz(st["freq"]))
+        lbl.set_xalign(0)
+        area.pack_start(lbl, False, False, 0)
+        ent = Gtk.Entry()
+        ent.set_text(st.get("name", "") or "")
+        ent.connect("activate", lambda *_: dlg.response(Gtk.ResponseType.OK))
+        area.pack_start(ent, False, False, 0)
+        dlg.show_all()
+        ent.grab_focus()
+        resp = dlg.run()
+        name = ent.get_text().strip()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK:
+            st["name"] = name
+            self.save_stations()
+            self.refresh_station_list()
+            self.hint = "已改名：%s" % (name or mhz(st["freq"]))
+            self.queue_draws()
+
+    def delete_selected(self):
+        st = self.selected_station()
+        if st is None:
+            self.hint = "先在列表里选一个频道"
+            self.queue_draws()
+            return
+        self.stations = [x for x in self.stations if x is not st]
+        self.save_stations()
+        self.refresh_station_list()
+        self.hint = "已删除 %s" % mhz(st["freq"])
+        self.queue_draws()
+
+    def refilter_stations(self):
+        keep = [st for st in self.stations if sig_dbm(st.get("signal", 0)) >= self.squelch_db()]
+        gone = len(self.stations) - len(keep)
+        self.stations = keep
+        self.save_stations()
+        self.refresh_station_list()
+        self.hint = "按门限 %.0f dBm 滤掉 %d 台，剩 %d 台" % (
+            self.squelch_db(), gone, len(self.stations))
+        self.queue_draws()
 
     # ------------------------------------------------------------ 频道模型
     def load_stations(self):
@@ -1146,7 +1487,8 @@ class App(Gtk.Window):
                 if FMIN <= f <= FMAX and f not in BLOCKED:
                     out.append({"freq": f,
                                 "signal": int(it.get("signal", 0)) if isinstance(it, dict) else 0,
-                                "ps": it.get("ps", "") if isinstance(it, dict) else ""})
+                                "ps": it.get("ps", "") if isinstance(it, dict) else "",
+                                "name": (it.get("name", "") if isinstance(it, dict) else "")})
         return sorted(out, key=lambda s: s["freq"])
 
     def save_stations(self):
@@ -1262,6 +1604,18 @@ class App(Gtk.Window):
             sbox.pack_start(b, True, True, 0)
         area.pack_start(sbox, False, False, 0)
 
+        pbox = Gtk.Box(spacing=10)
+        plbl2 = Gtk.Label(label="频谱样式")
+        plbl2.set_xalign(0)
+        pbox.pack_start(plbl2, False, False, 0)
+        for key, name in SPEC_STYLES:
+            b = Gtk.ToggleButton(label=name)
+            b.get_style_context().add_class("fn")
+            b.set_active(self.theme.get("spec", "line") == key)
+            b.connect("toggled", self.on_spec_toggled, key)
+            pbox.pack_start(b, True, True, 0)
+        area.pack_start(pbox, False, False, 0)
+
         presets = Gtk.Box(spacing=8)
         plbl = Gtk.Label(label="预设")
         plbl.get_style_context().add_class("tag")
@@ -1294,6 +1648,12 @@ class App(Gtk.Window):
             self.theme["scope"] = key
             self.save_theme()
             self.scope.queue_draw()
+
+    def on_spec_toggled(self, btn, key):
+        if btn.get_active():
+            self.theme["spec"] = key
+            self.save_theme()
+            self.spectrum_view.queue_draw()
 
     def on_ui_toggled(self, btn, key):
         if btn.get_active():
@@ -1405,9 +1765,11 @@ class App(Gtk.Window):
                 s.update(ent)
                 break
         else:
+            ent["name"] = ""
             self.stations.append(ent)
         self.stations.sort(key=lambda s: s["freq"])
         self.save_stations()
+        self.refresh_station_list()
         self.hint = "已存入可用频道（共 %d 台）" % len(self.stations)
         self.queue_draws()
 
@@ -1441,6 +1803,7 @@ class App(Gtk.Window):
                     time.sleep(SETTLE)
                     samples[f] = self.radio.signal()
                     self.spectrum[f] = samples[f]
+                    self.peak[f] = max(samples[f], self.peak.get(f, 0))
                 except OSError:
                     samples[f] = 0
             n += 1
@@ -1455,10 +1818,11 @@ class App(Gtk.Window):
         floor = noise + span * 0.12
         prom_min = max(1200, span * 0.06)
 
+        sq_sig = dbm_sig(self.squelch_db())      # 门限换算成 0..65535
         cands = []
         for f in sorted(samples):
             sig = samples[f]
-            if sig < floor:
+            if sig < floor or sig < sq_sig:       # 门限以下直接丢掉（滤干扰）
                 continue
             left = samples.get(f - STEP, sig)
             right = samples.get(f + STEP, sig)
@@ -1496,6 +1860,7 @@ class App(Gtk.Window):
             s["ps"] = old.get(s["freq"], "")
         self.stations = stations
         self.save_stations()
+        self.refresh_station_list()
         self.save_spectrum()
         self.sync_zoom_scale()
         self.hint = "可用 %d 台（底噪 %d / 最强 %d）" % (len(stations), noise, best)
@@ -1593,10 +1958,15 @@ class App(Gtk.Window):
             self.signal = self.radio.signal()
             self.stereo = self.radio.stereo()
             self.radio.poll_rds()
-        except OSError:
-            pass
+        except (OSError, TypeError, AttributeError):
+            pass        # 关闭过程中 fd 已释放，忽略这一拍
         if not self.entry.has_focus():
             self.entry.set_text("")
+        # 频率变了（外部调台/换台）就刷新列表里的"当前台"高亮
+        if getattr(self, "_list_freq", None) != self.radio.freq:
+            self.refresh_station_list()
+        for fr, sig in self.spectrum.items():          # 峰值保持：上升立即、下降缓慢
+            self.peak[fr] = max(sig, int(self.peak.get(fr, 0) * 0.985))
         self.queue_draws()
         self.spectrum_view.queue_draw()
         return True
