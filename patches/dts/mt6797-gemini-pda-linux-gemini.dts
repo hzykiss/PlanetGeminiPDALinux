@@ -2211,6 +2211,20 @@
 		 * i2c(223) / mt-eint 全冻结，键盘彻底失灵。改正后中断域重新发布。
 		 * （同一个坑在同文件 FUSB301A 组的注释里也记着：GPIO64 是 EINT3。）
 		 *
+		 * 2026-11-09 实测结论：中断链路**确实通了**（改 EINT10 后按键 →
+		 * AW9523 INT → EINT10 → mt-eint → 嵌套分发，8 条行 IRQ 243..250 都会
+		 * 触发，空闲时 0 次中断），但**中断模式有幽灵键缺陷**：按一个键会多报
+		 * 一个"同一列、行号=列号"的键（按 8 多出 1，按 2 多出 w）。
+		 * 根因不在矩阵也不在本节点：pinctrl-aw9523 的 regmap 是
+		 * .disable_locking = true，其 irq 线程读 IN_STATE、sync_unlock 里的
+		 * regcache_sync 都不拿 awi->i2c_lock，而 matrix_keypad 的扫描拿 —— 两边
+		 * 并发时 i2c 的"写寄存器地址 + 读数据"两段被插队，芯片内部地址指针被
+		 * 改掉，扫描把输出寄存器（0x03）的内容当成行状态读回（实测首读 0x7e，
+		 * 正是当时 OUT 的值）。轮询模式没有 irq 线程抢总线，所以是干净的。
+		 * 三种修法都试过、都不可用：regmap 自带锁（原子上下文里 BUG）、
+		 * 手工共用 i2c_lock（整机卡死，要断电）、全改 SMBus 原子读（未完成）。
+		 * 结论：**键盘继续走轮询**，本节点的中断域保留只为将来实验/复现用。
+		 *
 		 * 安全网：keypad 的 poll-interval 仍然保留 20 ms，所以即使中断这条路
 		 * 又不通，开机也是好的（只是多花 ~940 次 i2c/秒）。切换方式是
 		 *   echo -1 > /sys/module/matrix_keypad/parameters/poll_override  # 行中断

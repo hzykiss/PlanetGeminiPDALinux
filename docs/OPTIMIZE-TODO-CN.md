@@ -980,7 +980,68 @@ mediatek-drm mediatek-drm.1.auto: [drm:drm_internal_framebuffer_create]
 `docs/BUILD-MANIFEST-CN.md` 里登记（`cfg` 那行 + 人读表）。只做第 ① 步的话，下次
 `pacman -Syu` 就悄悄丢掉了。
 
-## 22. ⛔ 键盘行中断（EINT10）：本机不通，已回退轮询（2026-11-08）
+## 22. ⛔ 键盘行中断（EINT10）：中断链已修通，但中断模式有幽灵键缺陷；键盘固定走轮询（2026-11-09 更新）
+
+参考实现是 `ixoo/gemini-pda-mainline` 的 `experiments/2026-10-31-keyboard-eint10`（他们的
+mainline 树上 19 次开机可用）。
+
+### 22a. 原来"按键毫无反应"的真因：设备树把 **GPIO 号**当成了 **EINT 号**
+
+| 项 | 内容 |
+| --- | --- |
+| 错误写法 | aw9523 节点 `interrupts = <87 IRQ_TYPE_LEVEL_LOW>` |
+| 正确写法 | `interrupts = <10 IRQ_TYPE_LEVEL_LOW>`（MT6797 的 pio 中断描述符吃的是 EINT 通道号；GPIO87 在 `keyboard_soc_pins` 里复用成 `FUNC_EINT10`） |
+| 症状 | 写成 87 时 mt-eint 去监听另一个引脚，`/proc/interrupts` 里能看到 `mt-eint … Level 87` 冻在那儿，按键永不产生中断 → 驱动一次扫描都不做，键盘等于没插 |
+| 修好后 | `mt-eint 10 Level 6-005b` 正常注册；按键 → AW9523 INT → EINT10 → mt-eint → `pinctrl-aw9523` 嵌套分发 → 8 条行 IRQ（243–250）全部触发；**空闲 6 秒 0 次中断**（不是"省电成功"，是真的没键） |
+
+同一个坑在同文件 FUSB301A 组的注释里也记着："GPIO64 is EINT3 on mainline MT6797, not EINT64"。
+
+### 22b. 中断模式能跑，但有"幽灵键"——根因在 `pinctrl-aw9523` 的 i2c 访存
+
+现象：按键时除真实键外多报一个**同一列、行号 = 列号**的键（按 `8`(r6c0) 多出 `1`(r0c0)，
+按 `2`(r0c1) 多出 `w`(r1c1)，按 `,` 多出 `1`……）。15/78 次按键出现，轮询模式 0/16。
+
+铁证（内核探针，比对时用 `mkp scan init=… new=[8 列字节]`，同时打印 aw9523 的 SET/DIROUT/DIRIN/GET）：
+驱动驱动列 0 之后，**第一次**读行寄存器返回 `0x7e`，之后 7 次同一寄存器都是 `0xbf`；
+而 `0x7e` 恰好等于当时输出寄存器 0x03 的内容（列 0 驱动 → OUT=0x7e）。
+
+根因：`pinctrl-aw9523` 的 regmap 配了 `.disable_locking = true`（不做任何串行化），而
+- **irq 线程**读 `IN_STATE`、`sync_unlock` 里的 `regcache_sync` —— **不拿** `awi->i2c_lock`；
+- **matrix_keypad 的扫描** —— **拿** `awi->i2c_lock`。
+
+两边并发时，`regmap_read` 的"写寄存器地址 + 读数据"两条 message 之间被插队，芯片内部地址指针
+被对方改掉，读回来的就是另一个寄存器。轮询模式没有 irq 线程抢总线，所以干净。
+
+### 22c. 三种修法都试过，当前都不可用（别再重复走）
+
+| 修法 | 结果 |
+| --- | --- |
+| `disable_locking = false`，让 regmap 自己加锁 | ❌ `irq_mask/unmask` 在**原子上下文**里跑，regmap 的互斥锁在那里睡不了 → 立刻 `BUG: scheduling while atomic: irq/25-6-005b` |
+| 手工在 irq 线程 + `regcache_sync` 外面加 `awi->i2c_lock` | ❌ **整机卡死**：扫描与 irq 线程互等，i2c 控制器被拖死，用户态完全饿死（ping 通、22/2222 端口 accept 但无任何数据），只有断电恢复 |
+| 全部读改成 `i2c_smbus_read_byte_data()`（两条 message 在同一个 adapter 锁里，天然原子） | 🚧 思路正确，但本文件里 regmap 缓存/pinconf 路径也要一起改（`regmap_test_bits` 等），改动面大、未完成验证 |
+
+真正值得做的下一版：把"写地址+读数据"做成 adapter 级原子事务（SMBus 模拟路径或自定义
+regmap `read` 回调里直接 `i2c_transfer` 两段合并），并保证**不在原子上下文里睡**。
+
+### 22d. 现状与判据
+- **键盘固定走轮询**：DT 里 `poll-interval = <20>`（自适应：连续 25 次无键降到 100 ms），每次
+  开机/重绑都是 `polling mode, interval 20 ms (adaptive: 100 ms after 25 idle scans)`；
+- aw9523 的中断域在 DT 里**保留**（只为将来实验/复现），`poll_override = -1` + unbind/bind 即可
+  在中断模式与轮询之间来回切换（一次开机内可反复，不用重启）；
+- 保留补丁：0051 `matrix_keypad.poll_override`（0=听设备树、<0=强制行中断、>0=强制毫秒数）、
+  0054 aw9523 `IRQ_TYPE_NONE`（无害）。
+
+⚠️ **教训（测量方法）**
+1. 空闲时"行中断 0 / i2c 0"**既可能是省电成功，也可能是扫描彻底停掉**——唯一有效判据是
+   **按一个键 → 行中断 +1、i2c 有一轮扫描、keyd/evdev 出现事件**，必须真人按键。
+2. `evtest` 在本机 stdin 给 `/dev/null` 时会打印完能力列表就退出，抓不到事件；用
+   `tools/kb-evdev-dump.py`（直接读 24 字节 `input_event`）或 `keyd monitor`。
+3. 分层定位先用 `tools/aw9523-i2c-probe.py`（绕过驱动直读 i2c-6@0x5b）：芯片层干净 → 问题在驱动。
+   注意 i2cget/set 要用 `-f`（驱动占用时 `Device or resource busy` 反而证明驱动已绑定）。
+4. 给 aw9523 加锁这类改动**可能把整机带死**，测试前先准备好"看门狗自动刷回安全版内核"的脚本
+   （见 `tools/`+`scripts/81-spft-flash.sh -p boot --reboot <WiFi IP>`），并且先在**空闲**状态下
+   观察 20 秒确认不卡，再让人按键。
+
 
 参考实现是 `ixoo/gemini-pda-mainline` 的 `experiments/2026-10-31-keyboard-eint10`（他们的
 mainline 树上 19 次开机可用）。我们照抄设备树改动后**键盘完全失灵**，因此回退。

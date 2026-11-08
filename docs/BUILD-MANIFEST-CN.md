@@ -239,6 +239,8 @@
 | `tools/nm-export-wifi.sh` | 主机侧（root）：把家里的 WiFi 档案导到 `~/.pi/agent/.secrets/wifi/`（700/600），构建时以只读挂进容器并去掉 `interface-name`/`bssid`，刷完开机即自动连；PSK 永不进仓库 |
 | `tools/gnss-capture/flash-watch.sh` | 盯一个 USB 口等 `0e8d:2000` 自动刷机（口是唯一可靠的机器区分手段）；`flash-gemian.sh --expect-port` 负责拒绝刷错 |
 | `tools/fgadc-calib.py` | 主机侧：把 `gemini-fg-log` 的日志做分相统计、容量核验和电流标定（`--ref-ua` 给出建议的 `CURRENT_LSB_NA`） |
+| `tools/kb-evdev-dump.py` | 本机调试 | 直接读 `/dev/input/eventN` 的 24 字节 `input_event`，输出 DOWN/UP 与同时按住键数（判幽灵键）；`evtest` 在 stdin=/dev/null 时打印完能力就退出，抓不到事件 |
+| `tools/aw9523-i2c-probe.py` | 本机调试 | 绕过内核驱动直读 i2c-6@0x5b 的 AW9523（输入/输出/方向寄存器），按 matrix_keypad 真实顺序逐列驱动验证矩阵电气层，用于分层定位幽灵键 |
 | `tools/gnss-analyze.py` | 离线分析 `gemini-gnssd` 的原始帧日志（ident 统计、按 PRN 汇总、`--dump`） |
 | `tools/gemini-bootlog-listen.sh` | 接收设备开机推来的诊断日志（6667） |
 | `tools/check-manifest.sh` | 本清单与仓库输入的双向核对（`make manifest-check[-rootfs]`） |

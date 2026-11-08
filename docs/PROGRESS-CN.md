@@ -3113,3 +3113,62 @@ dtc 以 `duplicate_node_names` 中断整个 dtbs 构建 —— 以前没暴露�
 - 内核补丁 `0061` 加了 `Speaker Override` 控件（插着插头也能开外放功放），
   默认按 `gemini-config` 的 `spk` 开关（默认开）行事，详见 `docs/FM-CN.md`。
 
+## ★ 2026-11-09 凌晨：中断模式键盘——链路修通了，但撞上 aw9523 的 i2c 竞态（键盘最终仍走轮询）
+
+用户要求"试着把键盘从轮询改成中断"，于是重新开了这条线。
+
+### 1. 真因：设备树把 GPIO 号当成了 EINT 号
+`aw9523` 节点原来写 `interrupts = <87 IRQ_TYPE_LEVEL_LOW>`。MT6797 的 pio 中断描述符吃的是
+**EINT 通道号**，而 GPIO87 在 `keyboard_soc_pins` 里复用成 `FUNC_EINT10`。写成 87 时
+`/proc/interrupts` 里是 `mt-eint … Level 87`（监听错引脚），按键永不产生中断 → 行中断恒 0、
+i2c 冻结、keyd 收不到事件。改成 `interrupts = <10 IRQ_TYPE_LEVEL_LOW>` 并重新发布中断域后：
+
+- `mt-eint 10 Level 6-005b` 正确注册；
+- 按键 → AW9523 INT → EINT10 → mt-eint → `pinctrl-aw9523` 的嵌套分发 → 8 条行 IRQ
+  (`243..250 aw9523 0..7`) 全部触发（实测计数 5/0/27/12/13/0/14/0）；
+- 空闲 6 秒 0 次中断（i2c 总线真正静下来，这是轮询做不到的）。
+
+闪现方法：`poll_override = -1` + `unbind/bind keyboard-matrix`，一次开机内可反复切换，
+不需要重启（DT 里同时保留 `poll-interval = <20>` 作为安全网）。
+
+### 2. 中断模式多报"幽灵键"，根因是 i2c 事务被撕开
+现象：按一个键会多报一个**同一列、行号 = 列号**的键（`8`→`1`、`2`→`w`、`,`→`1`），
+中断模式 15/78 次按键出现，轮询模式 0/16。
+
+内核探针（`mkp scan init=… new=[8 个列字节]` + aw9523 的 SET/DIROUT/DIRIN/GET 打印）给出铁证：
+驱动驱动列 0 后**第一次**读行寄存器返回 `0x7e`，之后 7 次同一寄存器均为 `0xbf`；而 `0x7e`
+正是当时**输出寄存器 0x03** 的内容。
+
+根因：`pinctrl-aw9523` 的 regmap 是 `.disable_locking = true`，其 **irq 线程**（读 `IN_STATE`）
+和 `sync_unlock` 里的 `regcache_sync` 都不拿 `awi->i2c_lock`，而 **matrix_keypad 的扫描**拿。
+两边并发 → `regmap_read` 的"写地址 / 读数据"两条 message 中间被插队 → 芯片内部地址指针被改掉
+→ 扫描把 OUT 寄存器当行状态读回。轮询模式没有 irq 线程抢总线，所以干净。
+
+### 3. 三种修法都不可用（重要：别重复踩）
+| 修法 | 结果 |
+| --- | --- |
+| `disable_locking = false`（让 regmap 加锁） | `BUG: scheduling while atomic: irq/25-6-005b` —— `irq_mask/unmask` 在原子上下文跑，互斥锁睡不了 |
+| irq 线程 + `regcache_sync` 手工加 `awi->i2c_lock` | **整机卡死**：扫描与 irq 线程互等，i2c 控制器被拖死，ping 通、22/2222 端口 accept 但零数据返回，用户态饿死；必须长按电源 10 秒恢复 |
+| 全改成 `i2c_smbus_read_byte_data()`（adapter 锁内原子） | 思路正确但未完成：本文件里 `regmap_test_bits`、pinconf、缓存路径都要一起改 |
+
+### 4. 结论（用户 02:3x 决定）
+**键盘固定走轮询**（`poll-interval = <20>`，自适应 100 ms 空闲），中断域保留在 DT 里只为将来
+实验/复现；`poll_override = -1` 是一键切过去的实验开关。设备 #154 已经是这个安全版本，
+清理过探针、轮询正常。
+
+### 5. 这轮的踩坑清单
+1. **EINT 号 vs GPIO 号**：MT6797 的 pio `interrupts` 写 EINT 通道号（GPIO87→EINT10，
+   GPIO64→EINT3），写 GPIO 号不会报错，只是永远不触发。
+2. **"0 中断"不能当成功**：空闲 0 也可能意味着扫描彻底停了；必须真人按键 + 看行 IRQ、i2c、
+   keyd 三处。`evtest` 在 stdin=/dev/null 时会打印完能力就退出，用
+   `tools/kb-evdev-dump.py`（直接读 24 字节 input_event）。
+3. **分层定位**：`tools/aw9523-i2c-probe.py` 绕开驱动直读 i2c-6@0x5b，证明芯片层干净后，
+   才能确定锅在驱动。`i2cget` 报 `Device or resource busy` 反而是"驱动已绑定"的证据（要 `-f`）。
+4. **给 i2c 驱动加锁可能带死整机**：改之前先准备好"看门狗自动刷回安全版"的脚本
+   （`scripts/81-spft-flash.sh -p boot out-gemini/gemini-boot.img --reboot <WiFi IP>` 可以用 WiFi
+   地址，不需要 USB gadget），并且先在**空闲**状态观察 20 s，再让人按键。
+5. **`make bootimg-gemini` 会在 `modules_install` 挂**（缺 `rc-terratec-slim-2.ko`）：直接用
+   `scripts/40-initramfs.sh` + `scripts/50-bootimg.sh` 两步出镜像，二者只需要 Image.gz + dtb。
+6. 来源核查：ixoo 的 `2026-10-31-keyboard-eint10` 是**真机上跑通的**（station 19 次开机行中断
+   可用、空闲 I2C5 0 次/秒），所以方向没错，是他们用的是自己写的 aw9523/pinctrl 组合，没有我们
+   这个 regmap 竞态。
