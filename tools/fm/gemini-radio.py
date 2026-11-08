@@ -469,14 +469,21 @@ class App(Gtk.Window):
         self.hint.set_text(text)
 
     def on_pause(self, btn):
+        """暂停 = 把 FM 的声音断开（调谐器要不要停不重要，按键不涉及它）。
+
+        首选 V4L2 静音位（瞬时、不打断链路）；写不进去就退化成停掉音频桥，
+        效果一样是没声音。"""
         want = not self.radio.muted
         try:
             self.radio.set_mute(want)
-        except OSError as e:
-            self.set_hint(f"暂停失败：{e}")
-            return
+        except OSError:
+            self.radio.muted = want
+            if want:
+                self.stop_bridge()          # 断开音频桥 = 没声音
+            else:
+                self.start_bridge(self.radio.freq)
         btn.set_label("继续" if want else "暂停")
-        self.set_hint("已暂停（调谐器仍在接收）" if want else
+        self.set_hint("已暂停：FM 声音已断开（按住调台仍然有效）" if want else
                       "耳机线就是天线：不插耳机基本收不到台。")
 
     def on_mono(self, btn):
