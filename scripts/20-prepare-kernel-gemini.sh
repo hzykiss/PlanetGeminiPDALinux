@@ -149,7 +149,10 @@ for p in \
 	patches/kernel/0051-input-matrix-keypad-poll-override.patch \
 	patches/kernel/0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch \
 	patches/kernel/0053-pinctrl-mediatek-mt6797-describe-msdc1-pad-fields.patch \
-	patches/kernel/0054-pinctrl-aw9523-no-default-irq-trigger.patch; do
+	patches/kernel/0054-pinctrl-aw9523-no-default-irq-trigger.patch \
+	patches/kernel/0055-soc-mediatek-mt6797-consys-let-the-FM-receiver-use-the-STP-link.patch \
+	patches/kernel/0056-media-radio-add-the-MT6797-CONSYS-FM-receiver.patch \
+	patches/kernel/0057-ASoC-mediatek-mt6797-add-the-CONSYS-I2S-input-and-FM-path.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

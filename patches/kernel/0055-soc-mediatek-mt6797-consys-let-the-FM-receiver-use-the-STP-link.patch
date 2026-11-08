@@ -1,0 +1,359 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 16:23:10 +0800
+Subject: [PATCH] soc: mediatek: mt6797-consys: let the FM receiver use the STP link
+
+The FM receiver behind CONSYS is WMT function 1 and talks on STP task 1, the
+same way GNSS uses task 2 and Bluetooth task 0.  Accept task 1 in the session
+codec, bind it to its own endpoint, and export an FM lease that switches the
+function on and off through the existing WMT transaction path.  No rail of its
+own is needed: the vendor's FM-only VCN28 step belongs to co-clock mode, which
+this board's WMT_SOC.cfg turns off, and the common power-on already holds
+VCN28.
+
+The board device tree gains an 'fm' child of the consys node so the radio
+driver has a parent for the lease.
+---
+--- a/include/linux/soc/mediatek/mtk-stp.h
++++ b/include/linux/soc/mediatek/mtk-stp.h
+@@ -21,6 +21,7 @@
+ /* The only clients exposed by this initial mux. */
+ enum mtk_stp_channel {
+ 	MTK_STP_BT	= 0,
++	MTK_STP_FM	= 1,
+ 	MTK_STP_GNSS	= 2,
+ 	MTK_STP_WMT	= 4,
+ };
+--- a/include/linux/soc/mediatek/mt6797-consys-stp-session.h
++++ b/include/linux/soc/mediatek/mt6797-consys-stp-session.h
+@@ -42,6 +42,9 @@
+ typedef int (*mt6797_consys_stp_bt_rx_cb_t)(void *context,
+ 					    const u8 *payload,
+ 					    size_t payload_length);
++typedef int (*mt6797_consys_stp_fm_rx_cb_t)(void *context,
++					    const u8 *payload,
++					    size_t payload_length);
+ 
+ struct mt6797_consys_stp_session_ops {
+ 	mt6797_consys_stp_tx_cb_t transmit;
+@@ -150,6 +153,18 @@
+ int mt6797_consys_stp_session_bind_gnss(
+ 		const struct mt6797_consys_stp_session_lease *lease,
+ 		mt6797_consys_stp_gnss_rx_cb_t receive, void *receive_context);
++/*
++ * Bind one FM endpoint to an already-active full-STP owner.  The FM receiver
++ * behind CONSYS is WMT function 1 on STP task 1, the same way GNSS uses task 2
++ * and Bluetooth task 0; like GNSS it receives only its own channel payloads.
++ */
++int mt6797_consys_stp_session_bind_fm(
++		const struct mt6797_consys_stp_session_lease *lease,
++		mt6797_consys_stp_fm_rx_cb_t receive, void *receive_context);
++int mt6797_consys_stp_session_unbind_fm(
++		const struct mt6797_consys_stp_session_lease *lease,
++		mt6797_consys_stp_fm_rx_cb_t receive, void *receive_context);
++
+ int mt6797_consys_stp_session_unbind_gnss(
+ 		const struct mt6797_consys_stp_session_lease *lease,
+ 		mt6797_consys_stp_gnss_rx_cb_t receive, void *receive_context);
+--- a/drivers/soc/mediatek/mt6797-consys-stp-session.c
++++ b/drivers/soc/mediatek/mt6797-consys-stp-session.c
+@@ -74,6 +74,8 @@
+ 	void *wmt_receive_context;
+ 	mt6797_consys_stp_bt_rx_cb_t bt_receive;
+ 	void *bt_receive_context;
++	mt6797_consys_stp_fm_rx_cb_t fm_receive;
++	void *fm_receive_context;
+ 	mt6797_consys_stp_gnss_rx_cb_t gnss_receive;
+ 	void *gnss_receive_context;
+ 	struct mt6797_consys_stp_session_lease *lease;
+@@ -121,8 +123,8 @@
+ 
+ static bool mt6797_consys_stp_channel_supported(enum mtk_stp_channel channel)
+ {
+-	return channel == MTK_STP_BT || channel == MTK_STP_WMT ||
+-		channel == MTK_STP_GNSS;
++	return channel == MTK_STP_BT || channel == MTK_STP_FM ||
++		channel == MTK_STP_WMT || channel == MTK_STP_GNSS;
+ }
+ 
+ static u8 mt6797_consys_stp_header_checksum(const u8 header[MTK_STP_HEADER_SIZE])
+@@ -286,6 +288,10 @@
+ 			ret = session->wmt_receive(session->wmt_receive_context,
+ 						   session->channel, session->payload,
+ 						   session->payload_length);
++		else if (session->channel == MTK_STP_FM && session->fm_receive)
++			ret = session->fm_receive(session->fm_receive_context,
++						  session->payload,
++						  session->payload_length);
+ 		else if (session->channel == MTK_STP_GNSS && session->gnss_receive)
+ 			ret = session->gnss_receive(session->gnss_receive_context,
+ 						    session->payload,
+@@ -640,6 +646,55 @@
+ }
+ EXPORT_SYMBOL_GPL(mt6797_consys_stp_session_unbind_bt);
+ 
++int mt6797_consys_stp_session_bind_fm(
++		const struct mt6797_consys_stp_session_lease *lease,
++		mt6797_consys_stp_fm_rx_cb_t receive, void *receive_context)
++{
++	struct mt6797_consys_stp_session *session;
++	int ret = 0;
++
++	if (!lease || !lease->session || !receive)
++		return -EINVAL;
++	session = lease->session;
++	mutex_lock(&session->lock);
++	if (!mt6797_consys_stp_lease_valid(lease))
++		ret = -ESHUTDOWN;
++	else if (session->fm_receive)
++		ret = -EBUSY;
++	else {
++		session->fm_receive = receive;
++		session->fm_receive_context = receive_context;
++	}
++	mutex_unlock(&session->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mt6797_consys_stp_session_bind_fm);
++
++int mt6797_consys_stp_session_unbind_fm(
++		const struct mt6797_consys_stp_session_lease *lease,
++		mt6797_consys_stp_fm_rx_cb_t receive, void *receive_context)
++{
++	struct mt6797_consys_stp_session *session;
++	int ret = 0;
++
++	if (!lease || !lease->session || !receive)
++		return -EINVAL;
++	session = lease->session;
++	mutex_lock(&session->lock);
++	if (!mt6797_consys_stp_lease_valid(lease))
++		ret = -ESHUTDOWN;
++	else if (session->fm_receive != receive ||
++		 session->fm_receive_context != receive_context)
++		ret = -ENOENT;
++	else {
++		session->fm_receive = NULL;
++		session->fm_receive_context = NULL;
++	}
++	mutex_unlock(&session->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mt6797_consys_stp_session_unbind_fm);
++
+ int mt6797_consys_stp_session_bind_gnss(
+ 		const struct mt6797_consys_stp_session_lease *lease,
+ 		mt6797_consys_stp_gnss_rx_cb_t receive, void *receive_context)
+--- a/drivers/soc/mediatek/mt6797-consys.c
++++ b/drivers/soc/mediatek/mt6797-consys.c
+@@ -38,6 +38,7 @@
+ 
+ #include <linux/soc/mediatek/mt6797-consys-emi-mpu.h>
+ #include <linux/soc/mediatek/mt6797-consys-bt.h>
++#include <linux/soc/mediatek/mt6797-consys-fm.h>
+ #include <linux/soc/mediatek/mt6797-consys-gnss.h>
+ #include <linux/soc/mediatek/mt6797-consys-wifi.h>
+ #include <linux/soc/mediatek/mt6797-consys-postid.h>
+@@ -162,6 +163,7 @@
+ 	const struct mt6797_consys_stp_session_lease *stp_lease;
+ 	struct mt6797_consys_bt_lease *bt_lease;
+ 	struct mt6797_consys_gnss_lease *gnss_lease;
++	struct mt6797_consys_fm_lease *fm_lease;
+ 	struct mt6797_consys_wifi_lease *wifi_lease;
+ 	struct mt6797_consys_lifecycle lifecycle;
+ 	struct mt6797_consys_runtime_lease runtime_lease;
+@@ -211,6 +213,13 @@
+ 	bool powered;
+ };
+ 
++struct mt6797_consys_fm_lease {
++	struct mt6797_consys *consys;
++	mt6797_consys_fm_rx_cb_t receive;
++	void *receive_context;
++	bool active;
++};
++
+ struct mt6797_consys_wifi_lease {
+ 	struct mt6797_consys *consys;
+ 	bool active;
+@@ -562,6 +571,16 @@
+ 	return lease->receive(lease->receive_context, payload, payload_length);
+ }
+ 
++static int mt6797_consys_fm_session_receive(void *context, const u8 *payload,
++					    size_t payload_length)
++{
++	struct mt6797_consys_fm_lease *lease = context;
++
++	if (!READ_ONCE(lease->active))
++		return -ESHUTDOWN;
++	return lease->receive(lease->receive_context, payload, payload_length);
++}
++
+ static int mt6797_consys_func_wmt(struct mt6797_consys *consys,
+ 				  u8 function, bool enable)
+ {
+@@ -676,6 +695,9 @@
+ 	if (channel == MTK_STP_BT)
+ 		return consys->bt_lease == owner && consys->bt_lease &&
+ 			consys->bt_lease->active;
++	if (channel == MTK_STP_FM)
++		return consys->fm_lease == owner && consys->fm_lease &&
++			consys->fm_lease->active;
+ 	if (channel == MTK_STP_GNSS)
+ 		return consys->gnss_lease == owner && consys->gnss_lease &&
+ 			consys->gnss_lease->powered;
+@@ -750,6 +772,124 @@
+ }
+ EXPORT_SYMBOL_GPL(mt6797_consys_bt_transmit);
+ 
++/*
++ * The FM receiver is WMT function 1 on STP task 1. It needs no rail of its own:
++ * the vendor's FM-only VCN28 step belongs to co-clock mode, which this board's
++ * WMT_SOC.cfg turns off, and the common CONSYS power-on already holds VCN28.
++ */
++const struct mt6797_consys_fm_lease *
++mt6797_consys_fm_acquire(struct device *consumer,
++			 mt6797_consys_fm_rx_cb_t receive,
++			 void *receive_context)
++{
++	struct mt6797_consys_fm_lease *lease;
++	struct mt6797_consys *consys;
++	bool function_dirty = false;
++	bool terminal = false;
++	int cleanup_ret = 0;
++	int ret;
++
++	if (!consumer || !consumer->parent || !receive)
++		return ERR_PTR(-EINVAL);
++	consys = dev_get_drvdata(consumer->parent);
++	if (!consys)
++		return ERR_PTR(-EPROBE_DEFER);
++	lease = kzalloc_obj(*lease, GFP_KERNEL);
++	if (!lease)
++		return ERR_PTR(-ENOMEM);
++	lease->consys = consys;
++	lease->receive = receive;
++	lease->receive_context = receive_context;
++
++	mutex_lock(&consys->lifecycle_lock);
++	if (consys->state != MT6797_CONSYS_OWNER_ACTIVE || !consys->stp_lease ||
++	    !consys->btif_ops || !consys->btif_ops->wmt_transaction) {
++		ret = -ESHUTDOWN;
++		goto unlock_free;
++	}
++	if (consys->fm_lease) {
++		ret = -EBUSY;
++		goto unlock_free;
++	}
++	ret = mt6797_consys_stp_session_bind_fm(consys->stp_lease,
++		mt6797_consys_fm_session_receive, lease);
++	if (ret)
++		goto unlock_free;
++	function_dirty = true;
++	ret = mt6797_consys_func_wmt(consys, 1, true);
++	if (ret) {
++		terminal = true;
++		goto unbind;
++	}
++	lease->active = true;
++	consys->fm_lease = lease;
++	mutex_unlock(&consys->lifecycle_lock);
++	return lease;
++
++unbind:
++	mt6797_consys_stp_session_unbind_fm(consys->stp_lease,
++		mt6797_consys_fm_session_receive, lease);
++	if (function_dirty) {
++		cleanup_ret = mt6797_consys_func_wmt(consys, 1, false);
++		if (cleanup_ret)
++			terminal = true;
++	}
++	if (terminal)
++		mt6797_consys_radio_fence(consys);
++unlock_free:
++	mutex_unlock(&consys->lifecycle_lock);
++	if (terminal)
++		consys->btif_ops->stop(consys->btif_context);
++	kfree(lease);
++	return ERR_PTR(ret ?: cleanup_ret);
++}
++EXPORT_SYMBOL_GPL(mt6797_consys_fm_acquire);
++
++int mt6797_consys_fm_transmit(const struct mt6797_consys_fm_lease *lease,
++			      const u8 *frame, size_t frame_length)
++{
++	if (!lease || !frame || !frame_length)
++		return -EINVAL;
++	return mt6797_consys_radio_transmit(lease->consys, lease, MTK_STP_FM,
++					    frame, frame_length);
++}
++EXPORT_SYMBOL_GPL(mt6797_consys_fm_transmit);
++
++int mt6797_consys_fm_release(const struct mt6797_consys_fm_lease *lease_arg)
++{
++	struct mt6797_consys_fm_lease *lease =
++		(struct mt6797_consys_fm_lease *)lease_arg;
++	struct mt6797_consys *consys;
++	bool terminal = false;
++	int ret = 0;
++
++	if (!lease || !lease->consys)
++		return -EINVAL;
++	consys = lease->consys;
++	mutex_lock(&consys->lifecycle_lock);
++	if (consys->fm_lease != lease) {
++		mutex_unlock(&consys->lifecycle_lock);
++		return -ENOENT;
++	}
++	lease->active = false;
++	consys->fm_lease = NULL;
++	mt6797_consys_stp_session_unbind_fm(consys->stp_lease,
++		mt6797_consys_fm_session_receive, lease);
++	if (consys->state == MT6797_CONSYS_OWNER_ACTIVE) {
++		ret = mt6797_consys_func_wmt(consys, 1, false);
++		if (ret) {
++			mt6797_consys_radio_fence(consys);
++			terminal = true;
++		}
++	}
++	mutex_unlock(&consys->lifecycle_lock);
++	if (terminal)
++		consys->btif_ops->stop(consys->btif_context);
++	kfree(lease);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mt6797_consys_fm_release);
++
+ const struct mt6797_consys_gnss_lease *
+ mt6797_consys_gnss_acquire(struct device *consumer,
+ 		const struct mt6797_consys_stp_session_lease **session)
+--- /dev/null
++++ b/include/linux/soc/mediatek/mt6797-consys-fm.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __LINUX_SOC_MEDIATEK_MT6797_CONSYS_FM_H
++#define __LINUX_SOC_MEDIATEK_MT6797_CONSYS_FM_H
++
++#include <linux/types.h>
++
++struct device;
++struct mt6797_consys_fm_lease;
++
++typedef int (*mt6797_consys_fm_rx_cb_t)(void *context, const u8 *payload,
++					size_t payload_length);
++
++/*
++ * Acquire the aggregate's exclusive FM receiver: WMT function 1 on STP task 1.
++ * On success the function is on and the caller may speak the MT6631 protocol to
++ * it through mt6797_consys_fm_transmit().
++ */
++const struct mt6797_consys_fm_lease *
++mt6797_consys_fm_acquire(struct device *consumer,
++			 mt6797_consys_fm_rx_cb_t receive,
++			 void *receive_context);
++int mt6797_consys_fm_transmit(const struct mt6797_consys_fm_lease *lease,
++			      const u8 *frame, size_t frame_length);
++int mt6797_consys_fm_release(const struct mt6797_consys_fm_lease *lease);
++
++#endif /* __LINUX_SOC_MEDIATEK_MT6797_CONSYS_FM_H */

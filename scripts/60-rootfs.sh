@@ -58,6 +58,16 @@ else
 	log "GNSS：宿主没有 ~/gemini-gnss/dsp-image.bin，镜像不带数据面（gemini-gnss provision 可补）"
 fi
 
+FM_MOUNT="" FM_ENV=""
+if [ -f "$HOME/gemini-fm/mt6631_fm_v1_patch.bin" ] && \
+   [ -f "$HOME/gemini-fm/mt6631_fm_v1_coeff.bin" ]; then
+	FM_MOUNT="-v $HOME/gemini-fm:/fm:ro"
+	FM_ENV="-e FM_FIRMWARE_DIR=/fm"
+	log "FM：把 $HOME/gemini-fm 里的 MT6631 补丁/系数固件烤进镜像"
+else
+	log "FM：宿主没有 ~/gemini-fm 固件，镜像不带 FM 数据面（驱动器会报 -ENOENT）"
+fi
+
 docker run --rm --privileged --platform linux/arm64 \
 	-e KVER="$KVER" \
 	-e HOST_UID="$(id -u)" \
@@ -83,7 +93,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/scripts/rootfs:/scripts/rootfs:ro" \
 	-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
 	-v "$HOME/.pi/agent/.secrets/pi:/secrets/pi:ro" \
-	${GNSS_MOUNT} ${GNSS_ENV} ${WIFI_MOUNT} \
+	${GNSS_MOUNT} ${GNSS_ENV} ${FM_MOUNT} ${FM_ENV} ${WIFI_MOUNT} \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
 _rc=$?
 beat_stop

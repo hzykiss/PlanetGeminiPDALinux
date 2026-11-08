@@ -446,6 +446,9 @@ patch 0051-input-matrix-keypad-poll-override.patch
 patch 0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch
 patch 0053-pinctrl-mediatek-mt6797-describe-msdc1-pad-fields.patch
 patch 0054-pinctrl-aw9523-no-default-irq-trigger.patch
+patch 0055-soc-mediatek-mt6797-consys-let-the-FM-receiver-use-the-STP-link.patch
+patch 0056-media-radio-add-the-MT6797-CONSYS-FM-receiver.patch
+patch 0057-ASoC-mediatek-mt6797-add-the-CONSYS-I2S-input-and-FM-path.patch
 
 <!-- MANIFEST-END -->
 

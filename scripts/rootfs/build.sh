@@ -323,6 +323,31 @@ else
 	warn "GNSS：构建机上没有 DSP 镜像（$HOME/gemini-gnss/dsp-image.bin），本次镜像不带数据面"
 fi
 
+# ===========================================================================
+# FM 收音机的 MT6631 DSP 补丁与系数（厂商文件，仓库里不存）。linux-firmware 也
+# 不带它们，所以构建机上有就烤进镜像，radio-mt6797 打开 /dev/radio0 时才加载得到。
+# 来源：$FM_FIRMWARE_DIR 或 ~/gemini-fm。两个文件都按 sha256 校验，不符就不装。
+_fm_dir="${FM_FIRMWARE_DIR:-$HOME/gemini-fm}"
+_fm_ok=0
+if [ -f "$_fm_dir/mt6631_fm_v1_patch.bin" ] && \
+   [ -f "$_fm_dir/mt6631_fm_v1_coeff.bin" ]; then
+	install -d -m 755 "$ROOT/lib/firmware/mediatek/mt6797"
+	install -m 644 "$_fm_dir/mt6631_fm_v1_patch.bin" \
+		"$_fm_dir/mt6631_fm_v1_coeff.bin" "$ROOT/lib/firmware/mediatek/mt6797/"
+	_fm_patch=$(sha256sum "$ROOT/lib/firmware/mediatek/mt6797/mt6631_fm_v1_patch.bin" | cut -d" " -f1)
+	_fm_coeff=$(sha256sum "$ROOT/lib/firmware/mediatek/mt6797/mt6631_fm_v1_coeff.bin" | cut -d" " -f1)
+	if [ "$_fm_patch" = "ba35c74d26660729caf83b41a567e700f633b6c99384dfa6cbb3c17ceb767e26" ] && \
+	   [ "$_fm_coeff" = "d32f4a16b35f950ed1a57f2ae88f77ac4b5674d5c4210b65f6fe7912901fd8db" ]; then
+		_fm_ok=1
+		say "FM：已烤入 MT6631 补丁/系数固件（$(( $(stat -c %s "$_fm_dir/mt6631_fm_v1_patch.bin") + $(stat -c %s "$_fm_dir/mt6631_fm_v1_coeff.bin") )) 字节）"
+	else
+		warn "FM：$_fm_dir 里的固件不是那两份（sha256 不符），已从镜像里删除"
+		rm -rf "$ROOT/lib/firmware/mediatek/mt6797"
+	fi
+else
+	warn "FM：构建机上没有 MT6631 固件（$HOME/gemini-fm），本次镜像不带 FM 数据面"
+fi
+
 # GeoClue2 2.8 没有"本地串口 GPS"源，只有 network-nmea（avahi 或 unix socket）。
 # 我们的 gemini-gnss-nmea 把解算结果写成 $GPRMC/$GPGGA 送到 unix socket，所以这里把
 # geoclue 的 nmea-socket 指过去（默认是被注释掉的 /var/run/gps-share.sock）。
