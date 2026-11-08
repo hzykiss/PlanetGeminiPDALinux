@@ -144,6 +144,7 @@ for p in \
 	patches/kernel/0047-power-clamp-input-current-to-port-type.patch \
 	patches/kernel/0048-power-sdp-default-1p5a.patch \
 	patches/kernel/0049-power-allow-a-bigger-ir-correction.patch \
+	patches/kernel/0050-power-select-the-installed-cell-chemistry.patch \
 	patches/kernel/0049-input-matrix-keypad-adaptive-poll.patch \
 	patches/kernel/0050-drm-mediatek-mt6797-small-framebuffer.patch \
 	patches/kernel/0051-input-matrix-keypad-poll-override.patch \
@@ -203,6 +204,13 @@ done
 
 # DT hunks of the older patches no longer line up with this base, so patch(1)
 # leaves rejects behind even though the file below replaces them wholesale.
+# 插入式 DT 补丁（例如 0060 加 seninf 节点）每跑一次 prepare 就会被再插一份，
+# 因为 patch -N --forward 只在“整块 hunk 已在”时才跳过，而插入的上下文仍然匹配。
+# 两份一模一样的节点会让 dtc 以 duplicate_node_names 中断整个 dtbs 构建。
+python3 "$PROJECT_ROOT/scripts/dt-dedupe.py" \
+	"$LINUX_DIR/arch/arm64/boot/dts/mediatek/mt6797.dtsi" \
+	"$LINUX_DIR/arch/arm64/boot/dts/mediatek/mt6797.dtsi" 2>/dev/null || true
+
 find "$LINUX_DIR/arch/arm64/boot/dts/mediatek" -name '*.rej' -delete 2>/dev/null || true
 find "$LINUX_DIR/arch/arm64/boot/dts/mediatek" -name '*.orig' -delete 2>/dev/null || true
 install -m644 "$PROJECT_ROOT/$GEMINI_DTS" \

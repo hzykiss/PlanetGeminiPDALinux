@@ -1,0 +1,306 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: select the installed pack's chemistry at runtime
+
+Some replacement Gemini batteries are 3.7 V / 4.2 V cells rather than the
+original 3.85 V / 4.35 V type, so the same board may carry either.  The
+driver now parses a second set of tables (mediatek,capacity-model-alt,
+mediatek,resistance-table-N-alt and ocv-capacity-table-N-alt) and switches
+between the two with the pack_37 module parameter, re-anchoring the state of
+charge and the design capacity on a switch.  The charger's termination
+voltage is left to userspace (gemini-battery-profile), which knows the pack.
+
+---
+--- a/drivers/power/supply/mt6351-fgadc.c
++++ b/drivers/power/supply/mt6351-fgadc.c
+@@ -10,6 +10,7 @@
+ 
+ #include <linux/bitops.h>
+ #include <linux/kernel.h>
++#include <linux/kstrtox.h>
+ #include <linux/mfd/mt6351/registers.h>
+ #include <linux/mfd/mt6397/core.h>
+ #include <linux/module.h>
+@@ -73,6 +74,14 @@
+  * anchor from a real state-of-charge change in the field.  Off by default;
+  * enable with mt6351_fgadc.debug=1 (built in) or module parameter.
+  */
++/*
++ * 插的是副厂 3.7 V / 4.2 V 电池而不是原厂 3.85 V 电芯时置 1：电量计改用 DT 里的
++ * *-alt 表（4.2 V 曲线、4000 mAh、约 200 mOhm）。充电终止电压由用户态的
++ * gemini-battery-profile 一并切换，内核不去碰充电器。
++ */
++static bool pack_37;
++static struct mt6351_fgadc *mt6351_fg_gauge;
++
+ static bool debug;
+ module_param(debug, bool, 0644);
+ MODULE_PARM_DESC(debug, "log every battery estimate sample");
+@@ -86,6 +95,8 @@
+ 	struct power_supply *charger;
+ 	struct power_supply_desc psy_desc;
+ 	struct mt6351_fg_model model;
++	/* 副厂 3.7 V / 4.2 V / 4000 mAh 档案（DT 里的 *-alt 表）。 */
++	struct mt6351_fg_model model_alt;
+ 	struct mt6351_fg_estimate estimate;
+ 	/* Serializes estimates, publication and work scheduling/stop. */
+ 	struct mutex model_lock;
+@@ -117,6 +128,15 @@
+ 	s64 car_raw;
+ };
+ 
++/* 当前生效的档案：副厂开关打开且 DT 提供了 alt 表时才切换。 */
++static struct mt6351_fg_model *mt6351_fgadc_active(struct mt6351_fgadc *fg)
++{
++	if (pack_37 && fg->model_alt.count)
++		return &fg->model_alt;
++	return &fg->model;
++}
++
++
+ static int mt6351_fgadc_restore(struct mt6351_fgadc *fg)
+ {
+ 	int ret;
+@@ -426,7 +446,7 @@
+ 	sample.counter_uah = counter;
+ 	sample.seconds = ktime_get_boottime_seconds();
+ 	fg->last = sample;
+-	return mt6351_model_update(&fg->model, &fg->estimate, &sample);
++	return mt6351_model_update(mt6351_fgadc_active(fg), &fg->estimate, &sample);
+ }
+ 
+ static void mt6351_fgadc_model_work(struct work_struct *work)
+@@ -471,7 +491,7 @@
+ 	u64 now;
+ 	int ret;
+ 
+-	if (!fg->model.count)
++	if (!mt6351_fgadc_active(fg)->count)
+ 		return -EINVAL;
+ 	/* The design rating and a GOOD verdict do not need a fresh estimate. */
+ 	if (psp == POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN) {
+@@ -538,15 +558,21 @@
+ static void mt6351_fgadc_model_start(struct mt6351_fgadc *fg)
+ {
+ 	mutex_lock(&fg->model_lock);
+-	if (fg->model.count) {
++	if (mt6351_fgadc_active(fg)->count) {
+ 		fg->model_active = true;
+ 		queue_delayed_work(system_freezable_wq, &fg->model_work, 0);
+ 	}
+ 	mutex_unlock(&fg->model_lock);
+ }
+ 
+-static int mt6351_fgadc_parse_model(struct mt6351_fgadc *fg)
++/*
++ * 解析一套档案：suffix 为 "" 是原厂表，"-alt" 是副厂 3.7 V 表。两套表结构完全一样，
++ * 只是属性名多一个后缀，所以驱动只有一条解析路径。
++ */
++static int mt6351_parse_model_set(struct mt6351_fgadc *fg, const char *suffix,
++				  struct mt6351_fg_model *model, s64 *design)
+ {
++	const char *prop;
+ 	struct device *dev = fg->dev;
+ 	struct device_node *np = dev->of_node;
+ 	u32 config[MT6351_MODEL_PROFILES * 2];
+@@ -555,19 +581,29 @@
+ 	u32 value;
+ 	int count, i, j, ret;
+ 
+-	if (!of_find_property(np, "mediatek,capacity-model", NULL))
++	prop = kasprintf(GFP_KERNEL, "mediatek,capacity-model%s", suffix);
++	if (!prop)
++		return -ENOMEM;
++	if (!of_find_property(np, prop, NULL)) {
++		kfree(prop);
+ 		return 0;
+-	if (!fg->charger || !of_find_property(np, "monitored-battery", NULL))
++	}
++	if (!fg->charger || !of_find_property(np, "monitored-battery", NULL)) {
++		kfree(prop);
+ 		return -EINVAL;
+-	count = of_property_count_u32_elems(np, "mediatek,capacity-model");
+-	if (count < 2 || count > ARRAY_SIZE(config) || count % 2)
++	}
++	count = of_property_count_u32_elems(np, prop);
++	if (count < 2 || count > ARRAY_SIZE(config) || count % 2) {
++		kfree(prop);
+ 		return -EINVAL;
+-	ret = of_property_read_u32_array(np, "mediatek,capacity-model", config, count);
++	}
++	ret = of_property_read_u32_array(np, prop, config, count);
++	kfree(prop);
+ 	if (ret)
+ 		return ret;
+-	fg->model.count = count / 2;
+-	for (i = 0; i < fg->model.count; i++) {
+-		struct mt6351_fg_profile *p = &fg->model.profiles[i];
++	model->count = count / 2;
++	for (i = 0; i < model->count; i++) {
++		struct mt6351_fg_profile *p = &model->profiles[i];
+ 		struct power_supply_vbat_ri_table *table;
+ 		s32 celsius = config[2 * i];
+ 
+@@ -575,7 +611,7 @@
+ 			return -EINVAL;
+ 		p->temp = celsius * 10;
+ 		p->full_uah = config[2 * i + 1];
+-		snprintf(name, sizeof(name), "mediatek,resistance-table-%d", i);
++		snprintf(name, sizeof(name), "mediatek,resistance-table-%d%s", i, suffix);
+ 		count = of_property_count_u32_elems(np, name);
+ 		if (count < 4 || count > ARRAY_SIZE(entries) || count % 2)
+ 			return -EINVAL;
+@@ -602,24 +638,93 @@
+ 				  &value)) {
+ 		if (value < 100000 || value > 30000000)
+ 			return -EINVAL;
+-		fg->design_uah = value;
++		*design = value;
+ 	} else {
+ 		int best = 0;
+ 
+-		for (i = 1; i < fg->model.count; i++)
+-			if (abs(fg->model.profiles[i].temp - 250) <
+-			    abs(fg->model.profiles[best].temp - 250))
++		for (i = 1; i < model->count; i++)
++			if (abs(model->profiles[i].temp - 250) <
++			    abs(model->profiles[best].temp - 250))
+ 				best = i;
+-		fg->design_uah = fg->model.profiles[best].full_uah;
++		*design = model->profiles[best].full_uah;
++	}
++	return 0;
++}
++
++/* 档案里最接近 25 摄氏度的那档容量就是"新电芯"的标定值。 */
++static s64 mt6351_profile_design_uah(const struct mt6351_fg_model *m)
++{
++	int best = 0;
++	int i;
++
++	for (i = 1; i < m->count; i++)
++		if (abs(m->profiles[i].temp - 250) <
++		    abs(m->profiles[best].temp - 250))
++			best = i;
++	return m->profiles[best].full_uah;
++}
++
++/*
++ * 运行时切换原厂/副厂电池档案。切换后旧的估算属于另一条曲线，直接作废让下一个
++ * 采样按新表的 OCV 重锚；设计容量也跟着换，否则 UPower 的健康度会串。
++ */
++static int pack_37_set(const char *val, const struct kernel_param *kp)
++{
++	struct mt6351_fgadc *fg = mt6351_fg_gauge;
++	struct mt6351_fg_model *m;
++	bool on;
++	int ret;
++
++	ret = kstrtobool(val, &on);
++	if (ret)
++		return ret;
++	if (!fg) {
++		pack_37 = on;
++		return 0;
+ 	}
++	if (on && !fg->model_alt.count)
++		return -EINVAL;
++	pack_37 = on;
++	m = mt6351_fgadc_active(fg);
++
++	mutex_lock(&fg->model_lock);
++	fg->estimate.initialized = false;
++	fg->design_uah = mt6351_profile_design_uah(m);
+ 	fg->learned_uah = fg->design_uah;
++	mod_delayed_work(system_freezable_wq, &fg->model_work, 0);
++	mutex_unlock(&fg->model_lock);
++	power_supply_changed(fg->psy);
++
+ 	return 0;
+ }
+ 
++static const struct kernel_param_ops pack_37_ops = {
++	.set = pack_37_set,
++	.get = param_get_bool,
++};
++module_param_cb(pack_37, &pack_37_ops, &pack_37, 0644);
++MODULE_PARM_DESC(pack_37,
++		 "1 = the installed pack is a 3.7 V / 4.2 V aftermarket cell, 0 = the 3.85 V original (default)");
++
++static int mt6351_fgadc_parse_model(struct mt6351_fgadc *fg)
++{
++	s64 design_alt = 0;
++	int ret;
++
++	ret = mt6351_parse_model_set(fg, "", &fg->model, &fg->design_uah);
++	if (ret)
++		return ret;
++	fg->learned_uah = fg->design_uah;
++	/* 副厂档案是可选的：DT 没有 *-alt 表时保持原厂档案。 */
++	return mt6351_parse_model_set(fg, "-alt", &fg->model_alt, &design_alt);
++}
++
+ static int mt6351_fgadc_model_battery(struct mt6351_fgadc *fg)
+ {
+ 	struct power_supply_battery_info *info = fg->psy->battery_info;
+-	int i, j;
++	struct device *dev = fg->dev;
++	char name[48];
++	int i, j, count, ret;
+ 
+ 	if (!fg->model.count)
+ 		return 0;
+@@ -636,6 +741,46 @@
+ 			break;
+ 		}
+ 	}
++	if (fg->model_alt.count) {
++		struct device_node *bnp =
++			of_parse_phandle(dev->of_node, "monitored-battery", 0);
++
++		if (!bnp)
++			return -EINVAL;
++		for (i = 0; i < fg->model_alt.count; i++) {
++			struct mt6351_fg_profile *p = &fg->model_alt.profiles[i];
++			struct power_supply_battery_ocv_table *table;
++			u32 ocv[MT6351_MODEL_POINTS * 2];
++
++			snprintf(name, sizeof(name), "ocv-capacity-table-%d-alt", i);
++			count = of_property_count_u32_elems(bnp, name);
++			if (count < 4 || count > ARRAY_SIZE(ocv) || count % 2) {
++				of_node_put(bnp);
++				return -EINVAL;
++			}
++			ret = of_property_read_u32_array(bnp, name, ocv, count);
++			if (ret) {
++				of_node_put(bnp);
++				return ret;
++			}
++			p->ocv_count = count / 2;
++			table = devm_kcalloc(dev, p->ocv_count, sizeof(*table),
++					     GFP_KERNEL);
++			if (!table) {
++				of_node_put(bnp);
++				return -ENOMEM;
++			}
++			for (j = 0; j < p->ocv_count; j++) {
++				table[j].ocv = ocv[2 * j];
++				table[j].capacity = ocv[2 * j + 1];
++			}
++			p->ocv = table;
++		}
++		of_node_put(bnp);
++		ret = mt6351_model_validate(&fg->model_alt);
++		if (ret)
++			return ret;
++	}
+ 	return mt6351_model_validate(&fg->model);
+ }
+ 
+@@ -834,6 +979,7 @@
+ 	mutex_init(&fg->lock);
+ 	mutex_init(&fg->model_lock);
+ 	INIT_DELAYED_WORK(&fg->model_work, mt6351_fgadc_model_work);
++	mt6351_fg_gauge = fg;
+ 	fg->model_error = -ENODATA;
+ 
+ 	ret = mt6351_fgadc_parse_dt(fg);

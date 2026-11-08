@@ -1,0 +1,18 @@
+[Unit]
+Description=Apply the selected battery profile (original 3.85 V or aftermarket 3.7 V)
+Documentation=https://github.com/hzykiss/PlanetGeminiPDALinux
+# 充电终止电压要尽早设置：3.7 V 电芯在默认的 4.352 V 下就是在被过充。
+After=local-fs.target
+Before=NetworkManager.service
+ConditionPathExists=/etc/gemini/battery-profile
+ConditionPathExists=!/etc/gemini/no-battery-profile
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-battery-profile apply
+# 没有充电器节点（比如换电池时没插线）也不该让开机变 degraded。
+ExecStartPost=-/usr/local/bin/gemini-battery-profile show
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,121 @@
+#!/bin/bash
+# gemini-battery-profile — 选择插的是哪种电芯，并把它需要的一切都设好。
+#
+# 原厂是 3.85 V 级电芯（Gemini 出厂那种，满充 4.352 V，4268 mAh）；市面上很多替换
+# 电池是 3.7 V 电芯（满充只能到 4.2 V）。用错档位的后果不是"显示不准"那么轻：
+# 拿 4.352 V 去充 3.7 V 电芯是过充（实测电芯温度冲到 68 C），而用 3.7 V 的曲线去
+# 算 3.85 V 电芯的电量则会一直低报。
+#
+# 这个脚本一次设置两处：
+#   1) 充电终止电压（charger 的 constant_charge_voltage）——3.85 V 档 4.352 V，
+#      3.7 V 档 4.200 V。运行时立刻生效，不用重启；
+#   2) 内核电量计的看表开关 /sys/module/mt6351_fgadc/parameters/pack_37 ——
+#      置 1 时电量计改用设备树里的 *-alt 表（4.2 V OCV 曲线、4000 mAh、约 200 mOhm）。
+#      老内核没有这个参数时自动跳过，只做第 1 步。
+#
+# 设置存在 /etc/gemini/battery-profile（stock | aftermarket37），开机由
+# gemini-battery-profile.service 重放，gemini-config 的开关也调这里。
+#
+# 用法: gemini-battery-profile [show|stock|aftermarket37|apply]
+#   show          打印当前档位和两处实际生效值
+#   stock         原厂 3.85 V（4.352 V / 4268 mAh 曲线）
+#   aftermarket37 副厂 3.7 V（4.200 V / 4000 mAh 曲线）
+#   apply         按已存的档位重新应用一遍（开机、换电池后用）
+
+set -u
+
+CONF=/etc/gemini/battery-profile
+CHARGER=/sys/class/power_supply/bq25890-charger-0
+PACK37=/sys/module/mt6351_fgadc/parameters/pack_37
+CV_STOCK=4352000
+CV_37=4200000
+
+current() {
+	cat "$CONF" 2>/dev/null | head -1 | tr -d '[:space:]'
+}
+
+apply() {
+	local profile="${1:-$(current)}"
+	local cv
+
+	case "$profile" in
+	aftermarket37) cv=$CV_37 ;;
+	stock | "") profile=stock; cv=$CV_STOCK ;;
+	*)
+		echo "gemini-battery-profile: 未知档位 '$profile'（stock | aftermarket37）" >&2
+		return 1
+		;;
+	esac
+
+	# 1) 充电终止电压
+	if [ -w "$CHARGER/constant_charge_voltage" ]; then
+		if ! echo "$cv" >"$CHARGER/constant_charge_voltage" 2>/dev/null; then
+			echo "gemini-battery-profile: 写不进 $CHARGER/constant_charge_voltage" >&2
+		fi
+	else
+		echo "gemini-battery-profile: 没找到 $CHARGER（充电器驱动没起来？）" >&2
+	fi
+
+	# 2) 电量计的曲线
+	if [ -w "$PACK37" ]; then
+		[ "$profile" = aftermarket37 ] && echo 1 >"$PACK37" || echo 0 >"$PACK37"
+	elif [ "$profile" = aftermarket37 ]; then
+		echo "gemini-battery-profile: 这个内核没有 pack_37 参数，只切了充电电压；" >&2
+		echo "  电量计仍在用原厂曲线，百分比会偏高（需要带 0050 补丁的内核）。" >&2
+	fi
+
+	printf '%s\n' "$profile" >"$CONF"
+
+	# 立刻让 UPower 重读，面板图标不用等下一次轮询
+	if command -v busctl >/dev/null 2>&1; then
+		busctl call org.freedesktop.UPower /org/freedesktop/UPower \
+			org.freedesktop.UPower GetDisplayDevice >/dev/null 2>&1 || true
+	fi
+	return 0
+}
+
+show() {
+	local profile cv pack
+	profile="$(current)"
+	[ -n "$profile" ] || profile=stock
+	cv="$(cat "$CHARGER/constant_charge_voltage" 2>/dev/null || echo '?')"
+	pack="$(cat "$PACK37" 2>/dev/null || echo '不支持')"
+	echo "电池档位  : $profile$(
+		[ "$profile" = stock ] && echo '（原厂 3.85 V / 4268 mAh）' || echo '（副厂 3.7 V / 4000 mAh）'
+	)"
+	# 芯片按 32 mV 一档取整，所以 4.200 V 会读回 4.192 V：按 ±32 mV 判定档位。
+	case "$cv" in
+	'?') note='' ;;
+	*) if [ $((cv)) -ge $((CV_37 - 32000)) ] && [ $((cv)) -le $((CV_37 + 32000)) ]; then
+		note='（4.200 V，3.7 V 电芯）'
+	elif [ $((cv)) -ge $((CV_STOCK - 32000)) ] && [ $((cv)) -le $((CV_STOCK + 32000)) ]; then
+		note='（4.352 V，原厂电芯）'
+	else
+		note=''
+	fi ;;
+	esac
+	printf '充电终止  : %s uV%s\n' "$cv" "$note"
+	if [ "$pack" = 1 ]; then
+		echo '电量计曲线: pack_37=1（4.2 V 曲线）'
+	elif [ "$pack" = 0 ]; then
+		echo '电量计曲线: pack_37=0（原厂曲线）'
+	else
+		echo "电量计曲线: pack_37 不存在（这个内核还不支持切换曲线，只切了充电电压）"
+	fi
+}
+
+case "${1:-show}" in
+show) show ;;
+stock | aftermarket37)
+	apply "$1"
+	show
+	;;
+apply) apply "$(current)" || exit 1 ;;
+-h | --help | help)
+	sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+	;;
+*)
+	echo "用法: gemini-battery-profile [show|stock|aftermarket37|apply]" >&2
+	exit 2
+	;;
+esac

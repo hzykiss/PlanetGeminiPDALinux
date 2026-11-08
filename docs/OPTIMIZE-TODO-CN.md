@@ -180,50 +180,41 @@ mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕�
   仍是 `enable_cnt=1`（325 MHz），`pm_genpd_summary` 的域也全是 on。想真省电必须写 SPM
   （SODI/DeepIdle）+ `suspend_ops`，那是独立的大项目，见 item 11。
 
-## 5. 🚧 FGADC 电流标度标定（工具已就绪，**卡在物理条件：必须拔掉充电器放电**）
+## 5. ✅ 电池档位：原厂 3.85 V / 副厂 3.7 V 可切换
 
-`current_now` 在放电时常报 −2 A 量级（3.6 V × 2 A ≈ 7 W，明显偏大）。
+**结论**：原厂 Gemini 是 **3.85 V 级电芯（满充 4.352 V，4268 mAh）**，市面替换电池多为
+**3.7 V 电芯（满充只能 4.2 V）**。之前内核一律按 4.352 V 充，等于给 3.7 V 电芯过充
+（实测电芯 68 °C），而且两套 OCV 曲线混用会把百分比算错。现在两档都能选：
 
-**已查清的事实（2026-11-07 00:5x，设备 A 插电、满电）**
+| | 原厂 3.85 V（默认） | 副厂 3.7 V（开关打开） |
+| --- | --- | --- |
+| 充电终止电压 | 4.352 V | **4.200 V**（芯片按 32 mV 取整，读回 4.192 V） |
+| OCV 曲线 | gemini-pda-mainline `0372` 提案的 4 温度 × ~90 点表 | 4.2 V 电芯曲线（4.20=100%，3.85≈57%，3.66≈27%） |
+| 容量 | 4268 mAh | 4000 mAh |
+| 内阻 | 供应商电压表 **+ 75 mΩ 检流路径**（vendor 的 165 mΩ = 90 mΩ 电芯 + 75 mΩ 路径） | 供应商表 × 2.9（本机实测 ~200 mΩ @ 40 °C） |
 
-| 项 | 值 |
-| --- | --- |
-| 驱动里的 `MT6351_FGADC_CURRENT_LSB_NA` | **158122**（与厂商 `UNIT_FGCURRENT` 一致，早前"差 10 倍"的记录已过时） |
-| DT 标定 | `fg-board-base = 1000` / `fg-board-slope = 1000`（净系数 1）、`fg-resistance-milliohm = 10`、`car-tune = 115`（×1.15）、`fg-trim-permille = 1000` |
-| 电流换算链 | `µA = trunc_mA(|raw| × 158122 nA) × board(base/slope) × car_tune/100 × trim/1000`，即最终 ×1.15 |
-| 满电静置 | 表 = `i=0`、`v=4304 mV`、`st=4`（满）；`raw` 在 −1247454 … −1247734 之间抖 |
-| 充电中（同一时刻） | 表 = **+255300 µA / +241500 µA**；充电器 `bq25890` 报 **−200000 µA**（IBUS） |
+怎么切：`sudo gemini-config`（硬件开关页「副厂 3.7V 电池」，默认关 = 原厂）或
+`sudo gemini-battery-profile stock|aftermarket37|show`。**不用重启**：
 
-**为什么现在做不了**：满电 + CV 4.352 V 下充电电流会自己回落到 0（实测 5 秒内从 255 mA 掉到 0），
-拿不到"已知电流"的参考；而放电需要**物理拔掉充电器**（人不在家，做不到）。
-另外 `mt6351-fgadc` 是**内建**（没有 .ko），改 LSB/offset 必须刷 `boot.img`。
+* 充电终止电压 → charger 的 `constant_charge_voltage`（运行时属性）；
+* 电量计曲线 → `/sys/module/mt6351_fgadc/parameters/pack_37`（内核补丁 0050，DT 里两套
+  `*-alt` 表）；切换时作废旧 SoC 重锚、设计容量跟着换、`power_supply_changed()` 刷新 UPower。
 
-### 标定步骤（镜像已带好工具，2026-11-07 起照这个走）
+设置存 `/etc/gemini/battery-profile`，开机由 `gemini-battery-profile.service`
+（`Before=NetworkManager.service`）重放，换电池后没有过充窗口。
 
-镜像里已经有两个现成的东西：`gemini-fg-log`（1 Hz 采样，变化才写 + 30 s 心跳，
-`/var/log/gemini-fg.log`）和主机侧的 `tools/fgadc-calib.py`（分相统计 / 容量核验 / 电流标定）。
+**实测（device B，1.2 A 恒功率放电）**：4.14 V → 硬件掉电，模型算掉 1.86 Ah、积分器算
+1.42 Ah；拟合 V = a + b·x + c·x² + R·i 得 **R = 211 mΩ**（残差 RMS 62 mV），而当时 DT
+内阻只有约 70 mΩ —— 这就是"负载下电量低报十几个点"的根因。`capacity-model` 的
+0.937（4000/4268）以前只写在注释里没生效，所以 `charge_full_design` 一直是 4268 mAh。
 
-1. **刷完先配好 WiFi**（拔掉 USB 之后还得能 ssh）：
-   `nmcli device wifi connect '<SSID>' password '<psk>'`，确认拿到地址再拔线。
-2. **开日志**：`systemctl enable --now gemini-fg-log`
-3. **静置 30 min 记 OCV**（此时插着充电器也无所谓，只要电流≈0），`grep st= /var/log/gemini-fg.log | tail -1` 看一眼。
-4. **拔充电器 + 拔 USB**，跑一个**固定负载**（建议 `stress-ng --cpu 0 -t 90m` 或循环播视频），
-   一直放到 `cap` ≈ 5 %（约 1.5–2 h）。期间不要去动设备。
-5. **静置 30 min**（放电结束后的 OCV 才可比）。
-6. 把日志拉回来：`scp root@<ip>:/var/log/gemini-fg.log .`，然后
-   ```
-   python3 tools/fgadc-calib.py gemini-fg.log --design-mah 4000
-   ```
-   看两件事：
-   - `∫i dt / Δcar` 是否 ≈ 1（不是 1 就说明 `current_now` 和库仑计不同标度）；
-   - `Δcar/Δcap` 反推的满容量对不对得上 DT 的 4000 mAh（B 是 4000 mAh 电池）。
-7. 如果有**外部真值**（USB 功率计读到的输入电流，或一台已知阻值的负载），加
-   `--ref-ua <µA>`，工具会直接给出新的 `MT6351_FGADC_CURRENT_LSB_NA`；
-   驱动是**内建**（没有 .ko），改完要 `make kernel-gemini bootimg-gemini` 再刷 `boot.img`（p22，14 s）。
-8. 改完复测：同样条件再跑一遍，`i` 应跟外部实测吻合；顺便看 `cap` 是否还能走到 0 % 而不是停在 6 %。
+**构建坑**：`make kernel-gemini` 会把 `patches/dts/mt6797-gemini-battery.dtsi` 装进内核树，
+内核树那份是**生成物**，改要改仓库这份。另：插入式 DT 补丁（0060 的 seninf 节点）每跑一次
+`prepare-gemini` 会再插一份，dtc 会以 `duplicate_node_names` 中断整个 dtbs 构建，
+已由 `scripts/dt-dedupe.py` 在补丁后去重。
 
-> 提示：日志里的 `i` 是 **25 mA 桶**，标定要用稳定放电段（第 4 步）的均值；
-> `car` 和 `chg` 是 5 mAh 桶，跨相计算容量前先用 `--design-mah` 看一致性。
+**仍然未知**：这块替换电池究竟是 3.7 V 还是 3.85 V —— 需要用户看电池标签；两种都能用，
+但档位选错时百分比会偏（选 3.7 V 档对 3.85 V 电芯只是充不满，安全；反过来是过充）。
 
 ## 6. ✅ `soc-thermal` 轮询 10 Hz → 1 Hz（2026-11-07 00:4x 完成，已刷 p22）
 

@@ -27,6 +27,9 @@ FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake lidpower"
 [ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
 # GNSS 是实验开关：只有在镜像里带了 gemini-gnss 单元时才提供（否则切了也没东西可切）
 [ -f /etc/systemd/system/gemini-gnss.service ] && FEATURES="$FEATURES gnss"
+# 电池型号：原厂是 3.85 V 电芯（满充 4.352 V），很多替换电池是 3.7 V 电芯（4.2 V）。
+# 只有在镜像里带了 gemini-battery-profile 时才提供，否则切了也没东西可切。
+[ -x /usr/local/bin/gemini-battery-profile ] && FEATURES="$FEATURES bat37"
 # 合盖省电的子项：合盖时关/降什么（具体值写在 /etc/gemini/lid-power.conf）
 [ -x /usr/local/bin/gemini-lid-power ] &&
 	FEATURES="$FEATURES lidgpu lidwifi lidbt lidcpuoff"
@@ -132,6 +135,7 @@ feat_name() {
 	touchpad)   echo "触摸板模式（触摸屏当相对指针）" ;;
 	gnss)       echo "GPS 接收机 (CONSYS/BORA DSP)" ;;
 	lidpower)   echo "合盖省电（总开关）" ;;
+	bat37)      echo "副厂 3.7V 电池 (4.2 V 满充)" ;;
 	lidgpu)     echo "合盖时 GPU 降到最低档" ;;
 	lidwifi)    echo "合盖时关 WiFi" ;;
 	lidbt)      echo "合盖时停蓝牙" ;;
@@ -157,6 +161,7 @@ feat_short() {
 	touchpad)   echo "触摸板模式" ;;
 	gnss)       echo "GPS 接收机" ;;
 	lidpower)   echo "合盖省电" ;;
+	bat37)      echo "副厂 3.7V 电池" ;;
 	lidgpu)     echo "合盖降 GPU" ;;
 	lidwifi)    echo "合盖关 WiFi" ;;
 	lidbt)      echo "合盖停蓝牙" ;;
@@ -180,6 +185,7 @@ feat_desc() {
 	audioawake) echo "PipeWire 不挂起空闲 sink：起播快、少一次爆音，功放常开" ;;
 	touchpad)   echo "开（默认）=相对模式（像触摸板：单指滑动移光标、单指轻点=左键、按住拖动=拖拽、双指轻点=右键）；关=绝对模式（点哪指哪）" ;;
 	gnss)       echo "开=开机把厂商 DSP 镜像灌进 CONSYS 的 BORA 核（44 个分片逐片确认）+ 每秒喂帧，接收机开始出测量值（功耗约 +30 mW，和 WiFi/蓝牙共用 CONSYS）；关=完全不碰 GPS 功能。默认关。需要先配好镜像：sudo gemini-gnss provision <你的厂商 libmnl.so>。托盘里也有一个同名图标可随时开关" ;;
+	bat37)      echo "替换电池是 3.7 V 电芯（4.2 V 满充；原厂是 3.85 V / 4.352 V）" ;;
 	lidgpu)     echo "开（默认）=合盖时把 GPU 钉在最低档 238 MHz（空闲时 simple_ondemand 会停在 442.5 MHz，纯烧电），开盖按进入前的 min/max/调速器原样还原。只影响合盖期间" ;;
 	lidwifi)    echo "开（默认）=合盖时 nmcli radio wifi off，开盖（或 15 分钟救生定时器）自动开回来。⚠️ 合盖后 ssh / RDP 会断，要合盖后仍能远程就把这项关掉" ;;
 	lidbt)      echo "开（默认）=合盖时停掉 bluetooth.service，开盖自动启回来；蓝牙键鼠要重连 1-2 秒" ;;
@@ -195,6 +201,7 @@ feat_restart_text() {
 	als)        echo "重启后生效：iio-sensor-proxy / KWin 需要重新枚举传感器" ;;
 	accel)      echo "重启后生效：iio-sensor-proxy / KWin 需要重新枚举传感器" ;;
 	gnss)       echo "" ;;
+	bat37)      echo "" ;;
 	audioawake) echo "重新登录桌面（或重启）后生效：WirePlumber 只在启动时读配置" ;;
 	*)          echo "" ;;
 	esac
@@ -255,6 +262,8 @@ get_wifi() {
 get_wifips()     { [ "$(iw dev wlan0 get power_save 2>/dev/null | sed -n 's/.*: //p')" = on ]; }
 get_time()       { systemctl is-enabled --quiet gemini-time-sync.timer 2>/dev/null; }
 get_lidpower()   { systemctl is-enabled --quiet gemini-lid-power.service 2>/dev/null; }
+# 电池档位的真相在 /etc/gemini/battery-profile 里（gemini-battery-profile 自己写）
+get_bat37()      { [ "$(head -1 /etc/gemini/battery-profile 2>/dev/null)" = aftermarket37 ]; }
 get_als()        { sensor_online sensortek,stk3310; }
 get_accel()      { sensor_online bosch,bmi160; }
 get_a72()        { [ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null)" = 1 ]; }
@@ -349,6 +358,14 @@ do_time() {
 		( gemini-time-sync --force >/dev/null 2>&1 & )
 	else
 		systemctl disable --now gemini-time-sync.timer >/dev/null 2>&1
+	fi
+}
+do_bat37() {
+	# 0 = 打开（副厂 3.7 V）  1 = 关闭（原厂 3.85 V）
+	if [ "$1" = 0 ]; then
+		/usr/local/bin/gemini-battery-profile aftermarket37
+	else
+		/usr/local/bin/gemini-battery-profile stock
 	fi
 }
 do_lidpower() {
@@ -666,7 +683,7 @@ do_menu() {
 			"0" "<完成>" 3>&1 1>&2 2>&3) || do_finish
 		case "${choice:-}" in
 		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
-		2) GROUP_IDS="als accel a72 cpu gpu touchpad gnss"; do_group "硬件开关" ;;
+		2) GROUP_IDS="als accel a72 cpu gpu bat37 touchpad gnss"; do_group "硬件开关" ;;
 		7) GROUP_IDS="lidpower lidgpu lidwifi lidbt lidcpuoff"; do_group "合盖省电" ;;
 		3) do_status ;;
 		4) do_info ;;

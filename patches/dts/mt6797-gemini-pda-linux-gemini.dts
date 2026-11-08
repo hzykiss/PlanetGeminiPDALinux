@@ -2330,11 +2330,11 @@
 		linux,skip-reset;
 		ti,status-poll-interval-ms = <5000>;
 		/*
-		 * 3.7 V / 4.2 V cell, not the original 3.85 V / 4.35 V pack: charging to
-		 * 4.35 V overcharged the replacement battery (measured 4.26-4.38 V at the
-		 * terminals, 68 C at the cell) and put the OCV table in the wrong place.
+		 * 原厂电芯是 3.85 V 级（满充 4.352 V），所以默认值保持厂商设定；插的是副厂
+		 * 3.7 V / 4.2 V 电池时，把 gemini-config 的“副厂 3.7V 电池”开关打开，
+		 * gemini-battery-profile 会在开机和切换时把它写到 4.200 V。
 		 */
-		ti,battery-regulation-voltage = <4200000>;
+		ti,battery-regulation-voltage = <4352000>;
 		ti,charge-current = <2048000>;
 		ti,termination-current = <192000>;
 		ti,precharge-current = <128000>;

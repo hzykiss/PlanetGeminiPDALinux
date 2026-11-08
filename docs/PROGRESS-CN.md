@@ -3018,3 +3018,34 @@ MAC `02:7a:32:bd:bf:2c` = 由 eMMC 序列号派生并写进 `mac_override`，与
 
 B 上的合盖深省电也实测了一遍：合盖 → 亮度 0 / cpu8-9 offline（在线核 0-7）/ GPU 238 MHz /
 wlan0 down / bluetooth inactive；开盖全部恢复。
+
+## ★ 2026-11-08 傍晚：电池档位（原厂 3.85 V / 副厂 3.7 V）做成开关
+
+**起因**：用户换了电池，怀疑是 3.7 V 电芯（也可能是原厂 3.85 V）。此前内核一律按 4.352 V
+充 —— 对 3.7 V 电芯是过充（实测电芯 68 °C），对 3.85 V 电芯没问题；而电量表只有一套
+OCV 曲线，换电池后百分比必然偏。
+
+**做法**：两套档案并存，一个开关选，切换不用重启。
+
+* 内核（0049 + 0050）：`mt6351-fgadc` 额外解析 `mediatek,capacity-model-alt`、
+  `mediatek,resistance-table-N-alt` 和电池节点的 `ocv-capacity-table-N-alt`；新增
+  `pack_37` 模块参数（0644）。切换时作废旧 SoC 让下一采样按新表重锚，设计/学习容量一起换，
+  并 `power_supply_changed()` 让 UPower 立即刷新。0049 把 IR 补偿上限从 150 mV 提到 400 mV。
+* 器件树：`patches/dts/mt6797-gemini-battery.dtsi` 同时带两套表。原厂表取自
+  **gemini-pda-mainline 的 0372 提案**（与厂商 `mt_battery_meter_table.h` 同源），内阻是
+  供应商电压表 **+75 mΩ 检流路径** —— vendor 的 `factory-internal-resistance-micro-ohms =
+  165000` 正是 90 mΩ 电芯 + 75 mΩ 路径；我们以前缺这 75 mΩ，正是负载下低报的根因。
+  板级 DTS 的 `ti,battery-regulation-voltage` 保持厂商 4.352 V，3.7 V 档由用户态设 4.200 V。
+* 用户态：`gemini-battery-profile [show|stock|aftermarket37|apply]` 同时写
+  `constant_charge_voltage` 和 `pack_37`；`gemini-battery-profile.service`
+  （`Before=NetworkManager.service`）开机重放；`gemini-config` 硬件页新增
+  「副厂 3.7V 电池」，默认关 = 原厂。
+
+**顺手修掉的构建坑**：插入式 DT 补丁（0060 加 seninf 节点）每跑一次 `prepare-gemini` 就再插
+一份（`patch -N --forward` 只在整块 hunk 已存在时跳过，插入的上下文仍匹配），两份同名节点让
+dtc 以 `duplicate_node_names` 中断整个 dtbs 构建 —— 以前没暴露是因为 .dtb 一直是最新的。
+新增 `scripts/dt-dedupe.py`（按 (缩进, 节点名) 只删逐字节相同的块）并在 `20-prepare` 末尾调用。
+
+**真机状态**：device B 现已在跑 `aftermarket37`（充电终止 4.192 V，档位文件已写），
+开机单元已 enable；`pack_37` 要等刷入带 0050 的内核才生效（当前固件没有这个参数，
+脚本会明确提示"只切了充电电压"）。
