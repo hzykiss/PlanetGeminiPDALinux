@@ -91,6 +91,12 @@ while read -r f; do
 	rel=${f#"$OVERLAY"/}
 	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
 done < <(find "$OVERLAY/home" -path '*/dbus-1/services/*.service' -type f 2>/dev/null | sort)
+# pacman 钩子也登记：它是"升级后自动重打包内补丁"的唯一保证（2026-11-08 加），
+# 漏登记就等于下次升级 xkeyboard-config / plasma-workspace / kwallet 时补丁丢光。
+while read -r f; do
+	rel=${f#"$OVERLAY"/}
+	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
+done < <(find "$OVERLAY/usr/share/libalpm/hooks" -name '*.hook' -type f 2>/dev/null | sort)
 # sshd 的 drop-in 目录同理（2026-11-08 加了 locale，属于"只改 ssh 会话环境"的那类）
 while read -r f; do
 	rel=${f#"$OVERLAY"/}
@@ -113,6 +119,18 @@ if [ -n "$ROOTFS" ]; then
 		[ -f "$ROOTFS/$c" ] || { err "镜像缺配置: $c"; bad=1; }
 	done
 	[ "$bad" = 0 ] && ok "镜像里命令、单元与 overlay 配置齐全"
+	# 包内补丁（xkb 四键 / KWallet 门户）必须真的打在镜像里，否则设备一升级就回默认。
+	if [ -x "$ROOTFS/usr/local/bin/gemini-image-patches" ]; then
+		if bash "$ROOTFS/usr/local/bin/gemini-image-patches" --check --root "$ROOTFS" --quiet; then
+			ok "镜像里包内补丁（xkb 四键 / KWallet 门户）在位"
+		else
+			err "镜像里包内补丁不合规（见上面的 ✗ 行）"
+			bad=1
+		fi
+	else
+		err "镜像缺命令: gemini-image-patches（升级后无法自动重打包内补丁）"
+		bad=1
+	fi
 
 	echo "[4/6] 已构建 rootfs：内核头 / 字体 / yay / pi / zsh"
 	kv=$(cat "$ROOTFS/usr/lib/modules/"*/modules.dep 2>/dev/null >/dev/null; ls -1 "$ROOTFS/usr/lib/modules" 2>/dev/null | head -1)

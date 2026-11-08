@@ -477,34 +477,15 @@ if [ -f /desktop-configs/gemini-xkb-symbols ]; then
 	# Plasma 6 会话坚持用 stock "us" 布局（不管 kxkbrc 写什么都会改回 us），
 	# 所以四个键的覆盖直接打进 symbols/us 的 basic 段；symbols/gemini 仍安装，
 	# 终端里 / 系统设置里还能按名字选。
-	US_KEYS="$XKBROOT/symbols/us"
-	if [ -f "$US_KEYS" ]; then
-		awk '
-BEGIN {
-	want["BKSL"] = "key <BKSL> { [ bar, backslash ] };"
-	want["AB08"] = "key <AB08> { [ slash, comma ] };"
-	want["AB09"] = "key <AB09> { [ period, question ] };"
-	want["LSGT"] = "key <LSGT> { [ less, greater ] };"
-}
-{
-	line = $0
-	if (!done["BKSL"] && line ~ /^[ \t]*key <BKSL>/) { line = want["BKSL"]; done["BKSL"] = 1 }
-	if (!done["AB08"] && line ~ /^[ \t]*key <AB08>/) { line = want["AB08"]; done["AB08"] = 1 }
-	if (!done["AB09"] && line ~ /^[ \t]*key <AB09>/) { line = want["AB09"]; done["AB09"] = 1 }
-	if (!done["AB09"] && !done["LSGT"] && line ~ /^[ \t]*key <LSGT>/) {
-		line = want["LSGT"]; done["LSGT"] = 1
-	}
-	print line
-	if (done["AB09"] && !lsgt_added && !done["LSGT"]) {
-		print want["LSGT"]; done["LSGT"] = 1; lsgt_added = 1
-	}
-}
-END {
-	n = 0
-	for (k in done) n++
-	if (n < 4) printf("[rootfs] WARNING: symbols/us patched only %d of 4 keys\n", n) > "/dev/stderr"
-}
-' "$US_KEYS" > "$US_KEYS.new" && mv "$US_KEYS.new" "$US_KEYS"
+	#
+	# 打补丁的实现只在 /usr/local/bin/gemini-image-patches 里（overlay 已经拷进
+	# $ROOT，见本文件前面的 cp -a /overlay/）。这样"镜像里打的那一次"和"设备
+	# 升级后 pacman 钩子重打的那一次"永远是同一份逻辑，不会各写一套慢慢跑偏。
+	if [ -x "$ROOT/usr/local/bin/gemini-image-patches" ]; then
+		bash "$ROOT/usr/local/bin/gemini-image-patches" --root "$ROOT" --quiet \
+			|| say "警告：gemini-image-patches 返回非 0（xkb 四键可能没打全）"
+	else
+		say "警告：$ROOT/usr/local/bin/gemini-image-patches 不存在，symbols/us 四个键没有覆盖"
 	fi
 
 	mkdir -p "$ROOT/home/gemini/.config"

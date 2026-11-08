@@ -887,3 +887,63 @@ mediatek-drm mediatek-drm.1.auto: [drm:drm_internal_framebuffer_create]
 收益是日志干净 + 少一堆无用 ioctl。顺带说明：光标平面依旧没被 KWin 用起来
 （`/sys/kernel/debug/dri/mediatek-drm.1.auto/state` 里最后一个 plane 的 `fb=0`），
 指针仍是合成进画面的，只是不再报错了。
+
+### 22. ✅ 升级会覆盖的包内补丁：pacman 钩子自动重打（2026-11-08）
+
+镜像里绝大多数改动都是**新增文件**（`/usr/local/bin/gemini-*`、`/etc/systemd/system/*.service`、
+`/etc/gemini/*`…），`pacman -Qo` 查不到拥有者，升级不会碰；`/etc` 里改了包自带文件的
+（`pacman.conf` 的 NoExtract、`makepkg.conf` 的 MAKEFLAGS）是 pacman 的 **Backup File**，
+升级只写 `.pacnew`、保留本地版。真正会被覆盖的只有这三处**包内文件**：
+
+| 文件 | 属于 | 丢了会怎样 |
+| --- | --- | --- |
+| `usr/share/X11/xkb/symbols/us` | `xkeyboard-config` | `BKSL/AB08/AB09/LSGT` 四键回默认 → `\` `\|` `<` `>`（Fn+5/6）位置全跑偏 |
+| `usr/share/xdg-desktop-portal/kde-portals.conf` | `plasma-workspace` | `Secret=kwallet` 又生效，ksecretd（~70 MB）被拉起 |
+| `usr/share/xdg-desktop-portal/portals/kwallet.portal` | `kwallet` | 后端照样被拉起、`status=255` 退出（只注释上一行不够） |
+
+**做法**（都在仓库里，不是手工）：
+
+两个踩过的坑（都写在脚本注释里）：
+
+- **`/usr/share/X11/xkb` 是指向 `/usr/share/xkeyboard-config-2` 的绝对符号链接**。带
+  `--root` 时直接拼 `$P/usr/share/X11/xkb/symbols/us`，从宿主/容器里访问会把绝对目标解析到
+  **外面**（读到的是宿主自己那份、或者在容器里根本不存在），于是补丁被静默跳过。
+  脚本现在把这条链接按 `$P` 逐层重拼，并且 `--root` 下找不到文件时直接报 ✗ 而不是"跳过"。
+  这个 bug 是被新加的 `make manifest-check-rootfs` 探针当场抓住的（镜像里 xkb 四键不合规）。
+- **`<LSGT>` 必须补进 `basic` 段**：stock 的 `us(basic)` 里没有这一行，而 Gemini 的 Fn+5/6
+  发的是 `KEY_102ND`，所以要在 basic 段里显式给出 `< >`。判定"要不要补"必须只看 **basic 段内**
+  有没有 `<LSGT>`（整个文件里其它段共有 12 处），否则会把"文件里别处有"误判成"已经有了"，
+  结果 basic 段永远缺这一行。现在 awk 分两遍：第一遍扫 basic 段，第二遍只改 basic 段。
+
+- `rootfs/overlay-linux-gemini/usr/local/bin/gemini-image-patches` —— 唯一实现：
+  默认打补丁，`--check` 只体检（不合规退出 1），`--quiet` 少说话，`--root DIR` 给构建容器用。
+  三处补丁全部**幂等**（xkb 那段用"先扫 LSGT 是否存在，再替换首次出现"的两遍 awk，
+  所以打过再打输出完全不变）。
+- `rootfs/overlay-linux-gemini/usr/share/libalpm/hooks/90-gemini-image-patches.hook` ——
+  pacman `PostTransaction` 钩子，`Target = xkeyboard-config / plasma-workspace / kwallet`，
+  升级/重装完自动跑 `gemini-image-patches --quiet`。
+- `scripts/rootfs/build.sh` 阶段 5 改为调用这个脚本（`--root "$ROOT"`），
+  `desktops/kde.sh` 里原来那两段 sed/mv 删掉 —— **镜像里打的那一次和设备升级后重打的
+  那一次是同一份逻辑**，不会各写一套慢慢跑偏。
+- `tools/check-manifest.sh`：新增 `cfg` 反查 `usr/share/libalpm/hooks/*.hook`
+  （漏登记就会被报"未登记的 overlay 配置"），并且 `--rootfs` 模式会跑
+  `gemini-image-patches --check --root <rootfs>`，所以 `make manifest-check-rootfs`
+  现在能直接证明"这个镜像里的包内补丁在位"。
+
+**实测（A 机，2026-11-08 11:16）**：
+
+- `pacman -S --noconfirm xkeyboard-config`（重装，会把 `symbols/us` 还原）
+  → `pacman.log` 出现 `[ALPM] running '90-gemini-image-patches.hook'...`，
+  终端同时打出 `(2/2) Gemini: 重打升级会覆盖的包内补丁` + `已重打 xkb symbols/us 的四个键`，
+  四个键立刻回到 Gemini 键位；
+- `pacman -S --noconfirm kwallet` → 钩子把重新装回来的 `kwallet.portal` 又改名成 `.disabled`；
+- `plasma-workspace` 体积大没真重装，用 `cp kde-portals.conf.dist kde-portals.conf`
+  模拟"升级把文件盖回去"：`--check` 报 `✗ ... Secret=kwallet`、`rc=1`，
+  跑一次脚本后恢复、`rc=0`；
+- 幂等性：连续跑两遍，`symbols/us` 输出逐字节相同（早期版本会重复插入 `<LSGT>` 行，
+  已修）。
+
+**以后新增"改包内文件"的调整，必须同时做三件事**：① 往 `gemini-image-patches` 里加一对
+`patch_*`/`check_*`；② 把受影响的包名加到那个 `.hook` 的 `Target` 列表；③ 在
+`docs/BUILD-MANIFEST-CN.md` 里登记（`cfg` 那行 + 人读表）。只做第 ① 步的话，下次
+`pacman -Syu` 就悄悄丢掉了。

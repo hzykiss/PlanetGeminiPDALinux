@@ -1,0 +1,23 @@
+#
+# Gemini：升级后自动重打"会被包覆盖"的包内补丁
+#
+# 见 /usr/local/bin/gemini-image-patches 顶部注释。触发条件写在这三个包上：
+#   xkeyboard-config → /usr/share/X11/xkb/symbols/us 的四个键
+#   plasma-workspace → xdg-desktop-portal/kde-portals.conf 的 Secret=kwallet
+#   kwallet          → portals/kwallet.portal 改名 .disabled
+#
+# 以后新增"改动包内文件"的调整，除了往脚本里加一对 patch_/check_，也要把对应的
+# 包名加到下面的 Target 列表，否则升级后不会自动补。
+#
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = xkeyboard-config
+Target = plasma-workspace
+Target = kwallet
+
+[Action]
+Description = Gemini: 重打升级会覆盖的包内补丁（xkb 四键 / KWallet 门户）
+When = PostTransaction
+Exec = /usr/local/bin/gemini-image-patches --quiet

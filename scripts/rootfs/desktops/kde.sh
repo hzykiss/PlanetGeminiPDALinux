@@ -84,14 +84,10 @@ KRDPDROP
 	#         kwallet.portal.disabled 改回来。
 	install -m 644 "$ROOT/usr/share/xdg-desktop-portal/kde-portals.conf" \
 		"$ROOT/usr/share/xdg-desktop-portal/kde-portals.conf.dist" 2>/dev/null || true
-	if [ -f "$ROOT/usr/share/xdg-desktop-portal/kde-portals.conf" ]; then
-		sed -i 's|^org.freedesktop.impl.portal.Secret=.*|# &  # Gemini: KWallet 关闭（见 ~/.config/kwalletrc）|' \
-			"$ROOT/usr/share/xdg-desktop-portal/kde-portals.conf"
-	fi
-	if [ -f "$ROOT/usr/share/xdg-desktop-portal/portals/kwallet.portal" ]; then
-		mv "$ROOT/usr/share/xdg-desktop-portal/portals/kwallet.portal" \
-			"$ROOT/usr/share/xdg-desktop-portal/portals/kwallet.portal.disabled"
-	fi
+	# 具体的那两处改动不在这里打：统一由 /usr/local/bin/gemini-image-patches 负责
+	# （build.sh 阶段 5 会对 $ROOT 跑一次；设备上 pacman 升级后由
+	#  /usr/share/libalpm/hooks/90-gemini-image-patches.hook 再跑一次）。
+	# 这样"镜像里的结果"和"升级后自动修复的结果"永远是同一份实现。
 
 	if [ -f "$ROOT/etc/passwd" ]; then
 		gid=$(awk -F: '$1=="gemini"{print $4}' "$ROOT/etc/passwd")

@@ -29,6 +29,7 @@
 | `gemini-lid-power` | 合盖省电本体：`closed`（记住亮度→写 0→`gemini-cpufreq eco`）、`opened`（恢复→`full`）、`status`、`test [秒]`、`toggle`。每次合盖都会 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器，到点无条件点亮；无记录亮度时不乱改亮度 |
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
+| `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
 | `gemini-remote-exec` | 应急命令通道：`gemini-remote-exec.socket` 在 2222 监听但只允许 10.15.0.0/16（USB 线侧），每连接一个 `gemini-remote-exec@.service`；每行一条 `bash -c`，`__END__ rc=n` 结束。sshd 起不来时仍能进设备（`tools/gemini-remote.sh`），`/etc/gemini/no-remote-exec` 可关闭 |
@@ -260,6 +261,7 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 | `etc/systemd/system/fstrim.timer.d/50-gemini.conf` | `Persistent=false`：首启不再补做全盘 trim（省 18 s） |
 | `etc/ssh/sshd_config.d/10-gemini-password-login.conf` | 允许密码登录（出厂镜像没有用户的 authorized_keys，不打开就连不进去；`PasswordAuthentication yes`） |
 | `etc/ssh/sshd_config.d/20-gemini-locale.conf` | `SetEnv LANG=zh_CN.UTF-8`：ssh 会话默认是 `LANG=C`，Qt 程序会报 "Detected locale C ... switched to C.UTF-8"，中文也乱码 |
+| `usr/share/libalpm/hooks/90-gemini-image-patches.hook` | pacman `PostTransaction` 钩子（`Target = xkeyboard-config / plasma-workspace / kwallet`）：升级完自动跑 `gemini-image-patches --quiet`，把被覆盖的三处包内补丁重打回去。**新增"改动包内文件"的调整时，除了加补丁逻辑，也要把包名加到这个 Target 列表** |
 | `home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service` | 把 `plasma-workspace` 的 `org.kde.KSplash`（= `plasma_waitforname`）换成 `Exec=/bin/true`：镜像不开机动画（`ksplashrc Engine=none`），没人认领这个名字，原来每次开机要干等 60 s 才超时失败 |
 
 另外两项 overlay 负载不受 `cfg` 核对（不是 drop-in），但必须存在：
@@ -283,6 +285,7 @@ cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
 cfg home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service
 cfg etc/ssh/sshd_config.d/10-gemini-password-login.conf
 cfg etc/ssh/sshd_config.d/20-gemini-locale.conf
+cfg usr/share/libalpm/hooks/90-gemini-image-patches.hook
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audit
@@ -308,6 +311,7 @@ cmd gemini-gnss-nmea
 cmd gemini-gnss-tray
 cmd gemini-gpu-freq
 cmd gemini-health
+cmd gemini-image-patches
 cmd gemini-info
 cmd gemini-kde-rotation
 cmd gemini-keymap

@@ -1,0 +1,231 @@
+#!/bin/bash
+# gemini-image-patches — 重打"升级会被包覆盖"的那几处修改
+#
+# 背景：本镜像里有三类针对**包内文件**（不是新增文件）的改动，pacman 升级对应
+# 包时会把它们原样覆盖回去。镜像构建时由 build.sh / desktops/kde.sh 打一次，
+# 但在设备上 `pacman -Syu` 之后就必须再打一次，否则：
+#
+#   1. /usr/share/X11/xkb/symbols/us（xkeyboard-config）
+#        symbols/us 的 BKSL/AB08/AB09/LSGT 四个键被改成 Gemini 的键位。
+#        升级后回默认 → `\ | :` 键、Sym 键、`. ?` 键、`< >`（Fn+5/6 → KEY_102ND）全跑偏。
+#        （Plasma 6 会话坚持用 stock "us" 布局，所以只能改这个包文件，见
+#          docs/BUILD-MANIFEST-CN.md 键盘一节。）
+#   2. /usr/share/xdg-desktop-portal/kde-portals.conf（plasma-workspace）
+#        注释掉 `org.freedesktop.impl.portal.Secret=kwallet`，否则 ksecretd
+#        （~70 MB RSS）又被拉起来，而自动登录没有 PAM 密码、钱包根本解不开。
+#   3. /usr/share/xdg-desktop-portal/portals/kwallet.portal（kwallet）
+#        改名成 .disabled。只注释上面那行不够：门户会回落到任何声明了 Secret
+#        接口的 .portal 文件，后端照样被拉起然后 shutdown status=255。
+#
+# 谁来调用：
+#   * /usr/share/libalpm/hooks/90-gemini-image-patches.hook（pacman PostTransaction，
+#     目标包 = xkeyboard-config / plasma-workspace / kwallet）→ 升级后自动重打；
+#   * 镜像构建收尾（scripts/rootfs/build.sh 清理阶段，带 --root）→ 保证镜像里的
+#     结果与这里的实现一致；
+#   * 手工：`gemini-image-patches`（打补丁）/ `--check`（只体检，不合规返回 1）。
+#
+# 以后新增"改动包内文件"的调整时：把补丁逻辑加到下面 apply_*（并在 --check 里
+# 对应一个 check_*），再把受影响的包名加进那个 .hook 的 Target 列表。
+
+set -u
+QUIET=0
+CHECK=0
+ROOT=""
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--check|-c) CHECK=1 ;;
+	--quiet|-q) QUIET=1 ;;
+	--root) shift; ROOT="${1:-}" ;;
+	--root=*) ROOT="${1#--root=}" ;;
+	-h|--help)
+		sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+		exit 0
+		;;
+	*)
+		echo "[gemini-patches] 未知参数：$1（--check / --quiet / --root DIR）" >&2
+		exit 2
+		;;
+	esac
+	shift
+done
+
+# $ROOT 用来在构建容器里对未挂载的 rootfs 目录操作（--root /path/to/rootfs）
+P="$ROOT"
+
+# /usr/share/X11/xkb 在镜像里是指向 /usr/share/xkeyboard-config-2 的**绝对**符号链接。
+# 带 --root 时如果直接拼 $P/usr/share/X11/xkb/...，从宿主或容器里访问会把绝对目标
+# 解析到外面去（打开的是宿主/容器自己的那份，甚至根本不存在）——2026-11-08 就是这样
+# 静默跳过了 xkb 补丁，靠 check-manifest.sh 的 --rootfs 探针才发现。所以这里要把
+# 绝对链接按 $P 重新拼。
+resolve_in_root() {   # 参数是**目录**，逐层把绝对符号链接按 $P 重新拼
+	local path="$1" t
+	while [ -L "$path" ]; do
+		t=$(readlink "$path")
+		case "$t" in
+		/*) path="$P$t" ;;
+		*) path="$(dirname "$path")/$t" ;;
+		esac
+	done
+	printf '%s\n' "$path"
+}
+
+XKB_US="$(resolve_in_root "$P/usr/share/X11/xkb")/symbols/us"
+KDE_PORTALS="$P/usr/share/xdg-desktop-portal/kde-portals.conf"
+KWALLET_PORTAL="$P/usr/share/xdg-desktop-portal/portals/kwallet.portal"
+
+changed=0
+needs=0
+
+say() { [ "$QUIET" = 1 ] || echo "[gemini-patches] $*"; }
+log() { echo "[gemini-patches] $*"; }
+
+# ---------------------------------------------------------------- 1. xkb 四键
+# 只改每个键第一次出现的那一行。LSGT 若整个文件里都没有（stock 的 basic 段就没有），
+# 就插在 AB09 那一行后面。实现是幂等的：已经打过补丁的文件再跑一遍输出完全不变
+# （否则 --check 永远报不合规、hook 每次升级都会多插一行）。
+xkb_wanted() {
+	awk '
+BEGIN {
+	want["BKSL"] = "key <BKSL> { [ bar, backslash ] };"
+	want["AB08"] = "key <AB08> { [ slash, comma ] };"
+	want["AB09"] = "key <AB09> { [ period, question ] };"
+	want["LSGT"] = "key <LSGT> { [ less, greater ] };"
+}
+# 第一遍：只关心 basic 段里有没有 <LSGT>。stock 的 basic 段没有这行（102 键的
+# keysym 由别的段/`pc` 提供），而 Gemini 的 Fn+5/6 发 KEY_102ND，必须在 basic
+# 段里显式给出 < >。
+NR == FNR {
+	if ($0 ~ /^[ \t]*xkb_symbols[ \t]+"basic"/) basic = 1
+	else if (basic && $0 ~ /^[ \t]*};/) basic = 0
+	else if (basic && $0 ~ /^[ \t]*key <LSGT>/) basic_lsgt = 1
+	next
+}
+{
+	line = $0
+	if ($0 ~ /^[ \t]*xkb_symbols[ \t]+"basic"/) basic = 1
+	else if (basic && $0 ~ /^[ \t]*};/) basic = 0
+
+	# 四个键只在 basic 段里改（别的段是各国变体，不能动），每个键只改第一次出现。
+	if (basic) {
+		if (!done["BKSL"] && line ~ /^[ \t]*key <BKSL>/) { line = want["BKSL"]; done["BKSL"] = 1 }
+		if (!done["AB08"] && line ~ /^[ \t]*key <AB08>/) { line = want["AB08"]; done["AB08"] = 1 }
+		if (!done["AB09"] && line ~ /^[ \t]*key <AB09>/) { line = want["AB09"]; done["AB09"] = 1 }
+		if (basic_lsgt && !done["LSGT"] && line ~ /^[ \t]*key <LSGT>/) { line = want["LSGT"]; done["LSGT"] = 1 }
+	}
+	print line
+	# basic 段原本没有 <LSGT> 就补一行在 <AB09> 后面；补进去之后 basic_lsgt 为真，
+	# 再跑一遍不会重复补（幂等）。
+	if (done["AB09"] && !basic_lsgt && !lsgt_added) {
+		print want["LSGT"]; done["LSGT"] = 1; lsgt_added = 1
+	}
+}
+END {
+	n = 0
+	for (k in done) n++
+	print "patched=" n > "/dev/stderr"
+}
+' "$1" "$1"
+}
+
+patch_xkb() {
+	if [ ! -f "$XKB_US" ]; then
+		# --root 模式下"找不到"基本就是符号链接没解开或有东西没装，直接报出来，
+		# 别再静默跳过（2026-11-08 吃过一次亏）。
+		if [ -n "$P" ]; then
+			echo "[gemini-patches] ✗ xkb 目标不存在：$XKB_US（xkeyboard-config 没装？符号链接没解开？）"
+			needs=1
+		else
+			log "跳过 xkb：$XKB_US 不存在（xkeyboard-config 没装？）"
+		fi
+		return
+	fi
+	local t
+	t=$(mktemp)
+	xkb_wanted "$XKB_US" >"$t" 2>/dev/null
+	if cmp -s "$t" "$XKB_US"; then
+		say "xkb symbols/us 已是 Gemini 键位"
+		rm -f "$t"
+		return
+	fi
+	if [ "$CHECK" = 1 ]; then
+		echo "[gemini-patches] ✗ xkb symbols/us 被覆盖了（需要重打四个键）"
+		needs=1
+		rm -f "$t"
+		return
+	fi
+	cat "$t" >"$XKB_US"
+	rm -f "$t"
+	log "已重打 xkb symbols/us 的四个键（BKSL/AB08/AB09/LSGT）"
+	changed=1
+}
+
+# ------------------------------------------------------- 2. KWallet 门户行
+patch_kde_portals() {
+	if [ ! -f "$KDE_PORTALS" ]; then
+		say "跳过 kde-portals.conf：文件不存在（plasma-workspace 未装？）"
+		return
+	fi
+	if ! grep -q '^org\.freedesktop\.impl\.portal\.Secret=' "$KDE_PORTALS"; then
+		say "kde-portals.conf 的 Secret 行已关闭"
+		return
+	fi
+	if [ "$CHECK" = 1 ]; then
+		echo "[gemini-patches] ✗ kde-portals.conf 又启用了 Secret=kwallet（ksecretd 会被拉起）"
+		needs=1
+		return
+	fi
+	sed -i 's|^org\.freedesktop\.impl\.portal\.Secret=.*|# &  # Gemini: KWallet 关闭（见 ~/.config/kwalletrc）|' \
+		"$KDE_PORTALS"
+	log "已注释 kde-portals.conf 的 Secret=kwallet"
+	changed=1
+}
+
+# --------------------------------------------- 3. kwallet.portal → .disabled
+patch_kwallet_portal() {
+	local dir
+	dir=$(dirname "$KWALLET_PORTAL")
+	[ -d "$dir" ] || { say "跳过 kwallet.portal：目录不存在"; return; }
+	if [ ! -f "$KWALLET_PORTAL" ]; then
+		if [ -f "$KWALLET_PORTAL.disabled" ]; then
+			say "kwallet.portal 已是 .disabled"
+		else
+			say "跳过 kwallet.portal：两个名字都不存在"
+		fi
+		return
+	fi
+	if [ "$CHECK" = 1 ]; then
+		echo "[gemini-patches] ✗ kwallet.portal 又被装回来了（应改名为 .disabled）"
+		needs=1
+		return
+	fi
+	mv -f "$KWALLET_PORTAL" "$KWALLET_PORTAL.disabled"
+	log "已把 kwallet.portal 改名成 kwallet.portal.disabled"
+	changed=1
+}
+
+# ------------------------------------------------- 4. pacman NoExtract 体检
+# /etc/pacman.conf 是 pacman 的 Backup File，升级只写 .pacnew、不会覆盖本地版本，
+# 所以这里只体检不修改（真被换成 .pacnew 版本时手工处理）。
+check_noextract() {
+	local conf="${P}/etc/pacman.conf"
+	[ -f "$conf" ] || return
+	if grep -q 'NotoSansCJK' "$conf"; then
+		say "pacman.conf 的 CJK 字体 NoExtract 仍在"
+	else
+		echo "[gemini-patches] ! pacman.conf 里没有 NotoSansCJK 的 NoExtract 规则（字体裁剪失效，约 +200 MB）"
+	fi
+}
+
+patch_xkb
+patch_kde_portals
+patch_kwallet_portal
+check_noextract
+
+if [ "$CHECK" = 1 ]; then
+	if [ "$needs" = 1 ]; then
+		exit 1
+	fi
+	say "体检通过：包内补丁全部在位"
+fi
+exit 0
