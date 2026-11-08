@@ -42,6 +42,44 @@ install -Dm644 mt6631_fm_v1_patch.bin mt6631_fm_v1_coeff.bin /tmp/x
 cp -a /tmp/x/mediatek /lib/firmware/     # 或直接 cp 到 /lib/firmware/mediatek/mt6797/
 ```
 
+## 怎么用（调台用现成的 fmtools，出声靠 gemini-fm-audio）
+
+镜像里带三样东西，`/usr/local/bin/` 下：
+
+| 程序 | 来源 | 作用 |
+| --- | --- | --- |
+| `fm` | 上游 **fmtools 2.0.8**（GPL-2+，源码在 `tools/fm/fmtools/`） | 调台、音量、静音：`fm 91.4 70`、`fm on/off`、`fm +/-` |
+| `fmscan` | 同上 | 扫频列表 |
+| `gemini-fm-audio` | 本仓库 `tools/fm/gemini-fm-audio.c` | 音频桥：切混音路由（ADDA_DL_CH1/2 ← I2S0）+ 起 `Hostless_FM`，并一直占着 `/dev/radio0` |
+
+为什么还要那个桥：**通用收音机程序都没有"从 CONSYS I2S 取音频"这条路**——tuner 的
+声音出 CONSYS 内部 I2S 进 AFE 第二路输入，再由无 DMA 的 `Hostless_FM` 送进编解码器，
+而且要先把 ADDA 的下行输入从 DL1 切到 I2S0_CH1/CH2。桥负责这两件事并保持 tuner
+上电（驱动的上/下电是按"最后一个打开者"算的），之后 `fm` 这类一次性调台程序退出
+也不会让 tuner 断电。
+
+```bash
+gemini-fm-audio on 91.4      # 起桥（默认 91.4 MHz），后台驻留
+gemini-fm-audio status       # 桥是否在跑 / 当前频率 / 信号 / 单双声道
+fm 101.7 75                  # 用现成工具换台 + 音量 75%
+fm +                         # 音量加（fm - 减，fm off 静音，fm on 恢复）
+gemini-fm-audio off          # 停桥，混音交还 DL1（扬声器恢复正常通路）
+```
+
+耳机线同时是天线，**不插耳机基本收不到台**（有信号也会是噪声）。
+
+### 已知限制
+
+- 有九个频点当前驱动直接拒绝（需要切 64 MHz 公共 SPI 时钟，这步还没实现），
+  `fm` 会报 `VIDIOC_S_FREQUENCY: Invalid argument`：
+  **90.9 / 91.0 / 91.1 / 91.2 / 103.8 / 103.9 / 104.0 / 104.1 / 104.2 MHz**。
+  `fmscan` 扫到这些点会中断，属已知行为。
+- 立体声在这台机器上一直是单声道（ixoo 自己的记录也是 `stereo=0`），
+  信号强度读数正常（约 -75 dBm 级）。
+- 音量是 tuner 侧的 V4L2 音量（0-15 档，`fm` 的百分比会换算），再叠系统音量。
+
+## 抓帧/调试用的原始工具
+
 ## 怎么用
 
 ```bash

@@ -271,6 +271,7 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 | --- | --- |
 | `usr/local/bin/gemini-powermenu` | 会话菜单（**不绑定按键**，手动运行）：挑**真的在监听**的 wayland socket、清掉卡住的 `plasma-shutdown`、用 `qml6` 起自己的 QML 菜单，按退出码执行关机/重启/注销。电源键仍是 `power = timeout(esc, 1000, power)` |
 | `usr/share/gemini/powermenu.qml` | 上面那个菜单的界面（`关��/重启/注销/取消`，支持触屏 + 方向键/回车/Esc） |
+| `tools/fm/fmtools/{fm,fmscan}.c` + `tools/fm/gemini-fm-audio.c` | FM 工具：构建时用镜像里的 gcc 编成 `/usr/local/bin/{fm,fmscan,gemini-fm-audio}`（fmtools 是上游 GPL-2+ 原样 vendored；音频桥是本仓库代码） |
 
 ## 8. 机器可读清单
 `tools/check-manifest.sh`（`make manifest-check` / `make manifest-check-rootfs`）解析下面这段：`cmd` = overlay 里的命令，`unit` = 单元文件，

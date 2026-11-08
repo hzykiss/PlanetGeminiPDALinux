@@ -87,6 +87,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/$OUT_DIR:/out" \
 	-v "$PWD/$OVERLAY_DIR:/overlay:ro" \
 	-v "$PWD/sources/linux-gemini:/src:ro" \
+	-v "$PWD/tools:/tools:ro" \
 	-v "$PWD/rootfs/desktop-configs:/desktop-configs:ro" \
 	-v "$PWD/docs:/docs:ro" \
 	-v "$PWD/scripts/60-rootfs-inner.sh:/inner.sh:ro" \
