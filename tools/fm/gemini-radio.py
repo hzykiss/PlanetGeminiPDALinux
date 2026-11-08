@@ -260,12 +260,14 @@ def save_json(path, data):
 PALETTE = {
     "dark": dict(window="#0e0e0e", panel="#161616", ink="#ececec", dim="#8a8a8a",
                  line="#3a3a3a", btn="#1b1b1b", btn_ink="#ececec", btn_hover="#262626",
-                 btn_fn="#171717", entry="#141414", grid=(0.45, 0.45, 0.45),
+                 btn_fn="#171717", btn_on="#2f2f2f", btn_on_ink="#ffffff",
+                 entry="#141414", grid=(0.45, 0.45, 0.45),
                  bar=(0.93, 0.93, 0.93), knob_face=(0.14, 0.14, 0.14),
                  knob_ring=(0.55, 0.55, 0.55), slot=(0.05, 0.05, 0.05)),
     "light": dict(window="#f4f4f2", panel="#ffffff", ink="#141414", dim="#5f5f5f",
                   line="#c8c8c4", btn="#ffffff", btn_ink="#141414", btn_hover="#eaeae6",
-                  btn_fn="#f0f0ec", entry="#ffffff", grid=(0.62, 0.62, 0.62),
+                  btn_fn="#f0f0ec", btn_on="#dcdcd6", btn_on_ink="#101010",
+                  entry="#ffffff", grid=(0.62, 0.62, 0.62),
                   bar=(0.22, 0.22, 0.22), knob_face=(0.86, 0.86, 0.86),
                   knob_ring=(0.45, 0.45, 0.45), slot=(0.62, 0.62, 0.60)),
 }
@@ -286,7 +288,11 @@ button {
 button:hover { background-color: %(btn_hover)s; border-color: %(dim)s; }
 button.fn { font-size: 17px; min-height: 52px; color: %(dim)s;
             background-color: %(btn_fn)s; }
-button.fn:checked { background-color: %(ink)s; color: %(window)s; border-color: %(ink)s; }
+button.fn:checked, button.fn:checked label, togglebutton.fn:checked,
+togglebutton.fn:checked label {
+    background-image: none; background-color: %(btn_on)s; color: %(btn_on_ink)s;
+    border-color: %(ink)s; }
+button.fn:checked { border-width: 2px; }
 entry { background-color: %(entry)s; color: %(ink)s; border: 1px solid %(line)s;
         border-radius: 6px; font-family: monospace; font-size: 20px; min-height: 44px; }
 label.tag { color: %(dim)s; font-family: monospace; font-size: 13px; }
@@ -1052,7 +1058,7 @@ class App(Gtk.Window):
         out_btn = Gtk.Button(label="输出")
         out_btn.get_style_context().add_class("fn")
         out_btn.connect("clicked", self.on_output)
-        color_btn = Gtk.Button(label="显示颜色")
+        color_btn = Gtk.Button(label="设置")
         color_btn.get_style_context().add_class("fn")
         color_btn.connect("clicked", self.open_settings)
         for w in (self.mono_btn, self.pause_btn, scan_btn, out_btn, color_btn):
@@ -1204,7 +1210,7 @@ class App(Gtk.Window):
         self.queue_draws()
 
     def open_settings(self, _b=None):
-        dlg = Gtk.Dialog(title="显示颜色", transient_for=self, modal=True)
+        dlg = Gtk.Dialog(title="设置 · 显示颜色 / 界面主题 / 频谱样式", transient_for=self, modal=True)
         dlg.set_default_size(560, -1)
         dlg.add_button("关闭", Gtk.ResponseType.CLOSE)
         area = dlg.get_content_area()
