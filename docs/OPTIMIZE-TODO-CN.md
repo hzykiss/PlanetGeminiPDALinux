@@ -765,10 +765,14 @@ Plasma 6.8.2 里是个空壳**：
   —— 换成 D-Bus 激活（`gdbus call … org.freedesktop.DBus.Introspectable.Introspect`）也验证过：
   环境变量（`WAYLAND_DISPLAY=wayland-1`、`DISPLAY=:0`）都对，仍然没有窗口。
 
-所以菜单改成自己画（`usr/share/gemini/powermenu.qml` + `usr/local/bin/gemini-powermenu`）：
+所以当时菜单改成自己画（`usr/share/gemini/powermenu.qml` + `usr/local/bin/gemini-powermenu`）。
+**但用户随后要求还原成原来的按键行为**，所以现在键位绑定仍是
+`power = timeout(esc, 1000, power)`（轻按 <1 s = Esc，按住 ≥1 s = 松手时走 logind/PowerDevil，
+即和以前一样），自绘菜单**保留在镜像里、不绑定任何键**，需要时手动跑
+`gemini-powermenu`（或 `GEMINI_POWERMENU_DRYRUN=1` 只写日志）。菜单本身已验证可用：
 
-* 键位绑定回到 `power = timeout(esc, 1000, command(/usr/local/bin/gemini-powermenu))`
-  —— 轻按 <1 s 仍是 Esc，按住 ≥1 s 出菜单（按住不放 11 s 仍是 PMIC 硬断电）；
+* 曾经试过的绑定 `command(/usr/local/bin/gemini-powermenu)`（按住 ≥1 s 当场出菜单）
+  实现和验证都通过，只是按用户要求撤掉了；
 * 菜单是 `qml6` 起的全屏 Kirigami 弹窗：`关机 / 重启 / 注销 / 取消`，触屏可点，
   方向键移动、回车执行、Esc 取消；选择通过**退出码**（10/11/12/0）交回 shell 包装器执行；
 * 包装器把以前所有会让它"静默失败"的地方都堵上了：
@@ -776,7 +780,7 @@ Plasma 6.8.2 里是个空壳**：
   先清掉卡住的 `plasma-shutdown`、重复长按时替换旧菜单而不是叠两层、
   自己设 `PATH`（keyd 的 `command()` 环境很干净）、
   全过程写 `/var/log/gemini-powermenu.log`（>64 KB 自动清空）；
-* 验证方法（无需碰硬件）：`GEMINI_POWERMENU_DRYRUN=1 /usr/local/bin/gemini-powermenu`
+* 验证方法（无需碰硬件，任何时候都能复测）：`GEMINI_POWERMENU_DRYRUN=1 /usr/local/bin/gemini-powermenu`
   然后用 `tools/keymap-inject.py` 注入 `down down` + `enter`，日志出现
   `选择：注销`、菜单进程退出；注入 `esc` 则出现 `选择：取消`。干跑模式只写日志不真执行。
 

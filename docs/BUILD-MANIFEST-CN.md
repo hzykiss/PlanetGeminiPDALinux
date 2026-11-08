@@ -266,7 +266,7 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 
 | 路径（相对 overlay） | 作用 |
 | --- | --- |
-| `usr/local/bin/gemini-powermenu` | 长按电源键的会话菜单：挑**真的在监听**的 wayland socket、清掉卡住的 `plasma-shutdown`、用 `qml6` 起自己的 QML 菜单，按退出码执行关机/重启/注销 |
+| `usr/local/bin/gemini-powermenu` | 会话菜单（**不绑定按键**，手动运行）：挑**真的在监听**的 wayland socket、清掉卡住的 `plasma-shutdown`、用 `qml6` 起自己的 QML 菜单，按退出码执行关机/重启/注销。电源键仍是 `power = timeout(esc, 1000, power)` |
 | `usr/share/gemini/powermenu.qml` | 上面那个菜单的界面（`关��/重启/注销/取消`，支持触屏 + 方向键/回车/Esc） |
 
 ## 8. 机器可读清单
