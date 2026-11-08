@@ -1,5 +1,5 @@
 [Unit]
-Description=Apply the Gemini speaker routing before a session starts
+Description=Apply the Gemini audio routing (speaker or headphone) before a session starts
 Documentation=file:/usr/share/doc/gemini/KALI-CN.md
 # alsa-restore.service puts the mixer values back, but the ASoC backend also
 # needs the DAPM route (DAC In Mux / HPL-HPR Mux / Speaker Switch); without it
@@ -11,7 +11,7 @@ ConditionPathExists=/proc/asound/card0
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/bin/gemini-audio speaker
+ExecStart=/usr/local/bin/gemini-audio auto
 
 [Install]
 WantedBy=multi-user.target

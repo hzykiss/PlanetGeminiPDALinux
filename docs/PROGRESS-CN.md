@@ -3049,3 +3049,28 @@ dtc 以 `duplicate_node_names` 中断整个 dtbs 构建 —— 以前没暴露�
 **真机状态**：device B 现已在跑 `aftermarket37`（充电终止 4.192 V，档位文件已写），
 开机单元已 enable；`pack_37` 要等刷入带 0050 的内核才生效（当前固件没有这个参数，
 脚本会明确提示"只切了充电电压"）。
+
+### 耳机没声音 / 外放没声音（2026-11-08 定案）
+
+两条都不是"耳机口坏了"：
+
+1. **插耳机完全没声 = MT6351 的 `Headphone Volume` 是 0,0（该控件 0 = 静音）**。
+   这个控件在 PipeWire / UCM 里根本看不到（UCM 只切 port），所以 `wpctl` 显示
+   `内置音频 Headphones`、音量 0.91，硬件却一点不响。
+   - 判定：`amixer -c 0 cget numid=42` → `values=0,0`（范围 0..18，`dBscale-min=-10dB`）；
+   - 修法：`amixer -c 0 cset numid=42 18,18`，并 `alsactl store` 让 `alsa-restore` 恢复；
+   - 已固化：`gemini-audio` 的 `playback_route()` 现在**任何**分支都会设 18,18（以前只有
+     `headphone`/`auto` 分支设，所以"先走外放、再插耳机"就没声）；`gemini-audio-route.service`
+     也改成 `gemini-audio auto` 并在 `multi-user.target.wants` 里启用（以前 Arch 镜像没启用，
+     全靠 asound.state 恢复）。
+2. **外放不响 ≠ 故障**：`mt6797-mt6351.c` 里外放使能条件是
+   `speaker_requested && !jack_present`，**插着耳机时外放功放被强制关掉**（GPIO243/244 读回 lo）。
+   拔掉耳机后驱动按 3 次脉冲序列打开功放，日志
+   `Gemini speaker amplifiers after enable=1 readback=1,1`、GPIO 变 `out hi`，即正常出声。
+   注意 `Speaker Switch`（numid=46）是板上 **BD28623 功放 codec** 的开关，与那两个使能脚无关，
+   拿它"切外放/耳机"是错的用法——按 `gemini-audio auto|speaker|headphone` 走。
+
+诊断手法（以后复用）：AFE 的数字通路可以直接从
+`/sys/kernel/debug/regmap/11220000.audio-controller/registers` 看——播放时
+`AFE_CONN3(0x2c)` 应出现 `0x20`、`AFE_CONN4(0x30)` 应出现 `0x40`（DL1_CH1/CH2 → ADDA_DL），
+空闲时都是 0；`AUDIO_TOP_CON0` 在播放时会从 `0x87fd4078` 变 `0x81fd4078`。

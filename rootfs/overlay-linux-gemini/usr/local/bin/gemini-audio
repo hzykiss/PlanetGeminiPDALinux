@@ -43,6 +43,10 @@ playback_route() {
 	cset 'ADDA_DL_CH2 DL1_CH2' 1
 	cset 'HPL Mux' 'Audio Playback'
 	cset 'HPR Mux' 'Audio Playback'
+	# 耳机口自己的输出音量（0..18，出厂/某些 state 里是 0 = 完全静音）。
+	# 放在这里而不是只放在 headphone 分支：否则先走外放、之后插耳机就一点
+	# 声音都没有（2026-11-08 实测踩到，PipeWire/UCM 完全看不到这个控件）。
+	cset 'Headphone Volume' 18,18
 }
 
 capture_route() {
@@ -84,8 +88,6 @@ speaker)
 headphone)
 	playback_route
 	cset 'Speaker Switch' 0
-	# 耳机口自己有输出音量（0..18，0 = 静音），不设就一点声音都没有
-	cset 'Headphone Volume' 18,18
 	echo "routed to the headphone jack (external amplifiers off)"
 	;;
 auto)
@@ -95,7 +97,6 @@ auto)
 	if [ "$jack" = on ]; then
 		playback_route
 		cset 'Speaker Switch' 0
-		cset 'Headphone Volume' 18,18
 		echo "routed to the headphone jack (jack on)"
 	else
 		playback_route
