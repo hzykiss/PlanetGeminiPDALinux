@@ -71,6 +71,9 @@ install_bc_if_needed
 #        make UPower show the pack as discharging (the icon flicker)
 #   0048 input: back the matrix-keypad polling interval off to 100 ms when idle
 #        (~3000 -> ~940 IRQs/s on the AW9523 i2c line, ~9 % -> ~4 % of one core)
+#   0049 drm/mediatek: allow framebuffers smaller than 64x64 on mt6797 so KWin's
+#        41x41 cursor addfb2() stops failing (9 "Failed to create framebuffer"
+#        per session start)
 #   0045 power: log (rate limited) when the charger ADC has no conversion latched,
 #        so a boot can be audited for the glitch 0044 now hides
 #   0043 wifi: mt6797: mac_override module param, because the firmware invents a
@@ -140,7 +143,8 @@ for p in \
 	patches/kernel/0046-power-publish-filtered-current.patch \
 	patches/kernel/0047-power-clamp-input-current-to-port-type.patch \
 	patches/kernel/0048-power-sdp-default-1p5a.patch \
-	patches/kernel/0048-input-matrix-keypad-adaptive-poll.patch; do
+	patches/kernel/0048-input-matrix-keypad-adaptive-poll.patch \
+	patches/kernel/0049-drm-mediatek-mt6797-small-framebuffer.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

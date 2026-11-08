@@ -856,3 +856,34 @@ D-Bus 往返。Plasma 6.8 已经没有 `POWERDEVIL_NO_DDCUTIL` 之类的开关�
 `CaptureArea` 抓底部 6% 横条，~40 ms/次）量的。不要用 `CaptureWorkspace`——5.5 MB 的整屏
 回读会明显抢合成器的时间，把"底栏出现"推到 47 s 的假象。另外这台机器现在是 **1.3 倍缩放**
 （逻辑 1662×831），抓图坐标要按实际输出尺寸算，写死 2160×1080 会抓到全黑。
+
+### 21. ✅ 去掉每次会话启动的 9 个无效 framebuffer（内核 `0049`）
+
+每次开机会话，KWin 都打 9 条 `Failed to create framebuffer: 无效的参数`（冷启动时集中在
+23.6–24.2 s）。打开 DRM 调试（`echo 6 > /sys/module/drm/parameters/debug`）后真因一目了然：
+
+```
+mediatek-drm mediatek-drm.1.auto: [drm:drm_internal_framebuffer_create]
+    bad framebuffer width 41, should be >= 64 && <= 4096
+```
+
+`mtk_drm_kms_init()` 把 `mode_config.min_width/min_height` 硬编码成 **64**，只有 SoC 数据里给了
+值才覆盖；mt6797 那份数据没给，于是任何小于 64×64 的 framebuffer 都被 `drm_mode_addfb2()` 拒绝。
+而 KWin 给**硬件光标**建的正是 41×41 的 fb（光标主题 24 px × 本机 1.3 倍缩放），于是三次重试、
+三次报错，然后放弃。
+
+修法（`patches/kernel/0049`）：给 `mt6797_mmsys_driver_data` 加 `.min_width = 1, .min_height = 1`
+（同一张表里 mt8183/8186 等本来就写 1 或 2；mt6797 的 OVL 接受任意平面尺寸）。
+
+实测（刷 p22 后 3 次开机）：
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| `bad framebuffer width` 内核日志 | 每次会话 9–12 条 | **0** |
+| `Failed to create framebuffer` | 每次会话 9 条 | **0** |
+| 开机时间 | 11.49–11.68 s | 11.39–11.48 s（噪声内，略微更稳） |
+
+也就是说这条**不是**省时间的优化（那 9 次尝试本身只花几十毫秒，1.5 s 的空档是别的工作占的），
+收益是日志干净 + 少一堆无用 ioctl。顺带说明：光标平面依旧没被 KWin 用起来
+（`/sys/kernel/debug/dri/mediatek-drm.1.auto/state` 里最后一个 plane 的 `fb=0`），
+指针仍是合成进画面的，只是不再报错了。

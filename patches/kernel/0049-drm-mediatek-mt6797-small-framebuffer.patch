@@ -1,0 +1,39 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] drm/mediatek: let mt6797 accept small framebuffers (hardware cursor)
+
+mtk_drm_kms_init() hardcodes mode_config.min_width/min_height to 64 and only
+overrides them from the SoC data when that data provides a value; mt6797 does
+not, so every framebuffer smaller than 64x64 is rejected by
+drm_mode_addfb2():
+
+  mediatek-drm mediatek-drm.1.auto: [drm:drm_internal_framebuffer_create]
+      bad framebuffer width 41, should be >= 64 && <= 4096
+
+That 41x41 framebuffer is the one KWin builds for its cursor (cursor theme
+size 24 at the 1.3x scale used on the Gemini), so the compositor retried it
+three times per session, logged "Failed to create framebuffer: Invalid
+argument" and then went on without it.
+
+Allow 1x1 framebuffers on mt6797 (the OVL takes arbitrary plane sizes; the
+newer SoC entries in the same table already use min_width 1 or 2).  With this
+the addfb2 calls succeed and the "Failed to create framebuffer" /
+"bad framebuffer width" messages disappear from every session start.
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -287,6 +287,16 @@
+ 	.main_path = mt6797_mtk_ddp_main,
+ 	.main_len = ARRAY_SIZE(mt6797_mtk_ddp_main),
+ 	.mmsys_dev_num = 1,
++	/*
++	 * mtk_drm_kms_init() defaults mode_config.min_width/min_height to 64,
++	 * which makes drm_mode_addfb2() reject the framebuffer a compositor
++	 * wants for its hardware cursor: KWin asks for a 41x41 one at 1.3x
++	 * scale ("bad framebuffer width 41, should be >= 64"), retries, gives
++	 * up and falls back to compositing the pointer.  MT6797's OVL takes
++	 * arbitrary plane sizes, so allow small framebuffers.
++	 */
++	.min_width = 1,
++	.min_height = 1,
+ };
+ 
+ static const struct mtk_mmsys_driver_data mt8173_mmsys_driver_data = {
