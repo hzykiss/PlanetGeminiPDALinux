@@ -3075,6 +3075,32 @@ dtc 以 `duplicate_node_names` 中断整个 dtbs 构建 —— 以前没暴露�
 `AFE_CONN3(0x2c)` 应出现 `0x20`、`AFE_CONN4(0x30)` 应出现 `0x40`（DL1_CH1/CH2 → ADDA_DL），
 空闲时都是 0；`AUDIO_TOP_CON0` 在播放时会从 `0x87fd4078` 变 `0x81fd4078`。
 
+#### 根因与修复（2026-11-08 深夜，补丁 0066 / 会话级音频单元）
+
+现象：耳机插着时整机没有声音（耳机、外放都没有），`Speaker Switch` 一关就静音、一开就有声。
+
+根因：机器驱动的路由里 `Speaker` 是 codec `Headphone L/R` 的**唯一 sink**
+（`{ "Speaker", NULL, "Headphone L" }` / `"Headphone R"`），而 `gemini_late_probe()`
+又默认 `snd_soc_dapm_disable_pin(..., "Speaker")`。WirePlumber 一插耳机就把
+`Speaker Switch` 关掉 → `Headphone L/R` 失去所有 sink → codec 内部耳机缓冲
+（`HPL/HPR Power`、`DACL/DACR`）全部断电 → 全静音。也就是说这个开关其实是整条
+耳机模拟通路的电源开关，不是"外放开关"。
+
+修复（`patches/kernel/0066`）：
+1. 新增独立 sink `SND_SOC_DAPM_HP("Headphone Out", NULL)` 并接 `Headphone L/R`
+   （名字不能叫 `Headphone Jack`，那是耳机检测的 kcontrol 名）；
+2. `gemini_late_probe()` 不再默认关掉 `Speaker` 引脚；外放功放仍旧只由耳机检测 +
+   `Speaker Override` 决定。
+
+实测（A 机，耳机插着，440 Hz 10 秒）：`Speaker Switch=on` 与 `=off` 两段**都只在耳机里
+出声**；`Speaker Switch=off` 时 DAPM 里 `Headphone Out` / `DACL` / `HPL Power` 仍是 `On`
+（修复前全是 `Off`）。
+
+配套：WirePlumber 初始化声卡时会把 `Headphone Volume` 清成 `0,0`（= -10 dB），所以新增
+会话级 `~/.config/systemd/user/gemini-audio-session.service`（等默认 sink 出现、再等 5 秒，
+跑一次 `gemini-audio auto`）。两台机器重刷后实测开机 `Headphone Volume=18,18`、
+`Result=success`。
+
 #### 补充（2026-11-08 晚）：`Speaker Switch` 不是"外放开关"，外放与耳机共用一路模拟
 
 - `Speaker Switch` 是机器驱动 `SOC_DAPM_PIN_SWITCH("Speaker")` 生成的 DAPM 引脚开关，
