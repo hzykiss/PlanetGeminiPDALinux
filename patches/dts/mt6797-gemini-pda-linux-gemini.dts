@@ -684,6 +684,17 @@
 			status = "okay";
 		};
 
+		/*
+		 * MT6631 FM receiver behind CONSYS: WMT function 1 on STP task 1.
+		 * It has no register window or interrupt of its own on the AP side;
+		 * everything goes through the shared STP link, so the node only
+		 * exists to give the driver a parent for the CONSYS lease.
+		 */
+		fm {
+			compatible = "mediatek,mt6797-fm";
+			status = "okay";
+		};
+
 		wifi: wifi@180f0000 {
 			compatible = "mediatek,mt6797-wifi";
 			reg = <0 0x180f0000 0 0x1100>;
@@ -2318,7 +2329,12 @@
 		reg = <0x6b>;
 		linux,skip-reset;
 		ti,status-poll-interval-ms = <5000>;
-		ti,battery-regulation-voltage = <4352000>;
+		/*
+		 * 3.7 V / 4.2 V cell, not the original 3.85 V / 4.35 V pack: charging to
+		 * 4.35 V overcharged the replacement battery (measured 4.26-4.38 V at the
+		 * terminals, 68 C at the cell) and put the OCV table in the wrong place.
+		 */
+		ti,battery-regulation-voltage = <4200000>;
 		ti,charge-current = <2048000>;
 		ti,termination-current = <192000>;
 		ti,precharge-current = <128000>;

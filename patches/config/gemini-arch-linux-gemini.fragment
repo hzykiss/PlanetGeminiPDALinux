@@ -140,3 +140,9 @@ CONFIG_NTFS3_LZX_XPRESS=y
 # perf report hardware counters instead of software events only.
 # CONFIG_PERF_EVENTS=y
 # CONFIG_HW_PERF_EVENTS=y
+
+# FM 收音机：CONSYS 背后的 MT6631，走 WMT 功能 1 / STP task 1，V4L2 radio 设备
+# /dev/radio0。取 ixoo/gemini-pda-mainline 的做法（他们的补丁 0581-0594），
+# 但要 FM 音频还得有 AFE 的 CONSYS I2S 输入 + hostless 通路，那部分在后面单独上。
+CONFIG_MEDIA_RADIO_SUPPORT=y
+CONFIG_RADIO_MT6797=m

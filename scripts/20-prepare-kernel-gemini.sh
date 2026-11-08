@@ -143,6 +143,7 @@ for p in \
 	patches/kernel/0046-power-publish-filtered-current.patch \
 	patches/kernel/0047-power-clamp-input-current-to-port-type.patch \
 	patches/kernel/0048-power-sdp-default-1p5a.patch \
+	patches/kernel/0049-power-allow-a-bigger-ir-correction.patch \
 	patches/kernel/0049-input-matrix-keypad-adaptive-poll.patch \
 	patches/kernel/0050-drm-mediatek-mt6797-small-framebuffer.patch \
 	patches/kernel/0051-input-matrix-keypad-poll-override.patch \
@@ -201,6 +202,11 @@ find "$LINUX_DIR/arch/arm64/boot/dts/mediatek" -name '*.orig' -delete 2>/dev/nul
 install -m644 "$PROJECT_ROOT/$GEMINI_DTS" \
 	"$LINUX_DIR/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts"
 log "installed $GEMINI_DTS as the board DTS"
+# 电池档案（OCV 表 / 内阻表 / 容量）以前只在内核树里，仓库里没有；现在跟板级
+# DTS 一样以整份文件交付，改电池参数只改 patches/dts/mt6797-gemini-battery.dtsi。
+install -m644 "$PROJECT_ROOT/patches/dts/mt6797-gemini-battery.dtsi" \
+	"$LINUX_DIR/arch/arm64/boot/dts/mediatek/mt6797-gemini-battery.dtsi"
+log "installed patches/dts/mt6797-gemini-battery.dtsi"
 
 log "generating linux-gemini kernel configuration"
 make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" gemini_defconfig </dev/null

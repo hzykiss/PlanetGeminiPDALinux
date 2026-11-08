@@ -1,0 +1,19 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: let the IR correction grow with a 200 mOhm pack
+
+The clamp was sized for the original 95 mOhm pack: 150 mV only allows a 750 mA
+correction at 200 mOhm, so the measured 1.2 A load was under-corrected by ~90 mV,
+which is about nine points of state of charge.  400 mV covers 2 A.
+
+---
+--- a/drivers/power/supply/mt6351-fgadc-model.h
++++ b/drivers/power/supply/mt6351-fgadc-model.h
+@@ -26,7 +26,7 @@
+  * millivolts, i.e. by tens of percent of charge.  150 mV keeps the correction
+  * inside the accuracy of the tables themselves.
+  */
+-#define MT6351_MODEL_MAX_IR_DROP_UV 150000
++#define MT6351_MODEL_MAX_IR_DROP_UV 400000
+ /* An estimate this old is no longer published; the model has stopped sampling. */
+ #define MT6351_MODEL_MAX_AGE 300
+ /* Terminal voltage this close to the OCV floor, twice in a row, means empty. */
