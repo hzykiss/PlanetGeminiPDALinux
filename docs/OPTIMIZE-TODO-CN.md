@@ -1028,3 +1028,22 @@ CDP/DCP 不变；真接到 PC 的 500 mA 口时端口会自己塌进 VINDPM，�
 首条 `GET_DESCRIPTOR` 返回 EPROTO。可行的绕过办法：全速设备直插（A→C 转接）、
 换一个 TT 实现更规范的 hub、或用带独立供电的 hub。驱动层修复需要抓 usbmon 看 split
 令牌再对照 `musb_host.c` 的 TT 处理，属独立课题。
+
+**usbmon 抓包结论（决定性，2026-11-08）**：接收器插在拓展坞上重插时抓
+`/sys/kernel/debug/usb/usbmon/1u`，所有失败都是地址 0（尚未分配地址）上的控制传输：
+
+```
+S Ci:1:000:0 s 80 06 0100 0000 0040 64   ← GET_DESCRIPTOR(device, 64B)
+C Ci:1:000:0 -71 0                       ← EPROTO，0 字节，仅 98 µs
+S Co:1:000:0 s 00 05 0011 0000 0000 0    ← 随后 SET_ADDRESS 17
+E Co:1:000:0 -19 0                       ← -ENODEV
+```
+
+提交到完成只隔 50–100 µs：真在 12 Mbps 上跑一次 split SETUP（TT 翻译 + 设备应答）至少要
+几百 µs 到毫秒，所以是**控制器自己没能把 split 发出去**，不是设备回错 —— 也再次说明
+拓展坞的 TT 没问题（Windows 同一条链路可用）。对应代码：`musb_host.c:2706` 无条件
+`hcd->has_tt = 1`；`2254-2264` 计算 `h_addr_reg`（= hub devnum，multi-TT 时置 bit7）与
+`h_port_reg`（= ttport）；`774-775` / `555-556` 写 `TXHUBADDR/TXHUBPORT`、
+`RXHUBADDR/RXHUBPORT`；而控制传输走 PIO（`uses_pio_for_control = 1`）。
+即：要么这颗 MUSB 核心版本的 split 硬件没实现（寄存器写入无效），要么 musb 的
+PIO + split 路径有 bug —— 两者都在主机侧，**换 hub 不会好转**。
