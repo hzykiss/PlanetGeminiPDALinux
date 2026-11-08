@@ -271,16 +271,29 @@ static int read_pid(void)
 		fclose(f);
 	} else {
 		/* pid 文件丢了（比如被清理 /run）就按 argv 找守护进程；
-		 * 不能用 pgrep -x：那会把正在跑的 off/status 自己算进去。 */
+		 * 不能用 pgrep -x：那会把正在跑的 off/status 自己算进去。
+		 * 但 pgrep -f 也会匹配到**正在执行 on 的自己**（argv 就是
+		 * "/usr/local/bin/gemini-fm-audio on <freq>"），所以必须把自身
+		 * pid 剔掉 —— 否则 on 永远认为"桥已经在跑"，永远不建链路
+		 * （表现为 DAPM 全 Off、pcm closed、听不到声音）。 */
 		char cmd[128];
 		FILE *p;
 
-		snprintf(cmd, sizeof(cmd), "pgrep -f -n '^%s on'", SELF);
+		snprintf(cmd, sizeof(cmd), "pgrep -f '^%s on'", SELF);
 		p = popen(cmd, "r");
 
 		if (p) {
-			if (fscanf(p, "%d", &pid) != 1)
-				pid = -1;
+			char line[32];
+			int cand;
+
+			while (fgets(line, sizeof(line), p)) {
+				if (sscanf(line, "%d", &cand) != 1)
+					continue;
+				if (cand == (int)getpid())
+					continue;
+				pid = cand;
+				break;
+			}
 			pclose(p);
 		}
 	}
