@@ -622,11 +622,16 @@ class Spectrum(Gtk.DrawingArea):
     def on_scroll(self, _w, ev):
         w = self.get_allocated_width()
         center = self.khz_of(ev.x, w)
-        step = 1.35 if ev.direction == 1 else 1 / 1.35   # DOWN 缩小窗口=放大
+        step = 1.15 if ev.direction == 1 else 1 / 1.15   # DOWN 缩小窗口=放大
         self.app.zoom_to(center, (self.app.span[1] - self.app.span[0]) * step)
         return True
 
     def on_press(self, _w, ev):
+        if ev.type == Gdk.EventType._2BUTTON_PRESS:
+            self.app.zoom_reset()
+            self.app.sync_zoom_scale()
+            self._drag_x = None
+            return True
         self._drag_x = ev.x
         self._drag_moved = False
         return True
@@ -802,6 +807,8 @@ class Spectrum(Gtk.DrawingArea):
         cr.set_dash([])
         text(cr, "门限 %.0f" % sq, W - pad - 4, sy - 6, 12,
              (1.0, 0.85, 0.25), weight=1, anchor="right")
+        text(cr, "窗口 %d kHz · 拖动平移 / 滚轮缩放 / 双击复位" % (hi - lo),
+             W - pad - 4, top + 12, 12, a.pal_hex("dim"), weight=1, anchor="right")
 
         # 可用频道的小旗标
         for st in a.stations:
@@ -920,9 +927,11 @@ class AudioScope(Gtk.DrawingArea):
                      str(self.RAW_RATE), "-c", "2", "-t", "raw", "-q", "-"],
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     bufsize=0)
-            except OSError:
+            except OSError as e:
+                self.last_status = "arecord 打不开 hw:0,4：%s" % e
                 time.sleep(3)
                 continue
+            self.last_status = ""
             self._proc = proc
             block = self.NFFT * self.DECIM * 4      # 每声道采样数 * 抽取 * 2ch * 2 字节
             try:
@@ -1045,10 +1054,15 @@ class AudioScope(Gtk.DrawingArea):
 
     def draw_idle(self, cr, W, H):
         app = self.app
+        if not app.bridge:
+            why = "音频桥没在跑 —— 点「暂停」再点一次，或重新调台即可自动启动"
+        elif getattr(self, "last_status", ""):
+            why = self.last_status
+        else:
+            why = "正在采集 hw:0,4（UL2）…"
         text(cr, "没有音频数据", W / 2, H / 2 - 26, 20, app.pal_hex("dim"),
              weight=1, anchor="center")
-        text(cr, "点“扫描存台”前请确认音频桥在跑（gemini-fm-audio on <MHz>）",
-             W / 2, H / 2 + 2, 14, app.pal_hex("dim"), weight=1, anchor="center")
+        text(cr, why, W / 2, H / 2 + 2, 14, app.pal_hex("dim"), weight=1, anchor="center")
 
     def draw_static(self, cr, W, H, pad):
         """静态：把扫描得到的射频频谱画成彩色柱（不随声音跳动）。"""
@@ -1203,10 +1217,35 @@ class App(Gtk.Window):
         right.pack_start(self.build_stationlist(), True, True, 0)
 
         self.update_output_label()
+        self.add_events(Gdk.EventMask.KEY_PRESS_MASK)
+        self.connect("key-press-event", self.on_key)
         self.connect("destroy", self.on_destroy)
         self.install_signals()
         self.connect("map-event", lambda *_: (self.scope.start(), False)[1])
         GLib.timeout_add(400, self.tick)
+
+    # ------------------------------------------------------------ 键盘快捷键
+    def on_key(self, _w, ev):
+        """SDR++ 那套操作：←/→ 平移频段，+/- 缩放，0 复位。"""
+        if getattr(self, "entry", None) is not None and self.entry.has_focus():
+            return False
+        lo, hi = self.span
+        span = hi - lo
+        if ev.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+            d = -0.25 if ev.keyval == Gdk.KEY_Left else 0.25
+            self.set_span(lo + span * d, hi + span * d)
+            return True
+        if ev.keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add, Gdk.KEY_Up):
+            self.zoom_step(1 / 1.6)
+            return True
+        if ev.keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract, Gdk.KEY_Down):
+            self.zoom_step(1.6)
+            return True
+        if ev.keyval == Gdk.KEY_0:
+            self.zoom_reset()
+            self.sync_zoom_scale()
+            return True
+        return False
 
     # ------------------------------------------------------------ 门限 / 增益
     def squelch_db(self):
@@ -1711,7 +1750,7 @@ class App(Gtk.Window):
             return clean(self.stations[i].get("ps", "")) or ("CH%d" % (i + 1))
         return ""
 
-    def tune(self, khz):
+    def tune(self, khz, hint=None):
         khz = int(khz)
         if khz in BLOCKED:
             self.hint = "%.2f MHz 驱动不支持，已忽略" % (khz / 1000.0)
@@ -1720,17 +1759,28 @@ class App(Gtk.Window):
             self.radio.tune(khz)
         except OSError as e:
             self.hint = "调台失败：%s" % e
+            self.queue_draws()
             return
+        self.hint = hint or ""
         self.queue_draws()
 
     def fine(self, steps):
-        """微调：每格 10 kHz（= 0.01 MHz），跳过驱动不支持的频点。"""
-        f = self.radio.freq + steps * FINE
+        """微调：每格 10 kHz（= 0.01 MHz），跳过驱动不支持的频点。
+
+        每次都先向驱动读回真实频率，避免缓存值和硬件不一致时"按了没反应"。
+        """
+        try:
+            cur = self.radio.read_freq()
+            if cur:
+                self.radio.freq = cur
+        except (OSError, TypeError, AttributeError):
+            cur = self.radio.freq
+        f = cur + steps * FINE
         guard = 0
         while f in BLOCKED and guard < 20:
             f += FINE if steps > 0 else -FINE
             guard += 1
-        self.tune(max(FMIN, min(FMAX, f)))
+        self.tune(max(FMIN, min(FMAX, f)), "微调 %.2f MHz" % (max(FMIN, min(FMAX, f)) / 1000.0))
 
     def jump(self, direction):
         """频道切换：只在可用频道之间跳（首尾循环）。"""
@@ -1965,6 +2015,11 @@ class App(Gtk.Window):
         # 频率变了（外部调台/换台）就刷新列表里的"当前台"高亮
         if getattr(self, "_list_freq", None) != self.radio.freq:
             self.refresh_station_list()
+        if self.audio and not self.bridge:             # 桥掉了就自动重拉一次
+            now = time.time()
+            if now - getattr(self, "_bridge_try", 0) > 10:
+                self._bridge_try = now
+                self.start_bridge(self.radio.freq)
         for fr, sig in self.spectrum.items():          # 峰值保持：上升立即、下降缓慢
             self.peak[fr] = max(sig, int(self.peak.get(fr, 0) * 0.985))
         self.queue_draws()
