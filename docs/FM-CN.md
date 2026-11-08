@@ -76,9 +76,30 @@ gemini-fm-audio off          # 停桥，混音交还 DL1（扬声器恢复正常
 （把扫到的台并进预置，自动跳过下面那九个被拒的频点）。
 
 - 启动时自己拉起 `gemini-fm-audio`（所以一开就有声），关窗时把它停掉、混音交还 DL1。
+- **输出端可选**：标题栏的下拉框 `自动 / 耳机 / 外放`，选择会记进
+  `presets.json` 的 `output`，运行中切换立刻生效（走 `gemini-fm-audio route`）。
 - 参数：`gemini-radio [--freq 91.4] [--no-audio]`（`--no-audio` 只调台不出声，调试用）。
 - 它自己持有 `/dev/radio0` 做 ioctl 和读 RDS；音量是 write-only（V4L2 control
   框架没实现 g_ctrl，读会 EINVAL），所以界面自己记住数值。
+
+**输出端（耳机 / 外放）到底差在哪**：MT6351 这边 `HPL/HPR Mux = Audio Playback`
+两条路都通，区别只有两点——
+
+1. `Speaker Switch`（外置功放 GPIO）开/关；
+2. **`Headphone Volume`，范围 0–18，出厂是 `0,0` 也就是耳机口静音**。
+   以前只听不到声音就是因为它；现在 `gemini-audio headphone` / `auto` 会设成 `18,18`。
+
+对应命令：
+
+```sh
+gemini-audio auto                      # 插了耳机走耳机，否则外放（桥默认走这个）
+gemini-audio speaker | headphone       # 强制某一路
+gemini-fm-audio route speaker          # 桥在跑时立刻换输出端（GUI 下拉框就是用这个）
+gemini-fm-audio on 100.8 --headphone   # 起桥时指定输出端
+```
+
+插上耳机后信号会明显变好（耳机线就是天线）：实测同一个 91.4 MHz 从 17476 涨到 22937，
+100.8 MHz 直接上到 57889 并且报**立体声**。
 
 ### 已知限制
 
