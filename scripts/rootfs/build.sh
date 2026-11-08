@@ -557,6 +557,16 @@ rm -f "$ROOT"/etc/pacman.d/gnupg/S.* 2>/dev/null || true
 stage "编译并安装 TouchpadEmulator" 7
 beat_start "TouchpadEmulator（chroot 里 make）"
 
+# FM 源码：in_root 是 chroot 到 $ROOT，看不到容器的 /tools，先拷进去
+rm -rf "$ROOT/tmp/fm-src"
+if [ -d /tools/fm ]; then
+	install -d "$ROOT/tmp/fm-src"
+	cp -a /tools/fm/. "$ROOT/tmp/fm-src/"
+	chmod -R a+rX "$ROOT/tmp/fm-src"
+else
+	warn "找不到 /tools/fm（tools 没挂进容器？），镜像里不会有收音机工具"
+fi
+
 if in_root <<'EOS'
 # 增量构建：上次已经编译装好了就跳过（gcc 装/卸 + clone + make，qemu 下 38 s）
 [ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && \
@@ -576,19 +586,30 @@ rm -rf /tmp/TouchpadEmulator
 # --- FM：现成的 fmtools（fm/fmscan）＋ 自己的音频桥 ---
 # FM 的音频不走 ALSA 普通播放路径（CONSYS 内部 I2S → AFE Hostless_FM），任何
 # 通用收音机程序都不会去开它，所以调台用现成的 fmtools，出声靠 gemini-fm-audio。
-for f in fm fmscan; do
-	gcc -O2 -o "/usr/local/bin/$f" "/tools/fm/fmtools/$f.c" /tools/fm/fmtools/fmlib.c -lm \
-		-DVERSION='"2.0.8"' || exit 1
-	chmod 755 "/usr/local/bin/$f"
-done
-gcc -O2 -o /usr/local/bin/gemini-fm-audio /tools/fm/gemini-fm-audio.c || exit 1
-chmod 755 /usr/local/bin/gemini-fm-audio
-
-# 图形界面（python3 + GTK3，不需要编译，但要语法检查一遍）
-install -Dm755 /tools/fm/gemini-radio.py /usr/local/bin/gemini-radio
-install -Dm644 /tools/fm/gemini-radio.desktop /usr/share/applications/gemini-radio.desktop
-python3 -m py_compile /usr/local/bin/gemini-radio || exit 1
-rm -rf /usr/local/bin/__pycache__
+# 源码来自 /tmp/fm-src（宿主机拷进来的，chroot 里没有容器的 /tools）。
+# 这里失败只告警：不能把上面已装好的 TouchpadEmulator 一起拖垮。
+if [ -d /tmp/fm-src ]; then
+	fm_ok=1
+	for f in fm fmscan; do
+		if gcc -O2 -o "/usr/local/bin/$f" "/tmp/fm-src/fmtools/$f.c" \
+			/tmp/fm-src/fmtools/fmlib.c -lm -DVERSION='"2.0.8"'; then
+			chmod 755 "/usr/local/bin/$f"
+		else
+			fm_ok=0
+		fi
+	done
+	if [ "$fm_ok" = 1 ] && gcc -O2 -o /usr/local/bin/gemini-fm-audio /tmp/fm-src/gemini-fm-audio.c; then
+		chmod 755 /usr/local/bin/gemini-fm-audio
+		install -Dm755 /tmp/fm-src/gemini-radio.py /usr/local/bin/gemini-radio
+		install -Dm644 /tmp/fm-src/gemini-radio.desktop /usr/share/applications/gemini-radio.desktop
+		python3 -m py_compile /usr/local/bin/gemini-radio || echo "warning: gemini-radio 语法检查失败" >&2
+		rm -rf /usr/local/bin/__pycache__
+	else
+		echo "warning: FM 工具编译失败，镜像里不会有 fm/fmscan/gemini-fm-audio" >&2
+	fi
+else
+	echo "warning: /tmp/fm-src 不存在，跳过 FM 工具" >&2
+fi
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
 EOS
@@ -597,6 +618,7 @@ then
 else
 	warn "TouchpadEmulator build failed (touchpad switch will be hidden)"
 fi
+rm -rf "$ROOT/tmp/fm-src"
 
 # ===========================================================================
 # --- yay + pi coding agent（每个 Arch 镜像默认都带） -----------------------
