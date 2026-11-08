@@ -996,7 +996,36 @@ DDR50 关掉）、`pinctrl-mt6797.c` 里 129–134 的 `tdsel`/`rdsel` 字段映
 生效后高速档稳定跑到 21.5–21.9 MB/s，已经是 4-bit @48 MHz 的 91%，即**当前模式下已满速**，
 没有信号完整性问题。所以 UHS 失败不能用"卡慢"来解释，只能是 1.8 V / 96–192 MHz 下的时序问题。
 UHS 因此保持关闭，但 **pad 字段（0053）和 vendor pad 数值保留**——它们是高速模式时序质量的
-前提。换一张好卡（ixoo 那张 SDXC 到 86 MiB/s）时可以只改设备树 `sd-uhs-*` 属性复测。
+前提。
+
+### 23b. 后续实现计划（已记录，暂不投入；2026-11-08 排期）
+
+目标：让 microSD 跑 UHS-I（SDR50 甚至 SDR104），从 21.9 MB/s 提到 40–90 MB/s。
+判断依据：vendor 3.18 内核在同硬件上确实跑 SDR104（`&mmc1` 200 MHz +
+`sd-uhs-sdr12/25/50/104`），所以 IP 支持；我们这边已能**协商成功**但长读出错，
+所以缺的是 **1.8 V 下的时序调优（pad + tuning）**，不是驱动框架。
+
+分四步，成本从低到高：
+
+1. **先量化**（无需刷机，30 分钟）：把 DT 临时改回 UHS，只读 64 MiB（不是 512 MiB），
+   连测 5 次，同时看 `/sys/kernel/debug/mmc1/err_stats`、`err_state` 的计数增长——
+   分清"一开始就错"还是"跑一段时间后失锁"（后者是热漂移/tuning 失效的典型特征）。
+2. **扫 1.8 V pad**：`microsd_mmc1_pins_uhs` 里 `mediatek,tdsel`/`rdsel` 目前是 vendor 初值
+   （12 / 0），改成 0..15 的组合逐轮试；`pins-cmd-dat` 的 `drive-strength` 也试 8/10/12 mA，
+   `bias-pull-up` 的 R1R0 档位一并试。每轮只测 64 MiB，能稳定跑 5 轮无错再进 512 MiB。
+3. **查 tuning**：SDR104 必须靠 CMD19 execute-tuning 收敛。确认 `mtk-msdc` 有没有实现
+   `card_busy_detect`/`execute_tuning`，1.8 V 下有没有真的跑 tuning 循环（可以打开驱动
+   `dev_dbg`/动态调试看 `msdc` 的 tuning 日志）；若没有，参照 vendor `msdc_tune` 补上。
+4. **判据**：SDR50 能稳定跑 512 MiB ×3 次（≥40 MB/s）就算成功；SDR104 同理（≥80 MB/s）。
+   只要出现 `I/O error, dev mmcblk1` 或 `dd` 卡死就回退。
+
+**风险与回退**：改 DT 需要刷 p22（约 20 秒，USB 数据线要插上）；本轮历史上出现过
+"整块读卡死"（SDR50）和"重试掉速"（SDR104），最坏情况要长按电源 10 秒冷启动。
+microSD 不是根分区，卡死不影响系统盘，但可能连累内核；因此：
+- 优先走 WiFi/USB 远程操作，别在本地会话里做；
+- 回退方法 = 把 `&mmc1` 恢复成现在这段（`max-frequency = <50000000>` + `cap-sd-highspeed`，
+  无 `sd-uhs-*`），重刷 p22，已验证该状态 21.9 MB/s 稳定可用；
+- 有把握的上限预期：4-bit 下 SDR50 ≈43 MB/s、SDR104 ≈86 MB/s（扣协议开销）。
 
 ## 24. ⚠️ CONFIG_PERF_EVENTS 打开会让内核反复重启（2026-11-08，踩过）
 
