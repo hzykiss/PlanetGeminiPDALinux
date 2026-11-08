@@ -148,8 +148,6 @@ for p in \
 	patches/kernel/0051-power-give-the-gauge-the-current-direction.patch \
 	patches/kernel/0061-power-charge-from-a-2A-source.patch \
 	patches/kernel/0049-input-matrix-keypad-adaptive-poll.patch \
-	patches/kernel/0050-drm-mediatek-mt6797-small-framebuffer.patch \
-	patches/kernel/0051-input-matrix-keypad-poll-override.patch \
 	patches/kernel/0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch \
 	patches/kernel/0053-pinctrl-mediatek-mt6797-describe-msdc1-pad-fields.patch \
 	patches/kernel/0054-pinctrl-aw9523-no-default-irq-trigger.patch \
@@ -159,7 +157,9 @@ for p in \
 	patches/kernel/0058-media-mediatek-add-the-MT6797-sensor-interface.patch \
 	patches/kernel/0059-media-i2c-hi556-stream-at-24-MHz.patch \
 	patches/kernel/0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch \
-	patches/kernel/0061-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch; do
+	patches/kernel/0062-drm-mediatek-mt6797-small-framebuffer.patch \
+	patches/kernel/0063-input-matrix-keypad-poll-override.patch \
+	patches/kernel/0064-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
