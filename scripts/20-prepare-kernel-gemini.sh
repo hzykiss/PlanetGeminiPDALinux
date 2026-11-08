@@ -160,7 +160,8 @@ for p in \
 	patches/kernel/0063-input-matrix-keypad-poll-override.patch \
 	patches/kernel/0064-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch \
 	patches/kernel/0065-input-matrix-keypad-adaptive-poll.patch \
-	patches/kernel/0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch; do
+	patches/kernel/0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch \
+	patches/kernel/0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

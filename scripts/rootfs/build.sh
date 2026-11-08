@@ -157,7 +157,7 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
 	bluez bluez-utils alsa-utils \
 	exfatprogs ntfs-3g \
-	python3 python-gobject
+	python3 python-gobject python-cairo
 
 if [ "${DESKTOP}" != none ]; then
 	pacman_install "图形栈（mesa/pipewire/字体/portal…）" \

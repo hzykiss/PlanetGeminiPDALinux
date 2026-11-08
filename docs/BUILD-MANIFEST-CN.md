@@ -451,6 +451,7 @@ patch 0051-power-give-the-gauge-the-current-direction.patch
 patch 0061-power-charge-from-a-2A-source.patch
 patch 0065-input-matrix-keypad-adaptive-poll.patch
 patch 0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch
+patch 0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch
 patch 0062-drm-mediatek-mt6797-small-framebuffer.patch
 patch 0063-input-matrix-keypad-poll-override.patch
 patch 0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch

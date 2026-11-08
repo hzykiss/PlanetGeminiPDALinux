@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 23:36:35 +0800
+Subject: [PATCH] ASoC: mediatek: mt6797: let UL2 record the CONSYS I2S input
+
+Vendor 内核录 FM 的办法是把第二路 I2S 输入接到 AWB 存储接口（I00->O05、
+I01->O06）。这里给 UL2 的混音控件加上同样的输入，于是 FM 声音除了从
+ADDA 播放出来，也能被 Capture_2 录进内存（图形界面的频谱显示要用）。
+
+---
+--- a/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
++++ b/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
+@@ -299,6 +299,8 @@
+ 				    I_DL2_CH1, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH1", AFE_CONN5,
+ 				    I_DL3_CH1, 1, 0),
++	/* FM 录音用：把 CONSYS 的第二路 I2S 也接进 UL2（厂商 I00->O05 / I01->O06）。 */
++	SOC_DAPM_SINGLE_AUTODISABLE("I2S0_CH1", AFE_CONN5, I_I2S0_CH1, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul2_ch2_mix[] = {
+@@ -310,6 +312,7 @@
+ 				    I_DL2_CH2, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("DL3_CH2", AFE_CONN6,
+ 				    I_DL3_CH2, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("I2S0_CH2", AFE_CONN6, I_I2S0_CH2, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul3_ch1_mix[] = {
+@@ -372,7 +375,9 @@
+ 	{"UL2", NULL, "UL2_CH1"},
+ 	{"UL2", NULL, "UL2_CH2"},
+ 	{"UL2_CH1", "ADDA_UL_CH1", "ADDA Capture"},
++	{"UL2_CH1", "I2S0_CH1", "Connsys I2S"},
+ 	{"UL2_CH2", "ADDA_UL_CH2", "ADDA Capture"},
++	{"UL2_CH2", "I2S0_CH2", "Connsys I2S"},
+ 
+ 	{"UL3", NULL, "UL3_CH1"},
+ 	{"UL3", NULL, "UL3_CH2"},
