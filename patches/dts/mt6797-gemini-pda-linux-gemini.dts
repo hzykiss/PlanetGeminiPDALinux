@@ -730,6 +730,11 @@
 		 */
 		pinctrl-0 = <&keyboard_matrix_row_pins
 				     &keyboard_matrix_col_pins>;
+		/* 轮询 20 ms（驱动会自适应：连续 25 次无键后退到 100 ms）。
+		 * 不能省掉这一行交给 AW9523 行中断——见上面 gpio-expander@5b
+		 * 的注释，本机的中断那条路不通，省掉就是键盘完全失灵。
+		 */
+		poll-interval = <20>;
 		row-gpios = <&aw9523 0 GPIO_ACTIVE_HIGH>,
 			    <&aw9523 1 GPIO_ACTIVE_HIGH>,
 			    <&aw9523 2 GPIO_ACTIVE_HIGH>,
@@ -2199,25 +2204,25 @@
 		#gpio-cells = <2>;
 		gpio-ranges = <&aw9523 0 0 16>;
 		/*
-		 * The expander's INT output is GPIO87/EINT10, level low; the pad
-		 * mux is set by keyboard_soc_pins. Publishing the IRQ domain is
-		 * what lets gpio-matrix-keypad ask for a per-row interrupt, so a
-		 * key press triggers one scan instead of the driver scanning the
-		 * whole matrix 50 times a second: idle I2C5 traffic falls from
-		 * ~940 transfers/s to zero and the 100 ms slow-poll first-key
-		 * latency disappears (reference: ixoo/gemini-pda-mainline
-		 * experiments/2026-10-31-keyboard-eint10, 19 boots on mainline).
-		 *
-		 * If the interrupt path ever breaks the keyboard is absent at
-		 * boot; recover over SSH with
-		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override
+		 * 行中断模式在本机不可用（2026-11-08 实测）：把这个 IRQ 域发布出去、
+		 * 去掉 keypad 的 poll-interval 之后，驱动进入 "row interrupt mode"，
+		 * 但按任何键都不会产生中断 —— AW9523 的 INT(GPIO87/EINT10) 始终不动，
+		 * 行 IRQ 232-239 / 键盘 i2c(223) / mt-eint 全部冻结，keyd 收不到任何
+		 * 事件，等于键盘彻底失灵（当时是靠 poll_override 才救回来）。
+		 * ixoo 的 experiments/2026-10-31-keyboard-eint10 在他们的 mainline 树上
+		 * 能用，我们这套 vendor 派生的 pinctrl/aw9523 上不行，原因未查明。
+		 * 想再试可以不必刷机：运行时装回去
+		 *   echo -1 > /sys/module/matrix_keypad/parameters/poll_override
 		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/unbind
 		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/bind
+		 * 恢复轮询同理，把 poll_override 写成 20 即可。
 		 */
+#if 0
 		interrupt-parent = <&pio>;
 		interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
+#endif
 		reset-gpios = <&pio 58 GPIO_ACTIVE_HIGH>;
 		status = "okay";
 

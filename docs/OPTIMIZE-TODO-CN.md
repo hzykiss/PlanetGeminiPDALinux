@@ -939,30 +939,28 @@ mediatek-drm mediatek-drm.1.auto: [drm:drm_internal_framebuffer_create]
 `docs/BUILD-MANIFEST-CN.md` 里登记（`cfg` 那行 + 人读表）。只做第 ① 步的话，下次
 `pacman -Syu` 就悄悄丢掉了。
 
-## 22. ✅ 键盘改走行中断（EINT10）：空闲 i2c 从 940/s 到 0（2026-11-08）
+## 22. ⛔ 键盘行中断（EINT10）：本机不通，已回退轮询（2026-11-08）
 
-参考实现：`ixoo/gemini-pda-mainline` 的 `experiments/2026-10-31-keyboard-eint10`
-（mainline 上 19 次开机验证）。我们只差设备树：三个前置条件上游 7.2.9 已经都有——
-`pinctrl-mtk-mt6797.h` 里 GPIO61–68/85–93 的 `MTK_EINT_FUNCTION(1, n)`（EINT mux 模式，
-ixoo 当年的 0377）、`pinctrl-aw9523.c` 的 irqchip/nested domain、`matrix_keypad.c` 的行中断路径
-（`poll_interval_ms == 0` 时走它）。
+参考实现是 `ixoo/gemini-pda-mainline` 的 `experiments/2026-10-31-keyboard-eint10`（他们的
+mainline 树上 19 次开机可用）。我们照抄设备树改动后**键盘完全失灵**，因此回退。
 
-| 项 | 改法 |
+| 项 | 内容 |
 | --- | --- |
-| 设备树（`patches/dts/…gemini.dts`） | aw9523 节点加 `interrupt-parent = <&pio>; interrupts = <87 IRQ_TYPE_LEVEL_LOW>; interrupt-controller; #interrupt-cells = <2>;`；`keyboard-matrix` **删掉 `poll-interval = <20>`** |
-| 内核补丁 0051 | `matrix_keypad.poll_override`（0=听设备树、<0=强制行中断、>0=强制轮询该毫秒数），probe 时读；打断时可在 SSH 里退回：`echo 20 > /sys/module/matrix_keypad/parameters/poll_override` + unbind/bind |
-| 内核补丁 0054 | aw9523 `girq->default_type = IRQ_TYPE_NONE`，否则 gpiolib 在 probe 打 `Ignoring 3 default trigger` + 一条 WARNING 回溯 |
+| 试过的改法 | aw9523 节点加 `interrupt-parent = <&pio>; interrupts = <87 IRQ_TYPE_LEVEL_LOW>; interrupt-controller; #interrupt-cells = <2>;`，`keyboard-matrix` 删掉 `poll-interval` |
+| 驱动表现 | 正常进入 `matrix-keypad keyboard-matrix: row interrupt mode`，8 条行中断 232–239 注册成功 |
+| **实测结果** | 按键时**行中断恒 0**、键盘 i2c(IRQ 223) 计数冻结、mt-eint 合计冻结、keyd 收不到任何事件 → 驱动一次扫描都没做，键盘等于没插 |
+| 现状态 | 设备树恢复 `poll-interval = <20>`（+ 自适应 100 ms），aw9523 中断域用 `#if 0` 注释并写明原因；已刷 boot 验证（`polling mode, interval 20 ms (adaptive: 100 ms after 25 idle scans)`，i2c 计数持续增长，keyd active） |
+| 未定位 | 中断链哪一段断的：AW9523 INT 输出是否真被使能（vendor 派生的 `pinctrl-aw9523` + i2c6@0x5b 的 INT 配置）、GPIO87/EINT10 的 level 锁存、还是 mt-eint 那侧没开 |
+| 保留的内核补丁 | 0051 `matrix_keypad.poll_override`（0=听设备树、<0=强制行中断、>0=强制轮询毫秒数）——正是它把键盘救了回来，也是以后再试的中断/轮询切换开关；0054 aw9523 `IRQ_TYPE_NONE`（无害） |
 
-实测（2026-11-08，A 机，`gemini-boot-kbdirq-pads.img`）：
+⚠️ **教训（测量方法）**：我最初把"空闲时行中断 0 / i2c 0"当成"省电成功"，但**扫描彻底停掉
+时这两个数同样是 0**。判定键盘工作与否的唯一有效判据是 **按一个键 → 行中断跳 1 次 + i2c
+有一轮扫描 + keyd 出现事件**。凡是"输入设备"类改动，必须有人真的按键（含 Fn 和同行双键）
+才算验证。
 
-| 指标 | 改前（自适应轮询） | 改后（行中断） |
-| --- | --- | --- |
-| 空闲 i2c-6 传输（IRQ 223） | ~940/s | **0/10 s** |
-| 空闲 EINT10 | — | **0/10 s** |
-| 行中断线 | 无 | 8 条 `aw9523 0..7 Edge matrix-keypad` |
-| 首键延迟 | 最多 100 ms（慢轮询） | 按键即触发扫描 |
-| 启动 | 11.5 s | 11.3 s（无变化，键盘不在关键路径） |
-| 启动日志 | — | `matrix-keypad keyboard-matrix: row interrupt mode` |
+**保留的收益**：真正落地的是补丁 0051 之前的"自适应轮询"（20 ms 活动 / 100 ms 空闲，
+连续 25 次无键才降速），它已经把空闲 i2c 从 ~3000/s 降到 ~936/s、kworker 从 ~9% 降到 ~4%，
+不影响打字手感。
 
 ## 23. ⛔ microSD UHS：pad 字段补上了，链接仍然不可用（2026-11-08）
 
