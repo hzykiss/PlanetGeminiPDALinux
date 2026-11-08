@@ -650,6 +650,19 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 | err 级 `Ignoring duplicate name 'org.kde.KSplash'` | 为了绕开 `plasma_waitforname` 的 60 s 空等，之前放了一个**同名用户级 D-Bus 服务覆盖**，dbus-broker 见到两个同名文件就报 error | 改成 `gemini-image-patches` 直接改写包内 `/usr/share/dbus-1/services/org.kde.KSplash.service` 的 `Exec=/bin/true`（pacman 钩子保证 plasma-workspace 升级后重打），并删除用户级覆盖 |
 | （B 机刷后首启）18 条 `terminal TX queue=…` | WiFi 驱动真触发了一次 **HIF terminal fault -110**（`leaving the BSS failed`，固件还没 ready 时 NM 就来配置）→ 固件重启后自愈 | 只在"刷完镜像的首启"出现一次，之后两次干净重启都是 0；属一次性自愈，先观察不改驱动 |
 
+### REUSE 构建不会安装新依赖（2026-11-09 踩到）
+
+`make rootfs-kde REUSE=1` 跳过整个 pacman 阶段（阶段 2），所以**往基础包列表里新加的包
+不会进镜像**。FM 收音机界面新依赖 `python-cairo`，加进 `build.sh` 的基础包后，reuse 打出来的
+镜像仍然没有它 → 设备上点图标直接 `ModuleNotFoundError: No module named 'cairo'`，
+界面起不来（A 机因为我手工 chroot 装过才正常，B 机就中招了）。
+
+处理：`scripts/rootfs/build.sh` 在 `if [ "${REUSE}" = 1 ]` 分支里用
+`pacman_install "复用基线补齐" python-cairo` 显式补齐（走本地缓存，几秒）——
+**以后凡是给基础包列表新增依赖，都要同时加到这条补齐列表里**；或者干脆用全量构建验证一次。
+
+临时救急（不重刷）：`ssh root@<ip> pacman -S --noconfirm --needed python-cairo`。
+
 **构建教训（重要）**：删掉 overlay 里的文件**不会**从 `cache/rootfs-base-*.tar.zst` 里消失 ——
 REUSE 构建是先解 base tar 再 `cp -a` overlay，后者只覆盖不删除，所以那个 KSplash 覆盖文件
 在"仓库已删"之后仍被带进镜像，错误日志照旧。修法：`scripts/rootfs/build.sh` 在 `cp -a /overlay/.`
