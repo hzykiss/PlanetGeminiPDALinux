@@ -631,10 +631,13 @@ WiFi 照旧自动连上（`wlan0 … 192.168.88.137`，MAC 固定 → 租约不�
 （`ksplashrc Engine=none`），所以每次都没人认领这个名字，但 `startplasma` 仍会
 D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退出：
 `18.16 Created slice … dbus-:1.2-org.kde.KSplash` / `78.00 WaitForName: … timeout` /
-`78.01 … Failed with result 'exit-code'`。现在用同名的**用户级**服务文件
-`~/.local/share/dbus-1/services/org.kde.KSplash.service`（内容 `Exec=/bin/true`，
-`$XDG_DATA_HOME` 优先级高于 `/usr/share`，升级 plasma-workspace 也不会被覆盖）把它换掉：
-激活立刻成功、进程秒退，journal 里只剩 3 行正常日志，`systemctl --failed` 干净。
+`78.01 … Failed with result 'exit-code'`。当时用同名的**用户级**服务文件
+`~/.local/share/dbus-1/services/org.kde.KSplash.service`（`Exec=/bin/true`）把它换掉：
+激活立刻成功、进程秒退，`systemctl --failed` 干净。**2026-11-08 深夜改法**：两个同名服务
+文件会让 dbus-broker 打一条 **error 级**的 `Ignoring duplicate name 'org.kde.KSplash'`，
+所以改成直接改写包内 `/usr/share/dbus-1/services/org.kde.KSplash.service` 的 `Exec`
+（由 `gemini-image-patches` 负责，pacman 钩子在 plasma-workspace 升级后自动重打），
+用户级覆盖文件已删除 —— 现在这条 error 日志也没了。
 
 **端到端（A 机，同一套面板配置）**：`boot 15.07 → 11.48 s`、壁纸 `42.2 → 29.4 s`、
 底栏 `50.9 → 41.6 s`。剩下的 5.8 s KWin 初始化 + 5.5 s plasmashell QML 初始化 +

@@ -262,8 +262,9 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 | `etc/systemd/system/fstrim.timer.d/50-gemini.conf` | `Persistent=false`：首启不再补做全盘 trim（省 18 s） |
 | `etc/ssh/sshd_config.d/10-gemini-password-login.conf` | 允许密码登录（出厂镜像没有用户的 authorized_keys，不打开就连不进去；`PasswordAuthentication yes`） |
 | `etc/ssh/sshd_config.d/20-gemini-locale.conf` | `SetEnv LANG=zh_CN.UTF-8`：ssh 会话默认是 `LANG=C`，Qt 程序会报 "Detected locale C ... switched to C.UTF-8"，中文也乱码 |
+| `etc/systemd/user/plasma-plasmashell.service.d/50-gemini-logging.conf` | 只对 plasmashell 关掉 `qt.sql.qsqlquery` 的 warning：Plasma 6.8.2 启动时查 kactivitymanagerd 的“最近使用”数据库，表为空会打 24 条 `QSqlQuery::value: not positioned on a valid record`（上游噪音） |
 | `usr/share/libalpm/hooks/90-gemini-image-patches.hook` | pacman `PostTransaction` 钩子（`Target = xkeyboard-config / plasma-workspace / kwallet`）：升级完自动跑 `gemini-image-patches --quiet`，把被覆盖的三处包内补丁重打回去。**新增"改动包内文件"的调整时，除了加补丁逻辑，也要把包名加到这个 Target 列表** |
-| `home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service` | 把 `plasma-workspace` 的 `org.kde.KSplash`（= `plasma_waitforname`）换成 `Exec=/bin/true`：镜像不开机动画（`ksplashrc Engine=none`），没人认领这个名字，原来每次开机要干等 60 s 才超时失败 |
+| `usr/share/dbus-1/services/org.kde.KSplash.service`（由 `gemini-image-patches` 改写，不是 overlay 文件） | 把 `plasma-workspace` 的 `org.kde.KSplash`（= `plasma_waitforname`）的 `Exec` 换成 `/bin/true`：镜像不开机动画（`ksplashrc Engine=none`），没人认领这个名字，原来每次开机要干等 60 s 才超时失败。2026-11-08 深夜从“放一个同名用户级覆盖文件”改成“直接改包内文件 + pacman 钩子重打”，因为两个同名服务文件会让 dbus-broker 打一条 error 级的 duplicate name |
 
 另外两项 overlay 负载不受 `cfg` 核对（不是 drop-in），但必须存在：
 
@@ -281,11 +282,11 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 <!-- MANIFEST-BEGIN (machine readable; tools/check-manifest.sh parses this) -->
 
 cfg etc/systemd/system/NetworkManager.service.d/10-gemini-wifi.conf
+cfg etc/systemd/user/plasma-plasmashell.service.d/50-gemini-logging.conf
 cfg etc/systemd/system/getty@.service.d/10-keep-boot-logo.conf
 cfg etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf
 cfg etc/systemd/system/fstrim.timer.d/50-gemini.conf
 cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
-cfg home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service
 cfg etc/ssh/sshd_config.d/10-gemini-password-login.conf
 cfg etc/ssh/sshd_config.d/20-gemini-locale.conf
 cfg usr/share/libalpm/hooks/90-gemini-image-patches.hook

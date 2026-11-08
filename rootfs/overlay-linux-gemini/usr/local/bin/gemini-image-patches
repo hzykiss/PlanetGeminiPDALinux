@@ -16,6 +16,11 @@
 #   3. /usr/share/xdg-desktop-portal/portals/kwallet.portal（kwallet）
 #        改名成 .disabled。只注释上面那行不够：门户会回落到任何声明了 Secret
 #        接口的 .portal 文件，后端照样被拉起然后 shutdown status=255。
+#   4. /usr/share/dbus-1/services/org.kde.KSplash.service（plasma-workspace）
+#        Exec 改成 /bin/true。本镜像 ksplashrc 里 splash 是 Engine=none，没人会拥有
+#        org.kde.KSplash 这个总线名，于是这个“D-Bus 激活”服务会被拉起来跑
+#        plasma_waitforname 并空等 60 s（每次开机一个 FAILURE 单元）。改掉之后
+#        谁都不用再覆盖它，也就没有“同名服务文件重复”的 error 级日志。
 #
 # 谁来调用：
 #   * /usr/share/libalpm/hooks/90-gemini-image-patches.hook（pacman PostTransaction，
@@ -73,6 +78,7 @@ resolve_in_root() {   # 参数是**目录**，逐层把绝对符号链接按 $P 
 XKB_US="$(resolve_in_root "$P/usr/share/X11/xkb")/symbols/us"
 KDE_PORTALS="$P/usr/share/xdg-desktop-portal/kde-portals.conf"
 KWALLET_PORTAL="$P/usr/share/xdg-desktop-portal/portals/kwallet.portal"
+KSPLASH_SERVICE="$P/usr/share/dbus-1/services/org.kde.KSplash.service"
 
 changed=0
 needs=0
@@ -204,7 +210,28 @@ patch_kwallet_portal() {
 	changed=1
 }
 
-# ------------------------------------------------- 4. pacman NoExtract 体检
+# ------------------------------------------------- 4. KSplash 等待器
+# ksplashrc 里 Engine=none：没有任何程序去拥有 org.kde.KSplash，而 /usr/share 里那份
+# D-Bus 服务文件的 Exec 是 `plasma_waitforname org.kde.KSplash`（默认等 60 s）。
+# 直接把它改成 /bin/true，比在用户目录放一个同名覆盖文件干净（后者会让 dbus-broker
+# 打一条 error 级的 duplicate name，并把那条 60 s 空等留在系统里）。
+patch_ksplash() {
+	[ -f "$KSPLASH_SERVICE" ] || { say "跳过 KSplash：服务文件不存在"; return; }
+	if grep -qx 'Exec=/bin/true' "$KSPLASH_SERVICE" && ! grep -q plasma_waitforname "$KSPLASH_SERVICE"; then
+		say "KSplash 服务文件已是 /bin/true"
+		return
+	fi
+	if [ "$CHECK" = 1 ]; then
+		echo "[gemini-patches] ✗ KSplash 服务文件又指回 plasma_waitforname（会空等 60 s）"
+		needs=1
+		return
+	fi
+	sed -i 's|^Exec=.*$|Exec=/bin/true|' "$KSPLASH_SERVICE"
+	log "已把 org.kde.KSplash.service 的 Exec 改成 /bin/true"
+	changed=1
+}
+
+# ------------------------------------------------- 5. pacman NoExtract 体检
 # /etc/pacman.conf 是 pacman 的 Backup File，升级只写 .pacnew、不会覆盖本地版本，
 # 所以这里只体检不修改（真被换成 .pacnew 版本时手工处理）。
 check_noextract() {
@@ -220,6 +247,7 @@ check_noextract() {
 patch_xkb
 patch_kde_portals
 patch_kwallet_portal
+patch_ksplash
 check_noextract
 
 if [ "$CHECK" = 1 ]; then

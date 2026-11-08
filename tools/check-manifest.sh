@@ -87,6 +87,11 @@ while read -r f; do
 	rel=${f#"$OVERLAY"/}
 	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
 done < <(find "$OVERLAY/etc/systemd/system" -path '*.d/*.conf' -type f | sort)
+# 用户单元的 drop-in 一样会"加了却没人发现"（2026-11-08 加了 plasmashell 的日志规则）。
+while read -r f; do
+	rel=${f#"$OVERLAY"/}
+	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
+done < <(find "$OVERLAY/etc/systemd/user" -path '*.d/*.conf' -type f 2>/dev/null | sort)
 while read -r f; do
 	rel=${f#"$OVERLAY"/}
 	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
