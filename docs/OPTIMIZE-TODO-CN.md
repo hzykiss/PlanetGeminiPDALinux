@@ -21,6 +21,7 @@
 | 部分 | GPS（DSP 协议、星历、NMEA→GeoClue、托盘、默认关开关全通；**还缺位置解算**——`0xfe29` 字段要一次开阔天空抓包才能标定） |
 | 未通 | 摄像头（有 DT、没 CSI/ISP 驱动）、蜂窝基带（没有 ccci 驱动）、H.264/HEVC 硬解（没有 VPU 驱动/固件）、DPMS 真息屏 |
 | 不投入 | cpuidle / suspend-to-RAM（要 SPM，vendor PSCI 直接挂） |
+| 已知限制 | 全速（12 Mbps）设备经 hub 认不到（MUSB split 不通，直插正常）→ 见第 25 项 |
 
 ---
 
@@ -1047,3 +1048,37 @@ E Co:1:000:0 -19 0                       ← -ENODEV
 `RXHUBADDR/RXHUBPORT`；而控制传输走 PIO（`uses_pio_for_control = 1`）。
 即：要么这颗 MUSB 核心版本的 split 硬件没实现（寄存器写入无效），要么 musb 的
 PIO + split 路径有 bug —— 两者都在主机侧，**换 hub 不会好转**。
+
+
+---
+
+## 25. ⛔ 全速（12 Mbps）设备经 hub 认不到：MUSB 的 split 传输不通（2026-11-08 记录）
+
+**状态**：⛔ 主机侧限制，已定性、未修；绕过方案可用（直插 / USB 1.1 hub）。
+详见第 10 项末尾的「10b」小节（含 usbmon 抓包原始记录）。
+
+**现象**：拓展坞（214b:7250，HS hub）下游的全速设备一律枚举失败：
+
+```
+usb 1-1.4: new full-speed USB device number 4 using musb-hdrc
+usb 1-1.4: device descriptor read/64, error -71
+usb 1-1.4: device not accepting address 6, error -71
+usb 1-1.4: unable to enumerate USB device
+```
+
+**已排除**：hub 供电（只剩该设备仍失败）、单个下游口（换口一样）、
+接收器本身与拓展坞（**Windows 同一条链可用**，用户实测对比）。
+
+**定性**：usbmon 抓到失败的是地址 0 上的 `GET_DESCRIPTOR(device,64B)`，
+`-71 EPROTO / 0 字节 / 仅 98 µs`，随后 `SET_ADDRESS` 也 `-19 ENODEV`。
+98 µs 说明控制器没把 split 事务真正发上总线（真发一次 split SETUP 要几百 µs～ms）。
+代码侧 `musb` 无条件 `hcd->has_tt = 1`（`musb_host.c:2706`），
+hub 地址/端口寄存器也确实写了（`2254-2264` / `774-775` / `555-556`），
+但控制传输走 PIO（`uses_pio_for_control = 1`）。所以是**硬件没实现 split**或
+**musb 的 PIO+split 路径有 bug**，换 hub 无解。
+
+**绕过**：全速设备直插右侧 Type-C（A→C 转接，已实测 1ea7:0064 鼠标正常出 `/dev/input/event10`）；
+或用一个只跑全速的 USB 1.1 hub。高速设备（U 盘、读卡器、HS hub）经拓展坞完全正常。
+
+**要修的话**（未做）：给 musb 加寄存器回读确认 `TXHUBADDR` 是否真生效，抓
+`musb_h_tx_start` 的 CSR 配置，对照 MUSB 手册补 split；成本是反复刷 p22，收益仅"全速设备可挂 hub"。
