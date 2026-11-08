@@ -433,6 +433,7 @@ patch 0043-wifi-mt6797-mac-override-param.patch
 patch 0044-power-gauge-ignore-charger-adc-zero.patch
 patch 0045-power-charger-log-empty-adc.patch
 patch 0046-power-publish-filtered-current.patch
+patch 0047-power-clamp-input-current-to-port-type.patch
 patch 0048-input-matrix-keypad-adaptive-poll.patch
 
 <!-- MANIFEST-END -->

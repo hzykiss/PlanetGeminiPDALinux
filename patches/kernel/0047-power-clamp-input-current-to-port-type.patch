@@ -1,0 +1,138 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: clamp the input current to what the port reports
+
+The BQ25896 performs the BC1.2 handshake itself and reports the result in
+VBUS_STAT, yet only the BQ25892 path (which asks a supplier for USB_TYPE) ever
+applied a matching input current limit, so device B kept the configured 3.25 A on
+a port that promises 500 mA and collapsed VBUS.
+
+Clamp per port type, both when the handler notices a change and right after the
+probe-time state read (that read seeds bq->state, so a cable already plugged in at
+boot never looks like a transition).  The limits stay module parameters because a
+charger may identify as an SDP and still deliver more than BC1.2 allows: at a
+500 mA limit device B's wall charger lets the pack drain, at 2 A it charges.
+
+---
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -97,6 +97,7 @@
+ struct bq25890_state {
+ 	u8 online;
+ 	u8 hiz;
++	u8 vbus_stat;
+ 	u8 chrg_status;
+ 	u8 chrg_fault;
+ 	u8 vsys_status;
+@@ -832,6 +833,77 @@
+ 	power_supply_changed(psy);
+ }
+ 
++/*
++ * REG0B bits 7:5 hold the result of the BC1.2 handshake the chip performs on
++ * plug-in.
++ */
++#define BQ25890_VBUS_NO_INPUT	0
++#define BQ25890_VBUS_SDP	1
++#define BQ25890_VBUS_ADAPTER	2
++#define BQ25890_VBUS_OTG	3
++#define BQ25890_VBUS_CDP	4
++#define BQ25890_VBUS_DCP	5
++#define BQ25890_VBUS_HVDCP	6
++
++/*
++ * A charger may present itself as an SDP while being able to deliver more than
++ * the 500 mA BC1.2 promises (device B's wall charger does exactly that: at a
++ * 500 mA limit the pack drains, at 2 A it charges).  These are therefore tunable
++ * rather than taken from the spec, and 0 disables the clamp for that type so the
++ * configured limit stays in charge.
++ */
++static int iinlim_sdp_ua = 1000000;
++module_param(iinlim_sdp_ua, int, 0644);
++MODULE_PARM_DESC(iinlim_sdp_ua, "Input limit for a port reported as SDP, in uA (0: leave alone)");
++
++static int iinlim_cdp_ua = 1500000;
++module_param(iinlim_cdp_ua, int, 0644);
++MODULE_PARM_DESC(iinlim_cdp_ua, "Input limit for a port reported as CDP, in uA (0: leave alone)");
++
++static int iinlim_dcp_ua = 2000000;
++module_param(iinlim_dcp_ua, int, 0644);
++MODULE_PARM_DESC(iinlim_dcp_ua, "Input limit for a port reported as DCP/HVDCP/adapter, in uA (0: leave alone)");
++
++/*
++ * Android's mtk_charger clamps the input current to what the port actually
++ * promises; the mainline driver only does that for BQ25892, which relies on a
++ * supplier reporting USB_TYPE.  The BQ25896 does the BC1.2 handshake itself and
++ * puts the result in VBUS_STAT, so use it: pulling the configured 3.25 A out of
++ * a 500 mA standard downstream port collapses VBUS, which the charger answers by
++ * pausing, which userspace then shows as charging that keeps stopping.
++ */
++static void bq25890_apply_vbus_limit(struct bq25890_device *bq, u8 vbus_stat)
++{
++	int ua;
++
++	switch (vbus_stat) {
++	case BQ25890_VBUS_SDP:
++		ua = iinlim_sdp_ua;
++		break;
++	case BQ25890_VBUS_CDP:
++		ua = iinlim_cdp_ua;
++		break;
++	case BQ25890_VBUS_ADAPTER:
++	case BQ25890_VBUS_DCP:
++	case BQ25890_VBUS_HVDCP:
++		ua = iinlim_dcp_ua;
++		break;
++	default:
++		return;
++	}
++
++	if (ua <= 0)
++		return;
++
++	if (bq->read_only)
++		return;
++
++	bq25890_field_write(bq, F_IINLIM,
++			    bq25890_charger_get_scaled_iinlim_regval(bq, ua));
++	dev_info(bq->dev, "port reports VBUS_STAT %u, input limit %d mA\n",
++		 vbus_stat, ua / 1000);
++}
++
+ static int bq25890_get_chip_state(struct bq25890_device *bq,
+ 				  struct bq25890_state *state)
+ {
+@@ -844,6 +916,7 @@
+ 		{F_CHG_STAT,	&state->chrg_status},
+ 		{F_PG_STAT,	&state->online},
+ 		{F_EN_HIZ,	&state->hiz},
++		{F_VBUS_STAT,	&state->vbus_stat},
+ 		{F_VSYS_STAT,	&state->vsys_status},
+ 		{F_BOOST_FAULT, &state->boost_fault},
+ 		{F_BAT_FAULT,	&state->bat_fault},
+@@ -896,6 +969,10 @@
+ 	 * Restore HiZ bit in case it was set by user. The chip does not retain
+ 	 * this bit on cable replug, hence the bit must be reset manually here.
+ 	 */
++	if (new_state.online &&
++	    (!bq->state.online || new_state.vbus_stat != bq->state.vbus_stat))
++		bq25890_apply_vbus_limit(bq, new_state.vbus_stat);
++
+ 	if (!bq->read_only && new_state.online && !bq->state.online &&
+ 	    bq->force_hiz) {
+ 		ret = bq25890_field_write(bq, F_EN_HIZ, bq->force_hiz);
+@@ -1084,6 +1161,15 @@
+ 		return ret;
+ 	}
+ 
++	/*
++	 * This read seeds bq->state, so the handler below never sees an "online
++	 * transition" for a cable that was already plugged in at boot.  Apply the
++	 * port limit here as well, or a boot with the charger attached keeps the
++	 * configured 3.25 A.
++	 */
++	if (bq->state.online)
++		bq25890_apply_vbus_limit(bq, bq->state.vbus_stat);
++
+ 	/* Configure ADC for continuous conversions when charging */
+ 	ret = bq25890_field_write(bq, F_CONV_RATE, bq->state.online && !bq->state.hiz);
+ 	if (ret < 0) {

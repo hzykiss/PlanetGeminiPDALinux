@@ -66,6 +66,7 @@ install_bc_if_needed
 #   0044 power: a zero charger ADC field is not 2.304 V, and a sub-3.0 V sample
 #        must never reach the "pack is empty" rule (it published 0 % while the
 #        board was still drawing 650 mA)
+#   0047 power: clamp the input current to the port type the charger reports
 #   0046 power: publish a median-filtered battery current, so one bad latch cannot
 #        make UPower show the pack as discharging (the icon flicker)
 #   0048 input: back the matrix-keypad polling interval off to 100 ms when idle
@@ -137,6 +138,7 @@ for p in \
 	patches/kernel/0044-power-gauge-ignore-charger-adc-zero.patch \
 	patches/kernel/0045-power-charger-log-empty-adc.patch \
 	patches/kernel/0046-power-publish-filtered-current.patch \
+	patches/kernel/0047-power-clamp-input-current-to-port-type.patch \
 	patches/kernel/0048-input-matrix-keypad-adaptive-poll.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
