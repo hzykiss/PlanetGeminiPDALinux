@@ -2956,8 +2956,9 @@
 	 * 192 MHz/1.8 V and SDR50 at 96 MHz/1.8 V, both read 11.4 MB/s for the
 	 * first 512 MiB and then fell into I/O-error retries (SDR50 wedged a
 	 * 512 MiB read outright), so the link is not usable above high speed on
-	 * this unit.  The pad fields stay: they are what makes high speed reach
-	 * ~11 MB/s instead of 6.4 MB/s.
+	 * this unit.  The pad fields stay: with them high speed reads 21.5-21.9
+	 * MB/s (91% of the 24 MB/s ceiling of 4-bit at 48 MHz; 6.4 MB/s was
+	 * measured before the pad values were applied).
 	 */
 	max-frequency = <50000000>;
 	cap-sd-highspeed;
