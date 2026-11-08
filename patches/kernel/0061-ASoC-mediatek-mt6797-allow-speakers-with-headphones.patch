@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 19:13:27 +0800
+Subject: [PATCH] ASoC: mediatek: mt6797: let the speakers play while headphones are plugged in
+
+The Gemini 3.5 mm jack doubles as the FM antenna, so listening to the FM
+receiver with the cable plugged in but the sound on the speakers has to be
+selectable.  The speaker amplifiers were forced off whenever the jack
+reported headphones, with no way to override it.
+
+Add a "Speaker Override" mixer control: when it is on, the speaker
+amplifiers follow speaker_requested alone instead of
+speaker_requested && !jack_present.  gemini-audio speaker/headphone/auto
+drive it, so `gemini-audio speaker` now works with the headphones left in
+as an antenna.
+
+---
+--- a/sound/soc/mediatek/mt6797/mt6797-mt6351.c
++++ b/sound/soc/mediatek/mt6797/mt6797-mt6351.c
+@@ -28,6 +28,8 @@
+ 	struct notifier_block jack_notifier;
+ 	bool jack_present;
+ 	bool speaker_requested;
++	/* 用户强制走外放：插着耳机也允许外放功放使能（耳机线只当 FM 天线用） */
++	bool speaker_override;
+ 	bool speaker_active;
+ 	bool jack_notifier_registered;
+ 	struct gpio_desc *speaker_enable[GEMINI_SPEAKER_AMPS];
+@@ -129,7 +131,8 @@
+ 
+ static int gemini_speaker_update(struct mt6797_mt6351_priv *priv)
+ {
+-	bool enable = priv->speaker_requested && !priv->jack_present;
++	bool enable = priv->speaker_requested &&
++		      (!priv->jack_present || priv->speaker_override);
+ 	int ret;
+ 
+ 	if (enable == priv->speaker_active)
+@@ -139,6 +142,48 @@
+ 	return ret;
+ }
+ 
++/* Mixer control "Speaker Override": allow the speaker amplifiers while
++ * headphones stay plugged in.  The 3.5 mm jack doubles as the FM antenna, so
++ * "headphones as antenna, sound on the speakers" must be selectable from
++ * userspace (gemini-audio speaker / gemini-radio 的输出选择)。
++ */
++static int gemini_speaker_override_info(struct snd_kcontrol *kcontrol,
++					struct snd_ctl_elem_info *uinfo)
++{
++	uinfo->type = SNDRV_CTL_ELEM_TYPE_BOOLEAN;
++	uinfo->count = 1;
++	uinfo->value.integer.min = 0;
++	uinfo->value.integer.max = 1;
++	return 0;
++}
++
++static int gemini_speaker_override_get(struct snd_kcontrol *kcontrol,
++				       struct snd_ctl_elem_value *ucontrol)
++{
++	struct mt6797_mt6351_priv *priv = kcontrol->private_data;
++
++	ucontrol->value.integer.value[0] = priv->speaker_override;
++	return 0;
++}
++
++static int gemini_speaker_override_put(struct snd_kcontrol *kcontrol,
++				       struct snd_ctl_elem_value *ucontrol)
++{
++	struct mt6797_mt6351_priv *priv = kcontrol->private_data;
++	bool val = !!ucontrol->value.integer.value[0];
++	int ret;
++
++	mutex_lock(&priv->speaker_lock);
++	if (val == priv->speaker_override) {
++		mutex_unlock(&priv->speaker_lock);
++		return 0;
++	}
++	priv->speaker_override = val;
++	ret = gemini_speaker_update(priv);
++	mutex_unlock(&priv->speaker_lock);
++	return ret ? ret : 1;
++}
++
+ static int gemini_speaker_event(struct snd_soc_dapm_widget *w,
+ 				struct snd_kcontrol *kcontrol, int event)
+ {
+@@ -191,6 +236,26 @@
+ 	}
+ 	if (!codec)
+ 		return -ENODEV;
++	/* 注册 "Speaker Override"（插耳机也能走外放）。list 是临时的，
++	 * snd_ctl_new1() 会复制，所以栈上的模板安全。 */
++	{
++		struct snd_kcontrol_new tmpl;
++		struct snd_kcontrol *kctl;
++
++		memset(&tmpl, 0, sizeof(tmpl));
++		tmpl.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
++		tmpl.name = "Speaker Override";
++		tmpl.info = gemini_speaker_override_info;
++		tmpl.get = gemini_speaker_override_get;
++		tmpl.put = gemini_speaker_override_put;
++		kctl = snd_ctl_new1(&tmpl, priv);
++		if (!kctl)
++			return -ENOMEM;
++		ret = snd_ctl_add(card->snd_card, kctl);
++		if (ret)
++			return ret;
++	}
++
+ 	/* No DAPM pins: speaker and headphones share the codec HP buffers. */
+ 	ret = snd_soc_card_jack_new_pins(card, "Headset", SND_JACK_HEADSET,
+ 					 &priv->headset_jack, NULL, 0);

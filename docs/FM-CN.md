@@ -68,7 +68,44 @@ gemini-fm-audio off          # 停桥，混音交还 DL1（扬声器恢复正常
 
 耳机线同时是天线，**不插耳机基本收不到台**（有信号也会是噪声）。
 
-### 图形界面：gemini-radio
+### 输出端：耳机线当天线、声音走外放（2026-11-08 实测结论）
+
+FM 的耳机线就是天线，所以"插着插头但要外放出声"是常见需求。这块板子上这件事
+只能用 **Speaker Override** 做到，而且有物理限制：
+
+| 实测组合（耳机插着、`HPL/HPR Mux` 见左列） | 结果 |
+| --- | --- |
+| `Open(0)` | 全静音（耳机和外放都没声） |
+| `LoudSPK Playback(1)` | 耳机 + 外放**同时**响 |
+| `Audio Playback(2)` | 耳机 + 外放**同时**响 |
+| `Audio Playback` + `Headphone Volume=0,0` | 仍然两个都响（该控件 0 档是 -10 dB，不是静音） |
+
+结论：**外放功放的输入与耳机插孔取自同一路模拟输出**（MT6351 的 HPL/HPR），
+寄存器层面没有任何"只喂外放"的开关。所以：
+
+- 插**真耳机**时，外放能力和耳机必然一起出声 —— 想让耳机不响只能拔掉插头；
+- 想要"天线在外放出声"，就插一根**没有耳机单元的 3.5mm 线**（纯对录线、坏耳机线都行），
+  插头在、耳机单元不在，外放就是唯一声源。
+
+驱动侧：
+- `Speaker Switch`（机器驱动的 `SOC_DAPM_PIN_SWITCH("Speaker")`）是 DAC→输出这段的
+  DAPM 总开关，**关掉连耳机都没声**，必须常开；
+- 真正门控外放功放的是 `gemini_speaker_power()` 的 GPIO243/244，
+  原先条件是 `speaker_requested && !jack_present`；
+- 内核补丁 `0061` 加了 `Speaker Override` 混音控件，打开时条件变成
+  `speaker_requested && (!jack_present || override)`，于是插着插头也能开功放；
+- 用户态 `gemini-audio speaker` 会把它置 1（`headphone`/`auto` 置 0），并受
+  `gemini-config` 的 **插耳机也能外放（`spk`，默认开）** 开关控制，
+  关掉后 `/etc/gemini/spk-override=0`，`gemini-audio speaker` 不再强制开功放（回到原厂行为）。
+
+验证（耳机插着，440 Hz 应当只从耳机出、880 Hz 从外放出）：
+
+```bash
+gemini-audio auto     # SS=on OVR=off，只有耳机
+gemini-audio speaker  # SS=on OVR=on，耳机 + 外放
+```
+
+## 图形界面：gemini-radio
 
 `gemini-radio`（应用菜单里叫 **FM 收音机**，`tools/fm/gemini-radio.py`，python3 + GTK3）：
 大号频率、◀▶ 步进 0.1 MHz、信号条、立体声指示、RDS 的 PS/PTY/PI 与电台文本、

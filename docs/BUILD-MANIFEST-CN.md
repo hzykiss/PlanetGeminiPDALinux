@@ -460,6 +460,7 @@ patch 0057-ASoC-mediatek-mt6797-add-the-CONSYS-I2S-input-and-FM-path.patch
 patch 0058-media-mediatek-add-the-MT6797-sensor-interface.patch
 patch 0059-media-i2c-hi556-stream-at-24-MHz.patch
 patch 0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch
+patch 0061-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch
 
 <!-- MANIFEST-END -->
 

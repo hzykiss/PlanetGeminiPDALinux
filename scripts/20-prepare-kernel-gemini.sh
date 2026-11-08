@@ -158,7 +158,8 @@ for p in \
 	patches/kernel/0057-ASoC-mediatek-mt6797-add-the-CONSYS-I2S-input-and-FM-path.patch \
 	patches/kernel/0058-media-mediatek-add-the-MT6797-sensor-interface.patch \
 	patches/kernel/0059-media-i2c-hi556-stream-at-24-MHz.patch \
-	patches/kernel/0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch; do
+	patches/kernel/0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch \
+	patches/kernel/0061-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -183,6 +184,7 @@ for p in \
 		 drivers/regulator/mt6797-cpu-sram-regulator.c \
 		 sound/soc/mediatek/mt6797/mt6797-afe-pcm.c \
 		 sound/soc/mediatek/mt6797/mt6797-dai-adda.c \
+		 sound/soc/mediatek/mt6797/mt6797-mt6351.c \
 		 drivers/net/wireless/mediatek/mt6797/rx_metadata.c \
 		 drivers/gpu/drm/panel/panel-novatek-nt36672e.c \
 		 drivers/gpu/drm/mediatek/mtk_dsi.c \

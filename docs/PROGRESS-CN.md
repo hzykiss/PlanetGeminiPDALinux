@@ -3074,3 +3074,16 @@ dtc 以 `duplicate_node_names` 中断整个 dtbs 构建 —— 以前没暴露�
 `/sys/kernel/debug/regmap/11220000.audio-controller/registers` 看——播放时
 `AFE_CONN3(0x2c)` 应出现 `0x20`、`AFE_CONN4(0x30)` 应出现 `0x40`（DL1_CH1/CH2 → ADDA_DL），
 空闲时都是 0；`AUDIO_TOP_CON0` 在播放时会从 `0x87fd4078` 变 `0x81fd4078`。
+
+#### 补充（2026-11-08 晚）：`Speaker Switch` 不是"外放开关"，外放与耳机共用一路模拟
+
+- `Speaker Switch` 是机器驱动 `SOC_DAPM_PIN_SWITCH("Speaker")` 生成的 DAPM 引脚开关，
+  关掉它等于切断 DAC→输出整段，**耳机也一起静音**（实测 `SS=off` 时 440 Hz 完全没声）。
+  所以 `gemini-audio` 现在把它常开，真正的通断交给 `Speaker Override` + 耳机检测。
+- `HPL/HPR Mux` 只有三档有效值：`Open` 全静音、`LoudSPK Playback` 和 `Audio Playback`
+  都是"耳机 + 外放同时响"；`Headphone Volume` 最小是 -10 dB 而不是静音。
+  → **外放功放与耳机插孔共用同一路模拟输出，无法只喂外放**。
+  想"耳机线当天线、只听外放"就插一根没有耳机单元的 3.5mm 线。
+- 内核补丁 `0061` 加了 `Speaker Override` 控件（插着插头也能开外放功放），
+  默认按 `gemini-config` 的 `spk` 开关（默认开）行事，详见 `docs/FM-CN.md`。
+

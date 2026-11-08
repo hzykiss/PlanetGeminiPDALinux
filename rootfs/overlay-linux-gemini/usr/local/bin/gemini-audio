@@ -47,6 +47,11 @@ playback_route() {
 	# 放在这里而不是只放在 headphone 分支：否则先走外放、之后插耳机就一点
 	# 声音都没有（2026-11-08 实测踩到，PipeWire/UCM 完全看不到这个控件）。
 	cset 'Headphone Volume' 18,18
+	# Speaker Switch 是机器驱动里 SOC_DAPM_PIN_SWITCH("Speaker") 生成的 DAPM
+	# 引脚开关，关掉它等于切断 DAC -> 输出这一段，**耳机也会一起静音**
+	# （2026-11-08 实测）。所以它必须常开；真正控制外放功放通断的是
+	# Speaker Override + 耳机检测，不是这个开关。
+	cset 'Speaker Switch' 1
 }
 
 capture_route() {
@@ -82,31 +87,35 @@ case "${1:-status}" in
 status) status ;;
 speaker)
 	playback_route
-	cset 'Speaker Switch' 1
-	echo "routed to the internal speakers"
+	# Speaker Override：插着插头也允许外放功放使能（耳机线/纯线可只当天线）。
+	# 受 gemini-config 的 spk 开关控制：/etc/gemini/spk-override 为 0 时回到
+	# 原厂行为（插头一插入外放功放就禁用）。文件缺失时按"开"处理。
+	if [ "$(head -1 /etc/gemini/spk-override 2>/dev/null)" = 0 ]; then
+		cset 'Speaker Override' 0
+	else
+		cset 'Speaker Override' 1
+	fi
+	echo "routed to the internal speakers (even if headphones are plugged in)"
 	;;
 headphone)
 	playback_route
-	cset 'Speaker Switch' 0
+	cset 'Speaker Override' 0
 	echo "routed to the headphone jack (external amplifiers off)"
 	;;
 auto)
 	# 插了耳机就走耳机（耳机线同时是 FM 天线），否则走外放
 	jack=$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null |
 		sed -n 's/^ *: values=//p')
+	cset 'Speaker Override' 0
+	playback_route
 	if [ "$jack" = on ]; then
-		playback_route
-		cset 'Speaker Switch' 0
 		echo "routed to the headphone jack (jack on)"
 	else
-		playback_route
-		cset 'Speaker Switch' 1
 		echo "routed to the internal speakers (no headphones)"
 	fi
 	;;
 test)
 	playback_route
-	cset 'Speaker Switch' 1
 	command -v speaker-test >/dev/null 2>&1 || { echo "alsa-utils missing" >&2; exit 1; }
 	timeout 3 speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1 >/dev/null 2>&1
 	echo "played a 2 s 440 Hz tone on the speaker"
