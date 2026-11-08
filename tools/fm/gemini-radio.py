@@ -201,8 +201,7 @@ SPECTRUM = os.path.expanduser("~/.config/gemini-radio/spectrum.json")
 THEME = os.path.expanduser("~/.config/gemini-radio/theme.json")
 # 两块"屏幕"的默认底色（黑白界面里唯一的彩色区域，用户可改）
 DEFAULT_THEME = {"lcd": "#b9e34d", "meter": "#deddd6", "ui": "dark",
-                "scope": "bars", "squelch": -92.0, "gain": 24.0, "spec": "line"}
-SCOPE_STYLES = (("bars", "柱状"), ("wave", "波纹"), ("static", "静态"))
+                "squelch": -92.0, "gain": 24.0, "spec": "line"}
 # 射频频谱的画法：曲线 = SDR++ 那种趋势线（填充 + 峰值保持），柱状 = 频谱仪
 SPEC_STYLES = (("line", "曲线"), ("bars", "柱状"))
 FINE = 10            # 微调步进：10 kHz = 0.01 MHz（驱动的最小可信步长）
@@ -331,7 +330,12 @@ listbox row:hover { background-color: %(btn_hover)s; }
 listbox row:selected { background-color: %(btn_on)s; color: %(btn_on_ink)s; }
 .stfreq { font-family: monospace; font-size: 21px; font-weight: bold; color: %(ink)s; }
 .gval { font-family: monospace; font-size: 20px; font-weight: bold; color: %(ink)s; }
+button.tiny { min-height: 30px; font-size: 15px; padding: 0 4px; }
+button.tiny:checked, button.tiny:checked label { min-height: 30px; }
 .stname { font-family: monospace; font-size: 15px; color: %(dim)s; }
+.stalias { font-family: monospace; font-size: 15px; min-height: 30px; padding: 0 6px;
+           background-color: %(entry)s; color: %(ink)s; border: 1px solid %(line)s;
+           border-radius: 5px; }
 listbox row.cur .stfreq { color: %(btn_on_ink)s; }
 """ % p
 
@@ -373,13 +377,14 @@ class LCD(Gtk.DrawingArea):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.set_size_request(-1, 300)
+        self.set_size_request(-1, 240)
         self.connect("draw", self.on_draw)
 
     def on_draw(self, _w, cr):
         a = self.app
         W = self.get_allocated_width()
         H = self.get_allocated_height()
+        k = H / 300.0                      # 面板高度按比例缩放（不同窗口高度都能看）
         bg = a.lcd_rgb()
         ink = ink_for(bg)
         dim = tuple(c * 0.55 + b * 0.45 for c, b in zip(ink, bg))
@@ -390,49 +395,48 @@ class LCD(Gtk.DrawingArea):
         cr.set_source_rgb(*bg)
         rounded(cr, 6, 6, W - 12, H - 12, 9)
         cr.fill()
-        # 极淡的扫描线，做出点阵屏的味道
         cr.set_source_rgba(*ink, 0.045)
         for yy in range(10, H - 10, 4):
             cr.rectangle(8, yy, W - 16, 1)
         cr.fill()
 
-        x0, y0 = 26, 20
+        x0, y0 = 26, 20 * k
         mode = "STEREO" if getattr(a, "stereo", False) else "MONO"
-        text(cr, "FM", x0, y0, 20, ink)
-        text(cr, mode, x0 + 52, y0, 20, ink)
-        text(cr, "STEP 10kHz", W / 2, y0, 17, ink, anchor="center")
+        text(cr, "FM", x0, y0, 20 * k, ink)
+        text(cr, mode, x0 + 52 * k, y0, 20 * k, ink)
+        text(cr, "STEP 10kHz", W / 2, y0, 17 * k, ink, anchor="center")
         n = len(a.stations)
         idx = a.station_index() + 1 if n else 0
-        text(cr, "CH %d/%d" % (idx, n), W - x0, y0, 20, ink, anchor="right")
+        text(cr, "CH %d/%d" % (idx, n), W - x0, y0, 20 * k, ink, anchor="right")
 
         f = a.radio.freq / 1000.0
-        text(cr, "%.2f" % f, W / 2 - 40, y0 + 34, 132, ink, anchor="right")
-        text(cr, "MHz", W / 2 - 30, y0 + 118, 30, ink)
+        text(cr, "%.2f" % f, W / 2 - 40 * k, y0 + 34 * k, 132 * k, ink, anchor="right")
+        text(cr, "MHz", W / 2 - 30 * k, y0 + 118 * k, 30 * k, ink)
 
         cr.set_source_rgba(*ink, 0.75)
-        cr.set_line_width(3)
-        cr.move_to(x0, y0 + 190)
-        cr.line_to(W - x0, y0 + 190)
+        cr.set_line_width(max(2, 3 * k))
+        cr.move_to(x0, y0 + 190 * k)
+        cr.line_to(W - x0, y0 + 190 * k)
         cr.stroke()
 
         ps = clean(a.radio.ps) or (a.station_name() or "")
-        text(cr, ps or "----", x0, y0 + 202, 40, ink)
+        text(cr, ps or "----", x0, y0 + 202 * k, 40 * k, ink)
         rt = clean(a.radio.rt)
         if rt:
-            text(cr, rt[:56], x0, y0 + 246, 19, dim, weight=1)
+            text(cr, rt[:56], x0, y0 + 246 * k, 19 * k, dim, weight=1)
 
         hint = a.hint or ""
         if a.scanning:
             pct = int(100 * a.scan_pos[0] / max(1, a.scan_pos[1]))
             text(cr, "扫描中 %d%%  %.1fMHz" % (pct, a.scan_pos[2] / 1000.0),
-                 W - x0, y0 + 246, 19, ink, anchor="right")
+                 W - x0, y0 + 246 * k, 19 * k, ink, anchor="right")
             cr.set_source_rgb(*ink)
-            rounded(cr, x0, H - 34, (W - 2 * x0) * pct / 100.0, 10, 5)
+            rounded(cr, x0, H - 34 * k, (W - 2 * x0) * pct / 100.0, 10 * k, 5 * k)
             cr.fill()
         elif hint:
-            text(cr, hint[:46], W - x0, y0 + 246, 18, dim, anchor="right", weight=1)
-        text(cr, "SIG %d%%" % int(100 * a.signal / 65535.0), x0 + 210, y0 + 202, 22,
-             dim, weight=1)
+            text(cr, hint[:46], W - x0, y0 + 246 * k, 18 * k, dim, anchor="right", weight=1)
+        text(cr, "SIG %d%%" % int(100 * a.signal / 65535.0), x0 + 210 * k, y0 + 202 * k,
+             22 * k, dim, weight=1)
 
 
 # ---------------------------------------------------------------- 指针 S 表
@@ -504,27 +508,32 @@ class SMeter(Gtk.DrawingArea):
 
 # ---------------------------------------------------------------- 调谐旋钮
 class Knob(Gtk.DrawingArea):
-    """大旋钮：点左半边微调 -10 kHz，右半边 +10 kHz；也支持滚轮。"""
+    """音量旋钮（原来是微调旋钮，功能改成"独立音量"）。
+
+    点左半边 -5%、右半边 +5%，滚轮 ±2%；音量走系统混音器（wpctl），
+    和调谐器的音量是两条独立通路。
+    """
 
     def __init__(self, app):
         super().__init__()
         self.app = app
         self.set_size_request(-1, 168)
-        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK |
+                        Gdk.EventMask.SCROLL_MASK)
         self.connect("draw", self.on_draw)
         self.connect("button-press-event", self.on_click)
         self.connect("scroll-event", self.on_scroll)
 
     def on_scroll(self, _w, ev):
-        if ev.direction == 0:      # UP
-            self.app.fine(+1)
-        elif ev.direction == 1:    # DOWN
-            self.app.fine(-1)
+        if ev.direction == 0:
+            self.app.adjust_volume(+2)
+        elif ev.direction == 1:
+            self.app.adjust_volume(-2)
         return True
 
     def on_click(self, _w, ev):
         W = self.get_allocated_width()
-        self.app.fine(-1 if ev.x < W / 2 else +1)
+        self.app.adjust_volume(-5 if ev.x < W / 2 else +5)
         return True
 
     def on_draw(self, _w, cr):
@@ -548,30 +557,39 @@ class Knob(Gtk.DrawingArea):
             cr.move_to(cx + (r - 2) * math.cos(a), cy + (r - 2) * math.sin(a))
             cr.line_to(cx + (r + 5) * math.cos(a), cy + (r + 5) * math.sin(a))
         cr.stroke()
-        cr.set_source_rgb(*app.pal_hex("knob_face"))
+        face = app.pal_hex("knob_face")
+        cr.set_source_rgb(*face)
         cr.arc(cx, cy, r - 4, 0, 2 * math.pi)
         cr.fill()
-        face = app.pal_hex("knob_face")
-        ring = app.pal_hex("knob_ring")
         cr.set_source_rgb(*[min(1.0, c * 1.35) for c in face])
         cr.arc(cx, cy, r - 16, 0, 2 * math.pi)
         cr.fill()
-        # 指针：相对"最近可用台"的偏移，每 100 kHz 约 25 度，最多 ±50 度
-        near = None
-        for st in app.stations:
-            if near is None or abs(st["freq"] - app.radio.freq) < abs(near - app.radio.freq):
-                near = st["freq"]
-        off = 0.0 if near is None else (app.radio.freq - near) / 100.0
-        ang = -math.pi / 2 + max(-50.0, min(50.0, off * 25.0)) * math.pi / 180.0
-        cr.set_source_rgb(*app.pal_hex("ink"))
+
+        # 音量弧：从左下到右下，指针指向当前音量
+        vol = max(0.0, min(1.0, app.volume / 100.0))
+        a0, a1 = -math.pi * 0.82, -math.pi * 0.18
+        ink = app.pal_hex("ink")
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_source_rgba(*ink, 0.22)
+        cr.set_line_width(8)
+        cr.arc(cx, cy, r - 6, a0, a1)
+        cr.stroke()
+        cr.set_source_rgba(*ink, 0.95)
+        cr.arc(cx, cy, r - 6, a0, a0 + (a1 - a0) * vol)
+        cr.stroke()
+        ang = a0 + (a1 - a0) * vol
+        cr.set_source_rgb(*ink)
         cr.set_line_width(4)
         cr.move_to(cx, cy)
-        cr.line_to(cx + (r - 26) * math.cos(ang), cy + (r - 26) * math.sin(ang))
+        cr.line_to(cx + (r - 24) * math.cos(ang), cy + (r - 24) * math.sin(ang))
         cr.stroke()
+        cr.arc(cx, cy, 7, 0, 2 * math.pi)
+        cr.fill()
+        text(cr, "%d%%" % app.volume, cx, cy - r - 2, 16, ink, weight=2, anchor="center")
         dim = app.pal_hex("dim")
-        text(cr, "◀ 微调", cx - r - 2, cy + 40, 15, dim, weight=1)
-        text(cr, "微调 ▶", cx + r + 2, cy + 40, 15, dim, weight=1, anchor="right")
-        text(cr, "10 kHz / 格", cx, cy + r + 30, 14, dim, weight=1, anchor="center")
+        text(cr, "◀ 音量", cx - r - 2, cy + 40, 15, dim, weight=1)
+        text(cr, "音量 ▶", cx + r + 2, cy + 40, 15, dim, weight=1, anchor="right")
+        text(cr, "点左右半边 / 滚轮", cx, cy + r + 30, 13, dim, weight=1, anchor="center")
 
 
 # ---------------------------------------------------------------- 频谱坐标轴
@@ -583,7 +601,7 @@ class Spectrum(Gtk.DrawingArea):
     """
 
     MIN_SPAN = 400       # 最小窗口 0.4 MHz
-    H = 150
+    H = 220
 
     def __init__(self, app):
         super().__init__()
@@ -844,247 +862,91 @@ class Spectrum(Gtk.DrawingArea):
                  a.pal_hex("dim"), weight=1, anchor="center")
 
 
-# ---------------------------------------------------------------- 音频频谱
-def _fft(a):
-    """原地 radix-2 FFT（点数必须是 2 的幂）。设备上没有 numpy，这里自己算。"""
-    n = len(a)
-    j = 0
-    for i in range(1, n):
-        bit = n >> 1
-        while j & bit:
-            j ^= bit
-            bit >>= 1
-        j |= bit
-        if i < j:
-            a[i], a[j] = a[j], a[i]
-    length = 2
-    while length <= n:
-        ang = -2.0 * math.pi / length
-        wl = complex(math.cos(ang), math.sin(ang))
-        half = length >> 1
-        for i in range(0, n, length):
-            w = complex(1.0, 0.0)
-            for k in range(i, i + half):
-                u = a[k]
-                v = a[k + half] * w
-                a[k] = u + v
-                a[k + half] = u - v
-                w *= wl
-        length <<= 1
+# ---------------------------------------------------------------- 瀑布图
+class Waterfall(Gtk.DrawingArea):
+    """SDR++ 那种瀑布图：把每一遍频谱扫描压成一行，越新越靠下。
 
-
-class AudioScope(Gtk.DrawingArea):
-    """底部面板：把 FM 声音的频谱画出来（柱状 / 波纹 / 静态）。
-
-    数据来自 UL2 录音：内核补丁 0067 把 CONSYS 的第二路 I2S 接到 UL2，
-    所以 Capture_2（hw:0,4）能录到 FM 音频，这里用 arecord 读原始 PCM、
-    自己做 FFT，不会和音频桥抢设备。
+    数据源就是 app.spectrum（扫描/实时扫描写进来的 dBm 采样）。颜色用
+    SDR++ 常见的黑→蓝→青→绿→黄→红的映射，门限以下压成黑，看起来干净。
     """
 
-    BARS = 48
-    RAW_RATE = 48000
-    DECIM = 4                     # 48k -> 12k 采样，足够看音乐频谱
-    NFFT = 1024
-    FMIN_HZ, FMAX_HZ = 60.0, 5200.0
+    H = 92
+    ROWS = 90                  # 保留多少行历史
+    COLS = 256                 # 每行重采样到多少列（画起来快）
 
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.set_size_request(-1, 110)
-        self.bins = [0.0] * self.BARS
-        self.level = 0.0
-        self.running = False
-        self._proc = None
-        self._lock = threading.Lock()
-        self._last_data = 0.0
+        self.set_size_request(-1, self.H)
+        self.rows = []               # 每行 = bytes(COLS*4) ARGB
+        self.hist_span = None
         self.connect("draw", self.on_draw)
 
-    # ---------------- 采集线程
-    def start(self):
-        if self.running:
+    def push_row(self, lo, hi):
+        """按当前窗口把 app.spectrum 采样成一行，压进历史。"""
+        pts = sorted((f, v) for f, v in self.app.spectrum.items() if lo <= f <= hi)
+        if not pts:
             return
-        self.running = True
-        threading.Thread(target=self._reader, daemon=True).start()
+        sq = self.app.squelch_db()
+        fl = self.app.display_floor()
+        span = max(1.0, DBM_MAX - fl)
+        row = bytearray(self.COLS * 4)
+        # 频率 -> 列：用采样点插值，保证不同缩放都能画满
+        n = len(pts)
+        step = max(1, (hi - lo) / float(self.COLS))
+        for c in range(self.COLS):
+            f = lo + c * step
+            # 二分找最近的采样点
+            k = min(n - 1, max(0, int((f - pts[0][0]) / max(1.0, (pts[-1][0] - pts[0][0]) or 1) * (n - 1))))
+            dbm = sig_dbm(pts[k][1])
+            if dbm < sq:
+                col = (0, 0, 0)
+            else:
+                t = max(0.0, min(1.0, (dbm - fl) / span))
+                col = WATERFALL_COLORS[min(len(WATERFALL_COLORS) - 1,
+                                           int(t * (len(WATERFALL_COLORS) - 1)))]
+            o = c * 4
+            row[o] = col[2]
+            row[o + 1] = col[1]
+            row[o + 2] = col[0]
+            row[o + 3] = 0xFF
+        self.hist_span = (lo, hi)
+        self.rows.append(bytes(row))
+        if len(self.rows) > self.ROWS:
+            del self.rows[0]
 
-    def stop(self):
-        self.running = False
-        proc, self._proc = self._proc, None
-        if proc is not None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-
-    def _reader(self):
-        while self.running:
-            for ctl in ("UL2_CH1 I2S0_CH1", "UL2_CH2 I2S0_CH2"):
-                subprocess.run(["amixer", "-c", "0", "cset", "name=" + ctl, "1"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               check=False)
-            try:
-                proc = subprocess.Popen(
-                    ["arecord", "-D", "hw:0,4", "-f", "S16_LE", "-r",
-                     str(self.RAW_RATE), "-c", "2", "-t", "raw", "-q", "-"],
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    bufsize=0)
-            except OSError as e:
-                self.last_status = "arecord 打不开 hw:0,4：%s" % e
-                time.sleep(3)
-                continue
-            self.last_status = ""
-            self._proc = proc
-            block = self.NFFT * self.DECIM * 4      # 每声道采样数 * 抽取 * 2ch * 2 字节
-            try:
-                while self.running:
-                    raw = proc.stdout.read(block)
-                    if not raw or len(raw) < block:
-                        break
-                    self._process(raw)
-            except (OSError, ValueError):
-                pass
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-            self._proc = None
-            time.sleep(1.0)                         # 采集断了就歇一下再重试
-
-    def _process(self, raw):
-        frames = len(raw) // 4
-        step = self.DECIM
-        n = frames // step
-        if n < self.NFFT:
-            return
-        win = []
-        peak = 0.0
-        for i in range(self.NFFT):
-            k = i * step * 2                     # 取左声道
-            v = (raw[k] | (raw[k + 1] << 8))
-            if v >= 32768:
-                v -= 65536
-            f = v / 32768.0
-            peak = max(peak, abs(f))
-            # Hann 窗
-            win.append(complex(f * (0.5 - 0.5 * math.cos(2 * math.pi * i / (self.NFFT - 1))), 0.0))
-        _fft(win)
-        half = self.NFFT // 2
-        rate = self.RAW_RATE / step
-        mags = [abs(win[i]) for i in range(1, half)]
-        bins = [0.0] * self.BARS
-        for b in range(self.BARS):
-            lo = self.FMIN_HZ * (self.FMAX_HZ / self.FMIN_HZ) ** (b / self.BARS)
-            hi = self.FMIN_HZ * (self.FMAX_HZ / self.FMIN_HZ) ** ((b + 1) / self.BARS)
-            i0 = max(1, int(lo / (rate / 2) * half))
-            i1 = max(i0 + 1, int(hi / (rate / 2) * half))
-            m = max(mags[i0:min(i1, half - 1)] or [0.0])
-            # 换成单边幅度再取 dB：0 dB 约等于满幅正弦，噪声底约 -60 dB
-            amp = m * 2.0 / self.NFFT
-            db = 20.0 * math.log10(amp + 1e-9)
-            bins[b] = max(0.0, min(1.0, (db + 62.0) / 52.0))
-        with self._lock:
-            for i, v in enumerate(bins):
-                # 上升快、回落慢，像真的频谱仪
-                self.bins[i] = v if v > self.bins[i] else self.bins[i] * 0.82 + v * 0.18
-            self.level = 0.6 * self.level + 0.4 * peak
-        self._last_data = time.time()
-
-    # ---------------- 绘制
     def on_draw(self, _w, cr):
-        app = self.app
+        a = self.app
         W = self.get_allocated_width()
         H = self.get_allocated_height()
-        style = app.theme.get("scope", "bars")
-        cr.set_source_rgb(*app.pal_hex("panel"))
-        rounded(cr, 0, 0, W, H, 12)
+        cr.set_source_rgb(*a.pal_hex("panel"))
+        rounded(cr, 0, 0, W, H, 10)
         cr.fill()
-
-        pad = 12
-        with self._lock:
-            bins = list(self.bins)
-        fresh = (time.time() - self._last_data) < 1.2
-
-        if style == "static":
-            self.draw_static(cr, W, H, pad)
-        elif not fresh:
-            self.draw_idle(cr, W, H)
-        elif style == "wave":
-            self.draw_wave(cr, W, H, pad, bins)
-        else:
-            self.draw_bars(cr, W, H, pad, bins)
-
-    def _color(self, i, v):
-        """按频率给颜色（低=青蓝，高=紫红），亮度随幅度。"""
-        hue = 0.55 - 0.55 * (i / max(1, self.BARS - 1))
-        hue = hue % 1.0
-        r, g, b = colorsys.hsv_to_rgb(hue, 0.85, 0.45 + 0.55 * min(1.0, v * 1.6))
-        return r, g, b
-
-    def draw_bars(self, cr, W, H, pad, bins):
-        n = self.BARS
-        bw = (W - 2 * pad) / n
-        top, bot = pad, H - pad - 10
-        for i, v in enumerate(bins):
-            h = max(1.5, v * (bot - top))
-            x = pad + i * bw
-            cr.set_source_rgb(*self._color(i, v))
-            cr.rectangle(x + bw * 0.14, bot - h, bw * 0.72, h)
-            cr.fill()
-
-    def draw_wave(self, cr, W, H, pad, bins):
-        n = self.BARS
-        mid = (pad + H - pad - 10) / 2
-        amp = (H - 2 * pad - 10) / 2
-        pts = []
-        for i, v in enumerate(bins):
-            x = pad + (W - 2 * pad) * i / (n - 1)
-            pts.append((x, mid - min(1.0, v * 1.7) * amp))
-        cr.set_line_width(3)
-        for i in range(len(pts) - 1):
-            cr.set_source_rgb(*self._color(i, bins[i]))
-            cr.move_to(*pts[i])
-            cr.line_to(*pts[i + 1])
-            cr.stroke()
-        # 下半部分镜像，做成波纹
-        for i in range(len(pts) - 1):
-            cr.set_source_rgba(*self._color(i, bins[i]), 0.45)
-            cr.set_line_width(2)
-            cr.move_to(pts[i][0], mid + (mid - pts[i][1]) * 0.75)
-            cr.line_to(pts[i + 1][0], mid + (mid - pts[i + 1][1]) * 0.75)
-            cr.stroke()
-
-    def draw_idle(self, cr, W, H):
-        app = self.app
-        if not app.bridge:
-            why = "音频桥没在跑 —— 点「暂停」再点一次，或重新调台即可自动启动"
-        elif getattr(self, "last_status", ""):
-            why = self.last_status
-        else:
-            why = "正在采集 hw:0,4（UL2）…"
-        text(cr, "没有音频数据", W / 2, H / 2 - 26, 20, app.pal_hex("dim"),
-             weight=1, anchor="center")
-        text(cr, why, W / 2, H / 2 + 2, 14, app.pal_hex("dim"), weight=1, anchor="center")
-
-    def draw_static(self, cr, W, H, pad):
-        """静态：把扫描得到的射频频谱画成彩色柱（不随声音跳动）。"""
-        app = self.app
-        pts = sorted((f, v) for f, v in app.spectrum.items())
-        if not pts:
-            self.draw_idle(cr, W, H)
+        pad = 46
+        if not self.rows:
+            text(cr, "瀑布：点「扫描存台」或开「实时瀑布」开始积累", W / 2,
+                 H / 2 - 6, 15, a.pal_hex("dim"), weight=1, anchor="center")
             return
-        fmin, fmax = app.span
-        top, bot = pad + 6, H - pad - 14
-        for i, (fr, sig) in enumerate(pts):
-            if not (fmin <= fr <= fmax):
-                continue
-            x = pad + (W - 2 * pad) * (fr - fmin) / max(1, (fmax - fmin))
-            h = max(1.0, (sig / 65535.0) * (bot - top))
-            v = sig / 65535.0
-            cr.set_source_rgb(*self._color(int(i * self.BARS / max(1, len(pts))), v))
-            bw = max(1.4, (W - 2 * pad) / max(1, len(pts)) * 0.8)
-            cr.rectangle(x - bw / 2, bot - h, bw, h)
-            cr.fill()
-        text(cr, "静态：扫描频谱 %.1f–%.1f MHz" % (fmin / 1000.0, fmax / 1000.0),
-             pad, bot + 2, 12, app.pal_hex("dim"), weight=1)
+        n = len(self.rows)
+        rh = (H - 12) / float(self.ROWS)
+        for i, row in enumerate(reversed(self.rows)):
+            surf = cairo.ImageSurface.create_for_data(
+                bytearray(row), cairo.FORMAT_ARGB32, self.COLS, 1, self.COLS * 4)
+            cr.save()
+            cr.translate(pad, 6 + i * rh)
+            cr.scale((W - 2 * pad) / float(self.COLS), rh)
+            cr.set_source_surface(surf, 0, 0)
+            cr.paint()
+            cr.restore()
+        text(cr, "瀑布 · 窗口 %.1f–%.1f MHz" % (self.hist_span[0] / 1000.0,
+                                              self.hist_span[1] / 1000.0),
+             pad, H - 4, 12, a.pal_hex("dim"), weight=1)
+
+
+WATERFALL_COLORS = [
+    (0, 0, 24), (0, 0, 90), (0, 40, 170), (0, 120, 210), (0, 190, 190),
+    (40, 220, 90), (170, 230, 40), (250, 210, 40), (250, 140, 30), (240, 40, 30),
+]
 
 
 # ---------------------------------------------------------------- 主窗口
@@ -1108,6 +970,9 @@ class App(Gtk.Window):
         self.theme.update(load_json(THEME, {}))
         self.span = [FMIN, FMAX]
         self.mono = False
+        self.volume = 70            # 独立音量（系统混音器 0-100）
+        self.rec_proc = None
+        self.rec_path = ""
 
         try:
             self.radio = Radio()
@@ -1141,36 +1006,8 @@ class App(Gtk.Window):
         spec_row.pack_start(self.build_gainbox(), False, False, 0)
         left.pack_start(spec_row, False, False, 0)
 
-        zrow = Gtk.Box(spacing=8)
-        tag = Gtk.Label(label="缩放")
-        tag.get_style_context().add_class("tag")
-        zrow.pack_start(tag, False, False, 0)
-        zout = Gtk.Button(label="−")
-        zout.get_style_context().add_class("fn")
-        zout.set_size_request(56, -1)
-        zout.set_tooltip_text("缩小（看更宽的频段）")
-        zout.connect("clicked", lambda *_: self.zoom_step(1.6))
-        zin = Gtk.Button(label="+")
-        zin.get_style_context().add_class("fn")
-        zin.set_size_request(56, -1)
-        zin.set_tooltip_text("放大（看更细的频谱）")
-        zin.connect("clicked", lambda *_: self.zoom_step(1 / 1.6))
-        self.zoom_scale = Gtk.Scale.new_with_range(
-            Gtk.Orientation.HORIZONTAL, Spectrum.MIN_SPAN, FMAX - FMIN, 100)
-        self.zoom_scale.set_inverted(True)
-        self.zoom_scale.set_draw_value(False)
-        self.zoom_scale.set_value(FMAX - FMIN)
-        self.zoom_scale.set_tooltip_text("拖动这条来缩放频谱窗口")
-        self.zoom_scale.connect("value-changed", self.on_zoom_scale)
-        reset = Gtk.Button(label="全段")
-        reset.get_style_context().add_class("fn")
-        reset.set_size_request(84, -1)
-        reset.connect("clicked", lambda *_: (self.zoom_reset(), self.sync_zoom_scale()))
-        zrow.pack_start(zout, False, False, 0)
-        zrow.pack_start(self.zoom_scale, True, True, 0)
-        zrow.pack_start(zin, False, False, 0)
-        zrow.pack_start(reset, False, False, 0)
-        left.pack_start(zrow, False, False, 0)
+        self.waterfall = Waterfall(self)
+        left.pack_start(self.waterfall, False, False, 0)
 
         fn = Gtk.Box(spacing=8)
         fn.set_homogeneous(True)
@@ -1189,7 +1026,18 @@ class App(Gtk.Window):
         color_btn = Gtk.Button(label="设置")
         color_btn.get_style_context().add_class("fn")
         color_btn.connect("clicked", self.open_settings)
-        for w in (self.mono_btn, self.pause_btn, scan_btn, out_btn, color_btn):
+        live_btn = Gtk.ToggleButton(label="实时瀑布")
+        live_btn.get_style_context().add_class("fn")
+        live_btn.set_tooltip_text("不停扫过当前窗口刷新瀑布（扫描期间会静音）")
+        live_btn.connect("toggled", self.on_live_toggled)
+        self.live_btn = live_btn
+        rec_btn = Gtk.ToggleButton(label="录音")
+        rec_btn.get_style_context().add_class("fn")
+        rec_btn.set_tooltip_text("把当前 FM 声音录成 WAV（存到 ~/音乐）")
+        rec_btn.connect("toggled", self.on_record)
+        self.rec_btn = rec_btn
+        for w in (self.mono_btn, self.pause_btn, scan_btn, live_btn, rec_btn,
+                  out_btn, color_btn):
             fn.pack_start(w, True, True, 0)
         left.pack_start(fn, False, False, 0)
 
@@ -1207,9 +1055,6 @@ class App(Gtk.Window):
         entry_row.pack_end(self.out_label, False, False, 0)
         left.pack_start(entry_row, False, False, 0)
 
-        self.scope = AudioScope(self)
-        left.pack_start(self.scope, True, True, 0)
-
         self.meter = SMeter(self)
         right.pack_start(self.meter, False, False, 0)
         self.knob = Knob(self)
@@ -1217,11 +1062,13 @@ class App(Gtk.Window):
         right.pack_start(self.build_stationlist(), True, True, 0)
 
         self.update_output_label()
+        vol = self.read_volume()
+        if vol is not None:
+            self.volume = vol
         self.add_events(Gdk.EventMask.KEY_PRESS_MASK)
         self.connect("key-press-event", self.on_key)
         self.connect("destroy", self.on_destroy)
         self.install_signals()
-        self.connect("map-event", lambda *_: (self.scope.start(), False)[1])
         GLib.timeout_add(400, self.tick)
 
     # ------------------------------------------------------------ 键盘快捷键
@@ -1246,6 +1093,140 @@ class App(Gtk.Window):
             self.sync_zoom_scale()
             return True
         return False
+
+    # ------------------------------------------------------------ 实时瀑布（连续扫当前窗口）
+    def on_live_toggled(self, btn):
+        if btn.get_active():
+            self.start_sweep()
+        else:
+            self.stop_sweep()
+
+    def start_sweep(self):
+        if getattr(self, "_sweeping", False):
+            return
+        self._sweeping = True
+        self._sweep_orig = self.radio.freq
+        try:
+            self.radio.set_mute(True)         # 扫描时静音，避免一路"嘟嘟"声
+        except OSError:
+            pass
+        self.hint = "实时瀑布：正在扫 %.1f–%.1f MHz" % (self.span[0] / 1000.0,
+                                                     self.span[1] / 1000.0)
+        threading.Thread(target=self._sweep_loop, daemon=True).start()
+
+    def stop_sweep(self):
+        if not getattr(self, "_sweeping", False):
+            return
+        self._sweeping = False
+        try:
+            self.radio.set_mute(False)
+        except OSError:
+            pass
+        if getattr(self, "_sweep_orig", None):
+            GLib.idle_add(self.tune, self._sweep_orig)
+        self.hint = ""
+        if hasattr(self, "live_btn") and self.live_btn.get_active():
+            GLib.idle_add(self.live_btn.set_active, False)
+
+    def _sweep_loop(self):
+        while getattr(self, "_sweeping", False):
+            lo, hi = self.span
+            step = max(25, int((hi - lo) / 64))
+            f = lo
+            while f <= hi and getattr(self, "_sweeping", False):
+                if f not in BLOCKED:
+                    try:
+                        self.radio.tune(f)
+                        time.sleep(0.02)
+                        sig = self.radio.signal()
+                        self.spectrum[f] = sig
+                        self.peak[f] = max(sig, self.peak.get(f, 0))
+                    except OSError:
+                        break
+                f += step
+            GLib.idle_add(self._sweep_row, lo, hi)
+
+    def _sweep_row(self, lo, hi):
+        try:
+            self.waterfall.push_row(lo, hi)
+        except Exception:
+            pass
+        self.spectrum_view.queue_draw()
+        self.waterfall.queue_draw()
+        return False
+
+    # ------------------------------------------------------------ 录音
+    def on_record(self, btn):
+        if self.rec_proc is not None:
+            self.stop_record()
+            btn.set_active(False)
+            return
+        for ctl in ("UL2_CH1 I2S0_CH1", "UL2_CH2 I2S0_CH2"):
+            subprocess.run(["amixer", "-c", "0", "cset", "name=" + ctl, "1"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=False)
+        home = os.path.expanduser("~")
+        outdir = os.path.join(home, "音乐")
+        try:
+            os.makedirs(outdir, exist_ok=True)
+        except OSError:
+            outdir = home
+        name = "收音机-%s-%.2fMHz.wav" % (time.strftime("%Y%m%d-%H%M%S"),
+                                          self.radio.freq / 1000.0)
+        path = os.path.join(outdir, name)
+        try:
+            self.rec_proc = subprocess.Popen(
+                ["arecord", "-D", "hw:0,4", "-f", "S16_LE", "-r", "48000", "-c", "2",
+                 "-t", "wav", path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            self.rec_proc = None
+            self.hint = "录音打不开 hw:0,4：%s" % e
+            self.queue_draws()
+            return
+        self.rec_path = path
+        self.hint = "录音中 → %s" % os.path.basename(path)
+        self.queue_draws()
+
+    def stop_record(self):
+        proc, self.rec_proc = self.rec_proc, None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self.hint = "已停止录音，保存在 %s" % os.path.basename(getattr(self, "rec_path", ""))
+            self.queue_draws()
+
+    # ------------------------------------------------------------ 音量（独立于调谐器）
+    def read_volume(self):
+        """从 wpctl 读默认输出的音量（0-100）。"""
+        try:
+            out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+                                 capture_output=True, text=True, timeout=4).stdout
+            part = out.split()
+            if len(part) >= 2 and part[0].rstrip(":") == "Volume":
+                return max(0, min(100, int(round(float(part[1]) * 100))))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return None
+
+    def set_volume(self, value):
+        self.volume = max(0, min(100, int(value)))
+        try:
+            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@",
+                            "%d%%" % self.volume],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=4, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.knob.queue_draw()
+        self.hint = "音量 %d%%" % self.volume
+        self.queue_draws()
+
+    def adjust_volume(self, delta):
+        self.set_volume(self.volume + delta)
 
     # ------------------------------------------------------------ 门限 / 增益
     def squelch_db(self):
@@ -1277,50 +1258,59 @@ class App(Gtk.Window):
         self.queue_draws()
 
     def build_gainbox(self):
-        """频谱右侧的控制框：门限（滤掉弱台/干扰）+ 增益（显示范围）。"""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_size_request(132, -1)
+        """频谱右侧的紧凑控制框：门限、增益、缩放、重筛。"""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_size_request(146, -1)
+        box.set_valign(Gtk.Align.FILL)
 
-        def row(title, tooltip):
+        def knobrow(title, tooltip, on_minus, on_plus):
+            head = Gtk.Box(spacing=6)
             lbl = Gtk.Label(label=title)
             lbl.get_style_context().add_class("tag")
+            lbl.set_xalign(0)
             lbl.set_tooltip_text(tooltip)
-            box.pack_start(lbl, False, False, 0)
             val = Gtk.Label(label="")
             val.get_style_context().add_class("gval")
-            box.pack_start(val, False, False, 0)
+            head.pack_start(lbl, False, False, 0)
+            head.pack_end(val, False, False, 0)
+            box.pack_start(head, False, False, 0)
             ctl = Gtk.Box(spacing=4)
             ctl.set_homogeneous(True)
-            return val, ctl
+            for text, cb in (("−", on_minus), ("+", on_plus)):
+                b = Gtk.Button(label=text)
+                b.get_style_context().add_class("tiny")
+                b.set_size_request(56, 32)
+                b.connect("clicked", lambda _b, f=cb: f())
+                ctl.pack_start(b, True, True, 0)
+            box.pack_start(ctl, False, False, 0)
+            return val
 
-        self.sq_label, sq_ctl = row("门限 dBm", "低于门限的信号不算台：可以滤掉干扰/弱信号")
-        self.sq_minus = Gtk.Button(label="−")
-        self.sq_minus.get_style_context().add_class("fn")
-        self.sq_minus.set_size_request(56, 40)
-        self.sq_minus.connect("clicked", lambda *_: self.set_squelch(self.squelch_db() - 2))
-        self.sq_plus = Gtk.Button(label="+")
-        self.sq_plus.get_style_context().add_class("fn")
-        self.sq_plus.set_size_request(56, 40)
-        self.sq_plus.connect("clicked", lambda *_: self.set_squelch(self.squelch_db() + 2))
-        sq_ctl.pack_start(self.sq_minus, True, True, 0)
-        sq_ctl.pack_start(self.sq_plus, True, True, 0)
-        box.pack_start(sq_ctl, False, False, 0)
+        self.sq_label = knobrow("门限", "低于门限的信号不算台：滤掉干扰/弱信号",
+                                lambda: self.set_squelch(self.squelch_db() - 2),
+                                lambda: self.set_squelch(self.squelch_db() + 2))
+        self.gn_label = knobrow("增益", "调大 = 显示更弱的信号；调小 = 只看强台",
+                                lambda: self.set_gain(self.theme.get("gain", 24.0) - 4),
+                                lambda: self.set_gain(self.theme.get("gain", 24.0) + 4))
 
-        self.gn_label, gn_ctl = row("增益 dB", "调大 = 显示更弱的信号；调小 = 只看强台")
-        self.gn_minus = Gtk.Button(label="−")
-        self.gn_minus.get_style_context().add_class("fn")
-        self.gn_minus.set_size_request(56, 40)
-        self.gn_minus.connect("clicked", lambda *_: self.set_gain(self.theme.get("gain", 30.0) - 4))
-        self.gn_plus = Gtk.Button(label="+")
-        self.gn_plus.get_style_context().add_class("fn")
-        self.gn_plus.set_size_request(56, 40)
-        self.gn_plus.connect("clicked", lambda *_: self.set_gain(self.theme.get("gain", 30.0) + 4))
-        gn_ctl.pack_start(self.gn_minus, True, True, 0)
-        gn_ctl.pack_start(self.gn_plus, True, True, 0)
-        box.pack_start(gn_ctl, False, False, 0)
+        zlbl = Gtk.Label(label="缩放")
+        zlbl.get_style_context().add_class("tag")
+        zlbl.set_xalign(0)
+        box.pack_start(zlbl, False, False, 0)
+        zrow = Gtk.Box(spacing=4)
+        zrow.set_homogeneous(True)
+        for text, cb in (("−", lambda: self.zoom_step(1.6)),
+                         ("+", lambda: self.zoom_step(1 / 1.6)),
+                         ("全段", lambda: (self.zoom_reset(), self.sync_zoom_scale()))):
+            b = Gtk.Button(label=text)
+            b.get_style_context().add_class("tiny")
+            b.set_size_request(44, 32)
+            b.connect("clicked", lambda _b, f=cb: f())
+            zrow.pack_start(b, True, True, 0)
+        box.pack_start(zrow, False, False, 0)
 
         rescan = Gtk.Button(label="按门限重筛")
-        rescan.get_style_context().add_class("fn")
+        rescan.get_style_context().add_class("tiny")
+        rescan.set_size_request(-1, 32)
         rescan.set_tooltip_text("用当前门限把已存的频道重新过滤一遍")
         rescan.connect("clicked", lambda *_: self.refilter_stations())
         box.pack_start(rescan, False, False, 0)
@@ -1332,7 +1322,7 @@ class App(Gtk.Window):
         if not hasattr(self, "sq_label"):
             return
         self.sq_label.set_markup("<b>%.0f</b>" % self.squelch_db())
-        self.gn_label.set_markup("<b>%.0f</b>" % float(self.theme.get("gain", 30.0)))
+        self.gn_label.set_markup("<b>%.0f</b>" % float(self.theme.get("gain", 24.0)))
         self.spectrum_view.queue_draw()
 
     # ------------------------------------------------------------ 频道列表
@@ -1416,6 +1406,10 @@ class App(Gtk.Window):
         if not hasattr(self, "station_list"):
             return
         for child in self.station_list.get_children():
+            for w in (child.get_child().get_children() if child.get_child() else []):
+                if isinstance(w, Gtk.Entry) and w.has_focus():
+                    return          # 正在改别名，别把它重建掉
+        for child in self.station_list.get_children():
             self.station_list.remove(child)
         cur = self.radio.freq if hasattr(self, "radio") else 0
         for st in self.stations:
@@ -1427,15 +1421,15 @@ class App(Gtk.Window):
             fl.get_style_context().add_class("stfreq")
             fl.set_xalign(0)
             hb.pack_start(fl, False, False, 0)
-            title = self.station_title(st)
-            if title:
-                tl = Gtk.Label(label=title)
-                tl.get_style_context().add_class("stname")
-                tl.set_ellipsize(3)
-                tl.set_xalign(0)
-                hb.pack_start(tl, True, True, 0)
-            else:
-                hb.pack_start(Gtk.Label(label=""), True, True, 0)
+            ent = Gtk.Entry()
+            ent.set_text(st.get("name", "") or "")
+            ent.set_placeholder_text("别名")
+            ent.set_width_chars(7)
+            ent.get_style_context().add_class("stalias")
+            ent.set_tooltip_text("直接在这里输入别名，回车或点别处即保存")
+            ent.connect("activate", self.on_alias_commit, st)
+            ent.connect("focus-out-event", self.on_alias_commit, st)
+            hb.pack_start(ent, True, True, 0)
             sl = Gtk.Label(label="%d%%" % int(st.get("signal", 0) * 100 / 65535))
             sl.get_style_context().add_class("tag")
             hb.pack_end(sl, False, False, 0)
@@ -1446,6 +1440,15 @@ class App(Gtk.Window):
         self.station_list.show_all()
         self.count_label.set_text("%d 台" % len(self.stations))
         self._list_freq = cur
+
+    def on_alias_commit(self, entry, _ev, st):
+        name = entry.get_text().strip()
+        if name != (st.get("name", "") or ""):
+            st["name"] = name
+            self.save_stations()
+            self.hint = "别名：%s" % (name or "（空）")
+            self.queue_draws()
+        return False
 
     def on_station_activated(self, _lb, row):
         if getattr(row, "freq", None):
@@ -1631,18 +1634,6 @@ class App(Gtk.Window):
             uibox.pack_start(b, True, True, 0)
         area.pack_start(uibox, False, False, 0)
 
-        sbox = Gtk.Box(spacing=10)
-        slbl = Gtk.Label(label="频谱显示")
-        slbl.set_xalign(0)
-        sbox.pack_start(slbl, False, False, 0)
-        for key, name in SCOPE_STYLES:
-            b = Gtk.ToggleButton(label=name)
-            b.get_style_context().add_class("fn")
-            b.set_active(self.theme.get("scope", "bars") == key)
-            b.connect("toggled", self.on_scope_toggled, key)
-            sbox.pack_start(b, True, True, 0)
-        area.pack_start(sbox, False, False, 0)
-
         pbox = Gtk.Box(spacing=10)
         plbl2 = Gtk.Label(label="频谱样式")
         plbl2.set_xalign(0)
@@ -1681,12 +1672,6 @@ class App(Gtk.Window):
         dlg.show_all()
         dlg.run()
         dlg.destroy()
-
-    def on_scope_toggled(self, btn, key):
-        if btn.get_active():
-            self.theme["scope"] = key
-            self.save_theme()
-            self.scope.queue_draw()
 
     def on_spec_toggled(self, btn, key):
         if btn.get_active():
@@ -1909,6 +1894,10 @@ class App(Gtk.Window):
         for s in stations:
             s["ps"] = old.get(s["freq"], "")
         self.stations = stations
+        try:
+            self.waterfall.push_row(self.span[0], self.span[1])
+        except Exception:
+            pass
         self.save_stations()
         self.refresh_station_list()
         self.save_spectrum()
@@ -2013,6 +2002,11 @@ class App(Gtk.Window):
         if not self.entry.has_focus():
             self.entry.set_text("")
         # 频率变了（外部调台/换台）就刷新列表里的"当前台"高亮
+        if int(time.time()) % 5 == 0:                  # 每 5 秒跟一次系统音量
+            v = self.read_volume()
+            if v is not None and v != self.volume:
+                self.volume = v
+                self.knob.queue_draw()
         if getattr(self, "_list_freq", None) != self.radio.freq:
             self.refresh_station_list()
         if self.audio and not self.bridge:             # 桥掉了就自动重拉一次
@@ -2037,7 +2031,11 @@ class App(Gtk.Window):
             return
         self._closing = True
         try:
-            self.scope.stop()
+            self.stop_sweep()
+        except Exception:
+            pass
+        try:
+            self.stop_record()
         except Exception:
             pass
         self.stop_bridge()
