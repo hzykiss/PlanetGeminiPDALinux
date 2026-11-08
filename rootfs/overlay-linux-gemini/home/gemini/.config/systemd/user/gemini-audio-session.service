@@ -1,0 +1,17 @@
+[Unit]
+Description=Re-assert the Gemini audio routing once the sound server is up
+Documentation=file:///usr/local/bin/gemini-audio
+After=pipewire.service wireplumber.service
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+# WirePlumber 初始化声卡时会把自己的一套混音默认值写进来：实测开机后
+# "Headphone Volume" 会被清成 0,0（= -10 dB），耳机音量几乎听不见。
+# 系统级的 gemini-audio-route.service 跑在会话之前，管不到这一点，所以
+# 这里等默认 sink 真的出现、再等 5 秒让 WirePlumber 写完，然后补一次路由。
+ExecStart=/bin/sh -c 'for i in $(seq 40); do wpctl inspect @DEFAULT_AUDIO_SINK@ >/dev/null 2>&1 && break; sleep 1; done; sleep 5; exec /usr/local/bin/gemini-audio auto'
+
+[Install]
+WantedBy=default.target

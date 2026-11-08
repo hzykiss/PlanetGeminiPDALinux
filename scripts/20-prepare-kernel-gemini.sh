@@ -159,7 +159,8 @@ for p in \
 	patches/kernel/0062-drm-mediatek-mt6797-small-framebuffer.patch \
 	patches/kernel/0063-input-matrix-keypad-poll-override.patch \
 	patches/kernel/0064-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch \
-	patches/kernel/0065-input-matrix-keypad-adaptive-poll.patch; do
+	patches/kernel/0065-input-matrix-keypad-adaptive-poll.patch \
+	patches/kernel/0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

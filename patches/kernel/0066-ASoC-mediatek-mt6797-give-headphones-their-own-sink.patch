@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 20:56:13 +0800
+Subject: [PATCH] ASoC: mediatek: mt6797: give the headphones their own DAPM sink
+
+"Speaker" was the only sink keeping the codec Headphone L/R widgets powered,
+and WirePlumber switches the Speaker pin off as soon as a jack is inserted.
+The Headphone L/R buffers then lost power, so plugging headphones in made
+everything silent (headphones and speaker alike).
+
+Add a dedicated "Headphone Out" sink (named so it does not clash with the
+"Headphone Jack" jack kcontrol) and stop forcing the Speaker pin off: the
+external amplifiers keep following jack detection plus Speaker Override.
+
+---
+--- a/sound/soc/mediatek/mt6797/mt6797-mt6351.c
++++ b/sound/soc/mediatek/mt6797/mt6797-mt6351.c
+@@ -225,9 +225,15 @@
+ 	struct snd_soc_component *codec = NULL;
+ 	int ret;
+ 
+-	ret = snd_soc_dapm_disable_pin(snd_soc_card_to_dapm(card), "Speaker");
+-	if (ret || !device_property_read_bool(card->dev, "mediatek,headset-jack"))
+-		return ret;
++	/*
++	 * "Speaker" 这个引脚开关曾经默认关闭，而它是 codec Headphone L/R 的
++	 * 唯一 sink；WirePlumber 插上耳机时会把它关掉，于是 Headphone L/R 一路
++	 * 断电 —— 表现为"插了耳机反而没有任何声音"。现在耳机有自己的 sink
++	 * ("Headphone Out")，Speaker 只表示外放功放，默认让它上电，
++	 * 功放通断交给耳机检测 + Speaker Override。
++	 */
++	if (!device_property_read_bool(card->dev, "mediatek,headset-jack"))
++		return 0;
+ 	for_each_card_rtds(card, rtd) {
+ 		if (!strcmp(rtd->dai_link->name, "Primary Codec")) {
+ 			codec = snd_soc_rtd_to_codec(rtd, 0)->component;
+@@ -307,6 +313,9 @@
+  * needed to select the internal AIN0 microphone and is not driven here.
+  */
+ static const struct snd_soc_dapm_widget gemini_widgets[] = {
++	/* 耳机插孔自己的 sink：不依赖 Speaker 引脚，耳机缓冲才能独立上电。
++	 * 名字不能叫 "Headphone Jack"——那是耳机检测的 kcontrol 名字。 */
++	SND_SOC_DAPM_HP("Headphone Out", NULL),
+ 	SND_SOC_DAPM_SPK("Speaker", gemini_speaker_event),
+ 	SND_SOC_DAPM_SUPPLY("Gemini Mic Enable", SND_SOC_NOPM, 0, 0,
+ 			    gemini_mic_event,
+@@ -315,6 +324,8 @@
+ 
+ static const struct snd_soc_dapm_route gemini_routes[] = {
+ 	/* The shipped HAL uses int_hp_buf, then the external amplifiers. */
++	{ "Headphone Out", NULL, "Headphone L" },
++	{ "Headphone Out", NULL, "Headphone R" },
+ 	{ "Speaker", NULL, "Headphone L" },
+ 	{ "Speaker", NULL, "Headphone R" },
+ 	{ "PGA L", NULL, "Gemini Mic Enable" },
