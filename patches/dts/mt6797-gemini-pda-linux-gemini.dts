@@ -799,10 +799,16 @@
 			MATRIX_KEY(6, 6, KEY_0)>;
 		status = "okay";
 		/*
-		 * Keep the successful generic polling contract exact. There is no measured
-		 * bounce interval, so do not invent debounce-delay-ms.
+		 * No poll-interval: gpio-matrix-keypad then runs in row interrupt
+		 * mode, scanning the matrix only when the AW9523 asserts INT
+		 * (GPIO87/EINT10).  With poll-interval the driver rescans every
+		 * 20 ms even at idle, which measured ~940 i2c transfers a second
+		 * plus ~4 % of one core in kworkers.  There is no measured bounce
+		 * interval, so do not invent debounce-delay-ms.
+		 *
+		 * Recovery if the interrupt never fires: poll_override (see the
+		 * expander node above).
 		 */
-		poll-interval = <20>;
 		col-scan-delay-us = <2>;
 	};
 
@@ -1358,10 +1364,10 @@
 		regulator-max-microvolt = <3000000>;
 	};
 
-	/* Vendor MMC1 signalling rail: VMC, kept out of the 1.8 V UHS mode. */
+	/* Vendor MMC1 signalling rail: VMC, 3.0 V or 1.8 V for UHS signalling. */
 	mt6351_vmc_reg: ldo-vmc {
 		regulator-name = "vmc";
-		regulator-min-microvolt = <3000000>;
+		regulator-min-microvolt = <1800000>;
 		regulator-max-microvolt = <3000000>;
 	};
 };
@@ -1595,6 +1601,14 @@
 		};
 	};
 
+	/*
+	 * microSD pads with the vendor driver's settings, now that MT6797 pinctrl
+	 * describes the MSDC1 pull/drive/slew fields (patch 0053): CMD and DAT
+	 * pulled up through R0, CLK pulled down through R1, TDSEL 0xc.  At 3.3 V
+	 * the drive is 14 mA and RDSEL 0xc; for 1.8 V signalling CMD/DAT drop to
+	 * 8 mA, CLK to 10 mA and RDSEL to 0.  Before this the slot read 6.4 MB/s
+	 * and the UHS links died under sustained load.
+	 */
 	microsd_mmc1_pins: microsd-mmc1-pins {
 		pins-cmd-dat {
 			pinmux = <MT6797_GPIO129__FUNC_MSDC1_CMD>,
@@ -1602,20 +1616,23 @@
 				 <MT6797_GPIO131__FUNC_MSDC1_DAT1>,
 				 <MT6797_GPIO132__FUNC_MSDC1_DAT2>,
 				 <MT6797_GPIO133__FUNC_MSDC1_DAT3>;
-			drive-strength = <8>;
+			drive-strength = <14>;
 			input-enable;
 			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+			mediatek,tdsel = <12>;
+			mediatek,rdsel = <12>;
 		};
+
 		pins-clk {
 			pinmux = <MT6797_GPIO134__FUNC_MSDC1_CLK>;
-			drive-strength = <8>;
+			drive-strength = <14>;
+			input-enable;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+			mediatek,tdsel = <12>;
+			mediatek,rdsel = <12>;
 		};
 	};
 
-	/*
-	 * 1.8 V signalling: weaker driver and the input path enabled, otherwise
-	 * SDR50/SDR104 sit in the CRC-retry regime (~3-8 MB/s instead of ~50).
-	 */
 	microsd_mmc1_pins_uhs: microsd-mmc1-uhs-pins {
 		pins-cmd-dat {
 			pinmux = <MT6797_GPIO129__FUNC_MSDC1_CMD>,
@@ -1623,13 +1640,20 @@
 				 <MT6797_GPIO131__FUNC_MSDC1_DAT1>,
 				 <MT6797_GPIO132__FUNC_MSDC1_DAT2>,
 				 <MT6797_GPIO133__FUNC_MSDC1_DAT3>;
-			drive-strength = <6>;
+			drive-strength = <8>;
 			input-enable;
 			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+			mediatek,tdsel = <12>;
+			mediatek,rdsel = <0>;
 		};
+
 		pins-clk {
 			pinmux = <MT6797_GPIO134__FUNC_MSDC1_CLK>;
-			drive-strength = <6>;
+			drive-strength = <10>;
+			input-enable;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+			mediatek,tdsel = <12>;
+			mediatek,rdsel = <0>;
 		};
 	};
 };
@@ -2164,17 +2188,26 @@
 		#gpio-cells = <2>;
 		gpio-ranges = <&aw9523 0 0 16>;
 		/*
-		 * GPIO87/EINT10 is retained in keyboard_soc_pins as a hardware
-		 * fact, but this base candidate does not publish an AW9523 IRQ
-		 * domain. The reviewed keyboard path polls; an IRQ experiment must
-		 * add and validate the complete parent/domain contract explicitly.
+		 * The expander's INT output is GPIO87/EINT10, level low; the pad
+		 * mux is set by keyboard_soc_pins. Publishing the IRQ domain is
+		 * what lets gpio-matrix-keypad ask for a per-row interrupt, so a
+		 * key press triggers one scan instead of the driver scanning the
+		 * whole matrix 50 times a second: idle I2C5 traffic falls from
+		 * ~940 transfers/s to zero and the 100 ms slow-poll first-key
+		 * latency disappears (reference: ixoo/gemini-pda-mainline
+		 * experiments/2026-10-31-keyboard-eint10, 19 boots on mainline).
+		 *
+		 * If the interrupt path ever breaks the keyboard is absent at
+		 * boot; recover over SSH with
+		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override
+		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/unbind
+		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/bind
 		 */
+		interrupt-parent = <&pio>;
+		interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
 		reset-gpios = <&pio 58 GPIO_ACTIVE_HIGH>;
-		/*
-		 * The base candidate intentionally does not publish the expander's
-		 * untested parent interrupt domain. gpio-matrix-keypad selects polling
-		 * below, so it will not request row GPIO interrupts either.
-		 */
 		status = "okay";
 
 		keyboard_matrix_row_pins: keyboard-matrix-row-pins {
@@ -2874,19 +2907,17 @@
 	pinctrl-1 = <&microsd_mmc1_pins_uhs>;
 	bus-width = <4>;
 	/*
-	 * Default speed (25 MHz) only gives 4.9 MB/s.  SD high speed is 50 MHz
-	 * at 3.3 V, i.e. no 1.8 V signalling transition, and the same pads run
-	 * the eMMC at 48 MHz DDR52 without trouble, so enable it.  UHS stays
-	 * off (no-1-8-v below).
-	 */
-	/*
-	 * High speed (50 MHz, 3.3 V) is the fastest *stable* mode here: the
-	 * UHS-I modes do negotiate (SDR104 at 192 MHz/1.8 V reads 48-69 MB/s
-	 * briefly) but the link degrades to 3-4 MB/s under sustained load even
-	 * with the UHS pad state, so they stay off.
+	 * SD high speed only: 50 MHz, 4 bits, 3.3 V.  UHS was retried on
+	 * 2026-11-08 with the vendor pad settings above: SDR104 negotiated at
+	 * 192 MHz/1.8 V and SDR50 at 96 MHz/1.8 V, both read 11.4 MB/s for the
+	 * first 512 MiB and then fell into I/O-error retries (SDR50 wedged a
+	 * 512 MiB read outright), so the link is not usable above high speed on
+	 * this unit.  The pad fields stay: they are what makes high speed reach
+	 * ~11 MB/s instead of 6.4 MB/s.
 	 */
 	max-frequency = <50000000>;
 	cap-sd-highspeed;
+	disable-wp;
 	broken-cd;
 	vmmc-supply = <&mt6351_vmch_reg>;
 	vqmmc-supply = <&mt6351_vmc_reg>;

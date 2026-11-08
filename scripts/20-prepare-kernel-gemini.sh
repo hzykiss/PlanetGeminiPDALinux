@@ -144,7 +144,11 @@ for p in \
 	patches/kernel/0047-power-clamp-input-current-to-port-type.patch \
 	patches/kernel/0048-power-sdp-default-1p5a.patch \
 	patches/kernel/0049-input-matrix-keypad-adaptive-poll.patch \
-	patches/kernel/0050-drm-mediatek-mt6797-small-framebuffer.patch; do
+	patches/kernel/0050-drm-mediatek-mt6797-small-framebuffer.patch \
+	patches/kernel/0051-input-matrix-keypad-poll-override.patch \
+	patches/kernel/0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch \
+	patches/kernel/0053-pinctrl-mediatek-mt6797-describe-msdc1-pad-fields.patch \
+	patches/kernel/0054-pinctrl-aw9523-no-default-irq-trigger.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

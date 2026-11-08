@@ -118,3 +118,25 @@ CONFIG_USB_UAS=y
 CONFIG_EXFAT_FS=y
 CONFIG_NTFS3_FS=y
 CONFIG_NTFS3_LZX_XPRESS=y
+
+# Performance events.  The 7.2.9 config has CONFIG_PERF_EVENTS off, so perf had
+# nothing but software events even once the MT6797 PMU was described in the
+# device tree (patch 0052 describes it: all ten cores report on PPI 7).
+# Hardware counters per core (cycles, instructions, cache and branch events)
+# are what makes profiling the compositor, the boot path and the idle load
+# possible at all; the cost is a little image size.
+# DO NOT enable these without rebuilding the rootfs modules too.
+#
+# CONFIG_PERF_EVENTS is a #ifdef inside struct trace_event_class and
+# struct trace_event_call, so turning it on changes the layout of the
+# tracepoint structures every module embeds.  A kernel with it enabled and the
+# modules from an older rootfs then panics on the first module that registers a
+# tracepoint: measured 2026-11-08, udev loading gpu_sched.ko gave
+# "Unable to handle kernel execute from non-executable memory", PC inside
+# str__gpu_scheduler__trace_system_name (a string), i.e. the kernel read a
+# function pointer where the module had stored a string, and panic=5 turned
+# that into a boot loop.  Re-enable it together with a rootfs build so the
+# modules match; the MT6797 PMU node in the device tree (patch 0052) then makes
+# perf report hardware counters instead of software events only.
+# CONFIG_PERF_EVENTS=y
+# CONFIG_HW_PERF_EVENTS=y

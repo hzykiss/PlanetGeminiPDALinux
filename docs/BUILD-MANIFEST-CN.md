@@ -441,6 +441,10 @@ patch 0047-power-clamp-input-current-to-port-type.patch
 patch 0048-power-sdp-default-1p5a.patch
 patch 0049-input-matrix-keypad-adaptive-poll.patch
 patch 0050-drm-mediatek-mt6797-small-framebuffer.patch
+patch 0051-input-matrix-keypad-poll-override.patch
+patch 0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch
+patch 0053-pinctrl-mediatek-mt6797-describe-msdc1-pad-fields.patch
+patch 0054-pinctrl-aw9523-no-default-irq-trigger.patch
 
 <!-- MANIFEST-END -->
 

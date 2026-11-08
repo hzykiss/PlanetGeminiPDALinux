@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 14:54:31 +0800
+Subject: [PATCH] pinctrl: aw9523: do not set a default IRQ trigger
+
+With the expander described with an interrupt parent, gpiolib warns at probe:
+
+  /i2c@1101c000/gpio-expander@5b: Ignoring 3 default trigger
+
+plus a WARNING backtrace from gpiochip_add_irqchip().  With a firmware node the
+default trigger is ignored anyway, and every consumer sets its own trigger when
+it requests a pin interrupt (gpio-matrix-keypad asks for RISING|FALLING), so
+leave default_type as IRQ_TYPE_NONE.
+---
+--- a/drivers/pinctrl/pinctrl-aw9523.c
++++ b/drivers/pinctrl/pinctrl-aw9523.c
+@@ -824,7 +824,13 @@
+ 	girq->parent_handler = NULL;
+ 	girq->num_parents = 0;
+ 	girq->parents = NULL;
+-	girq->default_type = IRQ_TYPE_EDGE_BOTH;
++	/*
++	 * IRQ_TYPE_NONE: with a firmware node gpiolib ignores a default trigger
++	 * anyway and warns "Ignoring 3 default trigger" at probe, and every
++	 * consumer (gpio-matrix-keypad asks for RISING|FALLING) sets its own
++	 * trigger when it requests the pin.
++	 */
++	girq->default_type = IRQ_TYPE_NONE;
+ 	girq->handler = handle_simple_irq;
+ 	girq->threaded = true;
+ 

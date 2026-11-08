@@ -947,3 +947,66 @@ mediatek-drm mediatek-drm.1.auto: [drm:drm_internal_framebuffer_create]
 `patch_*`/`check_*`；② 把受影响的包名加到那个 `.hook` 的 `Target` 列表；③ 在
 `docs/BUILD-MANIFEST-CN.md` 里登记（`cfg` 那行 + 人读表）。只做第 ① 步的话，下次
 `pacman -Syu` 就悄悄丢掉了。
+
+## 22. ✅ 键盘改走行中断（EINT10）：空闲 i2c 从 940/s 到 0（2026-11-08）
+
+参考实现：`ixoo/gemini-pda-mainline` 的 `experiments/2026-10-31-keyboard-eint10`
+（mainline 上 19 次开机验证）。我们只差设备树：三个前置条件上游 7.2.9 已经都有——
+`pinctrl-mtk-mt6797.h` 里 GPIO61–68/85–93 的 `MTK_EINT_FUNCTION(1, n)`（EINT mux 模式，
+ixoo 当年的 0377）、`pinctrl-aw9523.c` 的 irqchip/nested domain、`matrix_keypad.c` 的行中断路径
+（`poll_interval_ms == 0` 时走它）。
+
+| 项 | 改法 |
+| --- | --- |
+| 设备树（`patches/dts/…gemini.dts`） | aw9523 节点加 `interrupt-parent = <&pio>; interrupts = <87 IRQ_TYPE_LEVEL_LOW>; interrupt-controller; #interrupt-cells = <2>;`；`keyboard-matrix` **删掉 `poll-interval = <20>`** |
+| 内核补丁 0051 | `matrix_keypad.poll_override`（0=听设备树、<0=强制行中断、>0=强制轮询该毫秒数），probe 时读；打断时可在 SSH 里退回：`echo 20 > /sys/module/matrix_keypad/parameters/poll_override` + unbind/bind |
+| 内核补丁 0054 | aw9523 `girq->default_type = IRQ_TYPE_NONE`，否则 gpiolib 在 probe 打 `Ignoring 3 default trigger` + 一条 WARNING 回溯 |
+
+实测（2026-11-08，A 机，`gemini-boot-kbdirq-pads.img`）：
+
+| 指标 | 改前（自适应轮询） | 改后（行中断） |
+| --- | --- | --- |
+| 空闲 i2c-6 传输（IRQ 223） | ~940/s | **0/10 s** |
+| 空闲 EINT10 | — | **0/10 s** |
+| 行中断线 | 无 | 8 条 `aw9523 0..7 Edge matrix-keypad` |
+| 首键延迟 | 最多 100 ms（慢轮询） | 按键即触发扫描 |
+| 启动 | 11.5 s | 11.3 s（无变化，键盘不在关键路径） |
+| 启动日志 | — | `matrix-keypad keyboard-matrix: row interrupt mode` |
+
+## 23. ⛔ microSD UHS：pad 字段补上了，链接仍然不可用（2026-11-08）
+
+ixoo 的做法（补丁 0606/0609/0612–0614）分三层：SD 高速 50 MHz（23 MB/s）→ UHS SDR50
+（43 MiB/s）→ SDR104（86 MiB/s），关键是 **MSDC1 pad 的 pull/drive/TDSEL/RDSEL 按 vendor 数值配**。
+他们把字段映射补进了 `pinctrl-mt6797.c`（我们缺 `tdsel`/`rdsel` 的 129–134 项），设备树里
+3.3 V 用 14 mA/TDSEL 0xc/RDSEL 0xc，1.8 V 用 8 mA（CLK 10 mA）/RDSEL 0。
+
+我们照抄了（内核 0053 + 设备树 pad 数值 + `disable-wp` + `vmc` 允许 1.8 V），结果：
+
+| 配置 | 协商结果 | 实测 |
+| --- | --- | --- |
+| 只开 SD 高速 50 MHz（当前） | `new high speed SDXC` | 6.2–6.5 MB/s，64 MiB 分块读全部正常 |
+| SDR50（96 MHz/1.8 V） | `new UHS-I speed SDR50` | 首个 512 MiB 11.4 MB/s，随后整块读**卡死**（dd 超时） |
+| SDR104（192 MHz/1.8 V） | `new UHS-I speed SDR104` | 首个 512 MiB 11.4 MB/s，随后 `I/O error, dev mmcblk1 … READ` 连续重试掉到 1.4–2.5 MB/s |
+
+结论：pad 设置不是全部原因，**这张卡在 UHS 下长读会出错/卡死**；而且它本身很慢
+（分块读稳定 6.2–6.5 MB/s，远低于 50 MHz 4-bit 的 25 MB/s 总线上限），所以也测不出链接上限。
+UHS 因此保持关闭，但 **pad 字段（0053）和 vendor pad 数值保留**——它们是高速模式时序质量的
+前提。换一张好卡（ixoo 那张 SDXC 到 86 MiB/s）时可以只改设备树 `sd-uhs-*` 属性复测。
+
+## 24. ⚠️ CONFIG_PERF_EVENTS 打开会让内核反复重启（2026-11-08，踩过）
+
+想给 `perf` 加硬件计数器时，除了在 `mt6797.dtsi` 里补 PMU 节点（补丁 0052），还必须打开
+`CONFIG_PERF_EVENTS`。**只改内核、不重编 rootfs 里的模块 = 开机循环**：
+
+- `CONFIG_PERF_EVENTS` 是 `struct trace_event_class` / `struct trace_event_call` 里的 `#ifdef`，
+  打开它**改变所有模块内嵌的 tracepoint 结构布局**；rootfs 里旧模块按旧布局注册，
+  新内核读到的"函数指针"其实是模块里的字符串。
+- 现场：`udev` 加载 `gpu_sched.ko` 时
+  `Unable to handle kernel execute from non-executable memory at ffff80007980c990`，
+  `pc : str__gpu_scheduler__trace_system_name`，Code 段是 ASCII `(null` —— 跳进了字符串；
+  随后 `Kernel panic - not syncing: Oops: Fatal exception`，`panic=5` 于是在**每 ~75 s 重启一次**。
+- 证据来源：`/sys/fs/pstore/console-ramoops-0`（重启后仍在），所以"为什么反复重启"不用猜，
+  直接读 pstore。
+- 处理：`patches/config/gemini-arch-linux-gemini.fragment` 里把这两项**注释掉并写明原因**；
+  真要开 perf 就同时重建 rootfs（模块随之重编）或把新模块树整份推到设备再 `depmod`。
+- PMU 节点（0052）留着无害：`PERF_EVENTS` 关闭时 `ARM_PMUV3` 不编译，节点不被使用。

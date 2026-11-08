@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 14:54:31 +0800
+Subject: [PATCH] Input: matrix_keypad: add a runtime scan-mode override
+
+Interrupt mode depends on the expander publishing an IRQ domain and on the
+SoC pad reaching the EINT block: when either is wrong the keyboard is simply
+absent at boot.  poll_override (0 = follow the device tree, <0 = row
+interrupts, >0 = polling at that interval) is read at probe, so a broken
+interrupt path can be undone over SSH on the running system instead of needing
+a new boot image:
+
+  echo 20 > /sys/module/matrix_keypad/parameters/poll_override
+  echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/unbind
+  echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/bind
+
+Also log the mode, so dmesg says "row interrupt mode" when the device tree
+does not ask for polling.
+---
+--- a/drivers/input/keyboard/matrix_keypad.c
++++ b/drivers/input/keyboard/matrix_keypad.c
+@@ -38,6 +38,23 @@
+ #define MATRIX_IDLE_SCANS	25	/* 25 x 20 ms = 0.5 s of silence */
+ #define MATRIX_IDLE_POLL_MS	100
+ 
++/*
++ * Runtime override of the scan mode, read at probe.  0 keeps whatever the
++ * device tree says; a negative value forces row interrupts; a positive value
++ * forces polling at that interval in milliseconds.
++ *
++ * This exists because interrupt mode depends on the expander publishing an
++ * IRQ domain and on the SoC pad actually reaching the EINT block: if either is
++ * wrong the keyboard is simply absent at boot.  With the override a broken
++ * interrupt path can be undone over SSH on the running system
++ * (echo 20 > /sys/module/matrix_keypad/parameters/poll_override, then unbind
++ * and bind keyboard-matrix) instead of needing a new boot image.
++ */
++static int poll_override;
++module_param(poll_override, int, 0644);
++MODULE_PARM_DESC(poll_override,
++		 "0: use the device tree, <0: row interrupts, >0: polling interval in ms");
++
+ struct matrix_keypad {
+ 	struct input_dev *input_dev;
+ 	unsigned int row_shift;
+@@ -510,6 +527,13 @@
+ 	device_property_read_u32(&pdev->dev, "poll-interval",
+ 				 &keypad->poll_interval_ms);
+ 
++	if (poll_override) {
++		if (poll_override < 0)
++			keypad->poll_interval_ms = 0;
++		else
++			keypad->poll_interval_ms = poll_override;
++	}
++
+ 	err = matrix_keypad_init_gpio(pdev, keypad);
+ 	if (err)
+ 		return err;
+@@ -565,6 +589,8 @@
+ 			 "polling mode, interval %u ms (adaptive: %u ms after %d idle scans)\n",
+ 			 keypad->poll_interval_ms, MATRIX_IDLE_POLL_MS,
+ 			 MATRIX_IDLE_SCANS);
++	else
++		dev_info(&pdev->dev, "row interrupt mode\n");
+ 
+ 	return 0;
+ }

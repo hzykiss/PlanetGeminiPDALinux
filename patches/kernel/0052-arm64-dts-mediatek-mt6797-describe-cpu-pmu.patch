@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 14:54:31 +0800
+Subject: [PATCH] arm64: dts: mediatek: mt6797: describe the CPU PMU
+
+All ten cores signal their PMU overflow on PPI 7 (INTID 23) as a level-low
+per-CPU interrupt.  Without the node the ARMv8 PMU driver never probes and
+perf offers software events only.
+
+Note that CONFIG_PERF_EVENTS is still off in the Arch fragment: turning it on
+changes struct trace_event_class/trace_event_call layout, so it has to be
+enabled together with a rootfs build whose modules match (measured 2026-11-08:
+a perf-enabled kernel with the previous rootfs panicked in gpu_sched.ko's
+tracepoint registration and panic=5 turned that into a boot loop).
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -256,6 +256,17 @@
+ 			status = "disabled";
+ 		};
+ 	};
++	/*
++	 * All ten cores signal their PMU overflow on PPI 7 (INTID 23) as a
++	 * level-low per-CPU interrupt.  Without this node the ARMv8 PMU driver
++	 * never probes and perf only offers software events.
++	 */
++	pmu {
++		compatible = "arm,armv8-pmuv3";
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW>;
++	};
++
+ 	timer {
+ 		compatible = "arm,armv8-timer";
+ 		interrupt-parent = <&gic>;
