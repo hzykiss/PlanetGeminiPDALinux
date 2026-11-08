@@ -968,10 +968,20 @@ mainline 树上 19 次开机可用）。我们照抄设备树改动后**键盘�
 
 ## 23. ⛔ microSD UHS：pad 字段补上了，链接仍然不可用（2026-11-08）
 
-ixoo 的做法（补丁 0606/0609/0612–0614）分三层：SD 高速 50 MHz（23 MB/s）→ UHS SDR50
-（43 MiB/s）→ SDR104（86 MiB/s），关键是 **MSDC1 pad 的 pull/drive/TDSEL/RDSEL 按 vendor 数值配**。
-他们把字段映射补进了 `pinctrl-mt6797.c`（我们缺 `tdsel`/`rdsel` 的 129–134 项），设备树里
-3.3 V 用 14 mA/TDSEL 0xc/RDSEL 0xc，1.8 V 用 8 mA（CLK 10 mA）/RDSEL 0。
+**ixoo（gemini-pda-mainline）并没有在真机上驱动成功 UHS**（2026-11-08 复核其 HEAD 仓库）：
+他们的 MSDC 工作全是**离线证据**，README 原文 "It is offline evidence, not a mainline microSD
+test."，且 live 采集里 `microsd_present=0`、`microsd_clock_hz=0`、`microsd_timing=legacy`
+（当时插槽里没卡），结论写着 "MSDC1 UHS voltage switching remain opt-in later milestones
+after runtime validation … no mainline image has yet been booted on the Gemini"。
+他们可供借鉴的只有三样：vendor DTS 合同（`&mmc1` 200 MHz、`sd-uhs-sdr12/25/50/104`、
+DDR50 关掉）、`pinctrl-mt6797.c` 里 129–134 的 `tdsel`/`rdsel` 字段映射（我们缺，见补丁 0053）、
+3.3 V（14 mA/TDSEL 0xc/RDSEL 0xc）与 1.8 V（8 mA，CLK 10 mA/RDSEL 0）两套 pad 数值。
+
+⚠️ 更正：本项早期写的"ixoo 补丁 0606/0609/0612–0614"和"SDR50 43 MiB/s / SDR104 86 MiB/s"
+在他们的仓库里**都不存在**（proposals 最大 0578、v7.1.3 最大 0546），43/86 是按总线算的理论值
+（96 MHz×4/8 = 48、192 MHz×4/8 = 96，扣协议开销约 43/86），不是任何一方的实测。
+所以"主线能不能跑 UHS"目前只有我们这台机器试过：SDR50/SDR104 都能协商成功，但长读出错 ——
+属 1.8 V pad 与 tuning 问题，不是卡慢、也不是 IP 不支持。
 
 我们照抄了（内核 0053 + 设备树 pad 数值 + `disable-wp` + `vmc` 允许 1.8 V），结果：
 

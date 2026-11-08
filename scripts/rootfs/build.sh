@@ -220,6 +220,13 @@ printf 'nameserver 223.5.5.5\nnameserver 1.1.1.1\n' > "$ROOT/etc/resolv.conf"
 stage "overlay / 文档 / 内核模块" 3
 
 cp -a /overlay/. "$ROOT/"
+# 老版本用"用户级同名 D-Bus 服务文件"顶掉 plasma-workspace 的 plasma_waitforname，
+# 现在改成由 gemini-image-patches 直接改写包内那份（见该脚本第 4 条）。overlay 里的
+# 文件已删，但 REUSE 构建是从 cache/rootfs-base-*.tar.zst 解包的，cp -a 不会删除文件，
+# 所以这里显式清掉，否则 dbus-broker 还是会打一条 error 级的 duplicate name。
+rm -f "$ROOT/home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service"
+rmdir "$ROOT/home/gemini/.local/share/dbus-1/services" \
+      "$ROOT/home/gemini/.local/share/dbus-1" 2>/dev/null || true
 mkdir -p "$ROOT/usr/share/doc/gemini"
 cp -a /docs/. "$ROOT/usr/share/doc/gemini/"
 install -d "$ROOT/usr/lib/modules"
