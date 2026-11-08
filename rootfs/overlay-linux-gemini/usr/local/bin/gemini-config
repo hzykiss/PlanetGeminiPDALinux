@@ -67,7 +67,7 @@ known_feature() {
 
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
-	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|touchpad) echo 0 ;;
+	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|touchpad|bat37) echo 0 ;;
 	lidpower|lidgpu|lidwifi|lidbt|lidcpuoff) echo 0 ;;
 	*)                               echo 1 ;;
 	esac
