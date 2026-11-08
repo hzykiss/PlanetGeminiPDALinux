@@ -98,6 +98,13 @@ class Radio:
     def signal(self):
         return self._tuner().signal
 
+    def read_freq(self):
+        """别的程序（比如命令行的 fm）改了频率也能读回来。"""
+        f = Frequency()
+        f.tuner, f.type = 0, V4L2_TUNER_RADIO
+        fcntl.ioctl(self.fd, VIDIOC_G_FREQUENCY, f)
+        return int(round(f.frequency / 16.0))
+
     def stereo(self):
         return bool(self._tuner().rxsubchans & TUNER_SUB_STEREO)
 
@@ -208,6 +215,7 @@ class App(Gtk.Window):
         self.audio = audio
         self.bridge = None
         self.scanning = False
+        self.output = "auto"
         self.presets = self.load_presets()
 
         header = Gtk.HeaderBar()
@@ -222,6 +230,13 @@ class App(Gtk.Window):
         self.mono_btn = Gtk.ToggleButton(label="单声道")
         self.mono_btn.connect("clicked", self.on_mono)
         header.pack_end(self.mono_btn)
+
+        self.out_box = Gtk.ComboBoxText()
+        for oid, label in (("auto", "自动"), ("headphone", "耳机"), ("speaker", "外放")):
+            self.out_box.append(oid, label)
+        self.out_box.set_tooltip_text("声音走耳机还是外放（自动 = 插了耳机走耳机）")
+        self.out_box.connect("changed", self.on_output_changed)
+        header.pack_end(self.out_box)
         self.set_titlebar(header)
 
         try:
@@ -312,6 +327,7 @@ class App(Gtk.Window):
         self.hint.set_xalign(0)
         box.pack_start(self.hint, False, False, 0)
 
+        self.out_box.set_active_id(self.output)
         self.refresh_presets()
         self.update_freq()
         self.connect("destroy", self.on_destroy)
@@ -324,12 +340,26 @@ class App(Gtk.Window):
             self.hint_extra = "（没装 gemini-fm-audio，不会有声音）"
             return
         try:
-            subprocess.run([BRIDGE, "on", f"{khz / 1000:.1f}"], check=False,
+            subprocess.run([BRIDGE, "on", f"{khz / 1000:.1f}", f"--{self.output}"], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=20)
             self.bridge = True
         except Exception:
             self.bridge = None
+
+    def on_output_changed(self, box):
+        mode = box.get_active_id()
+        if not mode:
+            return
+        self.output = mode
+        self.save_presets()
+        if self.bridge and os.access(BRIDGE, os.X_OK):
+            try:
+                subprocess.run([BRIDGE, "route", mode], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=10)
+            except Exception:
+                pass
 
     def stop_bridge(self):
         if self.bridge:
@@ -366,6 +396,16 @@ class App(Gtk.Window):
         sig = t.signal
         self.level.set_value(max(0, sig))
         self.chan_label.set_text(f"{sig}  {'立体声' if t.rxsubchans & TUNER_SUB_STEREO else '单声道'}")
+        try:
+            real = self.radio.read_freq()
+        except OSError:
+            real = self.radio.freq
+        if real != self.radio.freq:
+            self.radio.freq = real
+            self.radio.ps = self.radio.rt = ""
+            self.radio._blocks.clear()
+            self.update_freq()
+            self.mark_active()
         self.radio.poll_rds()
         ps, rt = clean(self.radio.ps), clean(self.radio.rt)
         if ps:
@@ -383,14 +423,18 @@ class App(Gtk.Window):
     def load_presets(self):
         try:
             with open(PRESETS) as f:
-                return sorted({int(x) for x in json.load(f)})
+                data = json.load(f)
         except Exception:
             return [91400, 101700, 97400, 105200]
+        if isinstance(data, list):
+            return sorted({int(x) for x in data})
+        self.output = data.get("output", "auto")
+        return sorted({int(x) for x in data.get("presets", [])})
 
     def save_presets(self):
         os.makedirs(os.path.dirname(PRESETS), exist_ok=True)
         with open(PRESETS, "w") as f:
-            json.dump(self.presets, f)
+            json.dump({"presets": self.presets, "output": self.output}, f)
 
     def refresh_presets(self, title="预置台"):
         self.list_title.set_text(title)

@@ -14,6 +14,7 @@
 #   gemini-audio status            # cards, current routing, levels
 #   gemini-audio speaker           # route to the internal speakers
 #   gemini-audio headphone         # route to the headphone jack
+#   gemini-audio auto              # headphone if plugged in, else speakers
 #   gemini-audio test              # 2 s 440 Hz tone on the speaker
 #   gemini-audio record FILE [SEC] # capture from the built-in mic
 set -u
@@ -83,7 +84,24 @@ speaker)
 headphone)
 	playback_route
 	cset 'Speaker Switch' 0
+	# 耳机口自己有输出音量（0..18，0 = 静音），不设就一点声音都没有
+	cset 'Headphone Volume' 18,18
 	echo "routed to the headphone jack (external amplifiers off)"
+	;;
+auto)
+	# 插了耳机就走耳机（耳机线同时是 FM 天线），否则走外放
+	jack=$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null |
+		sed -n 's/^ *: values=//p')
+	if [ "$jack" = on ]; then
+		playback_route
+		cset 'Speaker Switch' 0
+		cset 'Headphone Volume' 18,18
+		echo "routed to the headphone jack (jack on)"
+	else
+		playback_route
+		cset 'Speaker Switch' 1
+		echo "routed to the internal speakers (no headphones)"
+	fi
 	;;
 test)
 	playback_route
@@ -100,5 +118,5 @@ record)
 	timeout $((secs + 3)) arecord -D hw:0,3 -f S16_LE -r 48000 -c 2 -d "$secs" "$out" && \
 		echo "recorded ${secs}s to $out"
 	;;
-*) echo "usage: gemini-audio {status|speaker|headphone|test|record [FILE] [SEC]}" >&2; exit 2 ;;
+*) echo "usage: gemini-audio {status|speaker|headphone|auto|test|record [FILE] [SEC]}" >&2; exit 2 ;;
 esac

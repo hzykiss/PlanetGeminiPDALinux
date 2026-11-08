@@ -33,6 +33,7 @@
 #include <sound/asound.h>
 
 #define RADIO_DEV	"/dev/radio0"
+#define SELF		"/usr/local/bin/gemini-fm-audio"
 #define PID_FILE	"/run/gemini-fm-audio.pid"
 #define AUDIO_HELPER	"/usr/local/bin/gemini-audio"
 #define AMIXER		"/usr/bin/amixer"
@@ -128,23 +129,39 @@ static int pcm_open(int card, int dev, char dir)
 	return fd;
 }
 
-static void route(int on)
+/* 输出端：auto（插耳机就走耳机）/ speaker / headphone */
+static const char *out_mode = "auto";
+
+static void apply_route(const char *mode)
 {
 	char cmd[256];
 	const char *ch[2] = { "ADDA_DL_CH1 I2S0_CH1", "ADDA_DL_CH2 I2S0_CH2" };
 	int i;
 
-	/* 先让正常的扬声器/耳机通路就位（功放、DL1），再按需换成 I2S0。 */
-	snprintf(cmd, sizeof(cmd), "%s speaker >/dev/null 2>&1", AUDIO_HELPER);
+	/* 先让正常的扬声器/耳机通路就位（功放/耳机音量、DL1），再把 ADDA
+	 * 的输入选到 CONSYS I2S；两条都要，少一条就没声。 */
+	snprintf(cmd, sizeof(cmd), "%s %s >/dev/null 2>&1", AUDIO_HELPER, mode);
 	if (system(cmd))
 		;
-	if (!on)
-		return;
 	for (i = 0; i < 2; i++) {
 		snprintf(cmd, sizeof(cmd), "%s -c 0 cset name='%s' 1 >/dev/null 2>&1", AMIXER, ch[i]);
 		if (system(cmd))
 			;
 	}
+}
+
+static void route(int on)
+{
+	char cmd[256];
+
+	/* 停桥时只把 ALSA 路由交还给普通播放入口（DL1），不动用户选的输出端。 */
+	if (!on) {
+		snprintf(cmd, sizeof(cmd), "%s %s >/dev/null 2>&1", AUDIO_HELPER, out_mode);
+		if (system(cmd))
+			;
+		return;
+	}
+	apply_route(out_mode);
 }
 
 static void tune(unsigned int khz)
@@ -253,8 +270,13 @@ static int read_pid(void)
 			pid = -1;
 		fclose(f);
 	} else {
-		/* pid 文件丢了（比如被清理 /run）也认进程名 */
-		FILE *p = popen("pgrep -n -x gemini-fm-audio", "r");
+		/* pid 文件丢了（比如被清理 /run）就按 argv 找守护进程；
+		 * 不能用 pgrep -x：那会把正在跑的 off/status 自己算进去。 */
+		char cmd[128];
+		FILE *p;
+
+		snprintf(cmd, sizeof(cmd), "pgrep -f -n '^%s on'", SELF);
+		p = popen(cmd, "r");
 
 		if (p) {
 			if (fscanf(p, "%d", &pid) != 1)
@@ -303,6 +325,35 @@ static int do_status(void)
 	return 0;
 }
 
+static const char *mode_name(const char *m)
+{
+	if (!strcmp(m, "speaker"))
+		return "外放";
+	if (!strcmp(m, "headphone"))
+		return "耳机";
+	return "自动（插耳机走耳机）";
+}
+
+static int do_route(const char *mode)
+{
+	if (strcmp(mode, "speaker") && strcmp(mode, "headphone") && strcmp(mode, "auto")) {
+		fprintf(stderr, "输出端只能是 auto | speaker | headphone\n");
+		return 2;
+	}
+	out_mode = mode;
+	if (read_pid() > 0)
+		apply_route(mode);
+	else {
+		char cmd[256];
+
+		snprintf(cmd, sizeof(cmd), "%s %s >/dev/null 2>&1", AUDIO_HELPER, mode);
+		if (system(cmd))
+			;
+	}
+	printf("输出端：%s\n", mode_name(mode));
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *cmd = NULL;
@@ -318,12 +369,21 @@ int main(int argc, char **argv)
 			mono = 0;
 		else if (!strcmp(argv[i], "--volume") && i + 1 < argc)
 			volume = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "--speaker"))
+			out_mode = "speaker";
+		else if (!strcmp(argv[i], "--headphone"))
+			out_mode = "headphone";
+		else if (!strcmp(argv[i], "--auto"))
+			out_mode = "auto";
 		else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
 			printf("用法：\n"
 			       "  gemini-fm-audio on [频率MHz]   起桥（默认 91.4），后台驻留\n"
 			       "  gemini-fm-audio off            停桥\n"
 			       "  gemini-fm-audio status         状态\n"
-			       "选项：--mode mono|stereo  --volume 0-15  --foreground\n");
+			       "  gemini-fm-audio route auto|speaker|headphone\n"
+			       "                                 换输出端（桥在跑就立刻生效）\n"
+			       "选项：--mode mono|stereo  --volume 0-15  --foreground\n"
+			       "      --auto|--speaker|--headphone\n");
 			return 0;
 		} else if (!cmd)
 			cmd = argv[i];
@@ -335,6 +395,8 @@ int main(int argc, char **argv)
 		return do_status();
 	if (!strcmp(cmd, "off"))
 		return do_off();
+	if (!strcmp(cmd, "route"))
+		return do_route(argc > 2 ? argv[argc - 1] : "auto");
 	if (!strcmp(cmd, "on")) {
 		if (read_pid() > 0) {
 			printf("FM 音频桥已经在跑（换个频率直接用 fm <MHz>）。\n");
@@ -342,6 +404,6 @@ int main(int argc, char **argv)
 		}
 		return do_on(khz, volume, mono, foreground);
 	}
-	fprintf(stderr, "未知命令：%s（on | off | status）\n", cmd);
+	fprintf(stderr, "未知命令：%s（on | off | status | route）\n", cmd);
 	return 2;
 }

@@ -1,0 +1,39 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: give the gauge the current's real direction
+
+The FGADC reports a negative current whether the pack is charging or discharging,
+while both the model (Vterm = OCV + I*R) and the power-supply convention mean
+'positive is charging'.  Two visible defects followed: while charging the model
+solved the OCV above the terminal voltage (a 4.2 V pack's curve then pins at
+100 % for the whole charge) and CURRENT_NOW was negative, so UPower showed the
+pack as discharging and the panel icon flickered.
+
+Take the direction from the charger status and keep the magnitude.  The coulomb
+counter cannot be used for this: the driver folds its raw 35-bit sign, and on
+hardware it counts down while the pack is charging.
+
+---
+--- a/drivers/power/supply/mt6351-fgadc.c
++++ b/drivers/power/supply/mt6351-fgadc.c
+@@ -442,6 +442,21 @@
+ 		return ret == -ETIMEDOUT ? -ENODATA : ret;
+ 	if (current_ua < INT_MIN || current_ua > INT_MAX || counter < INT_MIN || counter > INT_MAX)
+ 		return -ERANGE;
++	/*
++	 * FGADC 的电流符号不随充放电翻转：放电时是负的（对），充电时也是负的（错），
++	 * 而模型（Vterm = OCV + I*R）和 Linux 的 power_supply 约定都是"充电为正"。
++	 * 后果实测有两处：充电时模型把 OCV 算到端子电压之上（4.2 V 电芯的曲线直接顶到
++	 * 100%），以及 CURRENT_NOW 对 UPower 报负值，面板图标在"充电/不充电"之间抖。
++	 *
++	 * 方向只能用充电器状态定：库仑计的 35 位累加器在驱动里的符号折叠并不可靠
++	 * （实测充电时它也在往下走，按它判方向会得出"充电却在放电"）。
++	 */
++	if (sample.status == POWER_SUPPLY_STATUS_CHARGING ||
++	    sample.status == POWER_SUPPLY_STATUS_FULL)
++		current_ua = abs(current_ua);
++	else
++		current_ua = -abs(current_ua);
++
+ 	sample.current_ua = current_ua;
+ 	sample.counter_uah = counter;
+ 	sample.seconds = ktime_get_boottime_seconds();

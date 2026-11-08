@@ -95,13 +95,14 @@ show() {
 	fi ;;
 	esac
 	printf '充电终止  : %s uV%s\n' "$cv" "$note"
-	if [ "$pack" = 1 ]; then
-		echo '电量计曲线: pack_37=1（4.2 V 曲线）'
-	elif [ "$pack" = 0 ]; then
-		echo '电量计曲线: pack_37=0（原厂曲线）'
-	else
-		echo "电量计曲线: pack_37 不存在（这个内核还不支持切换曲线，只切了充电电压）"
-	fi
+	case "$pack" in
+	1 | Y | y)
+		echo '电量计曲线: pack_37=1（4.2 V 曲线）' ;;
+	0 | N | n)
+		echo '电量计曲线: pack_37=0（原厂曲线）' ;;
+	*)
+		echo "电量计曲线: pack_37 不存在（这个内核还不支持切换曲线，只切了充电电压）" ;;
+	esac
 }
 
 case "${1:-show}" in
