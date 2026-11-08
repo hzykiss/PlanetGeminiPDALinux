@@ -407,8 +407,16 @@ do_gpu() {
 }
 do_touchpad() {
 	mkdir -p /etc/gemini
-	if [ "$1" = 0 ]; then echo rel > /etc/gemini/touch-mode
-	else echo abs > /etc/gemini/touch-mode; fi
+	if [ "$1" = 0 ]; then want=rel; else want=abs; fi
+	# 模式没变就别重启：gemini-touchpad 的 restart 要 ~310 ms，而
+	# gemini-config-apply 的开机调用每次都会走到这里，这笔开销直接压在
+	# multi-user.target 的关键路径上（2026-11-08 实测）。
+	# 只有两种情况需要动：文件内容要改，或者上次留下的单元是 failed。
+	if [ "$(cat /etc/gemini/touch-mode 2>/dev/null)" = "$want" ] &&
+	   ! systemctl is-failed --quiet gemini-touchpad 2>/dev/null; then
+		return 0
+	fi
+	echo "$want" > /etc/gemini/touch-mode
 	# gemini-touchpad.service has ExecCondition on the mode file, so a restart
 	# starts TouchpadEmulator in "rel" (grabbing the panel) and stops it in "abs"
 	# (releasing the grab; the compositor gets the touchscreen back).

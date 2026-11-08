@@ -804,3 +804,55 @@ Plasma 6.8.2 里是个空壳**：
   一样在桌面配置阶段拷贝；
 * `scripts/rootfs/desktops/common.sh` 的 `KWIN_DRM_DEVICES` 在 KDE/XFCE/NextKDE 的
   `.zprofile` 生成段里，改一处即对三种桌面生效。
+
+### 20. ✅ 会话启动段：别再让 default.target 等预热（2026-11-08 10:2x）
+
+上一轮把 multi-user 压到 ~9.8 s 后，剩下的最大一块在**用户会话**里：`Started KDE Plasma Workspace`
+之后还要 6.7 s 才 `Reached target KDE Plasma Workspace`。逐单元打点后真因很直白：
+
+| 时刻（系统单调） | 事件 |
+| --- | --- |
+| 24.03 | `Started KDE Plasma Workspace`（plasmashell 拿到 D-Bus 名） |
+| **28.03** | `Finished Warm the page cache with the Qt/KDE libraries` |
+| **28.03** | `Reached target Main User Target`（default.target） |
+| 28.03 | `Reached target KDE Plasma Workspace Core` |
+| 28.06-28.4 | 才开始启动 polkit / powerdevil / xembedsniproxy … |
+| 30.82 | `Reached target KDE Plasma Workspace` → XDG autostart、portal、托盘才起来 |
+
+`gemini-libs-preload.service` 是 **Type=oneshot + WantedBy=default.target**，于是
+default.target（= Main User Target）**等它把 14 s 的预热跑完**。预热本身是后台行为
+（Nice=19 / idle I/O），根本不需要挡住启动事务。
+
+**改法**：`Type=exec`、去掉 `RemainAfterExit=`。job 在 execve 那一刻就结束，预热照旧在后台跑。
+顺带把 `gemini-wifi.service`（固件灌完 + 等 wlan0，1.6 s）也改成 `Type=exec`：NM 靠热插拔
+接管，没必要让 multi-user 等它。
+
+实测（同一台 A 机，前后两次开机）：
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| `Reached target Main User Target` | 28.03 s | **14.19 s** |
+| `Reached target KDE Plasma Workspace Core` | 28.03 s | **24.37 s** |
+| `Reached target KDE Plasma Workspace` | 30.82 s | **29.87 s** |
+| blame 里的 gemini-wifi | 1.672 s | **0.091 s** |
+| 开机总时间（systemd-analyze） | 11.57 s | 11.49-11.68 s（噪声内） |
+
+也就是说：`default.target` 提前 13.8 s 完成、plasmashell 之后的那串会话单元提前 ~3.7 s，
+但 wall clock 上的"底栏出现"没有明显变化（见下）。
+
+**顺手做的小事**：`gemini-config` 的 `do_touchpad` 以前每次 apply 都无条件
+`systemctl restart gemini-touchpad`（310 ms，压在 multi-user 关键路径上，因为
+`gemini-config-apply` 是 multi-user 的前置 oneshot）。现在模式没变且单元不是 failed 就直接跳过；
+实测 `gemini-config apply` 从 1443 ms → 1152 ms（开机时 apply 仍显示 1.44 s，说明这笔开销
+在开机时本来就被 parallel 掉了，收益主要在手动调用和 `gemini-config-apply` 的其它路径）。
+
+**仍未解决的**：`plasma-powerdevil.service` 从启动到拿到 D-Bus 名要 ~4 s
+（`plasma-workspace.target` 里 `Wants=` 它，所以 target 等它），其中 ~0.9 s 是插件加载、
+~0.5 s 是 **libddcutil 初始化**（本机没有 DDC 显示器，纯浪费）、~0.8 s 是 charge-threshold
+D-Bus 往返。Plasma 6.8 已经没有 `POWERDEVIL_NO_DDCUTIL` 之类的开关（`strings` 里搜不到），
+要省只能打 KDE 补丁。
+
+**测量注意**：这一轮的底栏时间是用 `/usr/local/bin/panelstrip.py`（KWin ScreenShot2
+`CaptureArea` 抓底部 6% 横条，~40 ms/次）量的。不要用 `CaptureWorkspace`——5.5 MB 的整屏
+回读会明显抢合成器的时间，把"底栏出现"推到 47 s 的假象。另外这台机器现在是 **1.3 倍缩放**
+（逻辑 1662×831），抓图坐标要按实际输出尺寸算，写死 2160×1080 会抓到全黑。
