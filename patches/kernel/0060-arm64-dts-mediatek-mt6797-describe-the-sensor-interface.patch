@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 16:46:49 +0800
+Subject: [PATCH] arm64: dts: mediatek: mt6797: describe the sensor interface
+
+Add the SENINF node the camera driver binds to: its register windows (SENINF,
+MIPI RX, CAMSV0 and the larb2 memory port), the CAMSV0 interrupt, the CAMSYS,
+SENINF, CAMTG, CAMSV0, larb2 and SMI clocks, and the 24 MHz CAMTG parent that
+becomes the sensors' master clock.
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -1408,6 +1408,26 @@
+ 		status = "disabled";
+ 	};
+ 
++	seninf: seninf@1a040000 {
++		compatible = "mediatek,mt6797-seninf";
++		reg = <0 0x1a040000 0 0x4000>, <0 0x10217000 0 0x2000>,
++		      <0 0x1a050000 0 0x1000>, <0 0x1a001000 0 0x1000>;
++		reg-names = "seninf", "mipi-rx", "camsv0", "larb2";
++		interrupts = <GIC_SPI 252 IRQ_TYPE_LEVEL_LOW>;
++		clocks = <&camsys CLK_CAM_CAMSYS>,
++			 <&camsys CLK_CAM_SENINF>,
++			 <&camsys CLK_CAM_CAMTG>,
++			 <&camsys CLK_CAM_CAMSV0>,
++			 <&camsys CLK_CAM_LARB2>,
++			 <&mmsys CLK_MM_SMI_COMMON>;
++		clock-names = "camsys", "seninf", "camtg", "camsv0", "larb2", "smi";
++		assigned-clocks = <&topckgen CLK_TOP_MUX_CAMTG>;
++		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D26>;
++		power-domains = <&scpsys MT6797_POWER_DOMAIN_ISP>;
++		#clock-cells = <1>;
++		status = "disabled";
++	};
++
+ 	larb2: larb@1a001000 {
+ 		compatible = "mediatek,mt6797-smi-larb";
+ 		reg = <0 0x1a001000 0 0x1000>;

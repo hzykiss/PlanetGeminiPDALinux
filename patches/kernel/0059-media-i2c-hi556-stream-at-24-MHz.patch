@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 16:46:49 +0800
+Subject: [PATCH] media: i2c: hi556: stream at 24 MHz
+
+The Gemini's front camera is clocked at 24 MHz, and the register tables assume
+19.2 MHz; the one PLL field that has to move is 0x0f30, whose 24 MHz value the
+earlier patches already carry.  Accept 24 MHz as a streamable clock instead of
+only identifying the sensor at that rate, which is what the board needs: at
+19.2 MHz the sensor answers and then refuses to stream.
+---
+--- a/drivers/media/i2c/hi556.c
++++ b/drivers/media/i2c/hi556.c
+@@ -22,6 +22,7 @@
+ 
+ #define HI556_LINK_FREQ_437MHZ		437000000ULL
+ #define HI556_MCLK			19200000
++#define HI556_MCLK_24MHZ		24000000
+ #define HI556_DATA_LANES		2
+ #define HI556_RGB_DEPTH			10
+ 
+@@ -29,6 +30,10 @@
+ #define HI556_CHIP_ID			0x0556
+ 
+ #define HI556_REG_MODE_SELECT		0x0a00
++
++/* The first PLL setting that differs for a 24 MHz input clock. */
++#define HI556_REG_PLL_CFG		0x0f30
++#define HI556_PLL_CFG_24MHZ		0x6e25
+ #define HI556_MODE_STANDBY		0x0000
+ #define HI556_MODE_STREAMING		0x0100
+ 
+@@ -650,6 +655,7 @@
+ 	struct gpio_desc *reset_gpio;
+ 	struct gpio_desc *powerdown_gpio;
+ 	struct clk *clk;
++	bool mclk_24mhz;
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(hi556_supply_names)];
+ 
+ 	/* Current mode */
+@@ -1044,6 +1050,16 @@
+ 		return ret;
+ 	}
+ 
++	if (hi556->mclk_24mhz) {
++		ret = hi556_write_reg(hi556, HI556_REG_PLL_CFG,
++				      HI556_REG_VALUE_16BIT,
++				      HI556_PLL_CFG_24MHZ);
++		if (ret) {
++			dev_err(hi556->dev, "failed to set the 24 MHz PLL\n");
++			return ret;
++		}
++	}
++
+ 	ret = __v4l2_ctrl_handler_setup(hi556->sd.ctrl_handler);
+ 	if (ret)
+ 		return ret;
+@@ -1397,7 +1413,14 @@
+ 				     "failed to get clock\n");
+ 
+ 	freq = clk_get_rate(hi556->clk);
+-	hi556->mclk_supported = freq == HI556_MCLK;
++	/*
++	 * The Gemini's front camera is clocked at 24 MHz, not the 19.2 MHz the
++	 * register tables were written for.  The one PLL field that moves is
++	 * programmed separately in hi556_set_24mhz_pll(), so 24 MHz streams too;
++	 * any other rate can only be identified.
++	 */
++	hi556->mclk_24mhz = freq == HI556_MCLK_24MHZ;
++	hi556->mclk_supported = freq == HI556_MCLK || freq == HI556_MCLK_24MHZ;
+ 	if (!hi556->mclk_supported) {
+ 		if (!hi556->sequenced_power)
+ 			return dev_err_probe(hi556->dev, -EINVAL,

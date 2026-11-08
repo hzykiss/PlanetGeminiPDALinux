@@ -152,7 +152,10 @@ for p in \
 	patches/kernel/0054-pinctrl-aw9523-no-default-irq-trigger.patch \
 	patches/kernel/0055-soc-mediatek-mt6797-consys-let-the-FM-receiver-use-the-STP-link.patch \
 	patches/kernel/0056-media-radio-add-the-MT6797-CONSYS-FM-receiver.patch \
-	patches/kernel/0057-ASoC-mediatek-mt6797-add-the-CONSYS-I2S-input-and-FM-path.patch; do
+	patches/kernel/0057-ASoC-mediatek-mt6797-add-the-CONSYS-I2S-input-and-FM-path.patch \
+	patches/kernel/0058-media-mediatek-add-the-MT6797-sensor-interface.patch \
+	patches/kernel/0059-media-i2c-hi556-stream-at-24-MHz.patch \
+	patches/kernel/0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

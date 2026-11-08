@@ -1,0 +1,1658 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 08 Nov 2026 16:46:49 +0800
+Subject: [PATCH] media: mediatek: add the MT6797 sensor interface
+
+The MT6797 camera path is SENINF (timing generators and the CSI-2 receiver),
+CAMSV0 (the capture block) and larb2 (its memory port).  This driver owns the
+master clocks as a clock provider, brings up the two-lane CSI-2 receiver for the
+interface an endpoint names, and captures into memory through CAMSV0 with that
+port's M4U translation switched off.
+
+Ported from ixoo/gemini-pda-mainline (patches 0548, 0553, 0555, 0556, 0566,
+0568, 0575, 0577, 0578; their intermediate DT revisions 0549/0554/0557/0567 are
+folded into the device tree instead).  The debugfs-only capture experiments
+(0558-0564) are left out: the V4L2 capture node supersedes them.
+
+The two MediaTek packed 10-bit Bayer fourccs are added to the UAPI because the
+driver reports the sensor's Bayer order, which follows the sensor's flip.
+---
+--- /dev/null
++++ b/Documentation/devicetree/bindings/media/mediatek,mt6797-seninf.yaml
+@@ -0,0 +1,104 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/media/mediatek,mt6797-seninf.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6797 sensor interface
++
++maintainers:
++  - Gemini PDA Mainline Project
++
++description:
++  The sensor interface holds the SoC's CSI-2 receivers and the timing
++  generators that drive the master clock pads CMMCLK0 to CMMCLK3.
++
++properties:
++  compatible:
++    const: mediatek,mt6797-seninf
++
++  reg:
++    items:
++      - description: Sensor interface registers
++      - description: MIPI RX analog registers
++      - description: First CAMSV registers
++      - description: Larb2 registers, for the first CAMSV port to bypass the M4U
++
++  reg-names:
++    items:
++      - const: seninf
++      - const: mipi-rx
++      - const: camsv0
++      - const: larb2
++
++  interrupts:
++    maxItems: 1
++    description: The first camera SV block.
++
++  clocks:
++    items:
++      - description: CAMSYS register clock
++      - description: SENINF clock
++      - description: CAMTG clock, the source of the master clocks
++      - description: First CAMSV clock
++      - description: Larb 2 clock, the camera's memory path
++      - description: SMI common clock
++
++  clock-names:
++    items:
++      - const: camsys
++      - const: seninf
++      - const: camtg
++      - const: camsv0
++      - const: larb2
++      - const: smi
++
++  power-domains:
++    maxItems: 1
++
++  '#clock-cells':
++    const: 1
++    description: The master clock pad, 0 to 3.
++
++  ports:
++    $ref: /schemas/graph.yaml#/properties/ports
++    description: Port n is the CSI-2 input of interface n.
++
++required:
++  - compatible
++  - reg
++  - reg-names
++  - clocks
++  - clock-names
++  - power-domains
++  - '#clock-cells'
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/clock/mt6797-clk.h>
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/power/mt6797-power.h>
++
++    soc {
++        #address-cells = <2>;
++        #size-cells = <2>;
++
++        seninf: seninf@1a040000 {
++            compatible = "mediatek,mt6797-seninf";
++            reg = <0 0x1a040000 0 0x4000>, <0 0x10217000 0 0x2000>,
++                  <0 0x1a050000 0 0x1000>, <0 0x1a001000 0 0x1000>;
++            reg-names = "seninf", "mipi-rx", "camsv0", "larb2";
++            interrupts = <GIC_SPI 252 IRQ_TYPE_LEVEL_LOW>;
++            clocks = <&camsys CLK_CAM_CAMSYS>,
++                     <&camsys CLK_CAM_SENINF>,
++                     <&camsys CLK_CAM_CAMTG>,
++                     <&camsys CLK_CAM_CAMSV0>,
++                     <&camsys CLK_CAM_LARB2>,
++                     <&mmsys CLK_MM_SMI_COMMON>;
++            clock-names = "camsys", "seninf", "camtg", "camsv0", "larb2", "smi";
++            power-domains = <&scpsys MT6797_POWER_DOMAIN_ISP>;
++            #clock-cells = <1>;
++        };
++    };
+--- a/drivers/media/platform/mediatek/Kconfig
++++ b/drivers/media/platform/mediatek/Kconfig
+@@ -7,3 +7,4 @@
+ source "drivers/media/platform/mediatek/vcodec/Kconfig"
+ source "drivers/media/platform/mediatek/vpu/Kconfig"
+ source "drivers/media/platform/mediatek/mdp3/Kconfig"
++source "drivers/media/platform/mediatek/seninf/Kconfig"
+--- a/drivers/media/platform/mediatek/Makefile
++++ b/drivers/media/platform/mediatek/Makefile
+@@ -4,3 +4,4 @@
+ obj-y += vcodec/
+ obj-y += vpu/
+ obj-y += mdp3/
++obj-y += seninf/
+--- /dev/null
++++ b/drivers/media/platform/mediatek/seninf/Kconfig
+@@ -0,0 +1,15 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config VIDEO_MT6797_SENINF
++	tristate "MediaTek MT6797 sensor interface"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on COMMON_CLK && OF && VIDEO_DEV && MEDIA_CONTROLLER
++	select V4L2_FWNODE
++	select VIDEO_V4L2_SUBDEV_API
++	select VIDEOBUF2_DMA_CONTIG
++	help
++	  The MT6797 sensor interface: the master clocks it drives to camera
++	  sensors, a two-lane CSI-2 receiver, and capture to memory through the
++	  first camera SV block.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mt6797-seninf.
+--- /dev/null
++++ b/drivers/media/platform/mediatek/seninf/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_VIDEO_MT6797_SENINF) += mt6797-seninf.o
+--- /dev/null
++++ b/drivers/media/platform/mediatek/seninf/mt6797-seninf.c
+@@ -0,0 +1,1468 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6797 sensor interface: the sensor master clocks.
++ *
++ * Each of the block's timing generators drives one master clock pad, divided
++ * from the CAMTG clock. The second interface's CSI-2 receiver takes two lanes
++ * through to the interface's mux, and the first camera SV block writes it to memory.
++ *
++ * CAMSV0 reaches memory through larb2 with its port's M4U translation switched off,
++ * so buffers are physically contiguous and below 4 GiB until M4U is in use here.
++ *
++ * The analog and calibration values below follow what the vendor's camera
++ * library writes. Their meaning is not documented publicly, so they are named
++ * by register and not by function.
++ *
++ * Copyright (c) 2026 Gemini PDA Mainline Project
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/clk-provider.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/math.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/overflow.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/property.h>
++#include <linux/spinlock.h>
++
++#include <media/media-device.h>
++#include <media/media-entity.h>
++#include <media/v4l2-async.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-ioctl.h>
++#include <media/v4l2-mc.h>
++#include <media/videobuf2-dma-contig.h>
++#include <media/v4l2-subdev.h>
++
++#define SENINF_TOP_CTRL			0x0000
++#define SENINF_TOP_PCLK_EN		GENMASK(11, 10)
++#define SENINF_TOP_MUX			0x0008
++#define SENINF_TOP_MUX_SEL(n)		(GENMASK(3, 0) << (4 * (n)))
++
++#define SENINF_CTRL(n)			(0x0200 + (n) * 0x1000)
++#define SENINF_CTRL_EN			BIT(0)
++#define SENINF_CTRL_SRC			GENMASK(15, 12)
++#define SENINF_CTRL_SRC_NCSI2		8
++#define SENINF_CTRL_PAD			GENMASK(30, 28)
++#define SENINF_CTRL2(n)			(0x0204 + (n) * 0x1000)
++#define SENINF_CTRL2_LANE_SEL		BIT(5)
++#define SENINF_CTRL2_PARALLEL_SEL	BIT(6)
++
++#define SENINF_NCSI2(n)			(0x0700 + (n) * 0x1000)
++#define NCSI2_CTL			0x00
++#define NCSI2_CTL_LANES			GENMASK(4, 0)
++#define NCSI2_CTL_HSRX_DELAY		BIT(7)
++#define NCSI2_CTL_ENABLE		(BIT(26) | BIT(4))
++#define NCSI2_LNRD_TIMING		0x08
++#define NCSI2_LNRD_SETTLE		GENMASK(15, 8)
++#define NCSI2_DPCM			0x0c
++#define NCSI2_INT_EN			0x10
++#define NCSI2_INT_EN_ALL		0x80007fff
++#define NCSI2_INT_STATUS		0x14
++#define NCSI2_CLK_FSM			0x28
++#define NCSI2_DATA_FSM			0x2c
++#define NCSI2_FRAME_LINE		0x30
++#define NCSI2_HSRX			0x38
++#define NCSI2_HSRX_CAL_EN		GENMASK(4, 0)
++
++#define SENINF_CAL(n)			(0x0838 + (n) * 0x1000)
++#define CAL_CTL				0x00
++#define CAL_CTL_EN			BIT(0)
++#define CAL_CTL_START			BIT(2)
++#define CAL_CFG				0x04
++#define CAL_CFG_VAL			0x1541
++#define CAL_STATUS0			0x0c
++#define CAL_STATUS1			0x10
++
++#define SENINF_MUX(n)			(0x0d00 + (n) * 0x1000)
++#define MUX_CTRL			0x00
++#define MUX_CTRL_EN			BIT(31)
++#define MUX_CTRL_FULL_WR		GENMASK(29, 28)
++#define MUX_CTRL_FULL_WR_VAL		2
++#define MUX_CTRL_FIFO_FLUSH		GENMASK(27, 22)
++#define MUX_CTRL_FIFO_FLUSH_VAL		0x1b
++#define MUX_CTRL_FIFO_PUSH		GENMASK(21, 16)
++#define MUX_CTRL_FIFO_PUSH_VAL		0x1f
++#define MUX_CTRL_SRC			GENMASK(15, 12)
++#define MUX_CTRL_POLARITY		GENMASK(10, 9)
++#define MUX_CTRL_PIX_MODE		BIT(8)
++#define MUX_INT_STATUS			0x08
++#define MUX_SIZE			0x0c
++#define MUX_DEBUG(n)			(0x10 + (n) * 4)
++#define MUX_SPARE			0x2c
++#define MUX_SPARE_CLR			BIT(13)
++#define MUX_CROP			0x3c
++#define MUX_CROP_CLR			GENMASK(1, 0)
++
++/* The analog blocks for the second interface's two lane pairs. */
++#define MIPI_RX_CSI1A			0x0400
++#define MIPI_RX_CSI1B			0x0600
++#define MIPI_RX_CON00			0x00
++#define MIPI_RX_CON00_LDO_EN		BIT(3)
++#define MIPI_RX_CON00_BG_EN		BIT(2)
++#define MIPI_RX_CON00_SET		(BIT(6) | BIT(9) | BIT(12))
++#define MIPI_RX_CON00_CLR		(BIT(0) | BIT(4) | BIT(5) | BIT(7) | BIT(8) | BIT(10))
++#define MIPI_RX_CON04			0x04
++#define MIPI_RX_CON04_MASK		(GENMASK(10, 8) | GENMASK(14, 12))
++#define MIPI_RX_CON04_VAL		((6 << 8) | (1 << 12))
++#define MIPI_RX_LANE(n)			(0x18 + (n) * 4)
++#define MIPI_RX_LANE_MASK		(GENMASK(7, 6) | GENMASK(23, 22))
++#define MIPI_RX_LANE_VAL		((1 << 6) | (1 << 22))
++#define MIPI_RX_CON80			0x80
++#define MIPI_RX_CON80_MASK		GENMASK(7, 4)
++
++#define SENINF_TOP_CAM_MUX		0x0010
++#define SENINF_TOP_CAM_MUX_SEL(n)	(GENMASK(3, 0) << (4 * (n)))
++
++/* CAMSV register names are the ones in the vendor kernel's camera_isp.c. */
++#define CAMSV_MODULE_EN			0x010
++#define CAMSV_MODULE_EN_TG		BIT(0)
++#define CAMSV_MODULE_EN_PAK		BIT(2)
++#define CAMSV_MODULE_EN_IMGO		BIT(4)
++#define CAMSV_MODULE_EN_DB		BIT(30)
++#define CAMSV_FMT_SEL			0x014
++#define CAMSV_FMT_SEL_BAYER10		1
++#define CAMSV_INT_EN			0x018
++#define CAMSV_INT_STATUS		0x01c
++#define CAMSV_SW_CTL			0x020
++#define CAMSV_SW_CTL_RST_TRIG		BIT(0)
++#define CAMSV_SW_CTL_RST_STA		BIT(1)
++#define CAMSV_SW_CTL_SW_RST		BIT(2)
++#define CAMSV_IMGO_FBC			0x02c
++#define CAMSV_IMGO_FBC_RCNT_INC		BIT(0)
++#define CAMSV_CLK_EN			0x030
++#define CAMSV_CLK_EN_VAL		(BIT(0) | BIT(2) | BIT(15))
++#define CAMSV_PAK			0x04c
++#define CAMSV_PAK_MASK			GENMASK(5, 0)
++#define CAMSV_PAK_RAW10			1
++#define CAMSV_FBC_IMGO_CTL1		0x110
++#define CAMSV_FBC_IMGO_CTL1_MODE_QUEUE	BIT(16)
++#define CAMSV_FBC_IMGO_CTL1_EN		(BIT(15) | BIT(22))
++#define CAMSV_FBC_IMGO_CTL2		0x114
++#define CAMSV_FBC_IMGO_ENQ_ADDR		0x118
++#define CAMSV_FBC_IMGO_CUR_ADDR		0x11c
++#define CAMSV_SPECIAL_FUN_EN		0x218
++#define CAMSV_SPECIAL_FUN_VAL		0x61000000
++#define CAMSV_IMGO_BASE_ADDR		0x220
++#define CAMSV_IMGO_OFST_ADDR		0x228
++#define CAMSV_IMGO_XSIZE		0x230
++#define CAMSV_IMGO_YSIZE		0x234
++#define CAMSV_IMGO_STRIDE		0x238
++#define CAMSV_IMGO_STRIDE_BUS16		0x1010000
++#define CAMSV_IMGO_CROP			0x248
++#define CAMSV_IMGO_ERR_STAT		0x444
++#define CAMSV_DMA_RSV1			0x470
++#define CAMSV_DMA_RSV6			0x484
++#define CAMSV_TG_SEN_MODE		0x500
++#define CAMSV_TG_SEN_MODE_CMOS_EN	BIT(0)
++#define CAMSV_TG_SEN_MODE_CLR		(BIT(1) | BIT(13) | BIT(17) | BIT(18))
++#define CAMSV_TG_VF_CON			0x504
++#define CAMSV_TG_VF_CON_EN		BIT(0)
++#define CAMSV_TG_VF_CON_SINGLE		BIT(1)
++#define CAMSV_TG_SEN_GRAB_PXL		0x508
++#define CAMSV_TG_SEN_GRAB_LIN		0x50c
++#define CAMSV_TG_SOF_CNT		0x520
++#define CAMSV_TG_DAT_NO			0x530
++#define CAMSV_TG_FRM_CNT_ST		0x534
++#define CAMSV_TG_FRMSIZE_ST		0x538
++#define CAMSV_TG_INTER_ST		0x53c
++#define CAMSV_TG_SUB_PERIOD		0x574
++#define CAMSV_DMA_FRAME_HEADER_EN	0xc00
++
++#define CAMSV_INT_HW_PASS1_DON		BIT(10)
++#define CAMSV_INT_ERRORS		(BIT(4) | BIT(5) | BIT(16) | BIT(17))
++
++#define CAMSV_FBC_CTL2_WCNT		GENMASK(21, 16)
++
++#define LARB_MMU_EN			0xfc0
++#define LARB2_PORT_CAM_SV0		BIT(6)
++
++#define CAPTURE_MAX_WIDTH		2592
++#define CAPTURE_MAX_HEIGHT		1944
++#define CAPTURE_BYTESPERLINE(w)		((w) * 10 / 8)
++/* Longer than a frame at the slowest rate the sensor's default mode runs. */
++#define CAPTURE_STOP_MS			40
++
++#define SENINF_PAD_SINK			0
++#define SENINF_PAD_SOURCE		1
++
++#define SENINF_RX_IF			1	/* The second interface. */
++#define SENINF_RX_LANES			2
++#define SENINF_SETTLE_NS		14
++#define SENINF_CLK_RATE_MHZ		325
++
++#define SENINF_TG_BASE(n)		(0x0600 + (n) * 0x1000)
++#define SENINF_TG_PH_CNT		0x00
++#define SENINF_TG_PH_CNT_PCEN		BIT(31)
++#define SENINF_TG_PH_CNT_MCLK_EN	BIT(29)
++#define SENINF_TG_PH_CNT_FALL_POL	BIT(2)
++#define SENINF_TG_PH_CNT_CLK_SEL	GENMASK(1, 0)
++#define SENINF_TG_PH_CNT_CLK_SEL_CAMTG	1
++#define SENINF_TG_SEN_CK		0x04
++
++/* CAMTG runs at 48 MHz; the sensor wants half of it. */
++#define SENINF_TG_MCLK_DIV		2
++#define SENINF_TG_SEN_CK_VAL		(((SENINF_TG_MCLK_DIV - 1) << 16) | \
++					 (SENINF_TG_MCLK_DIV / 2))
++
++#define SENINF_NUM_TG			4
++
++/* The sensor's flip changes the Bayer order; the hardware does not mind which. */
++static const struct {
++	u32 code;
++	u32 fourcc;
++} seninf_formats[] = {
++	{ MEDIA_BUS_FMT_SGRBG10_1X10, V4L2_PIX_FMT_MTISP_SGRBG10 },
++	{ MEDIA_BUS_FMT_SRGGB10_1X10, V4L2_PIX_FMT_MTISP_SRGGB10 },
++};
++
++static const char * const seninf_clk_names[] = { "camsys", "seninf" };
++
++struct seninf_mclk {
++	struct clk_hw hw;
++	struct mt6797_seninf *seninf;
++	unsigned int tg;
++};
++
++struct seninf_buffer {
++	struct vb2_v4l2_buffer vb;
++	struct list_head list;
++};
++
++struct mt6797_seninf {
++	struct device *dev;
++	void __iomem *base;
++	spinlock_t lock;	/* The registers the generators share. */
++	struct clk_bulk_data clks[ARRAY_SIZE(seninf_clk_names)];
++	struct seninf_mclk mclk[SENINF_NUM_TG];
++	struct clk_hw_onecell_data *provider;
++
++	void __iomem *mipi_rx;
++	struct v4l2_device v4l2_dev;
++	struct v4l2_async_notifier notifier;
++	struct v4l2_subdev sd;
++	struct v4l2_subdev *sensor;
++	unsigned int settle;
++	bool hsrx_delay;
++	bool streaming;
++	struct dentry *debugfs;
++
++	void __iomem *camsv;
++	struct clk *camsv_clk, *larb_clk;
++	void __iomem *larb;
++	struct clk *smi_clk;
++	int irq;
++
++	struct media_device mdev;
++	struct media_pad pads[2];
++	struct media_pad video_pad;
++	struct media_pipeline pipe;
++	struct video_device vdev;
++	struct vb2_queue queue;
++	struct mutex video_lock;	/* The video node and its queue. */
++	struct v4l2_pix_format fmt;
++	bool registered;
++
++	spinlock_t buf_lock;		/* The state below. */
++	struct list_head buffers;
++	struct seninf_buffer *cur;
++	u32 last_wcnt;
++	bool camsv_on;
++	u32 sequence;
++};
++
++static void seninf_update(struct mt6797_seninf *seninf, u32 reg, u32 mask, u32 val)
++{
++	writel((readl(seninf->base + reg) & ~mask) | val, seninf->base + reg);
++}
++
++static int seninf_mclk_enable(struct clk_hw *hw)
++{
++	struct seninf_mclk *mclk = container_of(hw, struct seninf_mclk, hw);
++	struct mt6797_seninf *seninf = mclk->seninf;
++	u32 tg = SENINF_TG_BASE(mclk->tg);
++	unsigned long flags;
++
++	spin_lock_irqsave(&seninf->lock, flags);
++	seninf_update(seninf, SENINF_TOP_CTRL, SENINF_TOP_PCLK_EN,
++		      SENINF_TOP_PCLK_EN);
++	/*
++	 * The interface must be enabled before its generator starts. Started
++	 * the other way round, the pad does not carry a usable clock, and
++	 * enabling the interface later does not cure it.
++	 */
++	seninf_update(seninf, SENINF_CTRL(mclk->tg), 0, SENINF_CTRL_EN);
++	writel(SENINF_TG_SEN_CK_VAL, seninf->base + tg + SENINF_TG_SEN_CK);
++	seninf_update(seninf, tg + SENINF_TG_PH_CNT,
++		      SENINF_TG_PH_CNT_FALL_POL | SENINF_TG_PH_CNT_CLK_SEL,
++		      FIELD_PREP(SENINF_TG_PH_CNT_CLK_SEL,
++				 SENINF_TG_PH_CNT_CLK_SEL_CAMTG));
++	/* The first generator's source selects the others' too. */
++	seninf_update(seninf, SENINF_TG_BASE(0) + SENINF_TG_PH_CNT,
++		      SENINF_TG_PH_CNT_CLK_SEL,
++		      FIELD_PREP(SENINF_TG_PH_CNT_CLK_SEL,
++				 SENINF_TG_PH_CNT_CLK_SEL_CAMTG));
++	seninf_update(seninf, tg + SENINF_TG_PH_CNT, 0,
++		      SENINF_TG_PH_CNT_PCEN | SENINF_TG_PH_CNT_MCLK_EN);
++	spin_unlock_irqrestore(&seninf->lock, flags);
++
++	return 0;
++}
++
++static void seninf_mclk_disable(struct clk_hw *hw)
++{
++	struct seninf_mclk *mclk = container_of(hw, struct seninf_mclk, hw);
++	struct mt6797_seninf *seninf = mclk->seninf;
++	unsigned long flags;
++
++	spin_lock_irqsave(&seninf->lock, flags);
++	seninf_update(seninf, SENINF_TG_BASE(mclk->tg) + SENINF_TG_PH_CNT,
++		      SENINF_TG_PH_CNT_PCEN | SENINF_TG_PH_CNT_MCLK_EN, 0);
++	seninf_update(seninf, SENINF_CTRL(mclk->tg), SENINF_CTRL_EN, 0);
++	spin_unlock_irqrestore(&seninf->lock, flags);
++}
++
++static int seninf_mclk_is_enabled(struct clk_hw *hw)
++{
++	struct seninf_mclk *mclk = container_of(hw, struct seninf_mclk, hw);
++	u32 val = readl(mclk->seninf->base + SENINF_TG_BASE(mclk->tg) +
++			SENINF_TG_PH_CNT);
++
++	return !!(val & SENINF_TG_PH_CNT_MCLK_EN);
++}
++
++static unsigned long seninf_mclk_recalc_rate(struct clk_hw *hw,
++					     unsigned long parent_rate)
++{
++	return parent_rate / SENINF_TG_MCLK_DIV;
++}
++
++static const struct clk_ops seninf_mclk_ops = {
++	.enable = seninf_mclk_enable,
++	.disable = seninf_mclk_disable,
++	.is_enabled = seninf_mclk_is_enabled,
++	.recalc_rate = seninf_mclk_recalc_rate,
++};
++
++static void seninf_mipi_rx_start(struct mt6797_seninf *seninf, u32 block)
++{
++	void __iomem *base = seninf->mipi_rx + block;
++	u32 val = readl(base + MIPI_RX_CON00);
++	unsigned int i;
++
++	val &= ~MIPI_RX_CON00_CLR;
++	val |= MIPI_RX_CON00_SET;
++	if (block == MIPI_RX_CSI1B)
++		val &= ~BIT(11);
++	else
++		val |= BIT(11);
++	writel(val, base + MIPI_RX_CON00);
++
++	val = readl(base + MIPI_RX_CON04) & ~MIPI_RX_CON04_MASK;
++	writel(val | MIPI_RX_CON04_VAL, base + MIPI_RX_CON04);
++
++	for (i = 0; i < 3; i++) {
++		val = readl(base + MIPI_RX_LANE(i)) & ~MIPI_RX_LANE_MASK;
++		writel(val | MIPI_RX_LANE_VAL, base + MIPI_RX_LANE(i));
++	}
++}
++
++static void seninf_mipi_rx_enable(struct mt6797_seninf *seninf, u32 bits, bool on)
++{
++	void __iomem *a = seninf->mipi_rx + MIPI_RX_CSI1A + MIPI_RX_CON00;
++	void __iomem *b = seninf->mipi_rx + MIPI_RX_CSI1B + MIPI_RX_CON00;
++
++	writel(on ? readl(a) | bits : readl(a) & ~bits, a);
++	writel(on ? readl(b) | bits : readl(b) & ~bits, b);
++}
++
++static void seninf_rx_start(struct mt6797_seninf *seninf)
++{
++	void __iomem *ncsi2 = seninf->base + SENINF_NCSI2(SENINF_RX_IF);
++	void __iomem *cal = seninf->base + SENINF_CAL(SENINF_RX_IF);
++	void __iomem *mux = seninf->base + SENINF_MUX(SENINF_RX_IF);
++	void __iomem *rx = seninf->mipi_rx + MIPI_RX_CSI1A;
++	u32 val;
++
++	seninf_update(seninf, SENINF_CTRL(SENINF_RX_IF),
++		      SENINF_CTRL_PAD | SENINF_CTRL_SRC,
++		      SENINF_CTRL_EN |
++		      FIELD_PREP(SENINF_CTRL_SRC, SENINF_CTRL_SRC_NCSI2));
++	seninf_update(seninf, SENINF_CTRL2(SENINF_RX_IF),
++		      SENINF_CTRL2_PARALLEL_SEL, SENINF_CTRL2_LANE_SEL);
++
++	writel(readl(rx + MIPI_RX_CON80) & ~MIPI_RX_CON80_MASK, rx + MIPI_RX_CON80);
++	seninf_mipi_rx_start(seninf, MIPI_RX_CSI1A);
++	seninf_mipi_rx_start(seninf, MIPI_RX_CSI1B);
++	seninf_mipi_rx_enable(seninf, MIPI_RX_CON00_LDO_EN, true);
++	usleep_range(30, 60);
++	seninf_mipi_rx_enable(seninf, MIPI_RX_CON00_BG_EN, true);
++	usleep_range(1, 10);
++
++	writel(readl(ncsi2 + NCSI2_HSRX) | NCSI2_HSRX_CAL_EN, ncsi2 + NCSI2_HSRX);
++	writel(readl(cal + CAL_CTL) | CAL_CTL_EN, cal + CAL_CTL);
++	writel(CAL_CFG_VAL, cal + CAL_CFG);
++	writel(readl(cal + CAL_CTL) | CAL_CTL_START, cal + CAL_CTL);
++	usleep_range(500, 600);
++	dev_info(seninf->dev, "calibration %08x %08x\n",
++		 readl(cal + CAL_STATUS0), readl(cal + CAL_STATUS1));
++	writel(readl(cal + CAL_CTL) & ~CAL_CTL_EN, cal + CAL_CTL);
++	writel(readl(ncsi2 + NCSI2_HSRX) & ~NCSI2_HSRX_CAL_EN, ncsi2 + NCSI2_HSRX);
++
++	writel(FIELD_PREP(NCSI2_LNRD_SETTLE, seninf->settle), ncsi2 + NCSI2_LNRD_TIMING);
++	val = readl(ncsi2 + NCSI2_CTL) & ~NCSI2_CTL_HSRX_DELAY;
++	if (seninf->hsrx_delay)
++		val |= NCSI2_CTL_HSRX_DELAY;
++	writel(val | NCSI2_CTL_ENABLE | (BIT(SENINF_RX_LANES) - 1), ncsi2 + NCSI2_CTL);
++	writel(NCSI2_INT_EN_ALL, ncsi2 + NCSI2_INT_EN);
++	writel(0, ncsi2 + NCSI2_DPCM);
++
++	val = readl(mux + MUX_CTRL);
++	val &= ~(MUX_CTRL_FULL_WR | MUX_CTRL_FIFO_FLUSH | MUX_CTRL_FIFO_PUSH |
++		 MUX_CTRL_SRC | MUX_CTRL_POLARITY | MUX_CTRL_PIX_MODE);
++	val |= MUX_CTRL_EN |
++	       FIELD_PREP(MUX_CTRL_FULL_WR, MUX_CTRL_FULL_WR_VAL) |
++	       FIELD_PREP(MUX_CTRL_FIFO_FLUSH, MUX_CTRL_FIFO_FLUSH_VAL) |
++	       FIELD_PREP(MUX_CTRL_FIFO_PUSH, MUX_CTRL_FIFO_PUSH_VAL) |
++	       FIELD_PREP(MUX_CTRL_SRC, SENINF_CTRL_SRC_NCSI2);
++	writel(val, mux + MUX_CTRL);
++	writel(readl(mux + MUX_SPARE) & ~MUX_SPARE_CLR, mux + MUX_SPARE);
++	writel(readl(mux + MUX_CROP) & ~MUX_CROP_CLR, mux + MUX_CROP);
++
++	/* This interface feeds its own mux. */
++	seninf_update(seninf, SENINF_TOP_MUX, SENINF_TOP_MUX_SEL(SENINF_RX_IF),
++		      SENINF_RX_IF << (4 * SENINF_RX_IF));
++}
++
++static void seninf_rx_stop(struct mt6797_seninf *seninf)
++{
++	void __iomem *ncsi2 = seninf->base + SENINF_NCSI2(SENINF_RX_IF);
++	void __iomem *mux = seninf->base + SENINF_MUX(SENINF_RX_IF);
++
++	writel(readl(mux + MUX_CTRL) & ~MUX_CTRL_EN, mux + MUX_CTRL);
++	writel(readl(ncsi2 + NCSI2_CTL) & ~NCSI2_CTL_LANES, ncsi2 + NCSI2_CTL);
++	seninf_mipi_rx_enable(seninf, MIPI_RX_CON00_LDO_EN, false);
++	seninf_mipi_rx_enable(seninf, MIPI_RX_CON00_BG_EN, false);
++}
++
++static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
++{
++	struct mt6797_seninf *seninf = v4l2_get_subdevdata(sd);
++	struct device *sensor_dev;
++	int ret;
++
++	if (!seninf->sensor)
++		return -ENODEV;
++	if (!!enable == seninf->streaming)
++		return 0;
++	sensor_dev = seninf->sensor->dev;
++
++	if (!enable) {
++		v4l2_subdev_call(seninf->sensor, video, s_stream, 0);
++		seninf_rx_stop(seninf);
++		pm_runtime_put(sensor_dev);
++		pm_runtime_put(seninf->dev);
++		seninf->streaming = false;
++		return 0;
++	}
++
++	ret = pm_runtime_resume_and_get(seninf->dev);
++	if (ret)
++		return ret;
++
++	/* The receiver calibrates with the sensor on and its lanes idle. */
++	ret = pm_runtime_resume_and_get(sensor_dev);
++	if (ret)
++		goto put_seninf;
++
++	seninf_rx_start(seninf);
++
++	ret = v4l2_subdev_call(seninf->sensor, video, s_stream, 1);
++	if (ret)
++		goto stop;
++
++	seninf->streaming = true;
++	return 0;
++
++stop:
++	seninf_rx_stop(seninf);
++	pm_runtime_put(sensor_dev);
++put_seninf:
++	pm_runtime_put(seninf->dev);
++	return ret;
++}
++
++static const struct v4l2_subdev_video_ops seninf_video_ops = {
++	.s_stream = seninf_s_stream,
++};
++
++static const struct v4l2_mbus_framefmt seninf_default_fmt = {
++	.width = CAPTURE_MAX_WIDTH,
++	.height = CAPTURE_MAX_HEIGHT,
++	.code = MEDIA_BUS_FMT_SGRBG10_1X10,
++	.field = V4L2_FIELD_NONE,
++	.colorspace = V4L2_COLORSPACE_RAW,
++};
++
++static int seninf_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state)
++{
++	*v4l2_subdev_state_get_format(state, SENINF_PAD_SINK) = seninf_default_fmt;
++	*v4l2_subdev_state_get_format(state, SENINF_PAD_SOURCE) = seninf_default_fmt;
++	return 0;
++}
++
++static int seninf_enum_mbus_code(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index >= ARRAY_SIZE(seninf_formats))
++		return -EINVAL;
++	code->code = seninf_formats[code->index].code;
++	return 0;
++}
++
++static int seninf_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++			  struct v4l2_subdev_format *fmt)
++{
++	struct v4l2_mbus_framefmt *format = &fmt->format;
++	unsigned int i;
++
++	/* The source follows the sink. */
++	if (fmt->pad == SENINF_PAD_SOURCE)
++		return v4l2_subdev_get_fmt(sd, state, fmt);
++
++	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++)
++		if (format->code == seninf_formats[i].code)
++			break;
++	if (i == ARRAY_SIZE(seninf_formats))
++		format->code = seninf_formats[0].code;
++	format->width = clamp_t(u32, ALIGN_DOWN(format->width, 4), 4, CAPTURE_MAX_WIDTH);
++	format->height = clamp_t(u32, ALIGN_DOWN(format->height, 2), 2, CAPTURE_MAX_HEIGHT);
++	format->field = V4L2_FIELD_NONE;
++	format->colorspace = V4L2_COLORSPACE_RAW;
++	*v4l2_subdev_state_get_format(state, SENINF_PAD_SINK) = *format;
++	*v4l2_subdev_state_get_format(state, SENINF_PAD_SOURCE) = *format;
++	return 0;
++}
++
++static int seninf_enum_frame_size(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index)
++		return -EINVAL;
++	fse->min_width = 4;
++	fse->max_width = CAPTURE_MAX_WIDTH;
++	fse->min_height = 2;
++	fse->max_height = CAPTURE_MAX_HEIGHT;
++	return 0;
++}
++
++static const struct v4l2_subdev_pad_ops seninf_pad_ops = {
++	.enum_mbus_code = seninf_enum_mbus_code,
++	.enum_frame_size = seninf_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = seninf_set_fmt,
++	.link_validate = v4l2_subdev_link_validate_default,
++};
++
++static const struct v4l2_subdev_internal_ops seninf_internal_ops = {
++	.init_state = seninf_init_state,
++};
++
++static const struct media_entity_operations seninf_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++static const struct v4l2_subdev_ops seninf_subdev_ops = {
++	.video = &seninf_video_ops,
++	.pad = &seninf_pad_ops,
++};
++
++static struct seninf_buffer *to_seninf_buffer(struct vb2_v4l2_buffer *vb)
++{
++	return container_of(vb, struct seninf_buffer, vb);
++}
++
++/* Give frame buffer control the next buffer. Called with buf_lock held. */
++static void camsv_arm_next(struct mt6797_seninf *seninf)
++{
++	void __iomem *sv = seninf->camsv;
++	struct seninf_buffer *buf;
++
++	if (seninf->cur)
++		return;
++	buf = list_first_entry_or_null(&seninf->buffers, struct seninf_buffer, list);
++	if (!buf)
++		return;
++	list_del(&buf->list);
++	seninf->cur = buf;
++	writel(lower_32_bits(vb2_dma_contig_plane_dma_addr(&buf->vb.vb2_buf, 0)),
++	       sv + CAMSV_FBC_IMGO_ENQ_ADDR);
++	writel(readl(sv + CAMSV_IMGO_FBC) | CAMSV_IMGO_FBC_RCNT_INC, sv + CAMSV_IMGO_FBC);
++}
++
++/*
++ * One buffer at a time: the hardware takes a buffer at a frame start and counts it
++ * written at the frame's end, and with none it drops the frame and counts that.
++ */
++static irqreturn_t camsv_irq(int irq, void *data)
++{
++	struct mt6797_seninf *seninf = data;
++	void __iomem *sv = seninf->camsv;
++	u32 status = readl(sv + CAMSV_INT_STATUS);
++	struct seninf_buffer *done = NULL;
++	u32 wcnt;
++
++	if (status & CAMSV_INT_ERRORS)
++		dev_warn_ratelimited(seninf->dev, "camsv status %08x, dma %08x\n", status,
++				     readl(sv + CAMSV_IMGO_ERR_STAT));
++	if (!(status & CAMSV_INT_HW_PASS1_DON))
++		return status ? IRQ_HANDLED : IRQ_NONE;
++
++	spin_lock(&seninf->buf_lock);
++	wcnt = FIELD_GET(CAMSV_FBC_CTL2_WCNT, readl(sv + CAMSV_FBC_IMGO_CTL2));
++	if (seninf->cur && wcnt != seninf->last_wcnt) {
++		done = seninf->cur;
++		seninf->cur = NULL;
++		seninf->last_wcnt = wcnt;
++		done->vb.sequence = seninf->sequence;
++	}
++	seninf->sequence++;
++	camsv_arm_next(seninf);
++	spin_unlock(&seninf->buf_lock);
++
++	if (done) {
++		done->vb.vb2_buf.timestamp = ktime_get_ns();
++		done->vb.field = V4L2_FIELD_NONE;
++		vb2_set_plane_payload(&done->vb.vb2_buf, 0, seninf->fmt.sizeimage);
++		vb2_buffer_done(&done->vb.vb2_buf, VB2_BUF_STATE_DONE);
++	}
++	return IRQ_HANDLED;
++}
++
++static int camsv_reset(struct mt6797_seninf *seninf)
++{
++	void __iomem *sv = seninf->camsv;
++	u32 val;
++	int ret;
++
++	writel(CAMSV_SW_CTL_SW_RST, sv + CAMSV_SW_CTL);
++	writel(0, sv + CAMSV_SW_CTL);
++	writel(CAMSV_SW_CTL_RST_TRIG, sv + CAMSV_SW_CTL);
++	ret = readl_poll_timeout(sv + CAMSV_SW_CTL, val,
++				 val == (CAMSV_SW_CTL_RST_TRIG | CAMSV_SW_CTL_RST_STA),
++				 100, 100000);
++	writel(0, sv + CAMSV_SW_CTL);
++	return ret;
++}
++
++static void camsv_start(struct mt6797_seninf *seninf)
++{
++	void __iomem *sv = seninf->camsv;
++	u32 width = seninf->fmt.width, height = seninf->fmt.height;
++	u32 val;
++	unsigned int i;
++
++	/* All the CAMSV inputs take this interface's mux. */
++	val = readl(seninf->base + SENINF_TOP_CAM_MUX);
++	for (i = 2; i < 8; i++)
++		val = (val & ~SENINF_TOP_CAM_MUX_SEL(i)) | (SENINF_RX_IF << (4 * i));
++	writel(val, seninf->base + SENINF_TOP_CAM_MUX);
++
++	writel(CAMSV_CLK_EN_VAL, sv + CAMSV_CLK_EN);
++	writel(readl(sv + CAMSV_TG_SEN_MODE) & ~CAMSV_TG_SEN_MODE_CLR, sv + CAMSV_TG_SEN_MODE);
++	writel(0, sv + CAMSV_TG_SUB_PERIOD);
++	writel(width << 16, sv + CAMSV_TG_SEN_GRAB_PXL);
++	writel(height << 16, sv + CAMSV_TG_SEN_GRAB_LIN);
++	writel(CAMSV_FMT_SEL_BAYER10, sv + CAMSV_FMT_SEL);
++	writel((readl(sv + CAMSV_PAK) & ~CAMSV_PAK_MASK) | CAMSV_PAK_RAW10, sv + CAMSV_PAK);
++	writel(0, sv + CAMSV_DMA_FRAME_HEADER_EN);
++	writel(readl(sv + CAMSV_DMA_RSV1) & ~BIT(31), sv + CAMSV_DMA_RSV1);
++	writel(0xffffffff, sv + CAMSV_DMA_RSV6);
++	writel(readl(sv + CAMSV_SPECIAL_FUN_EN) | CAMSV_SPECIAL_FUN_VAL, sv + CAMSV_SPECIAL_FUN_EN);
++
++	writel(0, sv + CAMSV_IMGO_OFST_ADDR);
++	writel(seninf->fmt.bytesperline - 1, sv + CAMSV_IMGO_XSIZE);
++	writel(height - 1, sv + CAMSV_IMGO_YSIZE);
++	writel(seninf->fmt.bytesperline | CAMSV_IMGO_STRIDE_BUS16, sv + CAMSV_IMGO_STRIDE);
++	writel(0, sv + CAMSV_IMGO_CROP);
++
++	/* Queue mode: only an enqueued buffer is written. No subsampling. */
++	writel(0, sv + CAMSV_FBC_IMGO_CTL1);
++	writel(CAMSV_FBC_IMGO_CTL1_MODE_QUEUE, sv + CAMSV_FBC_IMGO_CTL1);
++	writel(CAMSV_FBC_IMGO_CTL1_MODE_QUEUE | CAMSV_FBC_IMGO_CTL1_EN, sv + CAMSV_FBC_IMGO_CTL1);
++
++	spin_lock_irq(&seninf->buf_lock);
++	seninf->sequence = 0;
++	seninf->last_wcnt = 0;
++	seninf->camsv_on = true;
++	camsv_arm_next(seninf);
++	if (seninf->cur)
++		writel(lower_32_bits(vb2_dma_contig_plane_dma_addr(&seninf->cur->vb.vb2_buf, 0)),
++		       sv + CAMSV_IMGO_BASE_ADDR);
++	spin_unlock_irq(&seninf->buf_lock);
++
++	writel(CAMSV_MODULE_EN_TG | CAMSV_MODULE_EN_PAK | CAMSV_MODULE_EN_IMGO |
++	       CAMSV_MODULE_EN_DB, sv + CAMSV_MODULE_EN);
++	writel(CAMSV_INT_HW_PASS1_DON | CAMSV_INT_ERRORS, sv + CAMSV_INT_EN);
++	readl(sv + CAMSV_INT_STATUS);
++	enable_irq(seninf->irq);
++
++	writel(readl(sv + CAMSV_TG_SEN_MODE) | CAMSV_TG_SEN_MODE_CMOS_EN, sv + CAMSV_TG_SEN_MODE);
++	writel((readl(sv + CAMSV_TG_VF_CON) & ~CAMSV_TG_VF_CON_SINGLE) | CAMSV_TG_VF_CON_EN,
++	       sv + CAMSV_TG_VF_CON);
++}
++
++/* Returns with the DMA idle, so buffers can go back to their owner. */
++static void camsv_stop(struct mt6797_seninf *seninf)
++{
++	void __iomem *sv = seninf->camsv;
++
++	spin_lock_irq(&seninf->buf_lock);
++	seninf->camsv_on = false;
++	spin_unlock_irq(&seninf->buf_lock);
++
++	writel(readl(sv + CAMSV_TG_VF_CON) & ~CAMSV_TG_VF_CON_EN, sv + CAMSV_TG_VF_CON);
++	writel(readl(sv + CAMSV_TG_SEN_MODE) & ~CAMSV_TG_SEN_MODE_CMOS_EN, sv + CAMSV_TG_SEN_MODE);
++	msleep(CAPTURE_STOP_MS);
++	writel(0, sv + CAMSV_INT_EN);
++	disable_irq(seninf->irq);
++	writel(0, sv + CAMSV_MODULE_EN);
++	if (camsv_reset(seninf))
++		dev_warn(seninf->dev, "camsv reset timed out on stop\n");
++}
++
++static void camsv_return_buffers(struct mt6797_seninf *seninf, enum vb2_buffer_state state)
++{
++	struct seninf_buffer *buf, *tmp;
++	LIST_HEAD(buffers);
++
++	spin_lock_irq(&seninf->buf_lock);
++	list_splice_init(&seninf->buffers, &buffers);
++	if (seninf->cur)
++		list_add_tail(&seninf->cur->list, &buffers);
++	seninf->cur = NULL;
++	spin_unlock_irq(&seninf->buf_lock);
++
++	list_for_each_entry_safe(buf, tmp, &buffers, list) {
++		list_del(&buf->list);
++		vb2_buffer_done(&buf->vb.vb2_buf, state);
++	}
++}
++
++static int seninf_queue_setup(struct vb2_queue *q, unsigned int *num_buffers,
++			      unsigned int *num_planes, unsigned int sizes[],
++			      struct device *alloc_devs[])
++{
++	struct mt6797_seninf *seninf = vb2_get_drv_priv(q);
++
++	if (*num_planes)
++		return sizes[0] < seninf->fmt.sizeimage ? -EINVAL : 0;
++	*num_planes = 1;
++	sizes[0] = seninf->fmt.sizeimage;
++	return 0;
++}
++
++static int seninf_buf_prepare(struct vb2_buffer *vb)
++{
++	struct mt6797_seninf *seninf = vb2_get_drv_priv(vb->vb2_queue);
++
++	if (vb2_plane_size(vb, 0) < seninf->fmt.sizeimage)
++		return -EINVAL;
++	/* The DMA address register is 32 bits wide. */
++	if (upper_32_bits(vb2_dma_contig_plane_dma_addr(vb, 0)))
++		return -EINVAL;
++	return 0;
++}
++
++static void seninf_buf_queue(struct vb2_buffer *vb)
++{
++	struct mt6797_seninf *seninf = vb2_get_drv_priv(vb->vb2_queue);
++	struct seninf_buffer *buf = to_seninf_buffer(to_vb2_v4l2_buffer(vb));
++	unsigned long flags;
++
++	spin_lock_irqsave(&seninf->buf_lock, flags);
++	list_add_tail(&buf->list, &seninf->buffers);
++	/*
++	 * Not vb2_is_streaming(): that is already true when vb2 hands over the buffers
++	 * just before start_streaming, with the block still off.
++	 */
++	if (seninf->camsv_on)
++		camsv_arm_next(seninf);
++	spin_unlock_irqrestore(&seninf->buf_lock, flags);
++}
++
++static int seninf_check_format(struct mt6797_seninf *seninf)
++{
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = SENINF_PAD_SOURCE,
++	};
++	unsigned int i;
++	int ret;
++
++	ret = v4l2_subdev_call_state_active(&seninf->sd, pad, get_fmt, &fmt);
++	if (ret)
++		return ret;
++	if (fmt.format.width != seninf->fmt.width || fmt.format.height != seninf->fmt.height)
++		return -EPIPE;
++	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++)
++		if (fmt.format.code == seninf_formats[i].code)
++			return seninf_formats[i].fourcc == seninf->fmt.pixelformat ? 0 : -EPIPE;
++	return -EPIPE;
++}
++
++static int seninf_start_streaming(struct vb2_queue *q, unsigned int count)
++{
++	struct mt6797_seninf *seninf = vb2_get_drv_priv(q);
++	u32 val;
++	int ret;
++
++	ret = video_device_pipeline_start(&seninf->vdev, &seninf->pipe);
++	if (ret)
++		goto err_return;
++	ret = seninf_check_format(seninf);
++	if (ret)
++		goto err_pipeline;
++
++	ret = v4l2_subdev_call(&seninf->sd, video, s_stream, 1);
++	if (ret)
++		goto err_pipeline;
++
++	ret = clk_prepare_enable(seninf->smi_clk);
++	if (ret)
++		goto err_stream;
++	ret = clk_prepare_enable(seninf->larb_clk);
++	if (ret)
++		goto err_smi;
++	ret = clk_prepare_enable(seninf->camsv_clk);
++	if (ret)
++		goto err_larb;
++
++	/* The larb's state does not survive the domain powering off. */
++	val = readl(seninf->larb + LARB_MMU_EN) & ~LARB2_PORT_CAM_SV0;
++	writel(val, seninf->larb + LARB_MMU_EN);
++	if (readl(seninf->larb + LARB_MMU_EN) & LARB2_PORT_CAM_SV0) {
++		dev_err(seninf->dev, "larb2 will not bypass M4U\n");
++		ret = -EIO;
++		goto err_camsv;
++	}
++
++	/* Let the stream settle, so the first frame starts clean. */
++	msleep(100);
++
++	ret = camsv_reset(seninf);
++	if (ret) {
++		dev_err(seninf->dev, "camsv reset timed out\n");
++		goto err_camsv;
++	}
++	camsv_start(seninf);
++	return 0;
++
++err_camsv:
++	clk_disable_unprepare(seninf->camsv_clk);
++err_larb:
++	clk_disable_unprepare(seninf->larb_clk);
++err_smi:
++	clk_disable_unprepare(seninf->smi_clk);
++err_stream:
++	v4l2_subdev_call(&seninf->sd, video, s_stream, 0);
++err_pipeline:
++	video_device_pipeline_stop(&seninf->vdev);
++err_return:
++	camsv_return_buffers(seninf, VB2_BUF_STATE_QUEUED);
++	return ret;
++}
++
++static void seninf_stop_streaming(struct vb2_queue *q)
++{
++	struct mt6797_seninf *seninf = vb2_get_drv_priv(q);
++
++	camsv_stop(seninf);
++	clk_disable_unprepare(seninf->camsv_clk);
++	clk_disable_unprepare(seninf->larb_clk);
++	clk_disable_unprepare(seninf->smi_clk);
++	v4l2_subdev_call(&seninf->sd, video, s_stream, 0);
++	video_device_pipeline_stop(&seninf->vdev);
++	camsv_return_buffers(seninf, VB2_BUF_STATE_ERROR);
++}
++
++static const struct vb2_ops seninf_vb2_ops = {
++	.queue_setup = seninf_queue_setup,
++	.buf_prepare = seninf_buf_prepare,
++	.buf_queue = seninf_buf_queue,
++	.start_streaming = seninf_start_streaming,
++	.stop_streaming = seninf_stop_streaming,
++};
++
++static int seninf_querycap(struct file *file, void *fh, struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, "mt6797-seninf", sizeof(cap->driver));
++	strscpy(cap->card, "MT6797 CAMSV0", sizeof(cap->card));
++	return 0;
++}
++
++static int seninf_enum_fmt(struct file *file, void *fh, struct v4l2_fmtdesc *f)
++{
++	unsigned int i;
++
++	if (f->mbus_code) {
++		if (f->index)
++			return -EINVAL;
++		for (i = 0; i < ARRAY_SIZE(seninf_formats); i++) {
++			if (f->mbus_code == seninf_formats[i].code) {
++				f->pixelformat = seninf_formats[i].fourcc;
++				return 0;
++			}
++		}
++		return -EINVAL;
++	}
++	if (f->index >= ARRAY_SIZE(seninf_formats))
++		return -EINVAL;
++	f->pixelformat = seninf_formats[f->index].fourcc;
++	return 0;
++}
++
++static void seninf_fill_fmt(struct v4l2_pix_format *fmt)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++)
++		if (fmt->pixelformat == seninf_formats[i].fourcc)
++			break;
++	if (i == ARRAY_SIZE(seninf_formats))
++		fmt->pixelformat = seninf_formats[0].fourcc;
++	fmt->width = clamp_t(u32, ALIGN_DOWN(fmt->width, 4), 4, CAPTURE_MAX_WIDTH);
++	fmt->height = clamp_t(u32, ALIGN_DOWN(fmt->height, 2), 2, CAPTURE_MAX_HEIGHT);
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
++	fmt->bytesperline = CAPTURE_BYTESPERLINE(fmt->width);
++	fmt->sizeimage = fmt->bytesperline * fmt->height;
++}
++
++static int seninf_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
++{
++	struct mt6797_seninf *seninf = video_drvdata(file);
++
++	f->fmt.pix = seninf->fmt;
++	return 0;
++}
++
++static int seninf_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
++{
++	seninf_fill_fmt(&f->fmt.pix);
++	return 0;
++}
++
++static int seninf_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
++{
++	struct mt6797_seninf *seninf = video_drvdata(file);
++
++	if (vb2_is_busy(&seninf->queue))
++		return -EBUSY;
++	seninf_fill_fmt(&f->fmt.pix);
++	seninf->fmt = f->fmt.pix;
++	return 0;
++}
++
++static int seninf_enum_framesizes(struct file *file, void *fh, struct v4l2_frmsizeenum *fs)
++{
++	unsigned int i;
++
++	if (fs->index)
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++)
++		if (fs->pixel_format == seninf_formats[i].fourcc)
++			break;
++	if (i == ARRAY_SIZE(seninf_formats))
++		return -EINVAL;
++	fs->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fs->stepwise.min_width = 4;
++	fs->stepwise.max_width = CAPTURE_MAX_WIDTH;
++	fs->stepwise.step_width = 4;
++	fs->stepwise.min_height = 2;
++	fs->stepwise.max_height = CAPTURE_MAX_HEIGHT;
++	fs->stepwise.step_height = 2;
++	return 0;
++}
++
++static const struct v4l2_ioctl_ops seninf_ioctl_ops = {
++	.vidioc_enum_framesizes = seninf_enum_framesizes,
++	.vidioc_querycap = seninf_querycap,
++	.vidioc_enum_fmt_vid_cap = seninf_enum_fmt,
++	.vidioc_g_fmt_vid_cap = seninf_g_fmt,
++	.vidioc_try_fmt_vid_cap = seninf_try_fmt,
++	.vidioc_s_fmt_vid_cap = seninf_s_fmt,
++	.vidioc_reqbufs = vb2_ioctl_reqbufs,
++	.vidioc_create_bufs = vb2_ioctl_create_bufs,
++	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
++	.vidioc_querybuf = vb2_ioctl_querybuf,
++	.vidioc_qbuf = vb2_ioctl_qbuf,
++	.vidioc_expbuf = vb2_ioctl_expbuf,
++	.vidioc_dqbuf = vb2_ioctl_dqbuf,
++	.vidioc_streamon = vb2_ioctl_streamon,
++	.vidioc_streamoff = vb2_ioctl_streamoff,
++};
++
++static const struct v4l2_file_operations seninf_video_fops = {
++	.owner = THIS_MODULE,
++	.open = v4l2_fh_open,
++	.release = vb2_fop_release,
++	.unlocked_ioctl = video_ioctl2,
++	.mmap = vb2_fop_mmap,
++	.poll = vb2_fop_poll,
++};
++
++static int seninf_video_register(struct mt6797_seninf *seninf)
++{
++	struct video_device *vdev = &seninf->vdev;
++	struct vb2_queue *q = &seninf->queue;
++	int ret;
++
++	seninf->fmt.width = CAPTURE_MAX_WIDTH;
++	seninf->fmt.height = CAPTURE_MAX_HEIGHT;
++	seninf_fill_fmt(&seninf->fmt);
++
++	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++	q->io_modes = VB2_MMAP | VB2_DMABUF;
++	q->drv_priv = seninf;
++	q->buf_struct_size = sizeof(struct seninf_buffer);
++	q->ops = &seninf_vb2_ops;
++	q->mem_ops = &vb2_dma_contig_memops;
++	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
++	q->min_queued_buffers = 1;
++	q->lock = &seninf->video_lock;
++	q->dev = seninf->dev;
++	ret = vb2_queue_init(q);
++	if (ret)
++		return ret;
++
++	seninf->video_pad.flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
++	ret = media_entity_pads_init(&vdev->entity, 1, &seninf->video_pad);
++	if (ret)
++		return ret;
++
++	strscpy(vdev->name, "mt6797-camsv0", sizeof(vdev->name));
++	vdev->fops = &seninf_video_fops;
++	vdev->ioctl_ops = &seninf_ioctl_ops;
++	vdev->v4l2_dev = &seninf->v4l2_dev;
++	vdev->queue = q;
++	vdev->lock = &seninf->video_lock;
++	vdev->release = video_device_release_empty;
++	vdev->vfl_dir = VFL_DIR_RX;
++	vdev->device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING | V4L2_CAP_IO_MC;
++	video_set_drvdata(vdev, seninf);
++	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		goto err_entity;
++
++	ret = media_create_pad_link(&seninf->sd.entity, SENINF_PAD_SOURCE, &vdev->entity, 0,
++				    MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
++	if (ret)
++		goto err_video;
++	return 0;
++
++err_video:
++	video_unregister_device(vdev);
++err_entity:
++	media_entity_cleanup(&vdev->entity);
++	return ret;
++}
++
++static int seninf_notifier_bound(struct v4l2_async_notifier *notifier,
++				 struct v4l2_subdev *sd,
++				 struct v4l2_async_connection *asc)
++{
++	struct mt6797_seninf *seninf =
++		container_of(notifier, struct mt6797_seninf, notifier);
++
++	seninf->sensor = sd;
++	dev_info(seninf->dev, "bound %s\n", sd->name);
++	return v4l2_create_fwnode_links_to_pad(sd, &seninf->pads[SENINF_PAD_SINK],
++					       MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
++}
++
++static void seninf_video_unregister(struct mt6797_seninf *seninf)
++{
++	if (!seninf->registered)
++		return;
++	seninf->registered = false;
++	media_device_unregister(&seninf->mdev);
++	vb2_video_unregister_device(&seninf->vdev);
++	media_entity_cleanup(&seninf->vdev.entity);
++}
++
++static void seninf_notifier_unbind(struct v4l2_async_notifier *notifier,
++				   struct v4l2_subdev *sd,
++				   struct v4l2_async_connection *asc)
++{
++	struct mt6797_seninf *seninf =
++		container_of(notifier, struct mt6797_seninf, notifier);
++
++	seninf_video_unregister(seninf);
++	seninf->sensor = NULL;
++}
++
++static int seninf_notifier_complete(struct v4l2_async_notifier *notifier)
++{
++	struct mt6797_seninf *seninf =
++		container_of(notifier, struct mt6797_seninf, notifier);
++
++	int ret;
++
++	ret = seninf_video_register(seninf);
++	if (ret)
++		return ret;
++	ret = v4l2_device_register_subdev_nodes(&seninf->v4l2_dev);
++	if (ret)
++		goto err_video;
++	ret = media_device_register(&seninf->mdev);
++	if (ret)
++		goto err_video;
++	seninf->registered = true;
++	return 0;
++
++err_video:
++	vb2_video_unregister_device(&seninf->vdev);
++	media_entity_cleanup(&seninf->vdev.entity);
++	return ret;
++}
++
++static const struct v4l2_async_notifier_operations seninf_notifier_ops = {
++	.bound = seninf_notifier_bound,
++	.unbind = seninf_notifier_unbind,
++	.complete = seninf_notifier_complete,
++};
++
++/*
++ * The receiver needs the MIPI RX window and an endpoint. A device tree with
++ * neither still gets the master clocks.
++ */
++static int seninf_rx_init(struct mt6797_seninf *seninf)
++{
++	struct platform_device *pdev = to_platform_device(seninf->dev);
++	struct device *dev = seninf->dev;
++	struct v4l2_async_connection *asc;
++	struct fwnode_handle *ep;
++	struct resource *res;
++	int ret;
++
++	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(dev), SENINF_RX_IF, 0, 0);
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 1);
++	if (!ep || !res) {
++		fwnode_handle_put(ep);
++		return 0;
++	}
++
++	seninf->mipi_rx = devm_ioremap_resource(dev, res);
++	if (IS_ERR(seninf->mipi_rx)) {
++		fwnode_handle_put(ep);
++		return PTR_ERR(seninf->mipi_rx);
++	}
++
++	seninf->camsv_clk = devm_clk_get(dev, "camsv0");
++	seninf->larb_clk = devm_clk_get(dev, "larb2");
++	seninf->smi_clk = devm_clk_get(dev, "smi");
++	if (IS_ERR(seninf->camsv_clk) || IS_ERR(seninf->larb_clk) || IS_ERR(seninf->smi_clk)) {
++		fwnode_handle_put(ep);
++		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for capture clocks\n");
++	}
++	seninf->camsv = devm_platform_ioremap_resource(pdev, 2);
++	seninf->larb = devm_platform_ioremap_resource(pdev, 3);
++	if (IS_ERR(seninf->camsv) || IS_ERR(seninf->larb)) {
++		fwnode_handle_put(ep);
++		return IS_ERR(seninf->camsv) ? PTR_ERR(seninf->camsv) : PTR_ERR(seninf->larb);
++	}
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret) {
++		fwnode_handle_put(ep);
++		return ret;
++	}
++
++	seninf->irq = platform_get_irq(pdev, 0);
++	if (seninf->irq < 0) {
++		fwnode_handle_put(ep);
++		return seninf->irq;
++	}
++	ret = devm_request_irq(dev, seninf->irq, camsv_irq, IRQF_NO_AUTOEN, dev_name(dev), seninf);
++	if (ret) {
++		fwnode_handle_put(ep);
++		return ret;
++	}
++
++	spin_lock_init(&seninf->buf_lock);
++	INIT_LIST_HEAD(&seninf->buffers);
++	mutex_init(&seninf->video_lock);
++
++	seninf->settle = DIV_ROUND_UP(SENINF_SETTLE_NS * SENINF_CLK_RATE_MHZ, 1000);
++	seninf->hsrx_delay = true;
++
++	seninf->mdev.dev = dev;
++	strscpy(seninf->mdev.model, "MT6797 sensor interface", sizeof(seninf->mdev.model));
++	media_device_init(&seninf->mdev);
++	seninf->v4l2_dev.mdev = &seninf->mdev;
++	ret = v4l2_device_register(dev, &seninf->v4l2_dev);
++	if (ret) {
++		fwnode_handle_put(ep);
++		goto err_mdev;
++	}
++
++	v4l2_subdev_init(&seninf->sd, &seninf_subdev_ops);
++	seninf->sd.dev = dev;
++	seninf->sd.internal_ops = &seninf_internal_ops;
++	seninf->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	seninf->sd.entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
++	seninf->sd.entity.ops = &seninf_entity_ops;
++	strscpy(seninf->sd.name, dev_name(dev), sizeof(seninf->sd.name));
++	v4l2_set_subdevdata(&seninf->sd, seninf);
++	seninf->pads[SENINF_PAD_SINK].flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
++	seninf->pads[SENINF_PAD_SOURCE].flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&seninf->sd.entity, ARRAY_SIZE(seninf->pads), seninf->pads);
++	if (ret)
++		goto err_v4l2;
++	ret = v4l2_subdev_init_finalize(&seninf->sd);
++	if (ret)
++		goto err_entity;
++	ret = v4l2_device_register_subdev(&seninf->v4l2_dev, &seninf->sd);
++	if (ret)
++		goto err_state;
++
++	v4l2_async_nf_init(&seninf->notifier, &seninf->v4l2_dev);
++	seninf->notifier.ops = &seninf_notifier_ops;
++	asc = v4l2_async_nf_add_fwnode_remote(&seninf->notifier, ep,
++					      struct v4l2_async_connection);
++	fwnode_handle_put(ep);
++	ep = NULL;
++	if (IS_ERR(asc)) {
++		ret = PTR_ERR(asc);
++		goto err_nf;
++	}
++
++	ret = v4l2_async_nf_register(&seninf->notifier);
++	if (ret)
++		goto err_nf;
++
++	return 0;
++
++err_nf:
++	v4l2_async_nf_cleanup(&seninf->notifier);
++	v4l2_device_unregister_subdev(&seninf->sd);
++err_state:
++	v4l2_subdev_cleanup(&seninf->sd);
++err_entity:
++	media_entity_cleanup(&seninf->sd.entity);
++err_v4l2:
++	v4l2_device_unregister(&seninf->v4l2_dev);
++	fwnode_handle_put(ep);
++err_mdev:
++	media_device_cleanup(&seninf->mdev);
++	mutex_destroy(&seninf->video_lock);
++	seninf->mipi_rx = NULL;
++	return ret;
++}
++
++static void seninf_rx_exit(struct mt6797_seninf *seninf)
++{
++	if (!seninf->mipi_rx)
++		return;
++
++	seninf_video_unregister(seninf);
++	v4l2_async_nf_unregister(&seninf->notifier);
++	v4l2_async_nf_cleanup(&seninf->notifier);
++	v4l2_device_unregister_subdev(&seninf->sd);
++	v4l2_subdev_cleanup(&seninf->sd);
++	media_entity_cleanup(&seninf->sd.entity);
++	v4l2_device_unregister(&seninf->v4l2_dev);
++	media_device_cleanup(&seninf->mdev);
++	mutex_destroy(&seninf->video_lock);
++}
++
++static int seninf_dbg_status_show(struct seq_file *s, void *unused)
++{
++	struct mt6797_seninf *seninf = s->private;
++	void __iomem *ncsi2 = seninf->base + SENINF_NCSI2(SENINF_RX_IF);
++	void __iomem *mux = seninf->base + SENINF_MUX(SENINF_RX_IF);
++	void __iomem *rx = seninf->mipi_rx + MIPI_RX_CSI1A;
++	unsigned int i;
++	u32 val;
++
++	if (pm_runtime_get_if_active(seninf->dev) <= 0) {
++		seq_puts(s, "off\n");
++		return 0;
++	}
++
++	seq_printf(s, "ctrl %08x ctrl2 %08x top_mux %08x\n",
++		   readl(seninf->base + SENINF_CTRL(SENINF_RX_IF)),
++		   readl(seninf->base + SENINF_CTRL2(SENINF_RX_IF)),
++		   readl(seninf->base + SENINF_TOP_MUX));
++	seq_printf(s, "ncsi2 ctl %08x settle %08x\n",
++		   readl(ncsi2 + NCSI2_CTL), readl(ncsi2 + NCSI2_LNRD_TIMING));
++	val = readl(ncsi2 + NCSI2_INT_STATUS);
++	seq_printf(s, "ncsi2 int %08x clk_fsm %08x data_fsm %08x frame_line %08x\n",
++		   val, readl(ncsi2 + NCSI2_CLK_FSM), readl(ncsi2 + NCSI2_DATA_FSM),
++		   readl(ncsi2 + NCSI2_FRAME_LINE));
++	writel(val, ncsi2 + NCSI2_INT_STATUS);
++	val = readl(mux + MUX_INT_STATUS);
++	seq_printf(s, "mux ctrl %08x int %08x size %08x\n",
++		   readl(mux + MUX_CTRL), val, readl(mux + MUX_SIZE));
++	writel(val, mux + MUX_INT_STATUS);
++	for (i = 0; i < 6; i++)
++		seq_printf(s, "mux debug%u %08x\n", i + 1, readl(mux + MUX_DEBUG(i)));
++	seq_printf(s, "rx con00 %08x %08x\n", readl(rx + MIPI_RX_CON00),
++		   readl(seninf->mipi_rx + MIPI_RX_CSI1B + MIPI_RX_CON00));
++
++	pm_runtime_put(seninf->dev);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(seninf_dbg_status);
++
++static void seninf_debugfs_init(struct mt6797_seninf *seninf)
++{
++	struct dentry *dir = debugfs_create_dir("mt6797-seninf", NULL);
++
++	seninf->debugfs = dir;
++	debugfs_create_file("status", 0400, dir, seninf, &seninf_dbg_status_fops);
++}
++
++static int seninf_runtime_suspend(struct device *dev)
++{
++	struct mt6797_seninf *seninf = dev_get_drvdata(dev);
++
++	clk_bulk_disable_unprepare(ARRAY_SIZE(seninf->clks), seninf->clks);
++	return 0;
++}
++
++static int seninf_runtime_resume(struct device *dev)
++{
++	struct mt6797_seninf *seninf = dev_get_drvdata(dev);
++
++	return clk_bulk_prepare_enable(ARRAY_SIZE(seninf->clks), seninf->clks);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(seninf_pm_ops, seninf_runtime_suspend,
++				 seninf_runtime_resume, NULL);
++
++static int seninf_register_mclk(struct mt6797_seninf *seninf, unsigned int tg)
++{
++	static const struct clk_parent_data parent = { .fw_name = "camtg" };
++	struct seninf_mclk *mclk = &seninf->mclk[tg];
++	struct clk_init_data init = {
++		.ops = &seninf_mclk_ops,
++		.parent_data = &parent,
++		.num_parents = 1,
++	};
++	char name[16];
++	int ret;
++
++	snprintf(name, sizeof(name), "seninf_mclk%u", tg);
++	init.name = name;
++	mclk->seninf = seninf;
++	mclk->tg = tg;
++	mclk->hw.init = &init;
++
++	ret = devm_clk_hw_register(seninf->dev, &mclk->hw);
++	if (ret)
++		return ret;
++
++	seninf->provider->hws[tg] = &mclk->hw;
++	return 0;
++}
++
++static int seninf_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mt6797_seninf *seninf;
++	unsigned int i;
++	int ret;
++
++	seninf = devm_kzalloc(dev, sizeof(*seninf), GFP_KERNEL);
++	if (!seninf)
++		return -ENOMEM;
++
++	seninf->dev = dev;
++	spin_lock_init(&seninf->lock);
++	platform_set_drvdata(pdev, seninf);
++
++	seninf->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(seninf->base))
++		return PTR_ERR(seninf->base);
++
++	for (i = 0; i < ARRAY_SIZE(seninf->clks); i++)
++		seninf->clks[i].id = seninf_clk_names[i];
++	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(seninf->clks), seninf->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get clocks\n");
++
++	seninf->provider = devm_kzalloc(dev, struct_size(seninf->provider, hws,
++							 SENINF_NUM_TG),
++					GFP_KERNEL);
++	if (!seninf->provider)
++		return -ENOMEM;
++	seninf->provider->num = SENINF_NUM_TG;
++
++	/*
++	 * Before the clocks register: with runtime PM on, the clock core
++	 * resumes this device around every access to their registers.
++	 */
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < SENINF_NUM_TG; i++) {
++		ret = seninf_register_mclk(seninf, i);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to register MCLK %u\n", i);
++	}
++
++	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,
++					  seninf->provider);
++	if (ret)
++		return ret;
++
++	ret = seninf_rx_init(seninf);
++	if (ret)
++		return ret;
++
++	if (seninf->mipi_rx)
++		seninf_debugfs_init(seninf);
++	return 0;
++}
++
++static void seninf_remove(struct platform_device *pdev)
++{
++	struct mt6797_seninf *seninf = platform_get_drvdata(pdev);
++
++	debugfs_remove_recursive(seninf->debugfs);
++	seninf_rx_exit(seninf);
++}
++
++static const struct of_device_id seninf_of_match[] = {
++	{ .compatible = "mediatek,mt6797-seninf" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, seninf_of_match);
++
++static struct platform_driver seninf_driver = {
++	.probe = seninf_probe,
++	.remove = seninf_remove,
++	.driver = {
++		.name = "mt6797-seninf",
++		.of_match_table = seninf_of_match,
++		.pm = pm_ptr(&seninf_pm_ops),
++	},
++};
++module_platform_driver(seninf_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6797 sensor interface");
++MODULE_LICENSE("GPL");
+--- a/include/uapi/linux/videodev2.h
++++ b/include/uapi/linux/videodev2.h
+@@ -871,6 +871,10 @@
+ #define V4L2_META_FMT_UVC_MSXU_1_5  v4l2_fourcc('U', 'V', 'C', 'M') /* UVC MSXU metadata */
+ #define V4L2_META_FMT_VIVID	  v4l2_fourcc('V', 'I', 'V', 'D') /* Vivid Metadata */
+ 
++/* 10-bit Bayer packed LSB first, 4 pixels in 5 bytes - used for MediaTek cameras */
++#define V4L2_PIX_FMT_MTISP_SGRBG10 v4l2_fourcc('M', 'B', 'g', 'A')
++#define V4L2_PIX_FMT_MTISP_SRGGB10 v4l2_fourcc('M', 'B', 'R', 'A')
++
+ /* Vendor specific - used for RK_ISP1 camera sub-system */
+ #define V4L2_META_FMT_RK_ISP1_PARAMS	v4l2_fourcc('R', 'K', '1', 'P') /* Rockchip ISP1 3A Parameters */
+ #define V4L2_META_FMT_RK_ISP1_STAT_3A	v4l2_fourcc('R', 'K', '1', 'S') /* Rockchip ISP1 3A Statistics */
+--- a/drivers/media/v4l2-core/v4l2-ioctl.c
++++ b/drivers/media/v4l2-core/v4l2-ioctl.c
+@@ -1407,6 +1407,8 @@
+ 	case V4L2_PIX_FMT_SGBRG10ALAW8:	descr = "8-bit Bayer GBGB/RGRG (A-law)"; break;
+ 	case V4L2_PIX_FMT_SGRBG10ALAW8:	descr = "8-bit Bayer GRGR/BGBG (A-law)"; break;
+ 	case V4L2_PIX_FMT_SRGGB10ALAW8:	descr = "8-bit Bayer RGRG/GBGB (A-law)"; break;
++	case V4L2_PIX_FMT_MTISP_SGRBG10:	descr = "10-bit GRBG MediaTek Packed"; break;
++	case V4L2_PIX_FMT_MTISP_SRGGB10:	descr = "10-bit RGGB MediaTek Packed"; break;
+ 	case V4L2_PIX_FMT_SBGGR10DPCM8:	descr = "8-bit Bayer BGBG/GRGR (DPCM)"; break;
+ 	case V4L2_PIX_FMT_SGBRG10DPCM8:	descr = "8-bit Bayer GBGB/RGRG (DPCM)"; break;
+ 	case V4L2_PIX_FMT_SGRBG10DPCM8:	descr = "8-bit Bayer GRGR/BGBG (DPCM)"; break;

@@ -902,19 +902,11 @@
 		max-microvolt = <2800000>;
 	};
 
-	/* SENINF timing generators 0/1 provide CMMCLK0/1. */
-	seninf_mclk: clock-controller@1a040000 {
-		compatible = "mediatek,mt6797-seninf-mclk";
-		reg = <0 0x1a040000 0 0x2000>;
-		clocks = <&camsys CLK_CAM_CAMTG>,
-			 <&camsys CLK_CAM_SENINF>,
-			 <&camsys CLK_CAM_CAMSYS>;
-		clock-names = "camtg", "seninf", "camsys";
-		power-domains = <&scpsys MT6797_POWER_DOMAIN_ISP>;
-		#clock-cells = <1>;
-		assigned-clocks = <&topckgen CLK_TOP_MUX_CAMTG>;
-		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D26>;
-	};
+	/*
+	 * 以前这里有一个只提供 CMMCLK0/1 的 clk-mt6797-seninf-mclk 节点。现在
+	 * mt6797-seninf（内核补丁 0058+）自己就是 master clock 的 provider，还带着
+	 * CSI-2 接收机和 CAMSV 抓帧，所以那个节点让位（见下面的 &seninf）。
+	 */
 
 	thermal-zones {
 		soc-thermal {
@@ -2077,23 +2069,31 @@
 		};
 	};
 
+	/*
+	 * 内置前摄在 SUB 口（i2c3），模块是 SP5509 SLS，寄存器与 SK Hynix Hi-556
+	 * 一致（0x0f16 读 0x0556，7 位地址 0x20）。两条 MIPI lane，24 MHz MCLK，
+	 * CMMCLK1 = SENINF 的 TG1。
+	 */
 	camera_sub: camera@20 {
 		compatible = "hynix,hi556";
 		reg = <0x20>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_sub_pins>;
-		clocks = <&seninf_mclk 1>;
-		assigned-clocks = <&seninf_mclk 1>;
+		clocks = <&seninf 1>;
+		assigned-clocks = <&seninf 1>;
 		assigned-clock-rates = <24000000>;
 		dovdd-supply = <&mt6351_vcamio_reg>;
 		avdd-supply = <&mt6351_vcama_reg>;
 		dvdd-supply = <&mt6351_vcamd_reg>;
 		reset-gpios = <&pio 33 GPIO_ACTIVE_LOW>;
 		powerdown-gpios = <&pio 29 GPIO_ACTIVE_LOW>;
+		status = "okay";
 
 		port {
-			endpoint {
+			camera_sub_ep: endpoint {
+				remote-endpoint = <&seninf_in>;
 				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <437000000>;
 			};
 		};
 	};
@@ -2835,10 +2835,12 @@
 	camera_main: camera@28 {
 		compatible = "hynix,hi556";
 		reg = <0x28>;
+		/* MAIN 口是空的配件口（默认无模块），描述留着但关掉。 */
+		status = "disabled";
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_main_pins>;
-		clocks = <&seninf_mclk 0>;
-		assigned-clocks = <&seninf_mclk 0>;
+		clocks = <&seninf 0>;
+		assigned-clocks = <&seninf 0>;
 		assigned-clock-rates = <24000000>;
 		dovdd-supply = <&mt6351_vcamio_reg>;
 		avdd-supply = <&mt6351_vcama_reg>;
@@ -2856,6 +2858,26 @@
 
 &m4u {
 	status = "okay";
+};
+
+/*
+ * MT6797 sensor interface：master clock 的 provider、CSI-2 接收机（MIPI RX），
+ * 以及通过 CAMSV0 + larb2（绕过 M4U）的抓帧。前摄挂在 interface 1 上，
+ * 所以 port 1 的端点连到 camera_sub。
+ */
+&seninf {
+	status = "okay";
+
+	/* 前摄挂在 interface 1 上，端点必须在 port@1。 */
+	port@1 {
+		reg = <1>;
+
+		seninf_in: endpoint {
+			remote-endpoint = <&camera_sub_ep>;
+			data-lanes = <1 2>;
+			link-frequencies = /bits/ 64 <437000000>;
+		};
+	};
 };
 
 /* VENC_CG is only accessible with the VENC power domain on. */
