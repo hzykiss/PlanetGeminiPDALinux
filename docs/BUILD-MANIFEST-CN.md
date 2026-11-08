@@ -258,7 +258,16 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 | `etc/systemd/system/getty@.service.d/10-keep-boot-logo.conf` | 控制台不因 getty 启动而滚屏（保留开机信息） |
 | `etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf` | sshd 的诊断参数（日志级别/存活） |
 | `etc/systemd/system/fstrim.timer.d/50-gemini.conf` | `Persistent=false`：首启不再补做全盘 trim（省 18 s） |
+| `etc/ssh/sshd_config.d/10-gemini-password-login.conf` | 允许密码登录（出厂镜像没有用户的 authorized_keys，不打开就连不进去；`PasswordAuthentication yes`） |
+| `etc/ssh/sshd_config.d/20-gemini-locale.conf` | `SetEnv LANG=zh_CN.UTF-8`：ssh 会话默认是 `LANG=C`，Qt 程序会报 "Detected locale C ... switched to C.UTF-8"，中文也乱码 |
 | `home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service` | 把 `plasma-workspace` 的 `org.kde.KSplash`（= `plasma_waitforname`）换成 `Exec=/bin/true`：镜像不开机动画（`ksplashrc Engine=none`），没人认领这个名字，原来每次开机要干等 60 s 才超时失败 |
+
+另外两项 overlay 负载不受 `cfg` 核对（不是 drop-in），但必须存在：
+
+| 路径（相对 overlay） | 作用 |
+| --- | --- |
+| `usr/local/bin/gemini-powermenu` | 长按电源键的会话菜单：挑**真的在监听**的 wayland socket、清掉卡住的 `plasma-shutdown`、用 `qml6` 起自己的 QML 菜单，按退出码执行关机/重启/注销 |
+| `usr/share/gemini/powermenu.qml` | 上面那个菜单的界面（`关��/重启/注销/取消`，支持触屏 + 方向键/回车/Esc） |
 
 ## 8. 机器可读清单
 `tools/check-manifest.sh`（`make manifest-check` / `make manifest-check-rootfs`）解析下面这段：`cmd` = overlay 里的命令，`unit` = 单元文件，
@@ -272,6 +281,8 @@ cfg etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf
 cfg etc/systemd/system/fstrim.timer.d/50-gemini.conf
 cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
 cfg home/gemini/.local/share/dbus-1/services/org.kde.KSplash.service
+cfg etc/ssh/sshd_config.d/10-gemini-password-login.conf
+cfg etc/ssh/sshd_config.d/20-gemini-locale.conf
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audit
@@ -422,6 +433,7 @@ patch 0043-wifi-mt6797-mac-override-param.patch
 patch 0044-power-gauge-ignore-charger-adc-zero.patch
 patch 0045-power-charger-log-empty-adc.patch
 patch 0046-power-publish-filtered-current.patch
+patch 0048-input-matrix-keypad-adaptive-poll.patch
 
 <!-- MANIFEST-END -->
 

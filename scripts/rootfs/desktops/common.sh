@@ -30,7 +30,12 @@ if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1
     # falls back to the last scale that survived a session and reverts live if
     # the fault ever comes back.
     command -v gemini-scale-guard >/dev/null 2>&1 && gemini-scale-guard --start
-    export KWIN_DRM_DEVICES=/dev/dri/card1:/dev/dri/card0
+    # card0 = mediatek-drm (the DSI panel), card1 = panfrost (GPU only, render
+    # node renderD128).  Listing both made KWin probe panfrost as if it were a
+    # display card: ~1.5 s of the compositor start-up plus a harmless
+    # "Could not find edid for connector" error.  KWin still renders on panfrost
+    # - it picks the only render node that exists.
+    export KWIN_DRM_DEVICES=/dev/dri/card0
     : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
     export XDG_RUNTIME_DIR
     startplasma-wayland &

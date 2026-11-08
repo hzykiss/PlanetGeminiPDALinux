@@ -725,3 +725,78 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 `arm64v8/alpine`，而 `alpine:latest` 这个标签曾被 arm64 变体占住（binfmt 自检时会拉
 arm64 变体），不指定平台就会悄悄用 arm64 镜像 → 打包又跑回 qemu，慢回 371 s。
 
+
+### 19. ✅ 一档优化 + 长按电源键（2026-11-08 09:xx）
+
+#### 19.1 键盘矩阵 20 ms 轮询 → 自适应（内核 `0048`）
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| IRQ 223（`1101c000.i2c` → AW9523 键盘扩展器） | **3058 次/秒** | **936 次/秒** |
+| 空闲 kworker 合计（单核百分比，10 s 窗口） | ~9 % | ~4 % |
+| 第一下按键的最坏延迟 | 20 ms | 100 ms（仅在停手 ≥0.5 s 之后） |
+| 连续打字 | 20 ms | 20 ms（不受影响） |
+
+实现：`drivers/input/keyboard/matrix_keypad.c` 记录"连续多少次扫描没有任何键按下/变化"，
+超过 `MATRIX_IDLE_SCANS=25`（0.5 s）后把下次延迟拉到 `MATRIX_IDLE_POLL_MS=100`；一旦有键
+被按住或状态变化立刻回到配置的 `poll-interval`（20 ms）。开机日志会打
+`polling mode, interval 20 ms (adaptive: 100 ms after 25 idle scans)`，可据此确认内核版本。
+
+为什么不是"直接改成 100 ms"或"改成中断唤醒"：直接改会牺牲打字手感（每次按键都可能多 80 ms），
+走 AW9523 中断要确认 INT 引脚接到哪个 GPIO，风险大得多（见 `docs/TODO-CN.md` P0）。
+
+为什么只能降到 ~940/s：一次扫描 = 7 列 × 8 行 = 63 次 i2c 读（AW9523 缓存已开），
+100 ms 一輪 ≈ 630–950/s。要再降一个数量级得改成"整字节读行线"，属驱动层改造，未做。
+
+**未做的验证**：物理敲键盘的丢键/连击只能人工确认（本机无法软件模拟矩阵按键）。
+驱动侧只改了调度间隔，扫描/上报路径未动。
+
+#### 19.2 长按电源键"偶尔没反应"（真因 + 新菜单）
+
+真因不是 keyd，也不是 PowerDevil 的 `PowerButtonAction`，而是 **`plasma-shutdown` 在
+Plasma 6.8.2 里是个空壳**：
+
+* `power = timeout(esc, 1000, power)`（2026-11-03 改回来的旧写法）在长按时只是发一个
+  **按住状态**的 `KEY_POWER`；logind 只在**松手**时判长短按，PowerDevil 的
+  `PowerButtonAction=16`（PromptLogoutDialog）在 Wayland 下没有任何窗口；
+* 2026-11-03 试过的 `command(gemini-powermenu)`（直接拉 `/usr/bin/plasma-shutdown`）同样不画窗口：
+  2026-11-08 实测一个 `plasma-shutdown` 进程**活了 6 小时、屏幕上什么都没有**，而且它占着
+  `org.kde.Shutdown` 这个名字，之后每次激活都以 `already registered; quitting` 退出
+  —— 换成 D-Bus 激活（`gdbus call … org.freedesktop.DBus.Introspectable.Introspect`）也验证过：
+  环境变量（`WAYLAND_DISPLAY=wayland-1`、`DISPLAY=:0`）都对，仍然没有窗口。
+
+所以菜单改成自己画（`usr/share/gemini/powermenu.qml` + `usr/local/bin/gemini-powermenu`）：
+
+* 键位绑定回到 `power = timeout(esc, 1000, command(/usr/local/bin/gemini-powermenu))`
+  —— 轻按 <1 s 仍是 Esc，按住 ≥1 s 出菜单（按住不放 11 s 仍是 PMIC 硬断电）；
+* 菜单是 `qml6` 起的全屏 Kirigami 弹窗：`关机 / 重启 / 注销 / 取消`，触屏可点，
+  方向键移动、回车执行、Esc 取消；选择通过**退出码**（10/11/12/0）交回 shell 包装器执行；
+* 包装器把以前所有会让它"静默失败"的地方都堵上了：
+  只挑**真的在监听**的 wayland socket（会话重启后残留的 `wayland-N` 会让窗口永远出不来）、
+  先清掉卡住的 `plasma-shutdown`、重复长按时替换旧菜单而不是叠两层、
+  自己设 `PATH`（keyd 的 `command()` 环境很干净）、
+  全过程写 `/var/log/gemini-powermenu.log`（>64 KB 自动清空）；
+* 验证方法（无需碰硬件）：`GEMINI_POWERMENU_DRYRUN=1 /usr/local/bin/gemini-powermenu`
+  然后用 `tools/keymap-inject.py` 注入 `down down` + `enter`，日志出现
+  `选择：注销`、菜单进程退出；注入 `esc` 则出现 `选择：取消`。干跑模式只写日志不真执行。
+
+#### 19.3 其它一档项
+
+| 项 | 结果 |
+| --- | --- |
+| ssh 会话 locale | 新增 `etc/ssh/sshd_config.d/20-gemini-locale.conf`（`SetEnv LANG=zh_CN.UTF-8`）。原来 ssh 进来是 `LANG=C`，Qt 程序报 "Detected locale C … switched to C.UTF-8"，中文也乱码。实测新会话 `LANG=zh_CN.UTF-8` |
+| journald 上限 | 64M → **32M**（实测稳定占用 16 MB，够一两次启动） |
+| `KWIN_DRM_DEVICES` | `card1:card0` → **`/dev/dri/card0`**（card0 = mediatek-drm 带面板，card1 = panfrost 只有渲染节点）。**开机时间没有可测到的变化**（KWin "choosing drm" → EDID 探测仍是 ~1.5 s），但不再让 KWin 把 GPU 卡当成显示卡探测；实测渲染器仍是 `Mali-T880 MC4 (Panfrost)`、DSI-1 2160×1080@57 Hz 正常 |
+| `systemd-udev-trigger`（33 个分区） | **测了，决定不改**：`udevadm trigger + settle` 在空闲系统上 **1139 ms**，其中 blkid 扫全部分区只占 379 ms；而 `mmc0: new HS400 MMC card` 在内核里就是 4.9 s（eMMC 探测本身）。想省这 1.1 s 只剩 mask 掉 trigger——那会连带丢掉 MODALIAS 自动加载模块，风险远大于收益（无人值守时刷坏就得靠长按 11 s + 刷机救），因此记录在案、不动 |
+
+#### 19.4 本轮改动怎么进镜像
+
+* 内核补丁 `patches/kernel/0048-…` 由 `scripts/20-prepare-kernel-gemini.sh` 自动应用 → `make bootimg-gemini` / `make rootfs-*` 都带上；
+* overlay 里的 `usr/local/bin/gemini-powermenu`、`usr/share/gemini/powermenu.qml`、
+  `etc/ssh/sshd_config.d/20-gemini-locale.conf`、`etc/systemd/journald.conf.d/50-gemini.conf`
+  由 `cp -a /overlay/. "$ROOT/"` 整树拷进镜像；后两者已在清单 `cfg` 类别里（`sshd_config.d`
+  的核对是这一轮给 `tools/check-manifest.sh` 新加的，自测过：放一个假文件会报"未登记"）；
+* `rootfs/desktop-configs/keyd/pmic.conf`（键位绑定）与 `rootfs/desktop-configs/kde/*`
+  一样在桌面配置阶段拷贝；
+* `scripts/rootfs/desktops/common.sh` 的 `KWIN_DRM_DEVICES` 在 KDE/XFCE/NextKDE 的
+  `.zprofile` 生成段里，改一处即对三种桌面生效。

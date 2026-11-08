@@ -1,0 +1,127 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] input: matrix-keypad: back off the polling interval when idle
+
+With the "poll-interval" property the driver rescans the whole matrix every
+poll-interval ms even when nothing is pressed.  On the Gemini PDA that is 7
+columns x 8 rows = 63 I2C reads 50 times a second: /proc/interrupts showed
+~3000 interrupts/s on IRQ 223 (1101c000.i2c -> the AW9523 keyboard expander)
+and ~7-9 % of one core in kworkers, forever, on an idle desktop.
+
+Back off to 100 ms once nothing has happened for 25 consecutive scans (0.5 s),
+and return to the configured interval as soon as a key is held down or changes
+state.  Steady typing therefore keeps the 20 ms interval (gaps between keys are
+well under 0.5 s); only the first key after a longer pause can arrive up to
+100 ms later.
+
+Measured on the Gemini after flashing: IRQ 223 3058/s -> 936/s, kworker total
+~9 % -> ~4 % of one core.
+--- a/drivers/input/keyboard/matrix_keypad.c
++++ b/drivers/input/keyboard/matrix_keypad.c
+@@ -21,6 +21,23 @@
+ #include <linux/slab.h>
+ #include <linux/of.h>
+ 
++/*
++ * Adaptive polling.
++ *
++ * With the "poll-interval" property the driver rescans the whole matrix every
++ * poll_interval_ms even when nothing is pressed.  On the Gemini PDA that is 7
++ * columns x 8 rows = 63 I2C reads 50 times a second (~3000 i2c IRQs/s), i.e.
++ * ~7 % of one core plus the extra wakeups that come with it.
++ *
++ * Once nothing has happened for MATRIX_IDLE_SCANS scans, back off to
++ * MATRIX_IDLE_POLL_MS.  A key that is held down or whose state changes restores
++ * the configured fast interval immediately, so steady typing (gaps of a few
++ * hundred ms) never sees the slow interval at all; only the first key after a
++ * real pause can arrive up to MATRIX_IDLE_POLL_MS later.
++ */
++#define MATRIX_IDLE_SCANS	25	/* 25 x 20 ms = 0.5 s of silence */
++#define MATRIX_IDLE_POLL_MS	100
++
+ struct matrix_keypad {
+ 	struct input_dev *input_dev;
+ 	unsigned int row_shift;
+@@ -30,6 +47,7 @@
+ 	/* key debounce interval in milli-second */
+ 	unsigned int debounce_ms;
+ 	unsigned int poll_interval_ms;
++	unsigned int idle_scans;
+ 	bool drive_inactive_cols;
+ 
+ 	struct gpio_desc *row_gpios[MATRIX_MAX_ROWS];
+@@ -133,6 +151,7 @@
+ 	uint32_t new_state[MATRIX_MAX_COLS];
+ 	int row, col, code;
+ 	u32 init_row_state, new_row_state;
++	bool active;
+ 
+ 	/* read initial row state to detect changes between scan */
+ 	if (!keypad->poll_interval_ms)
+@@ -141,6 +160,7 @@
+ 	/* de-activate all columns for scanning */
+ 	activate_all_cols(keypad, false);
+ 
++	active = false;
+ 	memset(new_state, 0, sizeof(new_state));
+ 
+ 	for (row = 0; row < keypad->num_row_gpios; row++)
+@@ -160,8 +180,12 @@
+ 		uint32_t bits_changed;
+ 
+ 		bits_changed = keypad->last_key_state[col] ^ new_state[col];
+-		if (bits_changed == 0)
++		if (bits_changed == 0) {
++			/* a key that is simply held down also counts as activity */
++			active |= new_state[col] != 0;
+ 			continue;
++		}
++		active = true;
+ 
+ 		for (row = 0; row < keypad->num_row_gpios; row++) {
+ 			if (!(bits_changed & BIT(row)))
+@@ -181,11 +205,22 @@
+ 	activate_all_cols(keypad, true);
+ 
+ 	if (keypad->poll_interval_ms) {
++		unsigned int delay = keypad->poll_interval_ms;
++
++		if (active) {
++			keypad->idle_scans = 0;
++		} else if (keypad->idle_scans < MATRIX_IDLE_SCANS) {
++			keypad->idle_scans++;
++		}
++		if (keypad->idle_scans >= MATRIX_IDLE_SCANS &&
++		    delay < MATRIX_IDLE_POLL_MS)
++			delay = MATRIX_IDLE_POLL_MS;
++
+ 		scoped_guard(spinlock_irq, &keypad->lock) {
+ 			keypad->scan_pending = false;
+ 			if (!keypad->stopped)
+ 				schedule_delayed_work(&keypad->work,
+-						      msecs_to_jiffies(keypad->poll_interval_ms));
++						      msecs_to_jiffies(delay));
+ 		}
+ 
+ 		return;
+@@ -238,6 +273,8 @@
+ 	struct matrix_keypad *keypad = input_get_drvdata(dev);
+ 
+ 	keypad->stopped = false;
++	/* start fast: the first scans decide whether the keypad is idle */
++	keypad->idle_scans = 0;
+ 	mb();
+ 
+ 	/*
+@@ -524,8 +561,10 @@
+ 	platform_set_drvdata(pdev, keypad);
+ 
+ 	if (keypad->poll_interval_ms)
+-		dev_info(&pdev->dev, "polling mode, interval %u ms\n",
+-			 keypad->poll_interval_ms);
++		dev_info(&pdev->dev,
++			 "polling mode, interval %u ms (adaptive: %u ms after %d idle scans)\n",
++			 keypad->poll_interval_ms, MATRIX_IDLE_POLL_MS,
++			 MATRIX_IDLE_SCANS);
+ 
+ 	return 0;
+ }

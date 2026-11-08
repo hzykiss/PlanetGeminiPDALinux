@@ -1,49 +1,73 @@
 #!/bin/sh
-# Show the KDE session dialog (restart / power off / log out / cancel).
+# 长按电源键（>=1 s）弹出会话菜单：关机 / 重启 / 注销 / 取消。
 #
-# Called by keyd:  power = timeout(esc, 1000, command(gemini-powermenu))
-# so holding the top-left key for >= 1 s brings the dialog up 1 s after the
-# press, while the key is still held (measured: press -> dialog 1.02 s).
+# 由 keyd 调用：  power = timeout(esc, 1000, command(gemini-powermenu))
+# （见 /etc/keyd/pmic.conf；轻按 <1 s 仍然是 Esc）
 #
-# Why not just emit KEY_POWER?
-#  * systemd-logind decides "short vs long press" only on RELEASE, so a held
-#    KEY_POWER does not reach PowerDevil until the key is let go;
-#  * a synthetic complete press (macro(power)) is acted on immediately, and
-#    PowerDevil's power-button action used to be a real power off - that shut
-#    the device down on 2026-11-03.  (powerdevilrc now sets
-#    PowerButtonAction=16, PromptLogoutDialog, so a stray short press cannot
-#    kill the session either.)
+# 为什么不发 KEY_POWER：logind 只在**松手**时才判长短按，按住期间什么都不发生；
+# 而伪造一整个短按会被 PowerDevil 立刻执行（这台机器上曾经直接把系统关掉）。
 #
-# /usr/bin/plasma-shutdown is the process that draws the dialog (it also owns
-# the org.kde.Shutdown bus name); keyd runs command() as root, so we enter the
-# graphical user's session first.  su (a PAM session) is required: starting it
-# through runuser produces a process that never shows a window.
-set -eu
+# 为什么不用 /usr/bin/plasma-shutdown：Plasma 6.8.2 里它不画窗口（详见
+# /usr/share/gemini/powermenu.qml 顶部注释），所以自己用 qml6 画。
+set -u
+# keyd 的 command() 环境很干净；别依赖它给的 PATH
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
-# Plasma only; the Kali/XFCE image gets this helper too (shared overlay) but has
-# no /usr/bin/plasma-shutdown, in which case the hold action is simply inert.
-[ -x /usr/bin/plasma-shutdown ] || exit 0
+LOG=/var/log/gemini-powermenu.log
+log() {
+	printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true
+}
+# 别让它无限长大（每次长按都会写几行）
+if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 65536 ]; then
+	: >"$LOG"
+fi
+
+QML=/usr/share/gemini/powermenu.qml
+[ -r "$QML" ] || { log "缺少 $QML"; exit 1; }
+
+# Plasma 才有；Kali/XFCE 镜像共用这份 overlay，那边没有 qml6 就什么都不做。
+command -v qml6 >/dev/null 2>&1 || { log "没有 qml6，跳过"; exit 0; }
 
 session=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$4=="seat0"{print $1; exit}')
-[ -n "${session:-}" ] || exit 0
+[ -n "${session:-}" ] || { log "找不到 seat0 会话"; exit 1; }
 user=$(loginctl show-session "$session" -p Name --value 2>/dev/null)
-[ -n "${user:-}" ] || exit 0
-runtime="/run/user/$(id -u "$user" 2>/dev/null)"
-[ -d "$runtime" ] || exit 0
+[ -n "${user:-}" ] || { log "会话 $session 没有用户名"; exit 1; }
+uid=$(id -u "$user" 2>/dev/null) || { log "没有用户 $user"; exit 1; }
+runtime="/run/user/$uid"
+[ -d "$runtime" ] || { log "$runtime 不存在"; exit 1; }
 
-display=$(cd "$runtime" && ls -d wayland-[0-9]* 2>/dev/null | head -1)
-[ -n "$display" ] || display=wayland-1
-
-# a stale instance keeps the bus name and silently blocks the new one
-for pid in $(pgrep -x plasma-shutdown 2>/dev/null); do
-    kill "$pid" 2>/dev/null || true
+# 只挑**真的在监听**的 wayland socket：会话重启后旧的 wayland-N 文件会残留，
+# 连到死 socket 上的窗口永远出不来（这正是原来"偶尔没反应"的第二种情形）。
+display=""
+for s in $(cd "$runtime" 2>/dev/null && ls -d wayland-[0-9]* 2>/dev/null | sort -r); do
+	if ss -xl 2>/dev/null | grep -q "$runtime/$s"; then
+		display="$s"
+		break
+	fi
 done
-sleep 0.3
+[ -n "$display" ] || { log "没有活着的 wayland socket（$runtime）"; exit 1; }
 
-setsid su "$user" -c "exec env \
-    XDG_RUNTIME_DIR=$runtime \
-    WAYLAND_DISPLAY=$display \
-    DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus \
-    QT_QPA_PLATFORM=wayland \
-    /usr/bin/plasma-shutdown" >/dev/null 2>&1 </dev/null &
+# 同一个菜单只留一个
+for pid in $(pgrep -f "qml6 $QML" 2>/dev/null); do
+	kill "$pid" 2>/dev/null || true
+done
+
+# 真正的工作放在后台子 shell 里：keyd 的 command() 不该被用户"等一下再点"卡住。
+# 子 shell 里 qml6 是**前台**运行的，所以能拿到退出码（10/11/12/0）。
+setsid sh -c '
+	user=$1; runtime=$2; display=$3; qml=$4; session=$5; dry=$6
+	log() { printf "%s %s\n" "$(date "+%F %T")" "$*" >>/var/log/gemini-powermenu.log 2>/dev/null || true; }
+	cmd="exec env XDG_RUNTIME_DIR=$runtime WAYLAND_DISPLAY=$display DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus QT_QPA_PLATFORM=wayland QT_QUICK_CONTROLS_STYLE=org.kde.breeze qml6 $qml"
+	su "$user" -c "$cmd"
+	rc=$?
+	case "$rc" in
+	10) log "选择：关机"; [ "$dry" = 1 ] || systemctl poweroff ;;
+	11) log "选择：重启"; [ "$dry" = 1 ] || systemctl reboot ;;
+	12) log "选择：注销"; [ "$dry" = 1 ] || loginctl terminate-session "$session" ;;
+	0)  log "选择：取消" ;;
+	129|130|143) log "菜单被新的长按取代（rc=$rc）" ;;
+	*)  log "菜单异常退出 rc=$rc" ;;
+	esac
+' sh "$user" "$runtime" "$display" "$QML" "$session" "${GEMINI_POWERMENU_DRYRUN:-0}" >/dev/null 2>&1 </dev/null &
 exit 0

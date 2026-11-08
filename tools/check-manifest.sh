@@ -91,6 +91,11 @@ while read -r f; do
 	rel=${f#"$OVERLAY"/}
 	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
 done < <(find "$OVERLAY/home" -path '*/dbus-1/services/*.service' -type f 2>/dev/null | sort)
+# sshd 的 drop-in 目录同理（2026-11-08 加了 locale，属于"只改 ssh 会话环境"的那类）
+while read -r f; do
+	rel=${f#"$OVERLAY"/}
+	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
+done < <(find "$OVERLAY/etc/ssh/sshd_config.d" -name '*.conf' -type f 2>/dev/null | sort)
 [ "$unregistered" = 0 ] && ok "overlay / patches 里没有未登记的文件"
 
 # --- 3. optional: verify a built rootfs tree -----------------------------
