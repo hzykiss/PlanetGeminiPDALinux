@@ -639,6 +639,30 @@ D-Bus 激活它 → `plasma_waitforname` 干等到 **60 s 超时**才失败退�
 （由 `gemini-image-patches` 负责，pacman 钩子在 plasma-workspace 升级后自动重打），
 用户级覆盖文件已删除 —— 现在这条 error 日志也没了。
 
+### 启动日志清理（2026-11-08 23:xx）
+
+目标：两台设备 `journalctl -b -p err` 为空。改动三处 + 一条构建教训：
+
+| 现象 | 根因 | 处理 |
+| --- | --- | --- |
+| 每次启动 28 条 `KConfigIni: … kwinrc, line N: Invalid entry (missing '=')` | `rootfs/desktop-configs/{kde,nextkde}/kwinrc` 用 `;` 写注释，**KConfig 只认 `#`** | 两个模板的 `;` 注释全改 `#` |
+| 每次启动 24 条 `QSqlQuery::value: not positioned on a valid record`（plasmashell） | Plasma 6.8.2 查 kactivitymanagerd 的"最近使用"库，表为空时 Qt6 SQL 就这么警告（上游噪音） | 用户单元 drop-in `plasma-plasmashell.service.d/50-gemini-logging.conf` 只对它关掉 `qt.sql.qsqlquery.warning` |
+| err 级 `Ignoring duplicate name 'org.kde.KSplash'` | 为了绕开 `plasma_waitforname` 的 60 s 空等，之前放了一个**同名用户级 D-Bus 服务覆盖**，dbus-broker 见到两个同名文件就报 error | 改成 `gemini-image-patches` 直接改写包内 `/usr/share/dbus-1/services/org.kde.KSplash.service` 的 `Exec=/bin/true`（pacman 钩子保证 plasma-workspace 升级后重打），并删除用户级覆盖 |
+| （B 机刷后首启）18 条 `terminal TX queue=…` | WiFi 驱动真触发了一次 **HIF terminal fault -110**（`leaving the BSS failed`，固件还没 ready 时 NM 就来配置）→ 固件重启后自愈 | 只在"刷完镜像的首启"出现一次，之后两次干净重启都是 0；属一次性自愈，先观察不改驱动 |
+
+**构建教训（重要）**：删掉 overlay 里的文件**不会**从 `cache/rootfs-base-*.tar.zst` 里消失 ——
+REUSE 构建是先解 base tar 再 `cp -a` overlay，后者只覆盖不删除，所以那个 KSplash 覆盖文件
+在"仓库已删"之后仍被带进镜像，错误日志照旧。修法：`scripts/rootfs/build.sh` 在 `cp -a /overlay/.`
+之后显式 `rm -f` 该文件（并清空空的 dbus-1 目录）。**以后凡是删除 overlay 文件，都要加同样的清理，
+否则只有全量构建才会真的消失。**
+
+剩余 warning（非 err，属上游/驱动诊断，不再处理）：`xdg-desktop-portal-kde` 的
+`Namespace "org.gnome.desktop.interface" is not supported`（有人查 GNOME 命名空间）、
+各 KDE 组件 `Failed to register with host portal … app ID`（门户注册竞态）、
+PowerDevil `Charge thresholds are not supported`（本机充电器确实不支持阈值）、
+`mt6797-wifi: RX data rejected`（驱动丢帧统计）。运行期偶见一条 NetworkManager
+`audit: failed to open auditd socket`——系统没装 auditd，属运行期事件不是启动错误。
+
 **端到端（A 机，同一套面板配置）**：`boot 15.07 → 11.48 s`、壁纸 `42.2 → 29.4 s`、
 底栏 `50.9 → 41.6 s`。剩下的 5.8 s KWin 初始化 + 5.5 s plasmashell QML 初始化 +
 7-12 s 面板构建都是串行 CPU/驱动时间，只有"去掉 systemtray（省 ~6 s）"这一个
