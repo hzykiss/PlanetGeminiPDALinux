@@ -1010,3 +1010,21 @@ CDP/DCP 不变；真接到 PC 的 500 mA 口时端口会自己塌进 VINDPM，�
 
 运行时也可以改（掉电失效）：`echo 2000000 > /sys/module/bq25890_charger/parameters/iinlim_sdp_ua`，
 下次插充电器时按新值夹。
+
+### 10b. 已知限制：全速（12 Mbps）设备经 hub 认不到（2026-11-08 实测）
+
+拓展坞（214b:7250，"USB2.0 HUB"，总线供电 100 mA，单 TT）插在右侧 Type-C 口时：
+
+| 设备 | 速度 | 结果 |
+| --- | --- | --- |
+| TF 读卡器 14cd:1212 | 高速 480 Mbps | ✅ 正常枚举，`/dev/sda` |
+| 2.4G 鼠标接收器 1ea7:0064 | **全速 12 Mbps** | ❌ `device descriptor read/64, error -71`，重试后 `unable to enumerate` |
+| 同一接收器直插右侧口（A→C 转接） | 全速 | ✅ 正常，`hid-generic` → `/dev/input/event10` |
+
+排除项：hub 上只剩接收器时仍失败（不是供电）；换到 hub 另一个口仍失败（不是单口）；
+`musb_host.c` 里 `musb->hcd->has_tt = 1` 已声明支持 TT。
+
+所以问题定位在"**MUSB 主控 + 高速 hub 的 split 传输（TT）**"这条路径，典型表现就是
+首条 `GET_DESCRIPTOR` 返回 EPROTO。可行的绕过办法：全速设备直插（A→C 转接）、
+换一个 TT 实现更规范的 hub、或用带独立供电的 hub。驱动层修复需要抓 usbmon 看 split
+令牌再对照 `musb_host.c` 的 TT 处理，属独立课题。

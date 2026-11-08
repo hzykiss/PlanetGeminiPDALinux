@@ -16,7 +16,7 @@
  *   gemini-fm-audio on [频率MHz]   起桥（默认 91.4 MHz），后台驻留
  *   gemini-fm-audio off            停桥，交还混音路由
  *   gemini-fm-audio status         看是否在跑、当前频率/信号/立体声
- *   --mono / --volume N(0-15) / --foreground
+ *   --mono / --volume N(0-15，默认 15=不衰减) / --foreground
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -371,7 +371,9 @@ int main(int argc, char **argv)
 {
 	const char *cmd = NULL;
 	unsigned int khz = 91400;
-	int volume = -1, mono = -1, foreground = 0, i;
+	/* 默认把调谐器侧音量放到最大：响度统一交给系统音量（PipeWire/ALSA），
+	 * --volume 只在调试时用。 */
+	int volume = 15, mono = -1, foreground = 0, i;
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--foreground"))

@@ -69,7 +69,11 @@ VIDIOC_S_FREQUENCY = _ioc(IOC_WRITE, ord('V'), 57, ctypes.sizeof(Frequency))
 VIDIOC_G_CTRL = _ioc(IOC_READ | IOC_WRITE, ord('V'), 27, ctypes.sizeof(Control))
 VIDIOC_S_CTRL = _ioc(IOC_READ | IOC_WRITE, ord('V'), 28, ctypes.sizeof(Control))
 V4L2_TUNER_RADIO = 1
-CID_AUDIO_VOLUME = 0x00980927
+# V4L2_CID_BASE = 0x00980900：AUDIO_VOLUME = BASE+5、AUDIO_MUTE = BASE+9。
+# （以前写成 ...27/...00，设备上根本没有这两个控件，ioctl 一律 EINVAL ——
+#  所以老界面的音量滑块其实从来没生效，调谐器一直是驱动默认的 15=最大。）
+CID_AUDIO_VOLUME = 0x00980905
+CID_AUDIO_MUTE = 0x00980909
 TUNER_SUB_STEREO = 0x0002
 TUNER_MODE_MONO, TUNER_MODE_STEREO = 1, 2
 RDS_BLOCK_ERROR = 0x80
@@ -82,7 +86,8 @@ class Radio:
         self.ps, self.rt = "", ""
         self.pi, self.pty = 0, -1
         self._blocks = {}
-        self._volume = 8
+        self._volume = 15      # 音量交给系统（PipeWire/ALSA），调谐器侧放到最大
+        self.muted = False
 
     def close(self):
         if self.fd is not None:
@@ -132,6 +137,13 @@ class Radio:
         except OSError:
             return
         self._volume = c.value
+
+    def set_mute(self, on):
+        """暂停/继续：用 V4L2 静音位，调谐器和链路都保持运行。"""
+        c = Control()
+        c.id, c.value = CID_AUDIO_MUTE, 1 if on else 0
+        fcntl.ioctl(self.fd, VIDIOC_S_CTRL, c)
+        self.muted = bool(on)
 
     def audmode(self, mono):
         t = Tuner()
@@ -227,6 +239,9 @@ class App(Gtk.Window):
         save_btn = Gtk.Button(label="存为预置")
         save_btn.connect("clicked", self.on_save_preset)
         header.pack_end(save_btn)
+        self.pause_btn = Gtk.Button(label="暂停")
+        self.pause_btn.connect("clicked", self.on_pause)
+        header.pack_end(self.pause_btn)
         self.mono_btn = Gtk.ToggleButton(label="单声道")
         self.mono_btn.connect("clicked", self.on_mono)
         header.pack_end(self.mono_btn)
@@ -295,18 +310,25 @@ class App(Gtk.Window):
         self.rt_label.set_xalign(0)
         box.pack_start(self.rt_label, False, False, 0)
 
-        # 音量
-        vrow = Gtk.Box(spacing=14)
-        v_lbl = Gtk.Label(label="音量")
-        v_lbl.get_style_context().add_class("hint")
-        vrow.pack_start(v_lbl, False, False, 0)
-        self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 15, 1)
-        self.vol.set_draw_value(True)
-        self.vol.set_hexpand(True)
-        self.vol.set_value(self.radio.volume())
-        self.vol.connect("value-changed", lambda s: self.radio.set_volume(s.get_value()))
-        vrow.pack_start(self.vol, True, True, 0)
-        box.pack_start(vrow, False, False, 0)
+        # 频率手工输入（回车生效）+ 说明
+        frow2 = Gtk.Box(spacing=12)
+        f_lbl = Gtk.Label(label="频率")
+        f_lbl.get_style_context().add_class("hint")
+        frow2.pack_start(f_lbl, False, False, 0)
+        self.freq_entry = Gtk.Entry()
+        self.freq_entry.set_width_chars(7)
+        self.freq_entry.set_max_width_chars(7)
+        self.freq_entry.set_placeholder_text("91.4")
+        self.freq_entry.set_tooltip_text("输入 87.5 – 108.0 之间的频率（MHz），回车生效")
+        self.freq_entry.connect("activate", self.on_entry_tune)
+        frow2.pack_start(self.freq_entry, False, False, 0)
+        mhz = Gtk.Label(label="MHz")
+        mhz.get_style_context().add_class("hint")
+        frow2.pack_start(mhz, False, False, 0)
+        vol_note = Gtk.Label(label="音量用系统音量（键盘音量键 / 托盘图标）")
+        vol_note.get_style_context().add_class("hint")
+        frow2.pack_end(vol_note, False, False, 0)
+        box.pack_start(frow2, False, False, 0)
 
         # 预置 / 扫描结果
         self.list_title = Gtk.Label(label="预置台")
@@ -374,6 +396,8 @@ class App(Gtk.Window):
     # ---- 界面刷新 ----
     def update_freq(self):
         self.freq_label.set_text(f"{self.radio.freq / 1000:.1f} MHz")
+        if hasattr(self, "freq_entry") and not self.freq_entry.has_focus():
+            self.freq_entry.set_text(f"{self.radio.freq / 1000:.1f}")
 
     def step(self, delta):
         khz = self.radio.freq + delta
@@ -415,6 +439,45 @@ class App(Gtk.Window):
             self.station_label.set_text("（没有 RDS）" if sig < 8000 else " ")
         self.rt_label.set_text(rt)
         return True
+
+    def on_entry_tune(self, entry):
+        txt = entry.get_text().strip().replace(",", ".")
+        try:
+            mhz = float(txt)
+        except ValueError:
+            self.set_hint(f"“{txt}”不是频率，请输入像 97.4 这样的数字（MHz）")
+            return
+        khz = int(round(mhz * 1000))
+        if khz < FMIN or khz > FMAX:
+            self.set_hint(f"{mhz:.1f} MHz 超出 {FMIN/1000:.1f} – {FMAX/1000:.1f} MHz")
+            return
+        if khz in BLOCKED:
+            self.set_hint(f"{mhz:.1f} MHz 这个频点是驱动不支持的那九个之一（SPI 时钟切换没实现），换个频点")
+            return
+        try:
+            self.radio.tune(khz)
+        except OSError as e:
+            self.set_hint(f"调台失败：{e}")
+            return
+        self.set_hint("耳机线就是天线：不插耳机基本收不到台。")
+        self.update_freq()
+        self.mark_active()
+        entry.select_region(0, -1)
+
+    def set_hint(self, text):
+        self.hint_extra = text
+        self.hint.set_text(text)
+
+    def on_pause(self, btn):
+        want = not self.radio.muted
+        try:
+            self.radio.set_mute(want)
+        except OSError as e:
+            self.set_hint(f"暂停失败：{e}")
+            return
+        btn.set_label("继续" if want else "暂停")
+        self.set_hint("已暂停（调谐器仍在接收）" if want else
+                      "耳机线就是天线：不插耳机基本收不到台。")
 
     def on_mono(self, btn):
         self.radio.audmode(btn.get_active())
