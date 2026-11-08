@@ -589,16 +589,28 @@ rm -rf /tmp/TouchpadEmulator
 # 源码来自 /tmp/fm-src（宿主机拷进来的，chroot 里没有容器的 /tools）。
 # 这里失败只告警：不能把上面已装好的 TouchpadEmulator 一起拖垮。
 if [ -d /tmp/fm-src ]; then
+	# qemu-user 下 collect2（链接驱动）会偶发 "internal compiler error:
+	# Segmentation fault"，重试即可（同一份源码上一次构建能编过）。
+	fm_gcc() {
+		local i=1
+		while [ "$i" -le 3 ]; do
+			"$@" && return 0
+			echo "warning: 编译失败（第 $i 次），重试：$*" >&2
+			i=$((i + 1))
+			sleep 2
+		done
+		return 1
+	}
 	fm_ok=1
 	for f in fm fmscan; do
-		if gcc -O2 -o "/usr/local/bin/$f" "/tmp/fm-src/fmtools/$f.c" \
+		if fm_gcc gcc -O2 -o "/usr/local/bin/$f" "/tmp/fm-src/fmtools/$f.c" \
 			/tmp/fm-src/fmtools/fmlib.c -lm -DVERSION='"2.0.8"'; then
 			chmod 755 "/usr/local/bin/$f"
 		else
 			fm_ok=0
 		fi
 	done
-	if [ "$fm_ok" = 1 ] && gcc -O2 -o /usr/local/bin/gemini-fm-audio /tmp/fm-src/gemini-fm-audio.c; then
+	if [ "$fm_ok" = 1 ] && fm_gcc gcc -O2 -o /usr/local/bin/gemini-fm-audio /tmp/fm-src/gemini-fm-audio.c; then
 		chmod 755 /usr/local/bin/gemini-fm-audio
 		install -Dm755 /tmp/fm-src/gemini-radio.py /usr/local/bin/gemini-radio
 		install -Dm644 /tmp/fm-src/gemini-radio.desktop /usr/share/applications/gemini-radio.desktop
