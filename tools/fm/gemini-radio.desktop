@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FM 收音机
+Name[en]=FM Radio
+Comment=Gemini 内置 FM 收音机（MT6797 CONSYS + MT6631）
+Exec=/usr/local/bin/gemini-radio
+Icon=radio
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=fm;radio;fmradio;

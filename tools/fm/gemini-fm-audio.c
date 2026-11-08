@@ -157,6 +157,16 @@ static void tune(unsigned int khz)
 		fprintf(stderr, "调台失败：%s\n", strerror(errno));
 }
 
+static void write_pid(void)
+{
+	FILE *f = fopen(PID_FILE, "w");
+
+	if (!f)
+		return;
+	fprintf(f, "%d\n", (int)getpid());
+	fclose(f);
+}
+
 static void on_signal(int sig)
 {
 	(void)sig;
@@ -218,21 +228,13 @@ static int do_on(unsigned int khz, int volume, int mono, int foreground)
 		return 1;
 	}
 	if (!foreground) {
-		FILE *f;
-		pid_t pid;
-
 		if (daemon(0, 0)) {
 			perror("daemon");
 			audio_stop();
 			return 1;
 		}
-		pid = getpid();
-		f = fopen(PID_FILE, "w");
-		if (f) {
-			fprintf(f, "%d\n", (int)pid);
-			fclose(f);
-		}
 	}
+	write_pid();
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	while (!stop)
@@ -246,11 +248,20 @@ static int read_pid(void)
 	FILE *f = fopen(PID_FILE, "r");
 	int pid = -1;
 
-	if (!f)
-		return -1;
-	if (fscanf(f, "%d", &pid) != 1)
-		pid = -1;
-	fclose(f);
+	if (f) {
+		if (fscanf(f, "%d", &pid) != 1)
+			pid = -1;
+		fclose(f);
+	} else {
+		/* pid 文件丢了（比如被清理 /run）也认进程名 */
+		FILE *p = popen("pgrep -n -x gemini-fm-audio", "r");
+
+		if (p) {
+			if (fscanf(p, "%d", &pid) != 1)
+				pid = -1;
+			pclose(p);
+		}
+	}
 	if (pid > 0 && kill(pid, 0))
 		return -1;
 	return pid;

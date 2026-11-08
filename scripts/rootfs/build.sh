@@ -560,7 +560,8 @@ beat_start "TouchpadEmulator（chroot 里 make）"
 if in_root <<'EOS'
 # 增量构建：上次已经编译装好了就跳过（gcc 装/卸 + clone + make，qemu 下 38 s）
 [ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && \
-	[ -x /usr/local/bin/gemini-fm-audio ] && [ -x /usr/local/bin/fm ] && exit 0
+	[ -x /usr/local/bin/gemini-fm-audio ] && [ -x /usr/local/bin/fm ] && \
+	[ -x /usr/local/bin/gemini-radio ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	gcc make pkgconf git dbus-glib >/dev/null
 rm -rf /tmp/TouchpadEmulator
@@ -582,6 +583,12 @@ for f in fm fmscan; do
 done
 gcc -O2 -o /usr/local/bin/gemini-fm-audio /tools/fm/gemini-fm-audio.c || exit 1
 chmod 755 /usr/local/bin/gemini-fm-audio
+
+# 图形界面（python3 + GTK3，不需要编译，但要语法检查一遍）
+install -Dm755 /tools/fm/gemini-radio.py /usr/local/bin/gemini-radio
+install -Dm644 /tools/fm/gemini-radio.desktop /usr/share/applications/gemini-radio.desktop
+python3 -m py_compile /usr/local/bin/gemini-radio || exit 1
+rm -rf /usr/local/bin/__pycache__
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
 EOS

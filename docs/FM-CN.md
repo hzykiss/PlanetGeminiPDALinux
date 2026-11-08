@@ -68,6 +68,18 @@ gemini-fm-audio off          # 停桥，混音交还 DL1（扬声器恢复正常
 
 耳机线同时是天线，**不插耳机基本收不到台**（有信号也会是噪声）。
 
+### 图形界面：gemini-radio
+
+`gemini-radio`（应用菜单里叫 **FM 收音机**，`tools/fm/gemini-radio.py`，python3 + GTK3）：
+大号频率、◀▶ 步进 0.1 MHz、信号条、立体声指示、RDS 的 PS/PTY/PI 与电台文本、
+音量滑条、12 个预置台（存 `~/.config/gemini-radio/presets.json`）、一键扫描
+（把扫到的台并进预置，自动跳过下面那九个被拒的频点）。
+
+- 启动时自己拉起 `gemini-fm-audio`（所以一开就有声），关窗时把它停掉、混音交还 DL1。
+- 参数：`gemini-radio [--freq 91.4] [--no-audio]`（`--no-audio` 只调台不出声，调试用）。
+- 它自己持有 `/dev/radio0` 做 ioctl 和读 RDS；音量是 write-only（V4L2 control
+  框架没实现 g_ctrl，读会 EINVAL），所以界面自己记住数值。
+
 ### 已知限制
 
 - 有九个频点当前驱动直接拒绝（需要切 64 MHz 公共 SPI 时钟，这步还没实现），
