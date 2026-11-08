@@ -1001,3 +1001,14 @@ UHS 因此保持关闭，但 **pad 字段（0053）和 vendor pad 数值保留**
 - 处理：`patches/config/gemini-arch-linux-gemini.fragment` 里把这两项**注释掉并写明原因**；
   真要开 perf 就同时重建 rootfs（模块随之重编）或把新模块树整份推到设备再 `depmod`。
 - PMU 节点（0052）留着无害：`PERF_EVENTS` 关闭时 `ARM_PMUV3` 不编译，节点不被使用。
+
+### 5b. 充电输入限流默认 2 A（2026-11-08）
+
+充电器被 BC1.2 判成 **SDP**（D+/D- 开路就是 SDP，和线是不是充电专用线无关），
+原来的 SDP 夹子默认 1.5 A。实测这台充电器能给更多：电池电流 **1.5 A 限流→858 mA、
+2 A→1323 mA、3.25 A→1872 mA**。4000 mAh 电芯 2 A 就是 0.5 C，安全，所以
+`bq25890_charger` 的 `iinlim_sdp_ua` 默认改为 **2000000**（补丁 0061），
+CDP/DCP 不变；真接到 PC 的 500 mA 口时端口会自己塌进 VINDPM，充电自然变慢，不会烧。
+
+运行时也可以改（掉电失效）：`echo 2000000 > /sys/module/bq25890_charger/parameters/iinlim_sdp_ua`，
+下次插充电器时按新值夹。

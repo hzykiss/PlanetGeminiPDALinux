@@ -447,6 +447,7 @@ patch 0048-power-sdp-default-1p5a.patch
 patch 0049-power-allow-a-bigger-ir-correction.patch
 patch 0050-power-select-the-installed-cell-chemistry.patch
 patch 0051-power-give-the-gauge-the-current-direction.patch
+patch 0061-power-charge-from-a-2A-source.patch
 patch 0049-input-matrix-keypad-adaptive-poll.patch
 patch 0050-drm-mediatek-mt6797-small-framebuffer.patch
 patch 0051-input-matrix-keypad-poll-override.patch

@@ -1,0 +1,29 @@
+From: hzy <hzy@localhost>
+Subject: [PATCH] power: charge from a 2 A source by default
+
+The charger used here reports VBUS_STAT 1 (SDP, which is what BC1.2 calls an open
+D+/D- pair) but sustains far more than the 1.5 A the clamp allowed: battery current
+measured 858 mA at 1.5 A, 1323 mA at 2 A and 1872 mA at 3.25 A.  A 4000 mAh pack
+tolerates 2 A (0.5 C), so raise the SDP default to 2 A and leave the 3.25 A
+ceiling for the runtime knob.  A genuine PC port does not have to be handled: it
+collapses into VINDPM and the charge simply tapers.
+
+---
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -851,8 +851,14 @@
+  * 500 mA limit the pack drains, at 2 A it charges).  These are therefore tunable
+  * rather than taken from the spec, and 0 disables the clamp for that type so the
+  * configured limit stays in charge.
++ *
++ * The SDP default is 2 A because the charger in use here identifies itself as SDP
++ * (an open D+/D- pair is what BC1.2 calls SDP) yet sustains it: battery current
++ * measured 858 mA at a 1.5 A limit, 1323 mA at 2 A and 1872 mA at 3.25 A.  Keep it
++ * at 2 A for the 0.5 C a 4000 mAh pack tolerates; a real PC port simply collapses and
++ * lets VINDPM/DPM deal with it.
+  */
+-static int iinlim_sdp_ua = 1500000;
++static int iinlim_sdp_ua = 2000000;
+ module_param(iinlim_sdp_ua, int, 0644);
+ MODULE_PARM_DESC(iinlim_sdp_ua, "Input limit for a port reported as SDP, in uA (0: leave alone)");
+ 

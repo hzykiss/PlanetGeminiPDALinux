@@ -146,6 +146,7 @@ for p in \
 	patches/kernel/0049-power-allow-a-bigger-ir-correction.patch \
 	patches/kernel/0050-power-select-the-installed-cell-chemistry.patch \
 	patches/kernel/0051-power-give-the-gauge-the-current-direction.patch \
+	patches/kernel/0061-power-charge-from-a-2A-source.patch \
 	patches/kernel/0049-input-matrix-keypad-adaptive-poll.patch \
 	patches/kernel/0050-drm-mediatek-mt6797-small-framebuffer.patch \
 	patches/kernel/0051-input-matrix-keypad-poll-override.patch \
