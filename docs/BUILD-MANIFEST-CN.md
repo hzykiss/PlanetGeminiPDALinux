@@ -435,8 +435,8 @@ patch 0045-power-charger-log-empty-adc.patch
 patch 0046-power-publish-filtered-current.patch
 patch 0047-power-clamp-input-current-to-port-type.patch
 patch 0048-power-sdp-default-1p5a.patch
-patch 0048-input-matrix-keypad-adaptive-poll.patch
-patch 0049-drm-mediatek-mt6797-small-framebuffer.patch
+patch 0049-input-matrix-keypad-adaptive-poll.patch
+patch 0050-drm-mediatek-mt6797-small-framebuffer.patch
 
 <!-- MANIFEST-END -->
 

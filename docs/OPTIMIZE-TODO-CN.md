@@ -728,7 +728,7 @@ arm64 变体），不指定平台就会悄悄用 arm64 镜像 → 打包又跑�
 
 ### 19. ✅ 一档优化 + 长按电源键（2026-11-08 09:xx）
 
-#### 19.1 键盘矩阵 20 ms 轮询 → 自适应（内核 `0048`）
+#### 19.1 键盘矩阵 20 ms 轮询 → 自适应（内核 `0049`）
 
 | 项 | 改前 | 改后 |
 | --- | --- | --- |
@@ -795,7 +795,7 @@ Plasma 6.8.2 里是个空壳**：
 
 #### 19.4 本轮改动怎么进镜像
 
-* 内核补丁 `patches/kernel/0048-…` 由 `scripts/20-prepare-kernel-gemini.sh` 自动应用 → `make bootimg-gemini` / `make rootfs-*` 都带上；
+* 内核补丁 `patches/kernel/0049-…` 由 `scripts/20-prepare-kernel-gemini.sh` 自动应用 → `make bootimg-gemini` / `make rootfs-*` 都带上；
 * overlay 里的 `usr/local/bin/gemini-powermenu`、`usr/share/gemini/powermenu.qml`、
   `etc/ssh/sshd_config.d/20-gemini-locale.conf`、`etc/systemd/journald.conf.d/50-gemini.conf`
   由 `cp -a /overlay/. "$ROOT/"` 整树拷进镜像；后两者已在清单 `cfg` 类别里（`sshd_config.d`
@@ -857,7 +857,7 @@ D-Bus 往返。Plasma 6.8 已经没有 `POWERDEVIL_NO_DDCUTIL` 之类的开关�
 回读会明显抢合成器的时间，把"底栏出现"推到 47 s 的假象。另外这台机器现在是 **1.3 倍缩放**
 （逻辑 1662×831），抓图坐标要按实际输出尺寸算，写死 2160×1080 会抓到全黑。
 
-### 21. ✅ 去掉每次会话启动的 9 个无效 framebuffer（内核 `0049`）
+### 21. ✅ 去掉每次会话启动的 9 个无效 framebuffer（内核 `0050`）
 
 每次开机会话，KWin 都打 9 条 `Failed to create framebuffer: 无效的参数`（冷启动时集中在
 23.6–24.2 s）。打开 DRM 调试（`echo 6 > /sys/module/drm/parameters/debug`）后真因一目了然：
@@ -872,7 +872,7 @@ mediatek-drm mediatek-drm.1.auto: [drm:drm_internal_framebuffer_create]
 而 KWin 给**硬件光标**建的正是 41×41 的 fb（光标主题 24 px × 本机 1.3 倍缩放），于是三次重试、
 三次报错，然后放弃。
 
-修法（`patches/kernel/0049`）：给 `mt6797_mmsys_driver_data` 加 `.min_width = 1, .min_height = 1`
+修法（`patches/kernel/0050`）：给 `mt6797_mmsys_driver_data` 加 `.min_width = 1, .min_height = 1`
 （同一张表里 mt8183/8186 等本来就写 1 或 2；mt6797 的 OVL 接受任意平面尺寸）。
 
 实测（刷 p22 后 3 次开机）：
