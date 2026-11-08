@@ -138,6 +138,49 @@ gemini-fm-audio on 100.8 --headphone   # 起桥时指定输出端
 插上耳机后信号会明显变好（耳机线就是天线）：实测同一个 91.4 MHz 从 17476 涨到 22937，
 100.8 MHz 直接上到 57889 并且报**立体声**。
 
+## FM 出声了（2026-11-08 深夜）——以及它到底卡在哪
+
+**现状：耳机里能听到电台**（用户实测确认）。整条路径
+`MT6631 → CONSYS 内部 I2S → AFE 第二路 I2S 输入（ASRC）→ ADDA → 耳机`
+是通的，之前"有声卡没声音"是三个独立的 bug 叠在一起：
+
+1. **`gemini-fm-audio` 永远拒绝启动**：`read_pid()` 在 pid 文件缺失时用
+   `pgrep -f '^<self> on'` 找守护进程，而正在执行的 `on` 自己就匹配这条模式，
+   于是每次都打印"桥已经在跑"直接返回 —— 链路根本没建（DAPM 全 Off、PCM `closed`）。
+   已改成读 pgrep 的全部结果并剔掉自身 pid。
+2. **耳机模拟通路被断电**：`Speaker` 是 codec `Headphone L/R` 的唯一 DAPM sink，
+   而机器驱动默认关它，WirePlumber 插耳机时又会把它关掉 → `Headphone L/R` 失去
+   sink → `HPL/HPR Power`、`DACL/DACR` 全断电 → 整机静音。修复见内核补丁 **0066**
+   （新增独立 sink `Headphone Out`，`Speaker` 不再默认关闭）。
+3. **V4L2 控制 ID 写错**：`V4L2_CID_AUDIO_VOLUME` 是 `0x00980905`、`AUDIO_MUTE` 是
+   `0x00980909`，界面里原来写的 `...27/...00` 在设备上不存在，ioctl 一直 `EINVAL`
+   （所以老界面的音量滑块从未生效）。
+
+### 判断"数据到底有没有到 AFE"的判据（ixoo 提供，已实测）
+
+- `Connsys I2S`、`I2S_IN_CLK` 两个 DAPM 部件必须是 `On`
+  （`/sys/kernel/debug/asoc/mt6797-mt6351/11220000.audio-controller/dapm/`）。
+- **ASRC 校准器结果非零** = I2S 时钟真的到达 AFE：读
+  `/sys/kernel/debug/regmap/11220000.audio-controller/registers` 的
+  `0x564`（周期）与 `0x568`（频率）。出声时实测 `0x564=00032c7e`、`0x568=00140020`。
+- 下行通路：`AFE_CONN3(0x2c)`、`AFE_CONN4(0x30)` 非零 + mixer
+  `ADDA_DL_CH1 I2S0_CH1` / `ADDA_DL_CH2 I2S0_CH2` 为 on。
+- 注意 **`arecord -D hw:0,9` 报 `EIO` 不能当作"没有数据"**：这条 hostless 前端
+  是无 DMA 的，桥运行期间还会 `EBUSY`；听觉 + ASRC 校准器读数才是可靠判据。
+
+### 踩过的坑（别再重复）
+
+- **`0x90` 不是 I2S 配置寄存器**：厂商头文件里 `#define FM_I2S_CON0 0x90` 与
+  `FM_DSP_PATCH_CTRL = 0x90` 是同一个地址的旧定义冲突，写 `0x90` 会打到 DSP patch
+  控制上，把整颗芯片搞到 `0x9b=0000`（要重新上电）。
+- `0x61` 的 **D7 是 `ANALOG_I2S`（0=lineout / 1=I2S）**，但本机不需要动它：默认
+  D7=0 时 I2S 照样出数据（出声时实测 `0x61=1002`、`0x9b=f9ab`）。
+- 用 `fm_set_bits(0x61, BIT(7), BIT(7))` 这种「bits=mask」的写法会把 D1（ASIP 复位释放）
+  一起清掉，芯片立刻失联；要改就必须保持其它位（`0x1002 → 0x1082`）。
+- 新增调试探头 `/sys/kernel/debug/mt6797-fm`（`radio-mt6797` 驱动里）：
+  读 = 一段关键 FM 寄存器 + 三个 FM 音频 host 寄存器；写 = `reg <addr> <val>` /
+  `host <addr> <val>`。只在 tuner 上电时有效。
+
 ### 为什么现在听不到声音（2026-11-08 排查记录）
 
 调谐/立体声/RDS/输出端都正常，**音频通路是断的**。查到的硬证据：
