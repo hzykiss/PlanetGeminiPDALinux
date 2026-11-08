@@ -9,8 +9,13 @@ Description=Warm the page cache with the Qt/KDE libraries
 # management.  Nice/IOSchedulingClass below keep the warming out of the way.
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+# Type=exec（不是 oneshot）：这个单元 WantedBy=default.target，oneshot 会让
+# default.target（= Main User Target）**等它跑完**，而预热要 14 s —— 实测
+# "Finished Warm the page cache" 28.03 s 与 "Reached target Main User Target" 28.03 s
+# 同一时刻，于是 KDE Plasma Workspace Core 28.03 s、Plasma Workspace 30.8 s，
+# 串在它后面的 XDG autostart（portal、托盘、转屏、geoclue）全都晚 4 s 才起来。
+# 改成 exec 后 job 在 execve 那一刻就结束，预热仍在后台以 Nice=19/idle I/O 继续跑。
+Type=exec
 ExecStart=/usr/local/bin/gemini-libs-preload
 Nice=19
 IOSchedulingClass=idle

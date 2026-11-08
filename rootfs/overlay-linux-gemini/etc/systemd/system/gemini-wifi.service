@@ -7,8 +7,11 @@ Description=Gemini MT6797 WiFi firmware and wlan0 bring-up
 After=systemd-udevd.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+# Type=exec：固件下载 + 等 wlan0 出来要 1.6-1.7 s，作为 oneshot 这段就压在
+# multi-user.target 的关键路径上（实测 blame 1.67 s）。改成 exec 后 job 在 execve
+# 那一刻结束，脚本照旧在后台把固件灌完、把 wlan0 拉起来，NM 靠热插拔接管
+# （`NetworkManager.service.d/10-gemini-wifi.conf` 里只有 Wants=，没有 After=）。
+Type=exec
 ExecStart=/usr/local/bin/gemini-wifi-start
 TimeoutStartSec=120s
 UMask=0077
