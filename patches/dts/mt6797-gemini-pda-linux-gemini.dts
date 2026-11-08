@@ -815,15 +815,15 @@
 			MATRIX_KEY(6, 6, KEY_0)>;
 		status = "okay";
 		/*
-		 * No poll-interval: gpio-matrix-keypad then runs in row interrupt
-		 * mode, scanning the matrix only when the AW9523 asserts INT
-		 * (GPIO87/EINT10).  With poll-interval the driver rescans every
-		 * 20 ms even at idle, which measured ~940 i2c transfers a second
-		 * plus ~4 % of one core in kworkers.  There is no measured bounce
-		 * interval, so do not invent debounce-delay-ms.
-		 *
-		 * Recovery if the interrupt never fires: poll_override (see the
-		 * expander node above).
+		 * Polling is mandatory on this unit: the row-interrupt path never
+		 * fires (8 row IRQs at 0 while the parent mt-eint line is frozen,
+		 * 2026-11-08), so dropping poll-interval above makes the keyboard
+		 * dead - that is exactly what happened, and poll_override had to
+		 * rescue it at runtime.  The cost without the driver's adaptive
+		 * back-off is ~940 i2c transfers a second plus ~4 % of one core in
+		 * kworkers, which is why the driver backs off to 100 ms after 25
+		 * idle scans.  There is no measured bounce interval, so do not
+		 * invent debounce-delay-ms.
 		 */
 		col-scan-delay-us = <2>;
 	};
