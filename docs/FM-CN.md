@@ -50,13 +50,12 @@ cp -a /tmp/x/mediatek /lib/firmware/     # 或直接 cp 到 /lib/firmware/mediat
 | --- | --- | --- |
 | `fm` | 上游 **fmtools 2.0.8**（GPL-2+，源码在 `tools/fm/fmtools/`） | 调台、音量、静音：`fm 91.4 70`、`fm on/off`、`fm +/-` |
 | `fmscan` | 同上 | 扫频列表 |
-| `gemini-fm-audio` | 本仓库 `tools/fm/gemini-fm-audio.c` | 音频桥：切混音路由（ADDA_DL_CH1/2 ← I2S0）+ 起 `Hostless_FM`，并一直占着 `/dev/radio0` |
+| `gemini-fm-audio` | 本仓库 `tools/fm/gemini-fm-audio.c` | 音频桥：起 hostless 流（只为顶 I2S 时钟）+ `arecord hw:0,4 \| ffmpeg → PipeWire` 软件回环，并一直占着 `/dev/radio0` |
 
 为什么还要那个桥：**通用收音机程序都没有"从 CONSYS I2S 取音频"这条路**——tuner 的
-声音出 CONSYS 内部 I2S 进 AFE 第二路输入，再由无 DMA 的 `Hostless_FM` 送进编解码器，
-而且要先把 ADDA 的下行输入从 DL1 切到 I2S0_CH1/CH2。桥负责这两件事并保持 tuner
-上电（驱动的上/下电是按"最后一个打开者"算的），之后 `fm` 这类一次性调台程序退出
-也不会让 tuner 断电。
+声音出 CONSYS 内部 I2S 进 AFE 第二路输入。桥负责把这条流接出来（2026-11-09 起走
+软件回环，见下一节），并保持 tuner 上电（驱动的上/下电是按"最后一个打开者"算的），
+之后 `fm` 这类一次性调台程序退出也不会让 tuner 断电。
 
 ```bash
 gemini-fm-audio on 91.4      # 起桥（默认 91.4 MHz），后台驻留
@@ -67,6 +66,41 @@ gemini-fm-audio off          # 停桥，混音交还 DL1（扬声器恢复正常
 ```
 
 耳机线同时是天线，**不插耳机基本收不到台**（有信号也会是噪声）。
+
+### 声音怎么出来的：软件回环（2026-11-09 改，终于能管住音量）
+
+老做法走的是"厂家硬件直通"：`ADDA_DL_CH1/CH2 ← I2S0_CH1/CH2`，FM 直接灌进 DAC。
+它有两个致命毛病（用户 2026-11-09 报的正是这两条）：
+
+1. **系统音量/静音完全无效**——这条路不经过 PipeWire，音量控制根本没参与；
+2. **音量调到最低仍然有声**——因为唯一的"音量"是调谐器内部的数字增益。
+
+现在改成**软件回环**，音频真正经过 PipeWire：
+
+```
+MT6631 → CONSYS I2S → AFE(I2S0_CH1/2)
+                          ├─ UL2 内存接口 → arecord hw:0,4 → ffmpeg(async) → PipeWire → 耳机/外放
+                          └─ hostless 流（不发声音，只负责顶起 "Connsys I2S" 的时钟）
+```
+
+于是系统静音、音量、每应用音量**全部自然生效**（FM 只是 PipeWire 里的一个流，
+节点名 `Lavf…`，`wpctl status` 里能看到它连到 `Headphones:playback_FL/FR [active]`）。
+
+搭这条路的四个坑（都踩过，别再踩）：
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `开 Hostless_FM 失败：Invalid argument` | DPCM：hostless 播放端点必须已有 DAPM 通路（`be_clients` 非空）才能 open | 先 `ADDA_DL_CHx = I2S0_CHx` 打开直通 → 再 open → 再关掉直通 |
+| `arecord hw:0,4` 打开就 `EINVAL` | 同理：UL2 采集也要有后端，`UL2_CHx = I2S0_CHx` 必须为 on | 桥启动时置 on，停桥时置 off |
+| 采集出来 186000 帧**全是 0** | `Connsys I2S` 的 DAPM supply 没上电（`I2S_IN_CLK: Off`），I2S 没时钟 | 必须有 hostless 流开着；关掉直通不影响它（实测关掉后时钟仍 On） |
+| 声音"一阵一阵停顿" | 直接用 `pw-cat` 吃管道会周期性欠载 | `ffmpeg -af aresample=osr=48000:async=1` 平滑补偿 |
+
+关于采集时钟：用"4 秒/8 秒两次测量做差"消掉 arecord 约 150 ms 的启动开销后，
+真实速率是 **48012 Hz**（也就是精确的 48 kHz）。所以桥里**固定按 48000** 送给 ffmpeg
+（单次测量会被启动开销带偏 3-5%，实测被算成 46048 / 49850，反而让音调偏），残余偏差
+交给 `async=1`。
+
+成本：`arecord` ≈ 0%，`ffmpeg` ≈ 8% 单核（在 10 核机上可以忽略）。
 
 ### 输出端：耳机线当天线、声音走外放（2026-11-08 实测结论）
 
@@ -104,6 +138,24 @@ FM 的耳机线就是天线，所以"插着插头但要外放出声"是常见需
 gemini-audio auto     # SS=on OVR=off，只有耳机
 gemini-audio speaker  # SS=on OVR=on，耳机 + 外放
 ```
+
+### 自动化验收（2026-11-09，人不在家也能验）
+
+听感只能人来判，但下面这些是客观的：
+
+| 要验的 | 判据 |
+| --- | --- |
+| 音频真的经过 PipeWire | `wpctl status` 的 Streams 里出现 `Lavf…`（ffmpeg）节点，且 `output_FL/FR > Headphones:playback_FL/FR [active]` |
+| 系统音量/静音能管住 | `wpctl get-volume @DEFAULT_AUDIO_SINK@` 设置后为 `Volume: 0.15 [MUTED]`；因为 FM 就是这条 sink 上的一个流，PipeWire 在混音时乘音量 |
+| 硬件直通已关闭（不会绕过音量） | `amixer -c 0 cget name='ADDA_DL_CH1 I2S0_CH1'` = `values=off` |
+| 采集链路在跑 | `gemini-fm-audio status` → `回环进程：arecord 在 / ffmpeg 在` |
+| 不卡顿 | 45 秒抽样：`arecord` 侧 0 个 ≥1 ms 零段、0 个相邻 10 ms 完全相同的块 |
+| 停桥干净 | 停桥后 `ADDA_DL_CHx/UL2_CHx` 的 I2S0 混音全 off、`I2S_IN_CLK: Off`、`pgrep arecord/ffmpeg` = 0 |
+| 界面音量接口 | headless 调 `App().set_volume(37)` 后 `wpctl` 读数同步为 37 |
+
+⚠️ **不要用 `pw-record --target <sink>` 去"监听"播放**：这台机器上它录到的是**麦克风**
+（放 440 Hz 时 440 Hz 幅值只有 2.3），sink 没有可用的 monitor source，拿它当"有没有声音"
+的判据会得到随机噪声。
 
 ## 图形界面：gemini-radio
 

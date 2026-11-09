@@ -156,6 +156,7 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	networkmanager dhcpcd zram-generator bash-completion \
 	wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
 	bluez bluez-utils alsa-utils \
+	ffmpeg \
 	exfatprogs ntfs-3g \
 	python3 python-gobject python-cairo
 
@@ -164,7 +165,7 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 # 这里在复用模式下把"基础包里必须存在"的几个后加依赖补齐，代价很小、走本地缓存。
 if [ "${REUSE}" = 1 ]; then
 	pacman_install "复用基线补齐（reuse 跳过 pacman 阶段）" \
-		python-cairo
+		python-cairo ffmpeg
 fi
 
 if [ "${DESKTOP}" != none ]; then

@@ -1813,8 +1813,11 @@ class App(Gtk.Window):
         self.vol_scale.set_size_request(260, -1)
         self.vol_scale.set_value(self.volume)
         self.vol_scale.set_draw_value(True)
-        self.vol_scale.connect("value-changed",
-                               lambda sc: self.set_volume(int(sc.get_value())))
+        # 存下 handler id：sync_volume_ui() 里要用它挡住回环，
+        # 用 handler_block_by_func(self.set_volume) 是错的（这里连的是 lambda，
+        # 按函数身份找不到，会抛 TypeError: nothing connected to ...）。
+        self._vol_hid = self.vol_scale.connect(
+            "value-changed", lambda sc: self.set_volume(int(sc.get_value())))
         box.pack_start(self.vol_scale, False, False, 0)
         mute = Gtk.Button(label="静音 / 恢复")
         mute.get_style_context().add_class("tiny")
@@ -1838,9 +1841,12 @@ class App(Gtk.Window):
             self.vol_pct.set_text("%d%%" % self.volume)
         if hasattr(self, "vol_scale"):
             if abs(self.vol_scale.get_value() - self.volume) > 0.5:
-                self.vol_scale.handler_block_by_func(self.set_volume)
+                hid = getattr(self, "_vol_hid", None)
+                if hid is not None:
+                    self.vol_scale.handler_block(hid)
                 self.vol_scale.set_value(self.volume)
-                self.vol_scale.handler_unblock_by_func(self.set_volume)
+                if hid is not None:
+                    self.vol_scale.handler_unblock(hid)
 
     def read_volume(self):
         """从 wpctl 读默认输出的音量（0-100）。"""

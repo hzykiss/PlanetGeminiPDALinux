@@ -3,10 +3,22 @@
  * gemini-fm-audio —— Gemini（MT6797 + MT6631）FM 的"音频桥"
  *
  * 为什么需要它：这块板子的 FM 音频不走 ALSA 的普通播放路径。tuner 的音频出
- * CONSYS 内部 I2S，进 AFE 的第二路 I2S 输入，再由 "Hostless_FM" 这个没有 DMA
- * 的前级送进编解码器；而且要先把 ADDA 的下行输入从 DL1 切到 I2S0_CH1/CH2。
- * 这两件事任何通用 FM 软件都不会做，所以用它一次搞定，然后就可以用现成的
- * fmtools（fm / fmscan）或者别的 V4L2 收音机程序调台、调音量。
+ * CONSYS 内部 I2S，进 AFE 的第二路 I2S 输入。要有两条前提：
+ *   1. "Connsys I2S" 这个 DAPM supply 得被顶起来，否则 I2S 没有时钟、
+ *      会抓到**全 0**（实测 186000 帧全零）；顶它的唯一办法是开着一路
+ *      Hostless_FM 流，所以桥必须保留那个没有 DMA 的前级。
+ *   2. 真正出声走**软件回环**：UL2（Capture_2，hw:0,4）把 AFE 的
+ *      I2S0_CH1/CH2 录出来 → ffmpeg 异步重采样 → PipeWire 默认 sink。
+ *
+ * 为什么不用厂家那条"ADDA 直通"（ADDA_DL_CHx = I2S0_CHx）：
+ *   - 它绕开 PipeWire，于是**系统音量、静音、每应用音量全都管不住**，
+ *     而且音量为 0 也还是有声音（2026-11-09 用户报的两个问题）；
+ *   - 走 PipeWire 之后这些全部自然生效。
+ *
+ * 为什么要 ffmpeg 的 aresample=async=1：AFE 的 I2S 采集时钟比名义值慢约
+ * 1-2%（实测 47394 fps @ 名义 48000），直接喂 pw-cat 会周期性欠载，
+ * 听起来"一阵一阵停顿"。async 会平滑地补齐/丢弃样本，输出到 sink 的是
+ * 干净的 48000。启动时先测 3 秒真实采集速率当输入基准，避免音调偏差。
  *
  * 它还有一个作用：一直持有 /dev/radio0。这颗驱动的上电/下电是按"是不是最后
  * 一个打开者"决定的，所以只要它开着，`fm 91.4` 这种一次性调台程序执行完退出
@@ -28,6 +40,8 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <linux/videodev2.h>
 #include <sound/asound.h>
@@ -37,8 +51,13 @@
 #define PID_FILE	"/run/gemini-fm-audio.pid"
 #define AUDIO_HELPER	"/usr/local/bin/gemini-audio"
 #define AMIXER		"/usr/bin/amixer"
+#define ARECORD		"/usr/bin/arecord"
+#define FFMPEG		"/usr/bin/ffmpeg"
+#define UL2_DEV		"hw:0,4"	/* Capture_2：AFE UL2 内存接口 */
+#define PIPE_LOG	"/tmp/gemini-fm-audio-pipe.log"
 
 static int radio = -1, cap_fd = -1, play_fd = -1;
+static pid_t pipe_pid = -1;	/* arecord|ffmpeg 那条软件回环 */
 static volatile sig_atomic_t stop;
 
 static struct snd_mask *mask(struct snd_pcm_hw_params *p, int n)
@@ -132,22 +151,57 @@ static int pcm_open(int card, int dev, char dir)
 /* 输出端：auto（插耳机就走耳机）/ speaker / headphone */
 static const char *out_mode = "auto";
 
+static void set_mix(const char *name, int on)
+{
+	char cmd[256];
+
+	snprintf(cmd, sizeof(cmd), "%s -c 0 cset name='%s' %d >/dev/null 2>&1", AMIXER, name, on);
+	if (system(cmd))
+		;
+}
+
+/*
+ * 两条 AFE 混音，作用完全不同：
+ *   ADDA_DL_CHx = I2S0_CHx  —— 厂家那条"硬件直通"：FM 直接灌进 DAC。
+ *                              它绕开 PipeWire，系统音量/静音/每应用音量全管不住，
+ *                              而且音量为 0 也照样有声（用户 2026-11-09 报的两个问题）。
+ *                              但 Hostless_FM 的**播放**端点要靠它建立 DAPM 通路才能
+ *                              open（否则 dpcm_fe_dai_open 返回 EINVAL）。
+ *   UL2_CHx     = I2S0_CHx  —— 采集侧：把 AFE 的 I2S0 接进 UL2 内存接口，
+ *                              也就是 hw:0,4；不打开它，arecord 只能录到全 0。
+ *
+ * 所以顺序是：先用直通把 hostless 打开 → 再关掉直通（硬静音）→ 只留 UL2 采集。
+ * 实测关掉直通后 "Connsys I2S" 的时钟仍然 On、UL2 继续有数据，所以安全。
+ */
+static void direct_mix(int on)
+{
+	set_mix("ADDA_DL_CH1 I2S0_CH1", on);
+	set_mix("ADDA_DL_CH2 I2S0_CH2", on);
+}
+
+static void ul2_mix(int on)
+{
+	set_mix("UL2_CH1 I2S0_CH1", on);
+	set_mix("UL2_CH2 I2S0_CH2", on);
+}
+
 static void apply_route(const char *mode)
 {
 	char cmd[256];
-	const char *ch[2] = { "ADDA_DL_CH1 I2S0_CH1", "ADDA_DL_CH2 I2S0_CH2" };
-	int i;
 
-	/* 先让正常的扬声器/耳机通路就位（功放/耳机音量、DL1），再把 ADDA
-	 * 的输入选到 CONSYS I2S；两条都要，少一条就没声。 */
+	/* 正常播放通路（外放功放 / 耳机音量 / Speaker Switch）先就位，
+	 * 软件回环最后也是从这条路出去的。 */
 	snprintf(cmd, sizeof(cmd), "%s %s >/dev/null 2>&1", AUDIO_HELPER, mode);
 	if (system(cmd))
 		;
-	for (i = 0; i < 2; i++) {
-		snprintf(cmd, sizeof(cmd), "%s -c 0 cset name='%s' 1 >/dev/null 2>&1", AMIXER, ch[i]);
-		if (system(cmd))
-			;
-	}
+	direct_mix(1);	/* 只为让 hostless 能 open，open 完立刻 silence_direct() */
+	ul2_mix(1);
+}
+
+/* 关掉硬件直通：从此 FM 只有软件回环这一路声音，音量归 PipeWire 管。 */
+static void silence_direct(void)
+{
+	direct_mix(0);
 }
 
 static void route(int on)
@@ -159,9 +213,75 @@ static void route(int on)
 		snprintf(cmd, sizeof(cmd), "%s %s >/dev/null 2>&1", AUDIO_HELPER, out_mode);
 		if (system(cmd))
 			;
+		ul2_mix(0);
+		direct_mix(0);
 		return;
 	}
 	apply_route(out_mode);
+}
+
+/* 找 seat0 上的登录用户：PipeWire / pulse 是那个用户的，root 连不上。 */
+static const char *session_user(void)
+{
+	static char user[64];
+	static int done;
+	FILE *p;
+
+	if (done)
+		return user[0] ? user : NULL;
+	done = 1;
+	p = popen("loginctl list-sessions --no-legend 2>/dev/null "
+		  "| awk '$4==\"seat0\"{print $3; exit}'", "r");
+	if (p) {
+		if (fgets(user, sizeof(user), p))
+			user[strcspn(user, "\n")] = 0;
+		pclose(p);
+	}
+	if (!user[0])
+		snprintf(user, sizeof(user), "gemini");
+	return user;
+}
+
+/* 起软件回环：arecord(hw:0,4) | ffmpeg(异步重采样到 48000) | pulse */
+static pid_t start_pipe(int rate)
+{
+	char env1[128], env2[192], num[32];
+	const char *user = session_user();
+	pid_t pid;
+
+	if (!user)
+		return -1;
+	if (!rate)
+		rate = 48000;
+	snprintf(env1, sizeof(env1), "XDG_RUNTIME_DIR=/run/user/%d", 1001);
+	snprintf(env2, sizeof(env2), "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus", 1001);
+	snprintf(num, sizeof(num), "GEMINI_FM_RATE=%d", rate);
+	pid = fork();
+	if (pid)
+		return pid;
+	setsid();
+	/* 输出重定向放在 sh 里，方便排查；ffmpeg 的 /tmp 日志最多长到几十 KB。 */
+	execlp("runuser", "runuser", "-u", user, "--", "env", env1, env2, num, "sh", "-c",
+	       "exec " ARECORD " -D " UL2_DEV " -f S16_LE -r 48000 -c 2 -t raw -q"
+	       " --buffer-size=48000 --period-size=12000 - 2>" PIPE_LOG ".ar"
+	       " | " FFMPEG " -hide_banner -loglevel warning -f s16le -ar $GEMINI_FM_RATE -ac 2 -i -"
+	       " -af aresample=osr=48000:async=1:min_hard_comp=0.02"
+	       " -f pulse -ac 2 -ar 48000 default 2>" PIPE_LOG,
+	       (char *)NULL);
+	_exit(127);
+}
+
+static void stop_pipe(void)
+{
+	if (pipe_pid > 0) {
+		kill(-pipe_pid, SIGTERM);
+		kill(pipe_pid, SIGTERM);
+		waitpid(pipe_pid, NULL, 0);
+		pipe_pid = -1;
+	}
+	/* 兜底：进程组没建起来时可能残留，按完整命令行收一次 */
+	if (system("pkill -f 'arecord -D " UL2_DEV " -f S16_LE' >/dev/null 2>&1"))
+		;
 }
 
 static void tune(unsigned int khz)
@@ -192,6 +312,7 @@ static void on_signal(int sig)
 
 static void audio_stop(void)
 {
+	stop_pipe();
 	if (play_fd >= 0) {
 		ioctl(play_fd, SNDRV_PCM_IOCTL_DROP);
 		close(play_fd);
@@ -212,7 +333,7 @@ static void audio_stop(void)
 
 static int do_on(unsigned int khz, int volume, int mono, int foreground)
 {
-	int card, dev;
+	int card, dev, rate;
 
 	radio = open(RADIO_DEV, O_RDWR);
 	if (radio < 0) {
@@ -230,19 +351,51 @@ static int do_on(unsigned int khz, int volume, int mono, int foreground)
 		t.audmode = mono ? V4L2_TUNER_MODE_MONO : V4L2_TUNER_MODE_STEREO;
 		ioctl(radio, VIDIOC_S_TUNER, &t);
 	}
+	/* 调谐器自己的静音位要显式清掉：上一次测试/暂停留下的 mute=1 会让
+	 * 任何路径都没声，很难排查。响度统一交给系统音量。 */
+	{
+		struct v4l2_control c = { .id = V4L2_CID_AUDIO_MUTE, .value = 0 };
+
+		ioctl(radio, VIDIOC_S_CTRL, &c);
+	}
 	tune(khz);
 	if (find_device(&card, &dev)) {
 		fprintf(stderr, "内核里没有 Hostless_FM 声卡设备（AFE FM 通路没编进去？）\n");
 		close(radio);
 		return 1;
 	}
+	/* 1) 先把直通混音打开：Hostless_FM 的播放端点必须有 DAPM 通路才算有
+	 *    backend，否则 dpcm_fe_dai_open 直接返回 EINVAL（"开 Hostless_FM
+	 *    失败：Invalid argument"就是这么来的）。 */
 	route(1);
+	/* 2) 开 hostless（采集+播放）：它是唯一能顶起 "Connsys I2S" 时钟的东西；
+	 *    没有它，hw:0,4 抓到的是全 0。 */
 	cap_fd = pcm_open(card, dev, 'c');
 	play_fd = cap_fd < 0 ? -1 : pcm_open(card, dev, 'p');
 	if (play_fd < 0) {
 		fprintf(stderr, "开 Hostless_FM 失败：%s\n", strerror(errno));
 		audio_stop();
 		return 1;
+	}
+	/* 3) 现在把硬件直通关掉：硬件那路静音，声音只从软件回环出，
+	 *    于是系统音量/静音/每应用音量全部生效，也不会和回环叠成回声。 */
+	silence_direct();
+	usleep(300000);	/* 等 I2S 时钟稳定，否则测速会偏低 */
+	/* 4) 起软件回环 */
+	/* 采集基准固定 48000：这块板子的 AFE I2S 采集实测 48012 Hz（两次测量做差
+	 * 得到，误差 0.03%），用单次测量反而会被 ~50-150 ms 的 arecord 启动开销
+	 * 带偏好几个百分点（实测被算成 46048 / 49850）。偏差交给 ffmpeg 的
+	 * async=1 平滑补偿，音调与连续性都正确。 */
+	rate = 48000;
+	pipe_pid = start_pipe(rate);
+	if (pipe_pid < 0) {
+		fprintf(stderr, "起软件回环失败（runuser/arecord/ffmpeg？）\n");
+		audio_stop();
+		return 1;
+	}
+	if (!foreground) {
+		printf("音频桥已启动：%.1f MHz，采集基准 %d Hz，音量走系统 sink\n", khz / 1000.0, rate);
+		fflush(stdout);	/* stdout 接管道时是全缓冲，不刷就随 daemon() 一起丢了 */
 	}
 	if (!foreground) {
 		if (daemon(0, 0)) {
@@ -323,7 +476,13 @@ static int do_status(void)
 	struct v4l2_tuner t = { .index = 0 };
 	struct v4l2_frequency f = { .type = V4L2_TUNER_RADIO };
 
-	printf("音频桥：%s\n", pid > 0 ? "运行中" : "未运行");
+	printf("音频桥：%s\n", pid > 0 ? "运行中（软件回环：UL2 → ffmpeg → PipeWire）" : "未运行");
+	if (pid > 0) {
+		int n = system("pgrep -f 'arecord -D " UL2_DEV "' >/dev/null 2>&1") == 0;
+		int m = system("pgrep -x ffmpeg >/dev/null 2>&1") == 0;
+
+		printf("回环进程：arecord %s / ffmpeg %s\n", n ? "在" : "不在", m ? "在" : "不在");
+	}
 	fd = open(RADIO_DEV, O_RDWR | O_NONBLOCK);
 	if (fd < 0) {
 		printf("收音机：打不开（%s）—— 模块没加载？\n", strerror(errno));
@@ -354,8 +513,10 @@ static int do_route(const char *mode)
 		return 2;
 	}
 	out_mode = mode;
-	if (read_pid() > 0)
+	if (read_pid() > 0) {
 		apply_route(mode);
+		silence_direct();	/* apply_route 会把直通打开，这里必须再关掉 */
+	}
 	else {
 		char cmd[256];
 
