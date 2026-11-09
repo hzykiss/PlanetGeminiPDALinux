@@ -1,9 +1,9 @@
 [Unit]
-Description=Gemini: run the zram memory tidy-up every 10 minutes
+Description=Gemini: run the zram memory tidy-up every 30 minutes
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=10min
+OnUnitActiveSec=30min
 AccuracySec=1min
 
 [Install]

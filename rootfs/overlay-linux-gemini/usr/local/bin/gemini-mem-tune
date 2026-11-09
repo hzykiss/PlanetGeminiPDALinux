@@ -15,17 +15,17 @@
 #   gemini-mem-tune --dry-run       只报告要回收多少
 #
 # 配置（/etc/gemini/mem-tune.conf，可选）：
-#   TARGET_USED_PCT=32   目标"已用"占比，达到就停手
-#   CHUNK_MB=96          每次 memory.reclaim 的量
-#   MAX_ROUNDS=6         一轮最多回收几次（避免抖动）
-#   ZRAM_MAX_PCT=75      zram 用到这个比例就停（剩下留给压力场景）
+#   TARGET_USED_PCT=34   目标"已用"占比，达到就停手（30% 会让外壳反复换入换出）
+#   CHUNK_MB=64          每次 memory.reclaim 的量
+#   MAX_ROUNDS=4         一轮最多回收几次（避免抖动）
+#   ZRAM_MAX_PCT=60      zram 用到这个比例就停（剩下留给压力场景）
 #   MAX_LOAD_FACTOR=0.8  1 分钟负载超过 nproc*该值就跳过（正在忙就別惹事）
 set -u
 CONF=/etc/gemini/mem-tune.conf
-TARGET_USED_PCT=32
-CHUNK_MB=96
-MAX_ROUNDS=6
-ZRAM_MAX_PCT=75
+TARGET_USED_PCT=34      # 实测 stock KDE 的工作集本身就在 1.25-1.35 GB，压到 30% 会开始抖动
+CHUNK_MB=64
+MAX_ROUNDS=4
+ZRAM_MAX_PCT=60
 MAX_LOAD_FACTOR=0.8
 [ -r "$CONF" ] && . "$CONF"
 
