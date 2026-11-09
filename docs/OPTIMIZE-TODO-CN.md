@@ -1399,3 +1399,22 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   `pm_test=devices` 不是安全测试（会把 WiFi 打进 HIF fault）。
 - **待现场验证**：物理开合盖唤醒、电池下真实续航、>1 h 休眠后的重连质量——
   步骤与判据见 `docs/SUSPEND-CN.md` 的「待现场验证」一节。
+
+## 27. ✅ 锁屏密码永远失败 / 系统监视器缺传感器 / reuse 镜像缺 python-cairo（2026-11-09）
+
+- **锁屏（含切换用户）输正确密码也解不开**：`/usr/bin/unix_chkpwd` 应该是 6755，镜像里是 0755。
+  pam_unix 以非 root 身份（kscreenlocker_worker uid 1001）校验密码时靠这个 setuid 助手读
+  `/etc/shadow`，掉了就只能失败。根因是 `tools/fix-rootfs-ownership.sh` 的 setid 恢复正则
+  `^[124][0-7][0-7][0-7]$` 漏了 **6xxx**（`unix_chkpwd` 6755、`mount.cifs` 6755 都是这一类）。
+  已改正则、`scripts/rootfs/build.sh` 补 mtree 恢复、`tools/check-image-ownership.sh` 加
+  `unix_chkpwd 6755 / mount.cifs 6755 / utempter 2711` 三条断言。
+  验证：以 gemini 身份 `pam_authenticate("kde")` = 0；错误密码 = 7。
+- **系统监视器「缺少部分传感器」**：GPU 插件（nvtop）在 panfrost 上不产出传感器，
+  页面的 `gpu/*`、`disk/(?!all).*`、`cpu/cpu\d+/` 规格匹配不到 → `gemini-image-patches`
+  第 5 类补丁删掉 GPU 图、换成 `disk/all/used` / `cpu/all/usage`，hook Target 加
+  plasma-systemmonitor。截图确认提示消失、各图有数据（磁盘 0B 的取舍见 AGENTS.md）。
+- **reuse 镜像缺 python-cairo**：上轮加的"复用基线补齐"块被写在 `if REUSE ... else ... fi`
+  的 else 分支里，reuse 时整段跳过；已移到 `fi` 之后，reuse 构建现在真的补
+  python-cairo / ffmpeg / audit。
+- **切换用户点了没反应**：镜像没有显示管理器，kscreenlocker 的 switchUser 依赖
+  `org.freedesktop.DisplayManager`；要支持得装 SDDM（代价见 AGENTS.md），暂不装。
