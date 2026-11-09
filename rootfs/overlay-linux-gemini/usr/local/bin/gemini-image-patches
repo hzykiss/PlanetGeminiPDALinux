@@ -149,7 +149,8 @@ patch_xkb() {
 	local t
 	t=$(mktemp)
 	xkb_wanted "$XKB_US" >"$t" 2>/dev/null
-	if cmp -s "$t" "$XKB_US"; then
+	# 用 bash 自带的比较，别依赖 diffutils 的 cmp（构建容器里没有它）
+	if [ "$(cat "$t")" = "$(cat "$XKB_US")" ]; then
 		say "xkb symbols/us 已是 Gemini 键位"
 		rm -f "$t"
 		return

@@ -523,8 +523,11 @@ if [ -f /desktop-configs/gemini-xkb-symbols ]; then
 	# $ROOT，见本文件前面的 cp -a /overlay/）。这样"镜像里打的那一次"和"设备
 	# 升级后 pacman 钩子重打的那一次"永远是同一份逻辑，不会各写一套慢慢跑偏。
 	if [ -x "$ROOT/usr/local/bin/gemini-image-patches" ]; then
-		bash "$ROOT/usr/local/bin/gemini-image-patches" --root "$ROOT" --quiet \
-			|| say "警告：gemini-image-patches 返回非 0（xkb 四键可能没打全）"
+		# 在 chroot 里跑：构建容器自己没装 python3，而镜像里有（系统监视器页面
+		# 那段处理要用它）。--root / 是因为已经在镜像根里了。
+		in_root <<'EOS' || say "警告：gemini-image-patches 返回非 0（包内补丁可能没打全）"
+bash /usr/local/bin/gemini-image-patches --root / --quiet || exit 1
+EOS
 	else
 		say "警告：$ROOT/usr/local/bin/gemini-image-patches 不存在，symbols/us 四个键没有覆盖"
 	fi
