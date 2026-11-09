@@ -389,6 +389,8 @@ listbox row:selected { background-color: %(btn_on)s; color: %(btn_on_ink)s; }
 listbox row:selected label { color: %(btn_on_ink)s; }
 listbox row:selected entry { background-color: %(btn_on)s; color: %(btn_on_ink)s;
                              border-color: %(btn_on_ink)s; }
+label.colhead { color: %(dim)s; font-size: 13px; font-family: %(fam)s;
+                letter-spacing: 1px; }
 .stfreq { font-family: %(fam)s; font-size: 19px; font-weight: bold; color: %(ink)s; }
 .stname { font-family: %(fam)s; font-size: 13px; color: %(dim)s; }
 .gval { font-family: %(fam)s; font-size: 18px; font-weight: bold; color: %(ink)s; }
@@ -413,6 +415,71 @@ class BackgroundView(Gtk.DrawingArea):
         super().__init__()
         self.app = app
         self.connect("draw", self.on_draw)
+        self.t0 = time.time()
+        self._timer = False
+        # 一次性生成星点（确定性：同一星空，不闪）；漂移靠时间偏移，不重新随机
+        import random as _rnd
+        rnd = _rnd.Random(20261109)
+        self._stars = [(rnd.uniform(0, 1), rnd.uniform(0, 1),
+                        rnd.choice((0.8, 0.8, 1.1, 1.6, 2.2)),
+                        rnd.uniform(0.18, 0.85),
+                        rnd.uniform(0, 6.28),
+                        rnd.choice((0.55, 0.85, 1.35))) for _ in range(280)]
+
+    def _nebula_cache(self, W, H, bgc, pal, acc, acc2):
+        """星云整层缓存成 ImageSurface（只画一次，之后 blit + 平移）。"""
+        key = (W, H, bgc["color"], tuple(pal["accent"]), tuple(pal["accent2"]))
+        if getattr(self, "_cbuf_key", None) == key and getattr(self, "_cbuf", None):
+            return self._cbuf
+        try:
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W + 48, H + 48)
+        except Exception:
+            return None
+        c2 = cairo.Context(surf)
+        c2.set_source_rgb(*hex_rgb(bgc["color"]))
+        c2.paint()
+        for cx0, cy0, rad, col, al in ((W * 0.12 + 24, H * 0.18 + 24, H * 0.75, acc, 0.30),
+                                       (W * 0.92 + 24, H * 0.72 + 24, H * 0.8, acc2, 0.28),
+                                       (W * 0.55 + 24, H * 0.95 + 24, H * 0.6,
+                                        (0.35, 0.25, 0.9), 0.26)):
+            g2 = cairo.RadialGradient(cx0, cy0, 8, cx0, cy0, rad)
+            g2.add_color_stop_rgba(0, col[0], col[1], col[2], al)
+            g2.add_color_stop_rgba(1, col[0], col[1], col[2], 0.0)
+            c2.set_source(g2)
+            c2.arc(cx0, cy0, rad, 0, 2 * math.pi)
+            c2.fill()
+        c2.set_source_rgba(*hex_rgb(pal["line"]), 0.5)
+        c2.set_line_width(1)
+        for i in range(1, 5):
+            c2.move_to(W * 0.60 + i * 26 + 24, H * 0.62 + 24)
+            c2.line_to(W * 0.60 + i * 26 + 24, H + 24)
+        c2.stroke()
+        self._cbuf, self._cbuf_key = surf, key
+        return surf
+
+    # ---- 背景动画：只有星空/星云背景才动，速度压到 ~1.4 fps，窗口不可见就停
+    def sync_anim(self):
+        if getattr(self.app, "_closing", False):
+            return
+        want = self.app.bg_conf()["mode"] == "space" or self.app.skin()["bg"] == "space"
+        if want and not self._timer:
+            self._timer = True
+            GLib.timeout_add(700, self._anim_tick)
+        elif not want:
+            self._timer = False
+        self.queue_draw()
+
+    def _anim_tick(self):
+        if getattr(self.app, "_closing", False):
+            self._timer = False
+            return False
+        if self.app.bg_conf()["mode"] != "space" and self.app.skin()["bg"] != "space":
+            self._timer = False
+            return False
+        if not self.get_mapped():          # 窗口不可见就别烧 CPU
+            return True
+        self.queue_draw()
+        return True
 
     def on_draw(self, _w, cr):
         a = self.app
@@ -456,32 +523,27 @@ class BackgroundView(Gtk.DrawingArea):
                 except Exception:
                     cr.set_source_rgb(*hex_rgb(bgc["color"]))
                     cr.paint()
-            else:                          # space：星云 + 星点（确定性，不闪）
+            else:                          # space：星云（缓存）+ 星点（每帧画）
+                t = time.time() - getattr(self, "t0", time.time())
                 cr.set_source_rgb(*hex_rgb(bgc["color"]))
                 cr.paint()
-                import random as _rnd
-                rnd = _rnd.Random(20261109)
-                for cx, cy, rad, col in ((W * 0.12, H * 0.18, H * 0.75, acc),
-                                         (W * 0.92, H * 0.72, H * 0.8, acc2),
-                                         (W * 0.55, H * 0.95, H * 0.6, (0.35, 0.25, 0.9))):
-                    g2 = cairo.RadialGradient(cx, cy, 8, cx, cy, rad)
-                    g2.add_color_stop_rgba(0, col[0], col[1], col[2], 0.30)
-                    g2.add_color_stop_rgba(1, col[0], col[1], col[2], 0.0)
-                    cr.set_source(g2)
-                    cr.arc(cx, cy, rad, 0, 2 * math.pi)
-                    cr.fill()
-                for _ in range(260):
-                    sx, sy = rnd.uniform(0, W), rnd.uniform(0, H)
-                    sz = rnd.choice((0.8, 0.8, 1.1, 1.6, 2.2))
-                    cr.set_source_rgba(1, 1, 1, rnd.uniform(0.18, 0.85))
+                cache = self._nebula_cache(W, H, bgc, pal, acc, acc2)
+                if cache is not None:
+                    # 缓存层比窗口大 48px，靠平移做"星云缓慢漂移"，几乎不花代价
+                    dx = math.sin(t * 0.07) * 14.0
+                    dy = math.cos(t * 0.055) * 10.0
+                    cr.save()
+                    cr.set_source_surface(cache, dx - 24, dy - 24)
+                    cr.paint()
+                    cr.restore()
+                tw = 0.75 + 0.25 * math.sin(t * 0.9)
+                for ux, uy, sz, al, ph, sp in getattr(self, "_stars", ()):
+                    sx = (ux * W + t * 5.0 * sp) % W          # 极慢向右漂移
+                    sy = uy * H
+                    a2 = al * (0.72 + 0.28 * math.sin(t * 0.7 + ph)) * tw
+                    cr.set_source_rgba(1, 1, 1, max(0.05, a2))
                     cr.arc(sx, sy, sz, 0, 2 * math.pi)
                     cr.fill()
-                cr.set_source_rgba(*hex_rgb(pal["line"]), 0.5)
-                cr.set_line_width(1)
-                for i in range(1, 5):
-                    cr.move_to(W * 0.60 + i * 26, H * 0.62)
-                    cr.line_to(W * 0.60 + i * 26, H)
-                cr.stroke()
 
         if kind in ("grid", "synth"):
             if kind == "synth":
@@ -656,6 +718,32 @@ def text(cr, s, x, y, size, color, weight=2, family="monospace", anchor="left"):
     return w
 
 
+def frame_panel(cr, w, h, r, col, aa=1.0, gap=5.0, wide=1.8, corners=True):
+    """荧光线框的双线边框 + 四角加粗转角（所有面板统一用它）。"""
+    for lw, al in ((wide * 3.2, 0.10 * aa), (wide, 0.90 * aa)):
+        cr.set_source_rgba(col[0], col[1], col[2], al)
+        cr.set_line_width(lw)
+        rounded(cr, 0.9, 0.9, w - 1.8, h - 1.8, r)
+        cr.stroke()
+    cr.set_source_rgba(col[0], col[1], col[2], 0.42 * aa)
+    cr.set_line_width(max(1.0, wide * 0.55))
+    rounded(cr, gap, gap, w - 2 * gap, h - 2 * gap, max(2.0, r - gap))
+    cr.stroke()
+    if corners:
+        L = max(14.0, min(w, h) * 0.055)
+        cr.set_source_rgba(col[0], col[1], col[2], 0.95 * aa)
+        cr.set_line_width(wide * 1.7)
+        cr.set_line_cap(cairo.LINE_CAP_BUTT)
+        for cx0, cy0, dx, dy in ((gap + 2, gap + 2, 1, 1),
+                                 (w - gap - 2, gap + 2, -1, 1),
+                                 (gap + 2, h - gap - 2, 1, -1),
+                                 (w - gap - 2, h - gap - 2, -1, -1)):
+            cr.move_to(cx0 + L * dx, cy0)
+            cr.line_to(cx0, cy0)
+            cr.line_to(cx0, cy0 + L * dy)
+        cr.stroke()
+
+
 # ---------------------------------------------------------------- LCD 面板
 class LCD(Gtk.DrawingArea):
     """主显示屏（参考手持机的 LCD）：底色可在设置里换，文字自动取对比色。"""
@@ -724,11 +812,7 @@ class LCD(Gtk.DrawingArea):
                                0.55 * max(0.15, aa))
             rounded(cr, 0, 0, W, H, rr_)
             cr.fill()
-            for w, al in ((7.0, 0.10 * aa), (1.8, 0.85 * aa)):
-                cr.set_source_rgba(ar[0], ar[1], ar[2], al)
-                cr.set_line_width(w)
-                rounded(cr, 1.5, 1.5, W - 3, H - 3, rr_)
-                cr.stroke()
+            frame_panel(cr, W, H, rr_, ar, aa, gap=6.0, wide=2.0)
             ink = hex_rgb(a.area("lcd")["color"])
             dim = tuple(c * 0.5 + b2 * 0.5 for c, b2 in zip(ink, bg))
         else:
@@ -738,12 +822,8 @@ class LCD(Gtk.DrawingArea):
             cr.set_source_rgb(*bg)
             rounded(cr, 5, 5, W - 10, H - 10, 5)
             cr.fill()
-            # 霓虹外框
-            for w, alpha in ((6.0, 0.10), (1.5, 0.55)):
-                cr.set_source_rgba(*ink, alpha)
-                cr.set_line_width(w)
-                rounded(cr, 1, 1, W - 2, H - 2, 8)
-                cr.stroke()
+            # 霓虹双线外框
+            frame_panel(cr, W, H, 8, ink, 0.9, gap=5.0, wide=1.5)
         t = time.time() - self.t0
         # CRT 扫描线（慢速下移，看起来像在刷新）
         off = int(t * 9) % 4
@@ -937,6 +1017,11 @@ class SMeter(Gtk.DrawingArea):
         cr.set_source_rgb(*bg)
         rounded(cr, 5, 5, W - 10, H - 10, 9)
         cr.fill()
+        outline = self.app.skin()["panel_style"] == "outline"
+        frame_panel(cr, W, H, 12,
+                    (self.app.area_rgb("gauge") if outline else ink),
+                    (self.app.area_a("gauge") if outline else 0.75),
+                    gap=5.0, wide=1.7)
 
         cx, cy = W / 2, H * 0.92
         r = min(W * 0.42, H * 0.72)
@@ -1144,28 +1229,12 @@ class Spectrum(Gtk.DrawingArea):
             cr.set_source_rgba(*a.pal_hex("panel"), 0.30)
             rounded(cr, 0, 0, W, H, _rr)
             cr.fill()
-            for w, al in ((7, 0.09 * aa), (1.6, 0.80 * aa)):
-                cr.set_source_rgba(inkc[0], inkc[1], inkc[2], al)
-                cr.set_line_width(w)
-                rounded(cr, 1, 1, W - 2, H - 2, _rr)
-                cr.stroke()
+            frame_panel(cr, W, H, _rr, inkc, aa, gap=5.0, wide=1.8)
         else:
             cr.set_source_rgb(*a.pal_hex("panel"))
             rounded(cr, 0, 0, W, H, 10)
             cr.fill()
-            cr.set_source_rgba(inkc[0], inkc[1], inkc[2], 0.35)
-            rounded(cr, 0.5, 0.5, W - 1, H - 1, 6)
-            cr.set_line_width(1.5)
-            cr.stroke()
-        # HUD 四角括号
-        cr.set_source_rgba(inkc[0], inkc[1], inkc[2], 0.9)
-        cr.set_line_width(2)
-        for cx0, cy0, dx, dy in ((6, 6, 1, 1), (W - 6, 6, -1, 1),
-                                 (6, H - 6, 1, -1), (W - 6, H - 6, -1, -1)):
-            cr.move_to(cx0 + 18 * dx, cy0)
-            cr.line_to(cx0, cy0)
-            cr.line_to(cx0, cy0 + 14 * dy)
-        cr.stroke()
+            frame_panel(cr, W, H, 8, inkc, 0.85, gap=5.0, wide=1.4)
 
         # 网格与刻度：窗口越窄刻度越细
         span = hi - lo
@@ -1380,19 +1449,12 @@ class InfoStrip(Gtk.DrawingArea):
             cr.set_source_rgba(*a.pal_hex("panel"), 0.30)
             rounded(cr, 0, 0, W, H, a.skin()["radius"])
             cr.fill()
-            for w, al in ((6, 0.08 * aa), (1.5, 0.80 * aa)):
-                cr.set_source_rgba(ar[0], ar[1], ar[2], al)
-                cr.set_line_width(w)
-                rounded(cr, 1, 1, W - 2, H - 2, a.skin()["radius"])
-                cr.stroke()
+            frame_panel(cr, W, H, a.skin()["radius"], ar, aa, gap=4.0, wide=1.6)
         else:
             cr.set_source_rgb(*a.pal_hex("panel"))
             rounded(cr, 0, 0, W, H, 6)
             cr.fill()
-            cr.set_source_rgba(ink[0], ink[1], ink[2], 0.28)
-            rounded(cr, 0.5, 0.5, W - 1, H - 1, 6)
-            cr.set_line_width(1.2)
-            cr.stroke()
+            frame_panel(cr, W, H, 6, ink, 0.75, gap=4.0, wide=1.2)
 
         ps = clean(a.radio.ps) or "----"
         pi = ("%04X" % a.radio.pi) if getattr(a.radio, "pi", 0) else "----"
@@ -1473,6 +1535,7 @@ class App(Gtk.Window):
 
         self.build_widgets()
         self.build_layout()
+        self.sync_bg_anim()
 
         self.update_output_label()
         vol = self.read_volume()
@@ -1921,6 +1984,21 @@ class App(Gtk.Window):
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sw.set_shadow_type(Gtk.ShadowType.NONE)
         sw.set_min_content_height(140)
+        # 三列网格（频率 / 别名 / 信号）的表头
+        self.list_head = Gtk.Grid(column_spacing=10)
+        self.list_head.set_border_width(4)
+        h1 = Gtk.Label(label="频率")
+        h2 = Gtk.Label(label="别名")
+        h3 = Gtk.Label(label="信号")
+        h1.set_xalign(0); h2.set_xalign(0); h3.set_xalign(1)
+        h1.set_size_request(96, -1); h3.set_size_request(56, -1)
+        for w, c, x, e in ((h1, 0, 0, False), (h2, 1, 0, True), (h3, 2, 1, False)):
+            w.get_style_context().add_class("colhead")
+            if e:
+                self.list_head.attach(w, c, 0, 1, 1)
+            else:
+                self.list_head.attach(w, c, 0, 1, 1)
+        box.pack_start(self.list_head, False, False, 0)
         self.station_list = Gtk.ListBox()
         self.station_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.station_list.set_activate_on_single_click(True)
@@ -1994,29 +2072,35 @@ class App(Gtk.Window):
         for st in self.stations:
             row = Gtk.ListBoxRow()
             row.freq = st["freq"]
-            hb = Gtk.Box(spacing=10)
-            hb.set_border_width(6)
+            hb = Gtk.Grid(column_spacing=10)
+            hb.set_border_width(5)
             fl = Gtk.Label(label=mhz(st["freq"]))
             fl.get_style_context().add_class("stfreq")
             fl.set_xalign(0)
-            hb.pack_start(fl, False, False, 0)
+            fl.set_size_request(96, -1)
+            hb.attach(fl, 0, 0, 1, 1)
             ent = Gtk.Entry()
             ent.set_text(st.get("name", "") or "")
             ent.set_placeholder_text("别名")
             ent.set_width_chars(7)
+            ent.set_hexpand(True)
             ent.get_style_context().add_class("stalias")
             ent.set_tooltip_text("直接在这里输入别名，回车或点别处即保存")
             ent.connect("activate", self.on_alias_commit, st)
             ent.connect("focus-out-event", self.on_alias_commit, st)
-            hb.pack_start(ent, True, True, 0)
+            hb.attach(ent, 1, 0, 1, 1)
             sl = Gtk.Label(label="%d%%" % int(st.get("signal", 0) * 100 / 65535))
             sl.get_style_context().add_class("tag")
-            hb.pack_end(sl, False, False, 0)
+            sl.set_size_request(56, -1)
+            sl.set_xalign(1)
+            hb.attach(sl, 2, 0, 1, 1)
             if abs(st["freq"] - cur) < 40:
                 hb.get_style_context().add_class("cur")
             row.add(hb)
             self.station_list.add(row)
         self.station_list.show_all()
+        if hasattr(self, "list_head"):
+            self.list_head.show_all()
         self.count_label.set_text("%d 台" % len(self.stations))
         self._list_freq = cur
 
@@ -2165,6 +2249,10 @@ class App(Gtk.Window):
             self.bgview.queue_draw()
         self.queue_draws()
 
+    def sync_bg_anim(self):
+        if hasattr(self, "bgview"):
+            self.bgview.sync_anim()
+
     def bg_conf(self):
         conf = dict(DEFAULT_BG)
         conf.update(self.theme.get("bgconf") or {})
@@ -2174,8 +2262,7 @@ class App(Gtk.Window):
         conf = self.theme.setdefault("bgconf", {})
         conf.update(kw)
         self.save_theme()
-        if hasattr(self, "bgview"):
-            self.bgview.queue_draw()
+        self.sync_bg_anim()
 
     def pal_hex(self, key):
         val = self.pal(key)
@@ -2201,8 +2288,7 @@ class App(Gtk.Window):
         self.theme["skin"] = key
         self.save_theme()
         self.apply_css()
-        if hasattr(self, "bgview"):
-            self.bgview.queue_draw()
+        self.sync_bg_anim()
         if hasattr(self, "body"):
             self.build_layout()
         self.queue_draws()
