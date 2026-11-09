@@ -151,3 +151,11 @@ CONFIG_RADIO_MT6797=m
 # 与 CAMSV 抓帧）+ Hi-556 前摄（SUB 口，i2c3 0x20，24 MHz MCLK）。
 CONFIG_VIDEO_MT6797_SENINF=m
 CONFIG_VIDEO_HI556=m
+
+# --- 审计子系统（2026-11-09）---------------------------------------------
+# 原来 CONFIG_AUDIT 没开，于是任何走 libaudit 的程序拿不到 audit netlink：
+# NetworkManager 每次执行可审计操作（例如我们合盖脚本的 nmcli radio wifi off）
+# 都会打一条 error "audit: failed to open auditd socket: 不支持的协议"。
+# 内核开了 AUDIT 之后 audit_open() 就能成功，不再需要跑 auditd 守护进程。
+CONFIG_AUDIT=y
+CONFIG_AUDITSYSCALL=y

@@ -518,3 +518,72 @@ I2S0_CH1/CH2 路由与喇叭功放开关正常、退出干净。`unexpected=0 ju
 - 立体声判断读 `RSSI_IND` D12；音量 `0x7d` 取 0-15；去加重 `V4L2_CID_TUNE_DEEMPHASIS`。
 - 若以后改 CONSYS 的 session/通道代码，记得 FM 通道 1 也要在 `mt6797_consys_stp_channel_supported()`
   和派发里各出现一次，否则会出现"能调谐但收不到 RDS/事件"的静默失败。
+
+## 托盘图标 / 快捷启动（2026-11-09）
+
+用户要求：FM 要有"固定到状态栏右下角的快捷启动菜单"，做法参照 GPS 的托盘图标。
+
+### 是什么
+
+`/usr/local/bin/gemini-fm-tray`（python3 + Gio，和 `gemini-gnss-tray` 同一套
+StatusNotifierItem + `com.canonical.dbusmenu` 实现，不需要 Plasma 插件）：
+
+- **左键单击**：打开 `gemini-radio` 界面；没在跑就按"上次频率"启动。
+  已经在跑就不开第二个实例（两个实例抢 `/dev/radio0` 会互相干扰）。
+- **右键菜单**：
+  - 打开 FM 界面
+  - 开始播放 / 停止播放（调 `gemini-fm-audio on|off`）
+  - 静音 / 取消静音（`wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle`，因为 FM 现在走软件回环，系统音量是真的生效的）
+  - 状态：`播放中 · 100.80 MHz · 立体声 · -54 dBm`（未播放时显示"上次 xxx MHz"）
+  - 频道列表（读 `~/.config/gemini-radio/stations.json`，最多 8 个，点一下直接换台）
+  - 退出托盘图标
+
+状态行里的频率/信号是**真的从调谐器读的**（V4L2 `VIDIOC_G_FREQUENCY` /
+`G_TUNER`），但**只在音频桥运行时才打开 `/dev/radio0`** —— 桥不在时打开设备会给
+调谐器上电、关掉又断电，等于平白开关一次电台。
+
+自启：`desktop-configs/kde/autostart/gemini-fm-tray.desktop`（装进
+`~/.config/autostart/`）。想临时关掉就删这个文件或加 `Hidden=true`。
+
+### 图标为什么是文字 "FM"
+
+`gemini-gnss-tray` 用的是自绘 SVG 再按面板前景色重绘成 pixmap。实测 Plasma 6.8
+**会忽略 SNI 的 `IconPixmap`、改用 `IconName` 指定的主题图标**，于是 pixmap 那套
+在这台机器上用不上，`IconName` 指向的 SVG 就按文件里的颜色原样渲染：
+
+- 白色 SVG 贴在浅色面板上 = 白字白底，几乎看不清（第一版就是这个问题，截图里只剩
+  一个淡淡的 FM）；
+- 所以准备了**两套主题图标**并按面板明暗选：`gemini-fm-dark`（浅色面板，`#232629`）/
+  `gemini-fm-light`（深色面板，`#eff0f1`），关闭态用灰色 `gemini-fm-off`。
+  明暗判断沿用 `kreadconfig6 kdeglobals Colors:Window` 的前景/背景色（和 GPS 托盘一致）。
+- 另一个坑：`gdk-pixbuf` 读 SVG 时，**带中文注释的 SVG 会加载失败**
+  （`Couldn't recognize the image file format`），同样的路径形状/文字元素没注释就没问题。
+  所以托盘图标的 SVG 里不要写注释，说明写在本文档里。
+
+### 为什么改成"以 gemini 身份跑"也能工作
+
+托盘和 GUI 都是 `gemini` 用户，直接 exec `gemini-fm-audio on …`。原来的 C 桥有
+两个只在 root 下成立的前提，这一轮一起修了：
+
+1. **pid 文件**：原来死写 `/run/gemini-fm-audio.pid`，普通用户写不进去 → 桥明明在跑，
+   tray/`status` 却说"未运行"，GUI 每次点击都当成没启动。现在按 `geteuid()` 选路径
+   （root 用 `/run`，普通用户用 `$XDG_RUNTIME_DIR/gemini-fm-audio.pid`），
+   读取时两条路径都认。
+2. **`start_pipe()`**：原来无条件用 `runuser -u <会话用户>` 起 arecord|ffmpeg，
+   普通用户没有这个权限 → 回环只有 arecord 没有 ffmpeg（听不到声音）。现在
+   root 才走 `runuser`，非 root 直接 `exec env …`。
+3. **stdio**：`start_pipe()` 的 fork 发生在 `daemon()` 之前，子进程会继承调用者的
+   stdout/stderr；`subprocess.run(capture_output=True)` 的调用者（tray/GUI）因此一直等
+   管道 EOF，菜单卡死 20 多秒。现在子进程先把 0/1/2 重定向到 `/dev/null`。
+
+### 复测清单
+
+```sh
+# 1) 图标在不在（右下角，和 WiFi/蓝牙同一排）
+runuser -u gemini -- env XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1 \
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus HOME=/home/gemini \
+  spectacle --fullscreen --background --nonotify --output /tmp/panel.png
+# 2) 菜单内容（不用点，直接把 dbusmenu 布局读出来）
+#    见 tools 里的一次性脚本：GetLayout(0) 打印 label 列表
+# 3) 动作：Event(id, "clicked")：1=开界面 2=播放/停止 3=静音 100..=频道 7=退出
+```

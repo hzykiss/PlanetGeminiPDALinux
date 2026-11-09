@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Mon, 09 Nov 2026 15:07:35 +0800
+Subject: [PATCH] clk: mediatek: mt6797 don't register clk13m twice
+
+mtk_infrasys_init_early() (CLK_OF_DECLARE, needed by the timers) already
+registers infra_fixed_divs, so the platform probe registering them again
+makes mtk_clk_register_factors() warn
+
+  Trying to register duplicate clock ID: 84
+
+on every boot.  Skip the second registration when the early path already
+filled the slot, keeping the warning as a real duplicate detector.
+
+---
+--- a/drivers/clk/mediatek/clk-mt6797.c
++++ b/drivers/clk/mediatek/clk-mt6797.c
+@@ -689,8 +689,17 @@
+ 
+ 	mtk_clk_register_gates(&pdev->dev, node, infra_clks,
+ 			       ARRAY_SIZE(infra_clks), infra_clk_data);
+-	mtk_clk_register_factors(infra_fixed_divs, ARRAY_SIZE(infra_fixed_divs),
+-				 infra_clk_data);
++	/*
++	 * clk13m (CLK_INFRA_13M) was already registered by mtk_infrasys_init_early(),
++	 * which runs via CLK_OF_DECLARE before this probe because the timers need it.
++	 * Registering the same factor again makes mtk_clk_register_factors() print
++	 * "Trying to register duplicate clock ID: 84" on every boot, so only do it
++	 * when the early path did not run (it leaves the slot as ERR_PTR(-ENOENT)).
++	 */
++	if (IS_ERR(infra_clk_data->hws[CLK_INFRA_13M]))
++		mtk_clk_register_factors(infra_fixed_divs,
++					 ARRAY_SIZE(infra_fixed_divs),
++					 infra_clk_data);
+ 
+ 	ret = mtk_register_reset_controller_with_dev(&pdev->dev, &infra_rst_desc);
+ 	if (ret)

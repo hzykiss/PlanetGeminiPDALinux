@@ -6,10 +6,14 @@ ConditionPathExists=!/etc/gemini/no-remote-exec
 [Socket]
 ListenStream=2222
 Accept=yes
-# Only the cable side: the Gemini gadget always sits in 10.15.0.0/16 (A ...
-# .19.82, B ... .20.83) while the home LAN/Wi-Fi must stay out.
-IPAddressAllow=10.15.0.0/16
-IPAddressDeny=any
+# Only the cable side. This MUST be BindToDevice: the earlier version used
+# IPAddressAllow=10.15.0.0/16 + IPAddressDeny=any, but that is enforced through
+# cgroup BPF, which this kernel does not have (CONFIG_BPF_SYSCALL/CONFIG_CGROUP_BPF
+# are off), so systemd silently ignored it -> the port was reachable from Wi-Fi
+# and gave an unauthenticated root shell (verified 2026-11-09 from 192.168.88.176).
+# BindToDevice=usb0 is enforced by the kernel (SO_BINDTODEVICE) and works on both
+# units because the RNDIS gadget interface is always called usb0.
+BindToDevice=usb0
 
 [Install]
 WantedBy=sockets.target

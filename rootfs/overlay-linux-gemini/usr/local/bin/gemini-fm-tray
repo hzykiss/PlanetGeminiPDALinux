@@ -1,0 +1,679 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""gemini-fm-tray — 桌面底栏（系统托盘）里的 FM 收音机图标 / 快捷启动菜单。
+
+和 gemini-gnss-tray 同一套做法：实现 KDE 托盘认的 StatusNotifierItem +
+com.canonical.dbusmenu，所以不需要任何 Plasma 插件，图标就落在 WiFi/蓝牙那一排
+（也就是面板右下角）。
+
+- 左键点一下：打开 FM 界面（gemini-radio），没在跑就按最后频率启动
+- 右键菜单：打开界面 / 开始·停止播放（音频桥）/ 静音 / 状态 / 频道列表 / 退出
+- 只有桥在跑的时候才去读 /dev/radio0（此时调谐器本来就开着，打开它不会开关一次电台；
+  桥不在时不碰设备，免得为了显示频率而给调谐器上电）
+
+只用 python-gobject（Gio），本机没有 python-dbus 也不需要。音频桥本身仍然是
+/usr/local/bin/gemini-fm-audio（软件回环：UL2 → ffmpeg → PipeWire）。
+"""
+import ctypes
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gio, GLib
+
+try:
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+except Exception:                                    # 没有 GdkPixbuf 就退回主题图标名
+    GdkPixbuf = None
+
+BRIDGE = "/usr/local/bin/gemini-fm-audio"
+RADIO_GUI = "/usr/local/bin/gemini-radio"
+PID_FILE = "/run/gemini-fm-audio.pid"
+RADIO_DEV = "/dev/radio0"
+STATIONS = os.path.expanduser("~/.config/gemini-radio/stations.json")
+# 图标：Plasma 6.8 实测会忽略我们给的 IconPixmap、改用 IconName 的主题图标
+# （pixmap 那套仍然保留，别的托盘实现会用），所以主题图标必须按面板明暗准备两套，
+# 否则浅色面板上就是白字贴白底、根本看不清（2026-11-09 实测）。
+ICON_ON_DARK_INK = "gemini-fm-dark"      # 浅色面板：深色图标
+ICON_ON_LIGHT_INK = "gemini-fm-light"    # 深色面板：浅色图标
+ICON_OFF = "gemini-fm-off"
+ICON_DIR = os.environ.get("GEMINI_FM_ICON_DIR", "/usr/share/icons/hicolor/scalable/apps")
+ICON_SIZES = tuple(int(x) for x in os.environ.get("GEMINI_FM_PIXMAP_SIZES", "16,22,24,32,48").split(","))
+NO_PIXMAP = os.environ.get("GEMINI_FM_NO_PIXMAP") in ("1", "true", "yes")
+ICON_GREY = "#8e9196"
+
+# ---- V4L2（只读频率/信号，写操作一律交给 fm 和界面） ----
+# Linux 的 _IOC(dir,type,nr,size) = dir<<30 | type<<8 | nr<<0 | size<<16。
+# （这里曾经按 type<<16 / nr<<8 / size<<0 写错，ioctl 号全错 → 读调谐器一律 EINVAL，
+#   菜单就一直显示“读不到调谐器状态”。）
+NRSHIFT, TYPESHIFT, SIZESHIFT, DIRSHIFT = 0, 8, 16, 30
+IOC_READ, IOC_WRITE = 2, 1
+
+
+def _ioc(direction, typ, nr, size):
+    return ((direction << DIRSHIFT) | (typ << TYPESHIFT) |
+            (nr << NRSHIFT) | (size << SIZESHIFT))
+
+
+class Tuner(ctypes.Structure):
+    _fields_ = [("index", ctypes.c_uint32), ("name", ctypes.c_char * 32),
+                ("type", ctypes.c_uint32), ("capability", ctypes.c_uint32),
+                ("rangelow", ctypes.c_uint32), ("rangehigh", ctypes.c_uint32),
+                ("rxsubchans", ctypes.c_uint32), ("audmode", ctypes.c_uint32),
+                ("signal", ctypes.c_int32), ("afc", ctypes.c_int32),
+                ("reserved", ctypes.c_uint32 * 4)]
+
+
+class Frequency(ctypes.Structure):
+    _fields_ = [("tuner", ctypes.c_uint32), ("type", ctypes.c_uint32),
+                ("frequency", ctypes.c_uint32), ("reserved", ctypes.c_uint32 * 8)]
+
+
+VIDIOC_G_TUNER = _ioc(IOC_READ | IOC_WRITE, ord('V'), 29, ctypes.sizeof(Tuner))
+VIDIOC_G_FREQUENCY = _ioc(IOC_READ | IOC_WRITE, ord('V'), 56, ctypes.sizeof(Frequency))
+V4L2_TUNER_RADIO = 1
+TUNER_SUB_STEREO = 0x0002
+
+SNI_XML = """
+<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <property name="Category" type="s" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="IconPixmap" type="a(iiay)" access="read"/>
+    <property name="OverlayIconName" type="s" access="read"/>
+    <property name="OverlayIconPixmap" type="a(iiay)" access="read"/>
+    <property name="AttentionIconName" type="s" access="read"/>
+    <property name="AttentionIconPixmap" type="a(iiay)" access="read"/>
+    <property name="AttentionMovieName" type="s" access="read"/>
+    <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
+    <property name="ItemIsMenu" type="b" access="read"/>
+    <property name="Menu" type="o" access="read"/>
+    <method name="ContextMenu"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+    <method name="Activate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+    <method name="SecondaryActivate"><arg name="x" type="i" direction="in"/><arg name="y" type="i" direction="in"/></method>
+    <method name="Scroll"><arg name="delta" type="i" direction="in"/><arg name="orientation" type="s" direction="in"/></method>
+    <signal name="NewTitle"/>
+    <signal name="NewIcon"/>
+    <signal name="NewAttentionIcon"/>
+    <signal name="NewOverlayIcon"/>
+    <signal name="NewToolTip"/>
+    <signal name="NewStatus"><arg name="status" type="s"/></signal>
+  </interface>
+</node>
+"""
+
+MENU_XML = """
+<node>
+  <interface name="com.canonical.dbusmenu">
+    <property name="Version" type="u" access="read"/>
+    <property name="TextDirection" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconThemePath" type="as" access="read"/>
+    <method name="GetLayout">
+      <arg type="i" name="parentId" direction="in"/>
+      <arg type="i" name="recursionDepth" direction="in"/>
+      <arg type="as" name="propertyNames" direction="in"/>
+      <arg type="u" name="revision" direction="out"/>
+      <arg type="(ia{sv}av)" name="layout" direction="out"/>
+    </method>
+    <method name="GetGroupProperties">
+      <arg type="ai" name="ids" direction="in"/>
+      <arg type="as" name="propertyNames" direction="in"/>
+      <arg type="a(ia{sv})" name="properties" direction="out"/>
+    </method>
+    <method name="GetProperty">
+      <arg type="i" name="id" direction="in"/>
+      <arg type="s" name="name" direction="in"/>
+      <arg type="v" name="value" direction="out"/>
+    </method>
+    <method name="Event">
+      <arg type="i" name="id" direction="in"/>
+      <arg type="s" name="eventId" direction="in"/>
+      <arg type="v" name="data" direction="in"/>
+      <arg type="u" name="timestamp" direction="in"/>
+    </method>
+    <method name="AboutToShow">
+      <arg type="i" name="id" direction="in"/>
+      <arg type="b" name="needUpdate" direction="out"/>
+    </method>
+    <method name="AboutToShowGroup">
+      <arg type="ai" name="ids" direction="in"/>
+      <arg type="ai" name="updatesNeeded" direction="out"/>
+      <arg type="ai" name="idErrors" direction="out"/>
+    </method>
+    <signal name="LayoutUpdated"><arg type="u" name="revision"/><arg type="i" name="parent"/></signal>
+    <signal name="ItemsPropertiesUpdated">
+      <arg type="a(ia{sv})" name="updatedProps"/>
+      <arg type="a(ias)" name="removedProps"/>
+    </signal>
+  </interface>
+</node>
+"""
+
+SNI_PATH = "/StatusNotifierItem"
+MENU_PATH = "/MenuBar"
+
+DEFAULT_FREQ = 91400          # kHz，没存过频率时用它（家里能收到台的最低频段典型值）
+
+
+# ---- 主题颜色 / 图标渲染（与 gemini-gnss-tray 完全一致的做法） ----
+def _kde_color(key):
+    try:
+        out = subprocess.run(["kreadconfig6", "--file", "kdeglobals",
+                              "--group", "Colors:Window", "--key", key],
+                             capture_output=True, text=True, timeout=2).stdout.strip()
+    except Exception:
+        return None
+    if not out:
+        return None
+    if out.startswith("#"):
+        return out[:7]
+    try:
+        r, g, b = [int(v) for v in out.split(",")[:3]]
+    except Exception:
+        return None
+    return "#%02x%02x%02x" % (r, g, b)
+
+
+def _fg_color():
+    debug = os.environ.get("GEMINI_FM_DEBUG_TINT")
+    if debug:
+        return debug
+    fg = _kde_color("ForegroundNormal")
+    if fg:
+        return fg
+    bg = _kde_color("BackgroundNormal")
+    if bg:
+        r, g, b = int(bg[1:3], 16), int(bg[3:5], 16), int(bg[5:7], 16)
+        return "#232629" if (0.299 * r + 0.587 * g + 0.114 * b) > 128 else "#eff0f1"
+    return "#eff0f1"
+
+
+def _pixmaps(name, tint, alpha_scale=1.0):
+    """把 SVG 渲染成 SNI 需要的 ARGB32 pixmap 列表；失败就返回空（退回 IconName）。"""
+    if GdkPixbuf is None or NO_PIXMAP:
+        return []
+    path = os.path.join(ICON_DIR, name + ".svg")
+    if not os.path.exists(path):
+        return []
+    r, g, b = int(tint[1:3], 16), int(tint[3:5], 16), int(tint[5:7], 16)
+    out = []
+    for size in ICON_SIZES:
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True)
+        except Exception:
+            return []
+        nch, rs = pb.get_n_channels(), pb.get_rowstride()
+        w, h, px = pb.get_width(), pb.get_height(), pb.get_pixels()
+        buf = bytearray()
+        for y in range(h):
+            base = y * rs
+            for x in range(w):
+                o = base + x * nch
+                a = px[o + 3] if nch >= 4 else 255
+                if alpha_scale != 1.0:
+                    a = int(a * alpha_scale)
+                buf += ((a << 24) | (r << 16) | (g << 8) | b).to_bytes(4, "big")
+        out.append((w, h, bytes(buf)))
+    return out
+
+
+ICON_CACHE = {}
+
+
+def _run(args, timeout=25, capture=True):
+    """跑外部命令。capture=False 时把输出直接丢进 /dev/null —— 启停音频桥必须这样，
+    否则 daemon 化之前 fork 出来的 arecord/ffmpeg 会继承管道，subprocess 等不到 EOF
+    就一直挂着（托盘菜单会卡死）。"""
+    try:
+        if capture:
+            cp = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+            return cp.returncode, (cp.stdout or ""), (cp.stderr or "")
+        cp = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=timeout)
+        return cp.returncode, "", ""
+    except Exception as exc:
+        return -1, "", str(exc)
+
+
+class Fm(object):
+    def __init__(self):
+        self.running = False
+        self.freq = None          # kHz，只有桥在跑时才去读
+        self.signal = 0
+        self.stereo = False
+        self.muted = False
+        self.stations = []
+        self.last_freq = DEFAULT_FREQ
+        self._last_bridge_try = 0.0
+        self._refresh()
+
+    # ---- 状态 ----
+    def _bridge_pid(self):
+        """桥的 pid：root 起的在 /run，gemini 起的在 $XDG_RUNTIME_DIR（本 tray 就是
+        gemini 身份，gemini-fm-audio 也按 geteuid() 选路径）。两处都要认，
+        否则 ssh 里手动起的桥在图标的菜单里会被当成“未播放”。"""
+        cands = []
+        xdg = os.environ.get("XDG_RUNTIME_DIR")
+        if xdg:
+            cands.append(os.path.join(xdg, "gemini-fm-audio.pid"))
+        cands.append(PID_FILE)
+        cands.append("/tmp/gemini-fm-audio.%d.pid" % os.getuid())
+        for path in cands:
+            try:
+                pid = int(open(path).read().strip())
+            except Exception:
+                continue
+            if os.path.exists("/proc/%d" % pid):
+                return pid
+        return None
+
+    def _read_tuner(self):
+        """桥在跑的时候读一下频率/信号；桥不在就别碰设备（会开关一次电台）。"""
+        freq = sig = 0
+        stereo = False
+        try:
+            fd = os.open(RADIO_DEV, os.O_RDWR | os.O_NONBLOCK)
+        except OSError:
+            return None, 0, False
+        try:
+            f = Frequency()
+            f.tuner, f.type = 0, V4L2_TUNER_RADIO
+            fcntl.ioctl(fd, VIDIOC_G_FREQUENCY, f)
+            freq = int(f.frequency) // 16
+            t = Tuner()
+            t.index, t.type = 0, V4L2_TUNER_RADIO
+            fcntl.ioctl(fd, VIDIOC_G_TUNER, t)
+            sig = int(t.signal)
+            stereo = bool(t.rxsubchans & TUNER_SUB_STEREO)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+        return (freq or None), sig, stereo
+
+    def _read_stations(self):
+        try:
+            with open(STATIONS) as f:
+                data = json.load(f)
+        except Exception:
+            return []
+        if isinstance(data, dict):
+            data = data.get("presets") or data.get("stations") or []
+        out = []
+        for st in data:
+            try:
+                khz = int(st.get("freq", 0))
+            except Exception:
+                continue
+            if 87500 <= khz <= 108000:
+                out.append((khz, (st.get("name") or st.get("ps") or "").strip()))
+        out.sort()
+        return out
+
+    def _muted(self):
+        rc, out, _ = _run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], timeout=5)
+        return "[MUTED]" in out if rc == 0 else False
+
+    def _refresh(self):
+        self.running = self._bridge_pid() is not None
+        if self.running:
+            freq, sig, stereo = self._read_tuner()
+            if freq:
+                self.freq = freq
+                self.last_freq = freq
+            self.signal, self.stereo = sig, stereo
+        else:
+            self.freq, self.signal, self.stereo = None, 0, False
+        self.stations = self._read_stations()
+        self.muted = self._muted()
+        return True
+
+    # ---- 文本 ----
+    @staticmethod
+    def _mhz(khz):
+        return "%.2f MHz" % (khz / 1000.0)
+
+    @staticmethod
+    def _dbm(sig):
+        """radio-mt6797 的 signal 是 -111..-51 dBm 的线性 0..65535。"""
+        return "%d dBm" % round(sig / 65535.0 * 60 - 111)
+
+    def state_text(self):
+        if self.running and self.freq:
+            t = "播放中 · %s" % self._mhz(self.freq)
+            if self.signal:
+                t += " · %s · %s" % ("立体声" if self.stereo else "单声道", self._dbm(self.signal))
+            if self.muted:
+                t += " · 已静音"
+            return t
+        if self.running:
+            return "播放中（读不到调谐器状态）"
+        return "未播放 · 上次 %s" % self._mhz(self.last_freq)
+
+    def tooltip(self):
+        return "FM 收音机：%s\n点一下打开 FM 界面" % self.state_text()
+
+    # ---- 动作 ----
+    def open_gui(self):
+        """左键：打开 FM 界面。已经在跑就不再开第二个（两个实例抢 /dev/radio0 会互相干扰）。"""
+        if self._gui_running():
+            sys.stderr.write("gemini-fm-tray: gemini-radio 已在运行\n")
+            return
+        freq = self.freq or self.last_freq
+        try:
+            subprocess.Popen(["setsid", RADIO_GUI, "--freq", "%.2f" % (freq / 1000.0)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except Exception as exc:
+            sys.stderr.write("gemini-fm-tray: 启动 %s 失败 %s\n" % (RADIO_GUI, exc))
+
+    def _gui_running(self):
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open("/proc/%s/cmdline" % entry, "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            except OSError:
+                continue
+            if RADIO_GUI in cmd and "python3" in cmd:
+                return True
+        return False
+
+    def toggle_bridge(self, freq=None):
+        if self.running:
+            _run([BRIDGE, "off"], timeout=20, capture=False)
+        else:
+            khz = freq or self.freq or self.last_freq
+            _run([BRIDGE, "on", "%.2f" % (khz / 1000.0)], timeout=40, capture=False)
+        GLib.timeout_add(1500, self._after_action)
+        return True
+
+    def tune(self, khz):
+        """频道项：直接换台（桥在跑就只调台，不在跑就连桥一起拉起来）。"""
+        if self.running:
+            _run(["fm", "-q", "%.2f" % (khz / 1000.0)], timeout=15, capture=False)
+        else:
+            _run([BRIDGE, "on", "%.2f" % (khz / 1000.0)], timeout=40, capture=False)
+        self.last_freq = khz
+        GLib.timeout_add(1200, self._after_action)
+        return True
+
+    def toggle_mute(self):
+        _run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], timeout=5)
+        GLib.timeout_add(600, self._after_action)
+        return True
+
+    def _after_action(self):
+        self._refresh()
+        self.emit_changed()
+        return False
+
+    def emit_changed(self):
+        self.sni_props_changed()
+        self.menu_changed()
+
+    # ---- SNI ----
+    def sni_props_changed(self):
+        names = ["IconName", "IconPixmap", "Status", "ToolTip", "Title"]
+        try:
+            self.conn.emit_signal(None, SNI_PATH, "org.freedesktop.DBus.Properties",
+                                  "PropertiesChanged",
+                                  GLib.Variant("(sa{sv}as)", ("org.kde.StatusNotifierItem",
+                                                              self._props_variant(), names)))
+            self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewIcon", None)
+            self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewToolTip", None)
+            self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewStatus",
+                                  GLib.Variant("(s)", ("Active",)))
+        except Exception as exc:
+            sys.stderr.write("gemini-fm-tray: 发属性变更失败 %s\n" % exc)
+
+    def _props_variant(self):
+        return {
+            "IconName": GLib.Variant("s", self._icon_fields()[0]),
+            "IconPixmap": GLib.Variant("a(iiay)", self._icon_fields()[1]),
+            "Status": GLib.Variant("s", "Active"),      # 恒为 Active：Passive 会被 Plasma 隐藏
+            "ToolTip": GLib.Variant("(sa(iiay)ss)",
+                                    (self._icon_name(), [], "FM", self.tooltip())),
+            "Title": GLib.Variant("s", "FM"),
+        }
+
+    def _ret(self, inv, value=None):
+        if inv is not None:
+            inv.return_value(value)
+            return None
+        return value
+
+    def on_sni_call(self, conn, sender, path, iface, method, params, inv=None):
+        if method in ("Activate", "SecondaryActivate"):
+            self.open_gui()
+        return self._ret(inv)
+
+    def _ink_tint(self):
+        return _fg_color() if self.running else ICON_GREY
+
+    def _ink_is_dark(self):
+        tint = self._ink_tint()
+        r, g, b = int(tint[1:3], 16), int(tint[3:5], 16), int(tint[5:7], 16)
+        return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+
+    def _icon_name(self):
+        """主题图标名：关=灰；开=按面板明暗选深/浅两套。"""
+        if not self.running:
+            return ICON_OFF
+        return ICON_ON_DARK_INK if self._ink_is_dark() else ICON_ON_LIGHT_INK
+
+    def _icons(self):
+        tint = self._ink_tint()
+        key = (tint, self.running)
+        if key not in ICON_CACHE:
+            ICON_CACHE[key] = _pixmaps(self._icon_name(), tint, 1.0 if self.running else 0.9)
+        return ICON_CACHE[key]
+
+    def _icon_fields(self):
+        """Plasma 6.8：IconName 非空就只用主题图标、忽略 IconPixmap。想跟随面板明暗 +
+        开关两态不同色，必须把 IconName 置空、只给 IconPixmap（同 gemini-gnss-tray）。"""
+        name = self._icon_name()
+        pm = self._icons()
+        if pm:
+            return "", pm          # 有 pixmap 就给 pixmap（部分托盘实现只认这个）
+        return name, []            # 没有就退回主题图标（Plasma 实际走这条）
+
+    def _sni_prop(self, prop):
+        table = {
+            "Category": GLib.Variant("s", "SystemServices"),
+            "Id": GLib.Variant("s", "gemini-fm"),
+            "Title": GLib.Variant("s", "FM"),
+            "Status": GLib.Variant("s", "Active"),
+            "IconName": GLib.Variant("s", self._icon_fields()[0]),
+            "IconPixmap": GLib.Variant("a(iiay)", self._icon_fields()[1]),
+            "OverlayIconName": GLib.Variant("s", ""),
+            "OverlayIconPixmap": GLib.Variant("a(iiay)", []),
+            "AttentionIconName": GLib.Variant("s", ""),
+            "AttentionIconPixmap": GLib.Variant("a(iiay)", []),
+            "AttentionMovieName": GLib.Variant("s", ""),
+            "ToolTip": GLib.Variant("(sa(iiay)ss)",
+                                    (self._icon_name(), [], "FM", self.tooltip())),
+            "ItemIsMenu": GLib.Variant("b", True),
+            "Menu": GLib.Variant("o", MENU_PATH),
+        }
+        return table.get(prop, GLib.Variant("s", ""))
+
+    def _sni_all(self):
+        props = ("Category", "Id", "Title", "Status", "IconName", "IconPixmap",
+                 "OverlayIconName", "OverlayIconPixmap", "AttentionIconName",
+                 "AttentionIconPixmap", "AttentionMovieName", "ToolTip",
+                 "ItemIsMenu", "Menu")
+        return dict((k, self._sni_prop(k)) for k in props)
+
+    def on_sni_get(self, conn, sender, path, iface, prop, inv=None):
+        return self._ret(inv, self._sni_prop(prop))
+
+    def on_sni_getall(self, conn, sender, path, iface, inv=None):
+        return self._ret(inv, self._sni_all())
+
+    # ---- dbusmenu ----
+    def _item(self, iid, label, enabled=True, visible=True, item_type="standard"):
+        props = {
+            "label": GLib.Variant("s", label),
+            "enabled": GLib.Variant("b", enabled),
+            "visible": GLib.Variant("b", visible),
+            "type": GLib.Variant("s", item_type),
+        }
+        return (iid, props, [])
+
+    def menu_layout(self):
+        items = [
+            self._item(1, "打开 FM 界面"),
+            self._item(2, "停止播放" if self.running else "开始播放"),
+            self._item(3, "取消静音" if self.muted else "静音"),
+            self._item(4, "状态：" + self.state_text(), enabled=False),
+            self._item(5, "", visible=False, item_type="separator"),
+        ]
+        # 频道列表：最多 8 个，点一下直接换台（没有存过台就显示提示项）
+        if self.stations:
+            for i, (khz, name) in enumerate(self.stations[:8]):
+                label = self._mhz(khz)
+                if name:
+                    label += "  " + name
+                if self.freq == khz:
+                    label = "● " + label
+                items.append(self._item(100 + i, label))
+        else:
+            items.append(self._item(120, "还没有频道：先打开界面扫描存台", enabled=False))
+        items.append(self._item(6, "", visible=False, item_type="separator"))
+        items.append(self._item(7, "退出托盘图标"))
+        return (0, {"children-display": GLib.Variant("s", "submenu")}, items)
+
+    def _vitem(self, iid, props, children):
+        return GLib.Variant("(ia{sv}av)", (iid, props, [self._vitem(*c) for c in children]))
+
+    def layout_tuple(self):
+        iid, props, children = self.menu_layout()
+        return (iid, props, [self._vitem(*c) for c in children])
+
+    def on_menu_call(self, conn, sender, path, iface, method, params, inv=None):
+        if method == "GetLayout":
+            return self._ret(inv, GLib.Variant("(u(ia{sv}av))", (1, self.layout_tuple())))
+        if method == "GetGroupProperties":
+            root = self.menu_layout()
+            all_items = {0: root}
+            for it in root[2]:
+                all_items[it[0]] = it
+            ids = list(params[0]) or sorted(all_items)
+            out = [(i, all_items[i][1]) for i in ids if i in all_items]
+            return self._ret(inv, GLib.Variant("(a(ia{sv}))", (out,)))
+        if method == "GetProperty":
+            return self._ret(inv, GLib.Variant("(v)", (GLib.Variant("s", ""),)))
+        if method == "AboutToShow":
+            self._refresh()
+            return self._ret(inv, GLib.Variant("(b)", (True,)))
+        if method == "AboutToShowGroup":
+            return self._ret(inv, GLib.Variant("(aiai)", ([], [])))
+        if method == "Event":
+            iid, event = params[0], params[1]
+            self._ret(inv)
+            if event in ("clicked", "activated"):
+                if iid == 1:
+                    self.open_gui()
+                elif iid == 2:
+                    self.toggle_bridge()
+                elif iid == 3:
+                    self.toggle_mute()
+                elif iid == 7:
+                    sys.stderr.write("gemini-fm-tray: 退出\n")
+                    GLib.timeout_add(200, lambda: (GLib.MainLoop().quit(), False)[1])
+                elif 100 <= iid < 120 and self.stations:
+                    idx = iid - 100
+                    if idx < len(self.stations[:8]):
+                        self.tune(self.stations[idx][0])
+            return None
+        return self._ret(inv)
+
+    def _menu_props(self):
+        return {
+            "Version": GLib.Variant("u", 3),
+            "TextDirection": GLib.Variant("s", "ltr"),
+            "Status": GLib.Variant("s", "normal"),
+            "IconThemePath": GLib.Variant("as", []),
+        }
+
+    def on_menu_get(self, conn, sender, path, iface, prop, inv=None):
+        return self._ret(inv, self._menu_props().get(prop, GLib.Variant("s", "")))
+
+    def on_menu_getall(self, conn, sender, path, iface, inv=None):
+        return self._ret(inv, self._menu_props())
+
+    def menu_changed(self):
+        try:
+            self.conn.emit_signal(None, MENU_PATH, "com.canonical.dbusmenu",
+                                  "LayoutUpdated", GLib.Variant("(ui)", (1, 0)))
+        except Exception:
+            pass
+
+
+LOOP = None
+
+
+def main():
+    global LOOP
+    app = Fm()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    sni_iface = Gio.DBusNodeInfo.new_for_xml(SNI_XML).interfaces[0]
+    menu_iface = Gio.DBusNodeInfo.new_for_xml(MENU_XML).interfaces[0]
+    bus.register_object(SNI_PATH, sni_iface, app.on_sni_call, app.on_sni_get, app.on_sni_getall)
+    bus.register_object(MENU_PATH, menu_iface, app.on_menu_call, app.on_menu_get, app.on_menu_getall)
+    app.conn = bus
+
+    name = "org.kde.StatusNotifierItem-{}-1".format(os.getpid())
+    Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
+
+    def register():
+        try:
+            bus.call_sync("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                          "org.kde.StatusNotifierWatcher",
+                          "RegisterStatusNotifierItem",
+                          GLib.Variant("(s)", (name,)),
+                          None, Gio.DBusCallFlags.NONE, 3000, None)
+        except Exception as exc:
+            sys.stderr.write("gemini-fm-tray: 注册到托盘失败（%s），10 秒后重试\n" % exc)
+            GLib.timeout_add(10000, register)
+            return False
+        return False
+
+    def poll():
+        before = (app.running, app.freq, app.signal, app.stereo, app.muted, len(app.stations))
+        app._refresh()
+        if before != (app.running, app.freq, app.signal, app.stereo, app.muted, len(app.stations)):
+            app.emit_changed()
+        return True
+
+    def bye(*_a):
+        if LOOP is not None:
+            LOOP.quit()
+        return False
+
+    signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(bye))
+    signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(bye))
+
+    LOOP = GLib.MainLoop()
+    GLib.timeout_add(500, register)
+    GLib.timeout_add(2500, poll)
+    LOOP.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

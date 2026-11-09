@@ -48,7 +48,8 @@
 
 #define RADIO_DEV	"/dev/radio0"
 #define SELF		"/usr/local/bin/gemini-fm-audio"
-#define PID_FILE	"/run/gemini-fm-audio.pid"
+#define PID_FILE	"/run/gemini-fm-audio.pid"	/* root 启动时用这个 */
+#define PID_FILE_USER	"gemini-fm-audio.pid"	/* 普通用户：$XDG_RUNTIME_DIR 下 */
 #define AUDIO_HELPER	"/usr/local/bin/gemini-audio"
 #define AMIXER		"/usr/bin/amixer"
 #define ARECORD		"/usr/bin/arecord"
@@ -247,27 +248,45 @@ static pid_t start_pipe(int rate)
 {
 	char env1[128], env2[192], num[32];
 	const char *user = session_user();
+	const char *script =
+		"exec " ARECORD " -D " UL2_DEV " -f S16_LE -r 48000 -c 2 -t raw -q"
+		" --buffer-size=48000 --period-size=12000 - 2>" PIPE_LOG ".ar"
+		" | " FFMPEG " -hide_banner -loglevel warning -f s16le -ar $GEMINI_FM_RATE -ac 2 -i -"
+		" -af aresample=osr=48000:async=1:min_hard_comp=0.02"
+		" -f pulse -ac 2 -ar 48000 default 2>" PIPE_LOG;
+	int uid = (int)getuid();
 	pid_t pid;
 
-	if (!user)
-		return -1;
 	if (!rate)
 		rate = 48000;
-	snprintf(env1, sizeof(env1), "XDG_RUNTIME_DIR=/run/user/%d", 1001);
-	snprintf(env2, sizeof(env2), "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus", 1001);
+	snprintf(env1, sizeof(env1), "XDG_RUNTIME_DIR=/run/user/%d", uid);
+	snprintf(env2, sizeof(env2), "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus", uid);
 	snprintf(num, sizeof(num), "GEMINI_FM_RATE=%d", rate);
 	pid = fork();
 	if (pid)
 		return pid;
 	setsid();
-	/* 输出重定向放在 sh 里，方便排查；ffmpeg 的 /tmp 日志最多长到几十 KB。 */
-	execlp("runuser", "runuser", "-u", user, "--", "env", env1, env2, num, "sh", "-c",
-	       "exec " ARECORD " -D " UL2_DEV " -f S16_LE -r 48000 -c 2 -t raw -q"
-	       " --buffer-size=48000 --period-size=12000 - 2>" PIPE_LOG ".ar"
-	       " | " FFMPEG " -hide_banner -loglevel warning -f s16le -ar $GEMINI_FM_RATE -ac 2 -i -"
-	       " -af aresample=osr=48000:async=1:min_hard_comp=0.02"
-	       " -f pulse -ac 2 -ar 48000 default 2>" PIPE_LOG,
-	       (char *)NULL);
+	/* 关键：回环进程绝不能继承调用者的 stdout/stderr。do_on 在 daemon() 之前就
+	 * fork 出它们，所以 `subprocess.run(..., capture_output=True)` 的调用者
+	 * （tray / GUI）会一直等管道 EOF —— 表现为托盘菜单卡死 20 多秒。 */
+	{
+		int nullfd = open("/dev/null", O_RDWR);
+
+		if (nullfd >= 0) {
+			dup2(nullfd, 0);
+			dup2(nullfd, 1);
+			dup2(nullfd, 2);
+			if (nullfd > 2)
+				close(nullfd);
+		}
+	}
+	/* root 起的桥要把回环降到会话用户（否则 PipeWire 连不上）；本来就以该用户
+	 * 运行的桥（tray / GUI）没有 runuser 权限，直接 exec，省掉一层。 */
+	if (geteuid() != 0)
+		execlp("env", "env", env1, env2, num, "sh", "-c", script, (char *)NULL);
+	else
+		execlp("runuser", "runuser", "-u", user ? user : "gemini", "--",
+		       "env", env1, env2, num, "sh", "-c", script, (char *)NULL);
 	_exit(127);
 }
 
@@ -294,9 +313,29 @@ static void tune(unsigned int khz)
 		fprintf(stderr, "调台失败：%s\n", strerror(errno));
 }
 
+/* pid 文件放哪：root 用 /run（老位置，兼容 ssh 里手动跑的桥），
+ * 普通用户（gemini-radio / gemini-fm-tray 直接 exec 本程序）用 $XDG_RUNTIME_DIR ——
+ * /run 是 root 的 tmpfs，gemini 写不进去，以前因此出现"桥明明在跑、tray/status 却说
+ * 未运行"，而且 GUI 每次点击都被当成没启动。 */
+static const char *pid_path(void)
+{
+	static char buf[256];
+	const char *xdg;
+
+	if (geteuid() == 0)
+		return PID_FILE;
+	xdg = getenv("XDG_RUNTIME_DIR");
+	if (xdg && *xdg) {
+		snprintf(buf, sizeof(buf), "%s/%s", xdg, PID_FILE_USER);
+		return buf;
+	}
+	snprintf(buf, sizeof(buf), "/tmp/gemini-fm-audio.%d.pid", (int)getuid());
+	return buf;
+}
+
 static void write_pid(void)
 {
-	FILE *f = fopen(PID_FILE, "w");
+	FILE *f = fopen(pid_path(), "w");
 
 	if (!f)
 		return;
@@ -328,7 +367,7 @@ static void audio_stop(void)
 		close(radio);
 		radio = -1;
 	}
-	unlink(PID_FILE);
+	unlink(pid_path());
 }
 
 static int do_on(unsigned int khz, int volume, int mono, int foreground)
@@ -415,9 +454,19 @@ static int do_on(unsigned int khz, int volume, int mono, int foreground)
 
 static int read_pid(void)
 {
-	FILE *f = fopen(PID_FILE, "r");
+	const char *paths[2];
+	FILE *f = NULL;
 	int pid = -1;
+	int i;
 
+	/* 自己身份的 pid 文件优先，但 root 起的桥（/run）也要认得出来 */
+	paths[0] = pid_path();
+	paths[1] = PID_FILE;
+	for (i = 0; i < 2 && !f; i++) {
+		if (!paths[i] || (i == 1 && strcmp(paths[0], PID_FILE) == 0))
+			continue;
+		f = fopen(paths[i], "r");
+	}
 	if (f) {
 		if (fscanf(f, "%d", &pid) != 1)
 			pid = -1;

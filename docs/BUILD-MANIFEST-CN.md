@@ -30,6 +30,7 @@
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
+| `gemini-fm-tray` | 托盘里的 FM 快捷启动（StatusNotifierItem + dbusmenu）：左键开 `gemini-radio`，右键菜单有 开始/停止播放、静音、频道列表、退出；图标 `usr/share/icons/hicolor/scalable/apps/gemini-fm-{dark,light,off}.svg`，自启条目 `desktop-configs/kde/autostart/gemini-fm-tray.desktop` |
 | `gemini-mem-tune` | 把用户会话的冷页压进 zram：`--status` / `--dry-run` / `--target 30` / `--chunk 64`；配置 `/etc/gemini/mem-tune.conf`，`/etc/gemini/no-mem-tune` 可关 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
@@ -330,6 +331,7 @@ cmd gemini-gnss-tray
 cmd gemini-gpu-freq
 cmd gemini-health
 cmd gemini-image-patches
+cmd gemini-fm-tray
 cmd gemini-mem-tune
 cmd gemini-info
 cmd gemini-kde-rotation
@@ -468,6 +470,7 @@ patch 0061-power-charge-from-a-2A-source.patch
 patch 0065-input-matrix-keypad-adaptive-poll.patch
 patch 0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch
 patch 0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch
+patch 0068-clk-mediatek-mt6797-dont-register-clk13m-twice.patch
 patch 0062-drm-mediatek-mt6797-small-framebuffer.patch
 patch 0063-input-matrix-keypad-poll-override.patch
 patch 0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch

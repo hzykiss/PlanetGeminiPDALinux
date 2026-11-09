@@ -158,14 +158,14 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	bluez bluez-utils alsa-utils \
 	ffmpeg \
 	exfatprogs ntfs-3g \
-	python3 python-gobject python-cairo
+	python3 python-gobject python-cairo audit
 
 # REUSE 构建跳过整个 pacman 阶段，所以"新增依赖"不会自动进镜像（2026-11-09 的坑：
 # python-cairo 加到上面的基础包列表后，reuse 打出来的镜像仍然没有它，界面直接起不来）。
 # 这里在复用模式下把"基础包里必须存在"的几个后加依赖补齐，代价很小、走本地缓存。
 if [ "${REUSE}" = 1 ]; then
 	pacman_install "复用基线补齐（reuse 跳过 pacman 阶段）" \
-		python-cairo ffmpeg
+		python-cairo ffmpeg audit
 fi
 
 if [ "${DESKTOP}" != none ]; then

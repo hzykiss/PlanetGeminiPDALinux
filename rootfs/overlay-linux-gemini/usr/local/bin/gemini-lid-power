@@ -250,8 +250,11 @@ do_closed() {
 	else
 		log "合盖：找不到可写背光，跳过亮度"
 	fi
-	cpu_mode eco
+	# 顺序很重要：先 deep_on（可能把 cpu8/9 下线），再 cpu_mode eco。
+	# 反过来时 eco 会去写即将消失的 policy8 的 scaling_max_freq，内核报
+	# "cpufreq: __target_index: Failed to change cpu frequency: -16"（实测 2026-11-09）。
 	deep_on
+	cpu_mode eco
 	kbd_lock
 	# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
 	arm_restore "$max_dark"
