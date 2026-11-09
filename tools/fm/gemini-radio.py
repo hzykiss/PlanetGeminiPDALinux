@@ -280,6 +280,13 @@ PALETTE = {
                  entry="#040a11", grid=(0.11, 0.50, 0.62),
                  bar=(0.15, 0.98, 1.0), knob_face=(0.06, 0.12, 0.18),
                  knob_ring=(0.20, 0.85, 0.95), slot=(0.03, 0.07, 0.11)),
+    # 紫青（合成波）：深紫底 + 霓虹紫(主) + 青色(强调)
+    "violet": dict(window="#0a0614", panel="#120a20", ink="#d59bff", dim="#8a63b8",
+                   line="#341d52", btn="#150c26", btn_ink="#e8c7ff", btn_hover="#25143c",
+                   btn_fn="#100820", btn_on="#00f0ff", btn_on_ink="#05010a",
+                   entry="#0b0518", grid=(0.52, 0.34, 0.72),
+                   bar=(0.84, 0.52, 1.0), knob_face=(0.10, 0.06, 0.18),
+                   knob_ring=(0.70, 0.40, 1.0), slot=(0.07, 0.04, 0.13)),
     # 日间版：仍然霓虹，只是把底换成冷白
     "light": dict(window="#e8f6f8", panel="#ffffff", ink="#0a2b36", dim="#2f7d92",
                   line="#a9d8e2", btn="#ffffff", btn_ink="#0a2b36", btn_hover="#d8eef2",
@@ -303,7 +310,9 @@ button {
     min-height: 60px; padding: 2px 4px; letter-spacing: 1px;
     text-shadow: none;
 }
-button:hover { background-color: %(btn_hover)s; border-color: %(ink)s; color: %(ink)s; }
+button { transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease; }
+button:hover { background-color: %(btn_hover)s; border-color: %(ink)s; color: %(ink)s;
+               box-shadow: 0 0 6px %(ink)s; }
 button:active { background-color: %(btn_on)s; color: %(btn_on_ink)s; }
 button.fn { font-size: 16px; min-height: 46px; color: %(dim)s;
             background-color: %(btn_fn)s; letter-spacing: 2px; }
@@ -395,6 +404,26 @@ class LCD(Gtk.DrawingArea):
         self.app = app
         self.set_size_request(-1, 240)
         self.connect("draw", self.on_draw)
+        self.t0 = time.time()
+        self._anim_until = 0.0            # 只有这段时间内才跑 CRT 动画（待机不烧 CPU）
+        self._timer = False
+
+    def poke(self, secs=1.2):
+        """刚调台/刚出提示时动一下 CRT 效果，之后静止。"""
+        self._anim_until = time.time() + secs
+        if not self._timer:
+            self._timer = True
+            GLib.timeout_add(100, self._tick)
+
+    def _tick(self):
+        if getattr(self.app, "_closing", False):
+            self._timer = False
+            return False
+        self.queue_draw()
+        if time.time() > self._anim_until:
+            self._timer = False
+            return False
+        return True
 
     def on_draw(self, _w, cr):
         a = self.app
@@ -423,10 +452,32 @@ class LCD(Gtk.DrawingArea):
             cr.set_line_width(w)
             rounded(cr, 1, 1, W - 2, H - 2, 8)
             cr.stroke()
-        cr.set_source_rgba(*ink, 0.045)
-        for yy in range(10, H - 10, 4):
+        t = time.time() - self.t0
+        # CRT 扫描线（慢速下移，看起来像在刷新）
+        off = int(t * 9) % 4
+        cr.set_source_rgba(*ink, 0.05)
+        for yy in range(10 + off, H - 10, 4):
             cr.rectangle(8, yy, W - 16, 1)
         cr.fill()
+        # 一条缓慢下扫的亮带 + 轻微随机微闪
+        band = H * 0.18
+        by = ((t * 55) % (H + band)) - band
+        grad = cairo.LinearGradient(0, by, 0, by + band)
+        grad.add_color_stop_rgba(0.0, ink[0], ink[1], ink[2], 0.0)
+        grad.add_color_stop_rgba(0.5, ink[0], ink[1], ink[2], 0.055)
+        grad.add_color_stop_rgba(1.0, ink[0], ink[1], ink[2], 0.0)
+        cr.set_source(grad)
+        cr.rectangle(6, max(6, by), W - 12, min(band, H - 12 - max(6, by)))
+        cr.fill()
+        # HUD 四角角标
+        cr.set_source_rgba(*ink, 0.85)
+        cr.set_line_width(2)
+        for cx0, cy0, dx, dy in ((10, 10, 1, 1), (W - 10, 10, -1, 1),
+                                 (10, H - 10, 1, -1), (W - 10, H - 10, -1, -1)):
+            cr.move_to(cx0 + 16 * dx, cy0)
+            cr.line_to(cx0, cy0)
+            cr.line_to(cx0, cy0 + 12 * dy)
+        cr.stroke()
 
         x0, y0 = 26, 20 * k
         mode = "STEREO" if getattr(a, "stereo", False) else "MONO"
@@ -438,7 +489,26 @@ class LCD(Gtk.DrawingArea):
         text(cr, "CH %d/%d" % (idx, n), W - x0, y0, 20 * k, ink, anchor="right")
 
         f = a.radio.freq / 1000.0
-        text(cr, "%.2f" % f, W / 2 - 40 * k, y0 + 34 * k, 132 * k, ink, anchor="right")
+        # 调台时数字短促"滑入"并闪一下（220 ms）
+        pr = getattr(a, "freq_anim", 0.0)
+        num_ink = ink
+        if pr > 0.02:
+            # 调台瞬间：品红残影 + 亮一点 + 从右侧滑入（只在动画期间多画两遍）
+            slide = (1.0 - pr) * 46 * k
+            num_ink = tuple(min(1.0, c + (1.0 - c) * pr) for c in ink)
+            cr.set_source_rgba(1.0, 0.17, 0.84, 0.30 * pr)
+            text(cr, "%.2f" % f, W / 2 - 40 * k + slide * 1.8, y0 + 34 * k,
+                 132 * k, (1.0, 0.17, 0.84), anchor="right")
+            cr.set_source_rgba(num_ink[0], num_ink[1], num_ink[2], 0.22)
+            text(cr, "%.2f" % f, W / 2 - 40 * k + slide + 2, y0 + 34 * k, 132 * k,
+                 num_ink, anchor="right")
+            cr.set_source_rgb(*num_ink)
+            text(cr, "%.2f" % f, W / 2 - 40 * k + slide, y0 + 34 * k, 132 * k,
+                 num_ink, anchor="right")
+        else:
+            cr.set_source_rgb(*num_ink)
+            text(cr, "%.2f" % f, W / 2 - 40 * k, y0 + 34 * k, 132 * k,
+                 num_ink, anchor="right")
         text(cr, "MHz", W / 2 - 30 * k, y0 + 118 * k, 30 * k, ink)
 
         cr.set_source_rgba(*ink, 0.75)
@@ -463,8 +533,16 @@ class LCD(Gtk.DrawingArea):
             cr.fill()
         elif hint:
             text(cr, hint[:46], W - x0, y0 + 246 * k, 18 * k, dim, anchor="right", weight=1)
-        text(cr, "SIG %d%%" % int(100 * a.signal / 65535.0), x0 + 210 * k, y0 + 202 * k,
-             22 * k, dim, weight=1)
+        sx, sy = x0 + 210 * k, y0 + 176 * k
+        segs, seg_w, seg_h = 12, 16 * k, 12 * k
+        lit = int(round(segs * min(1.0, a.signal / 65535.0)))
+        for i in range(segs):
+            on = i < lit
+            cr.set_source_rgba(*(ink if on else dim), 0.95 if on else 0.35)
+            rounded(cr, sx + i * seg_w, sy, seg_w - 4 * k, seg_h, 1.5)
+            cr.fill()
+        text(cr, "SIG %d%%" % int(100 * a.signal / 65535.0), sx, y0 + 206 * k,
+             20 * k, dim, weight=1)
 
 
 # ---------------------------------------------------------------- 指针 S 表
@@ -476,6 +554,7 @@ class SMeter(Gtk.DrawingArea):
         self.app = app
         self.set_size_request(-1, 186)
         self.connect("draw", self.on_draw)
+        self.peak = 0.0
 
     def on_draw(self, _w, cr):
         W = self.get_allocated_width()
@@ -524,6 +603,14 @@ class SMeter(Gtk.DrawingArea):
             cr.stroke()
 
         frac = max(0.0, min(1.0, self.app.signal / 65535.0))
+        self.peak = max(frac, self.peak - 0.004)     # 峰值保持：快升慢降
+        if self.peak > frac + 0.01:
+            tp = ang(self.peak)
+            cr.set_source_rgba(1.0, 0.17, 0.84, 0.9)
+            cr.set_line_width(2.5)
+            cr.move_to(cx + (r - 24) * math.cos(tp), cy + (r - 24) * math.sin(tp))
+            cr.line_to(cx + (r - 6) * math.cos(tp), cy + (r - 6) * math.sin(tp))
+            cr.stroke()
         t = ang(frac)
         for w, a2 in ((9.0, 0.16), (3.5, 1.0)):
             cr.set_source_rgba(*ink, a2)
@@ -653,7 +740,11 @@ class Spectrum(Gtk.DrawingArea):
             col = a.pal_hex("dim")
             fill_a = 0.05
             line_a = 0.28
-        cr.set_source_rgba(col[0], col[1], col[2], fill_a)
+        gtop = min(p[1] for p in seg)
+        g = cairo.LinearGradient(0, gtop, 0, bot)
+        g.add_color_stop_rgba(0.0, col[0], col[1], col[2], fill_a * 1.9)
+        g.add_color_stop_rgba(1.0, col[0], col[1], col[2], 0.015)
+        cr.set_source(g)
         cr.move_to(seg[0][0], bot)
         cr.line_to(seg[0][0], seg[0][1])
         self._trace_path(cr, seg)
@@ -811,6 +902,13 @@ class Spectrum(Gtk.DrawingArea):
         if lo <= a.radio.freq <= hi:
             x = self.x_of(a.radio.freq, W) + pad
             ink = a.pal_hex("ink")
+            g = cairo.LinearGradient(x - 26, 0, x + 26, 0)
+            g.add_color_stop_rgba(0.0, ink[0], ink[1], ink[2], 0.0)
+            g.add_color_stop_rgba(0.5, ink[0], ink[1], ink[2], 0.16)
+            g.add_color_stop_rgba(1.0, ink[0], ink[1], ink[2], 0.0)
+            cr.set_source(g)
+            cr.rectangle(x - 26, top, 52, bot - top)
+            cr.fill()
             for w, alpha in ((6.0, 0.14), (2.2, 0.95)):
                 cr.set_source_rgba(ink[0], ink[1], ink[2], alpha)
                 cr.set_line_width(w)
@@ -843,6 +941,15 @@ class SpeakerIcon(Gtk.DrawingArea):
         self.app = app
         self.set_size_request(30, 26)
         self.connect("draw", self.on_draw)
+        GLib.timeout_add(260, self._tick)
+
+    def _tick(self):
+        if getattr(self.app, "_closing", False):
+            return False
+        if self.app.bridge is None:        # 没在放音就不用画
+            return True
+        self.queue_draw()
+        return True
 
     def on_draw(self, _w, cr):
         ink = self.app.pal_hex("ink")
@@ -863,9 +970,12 @@ class SpeakerIcon(Gtk.DrawingArea):
         cr.fill()
         # 声波
         vol = max(0.0, min(1.0, self.app.volume / 100.0))
+        pulse = 0.55 + 0.45 * math.sin(time.time() * 3.2)
         for i, rad in enumerate((5, 9, 13)):
             if vol <= i / 3.0:
                 continue
+            cr.set_source_rgba(ink[0], ink[1], ink[2], 0.95 * (pulse if i == 2 else 1.0))
+            cr.set_line_width(2 * s)
             cr.arc(cx + 2 * s, cy, rad * s, -0.9, 0.9)
             cr.stroke()
 
@@ -941,6 +1051,7 @@ class App(Gtk.Window):
         self.stations = self.load_stations()
         self.spectrum = self.load_spectrum()
         self.peak = dict(self.spectrum)      # 峰值保持（慢慢衰减）
+        self.freq_anim = 0.0                 # 调台时数字滑入的动画进度
         self.theme = dict(DEFAULT_THEME)
         self.theme.update(load_json(THEME, {}))
         self.span = [FMIN, FMAX]
@@ -1043,7 +1154,7 @@ class App(Gtk.Window):
         self.connect("key-press-event", self.on_key)
         self.connect("destroy", self.on_destroy)
         self.install_signals()
-        GLib.timeout_add(400, self.tick)
+        GLib.timeout_add(700, self.tick)
 
     # ------------------------------------------------------------ 键盘快捷键
     def on_key(self, _w, ev):
@@ -1604,8 +1715,8 @@ class App(Gtk.Window):
         area.set_spacing(12)
 
         note = Gtk.Label()
-        note.set_markup("<b>界面是黑白的</b>，可以选普通（白底）或深色（黑底）；"
-                        "两块屏的底色单独可调，屏里的文字会自动选深/浅色保证对比度。")
+        note.set_markup("界面有三套霓虹配色（日间 / 赛博青 / 紫青），"
+                        "两块屏的底色另外单独可调，屏里的文字会自动选深/浅色保证对比度。")
         note.set_line_wrap(True)
         note.set_xalign(0)
         area.pack_start(note, False, False, 0)
@@ -1628,7 +1739,8 @@ class App(Gtk.Window):
         uilbl = Gtk.Label(label="界面主题")
         uilbl.set_xalign(0)
         uibox.pack_start(uilbl, False, False, 0)
-        for key, name in (("light", "普通（白底黑字）"), ("dark", "深色（黑底白字）")):
+        for key, name in (("light", "日间（冷白）"), ("dark", "赛博（青/品红）"),
+                          ("violet", "紫青（合成波）")):
             b = Gtk.ToggleButton(label=name)
             b.get_style_context().add_class("fn")
             b.set_active(self.ui_mode() == key)
@@ -1749,7 +1861,10 @@ class App(Gtk.Window):
             self.queue_draws()
             return
         self.hint = hint or ""
+        self.freq_anim = 1.0
         self.queue_draws()
+        if hasattr(self, "lcd"):
+            self.lcd.poke(0.9)
 
     def fine(self, steps):
         """微调：每格 10 kHz（= 0.01 MHz），跳过驱动不支持的频点。
@@ -1997,13 +2112,34 @@ class App(Gtk.Window):
             self.radio.poll_rds()
         except (OSError, TypeError, AttributeError):
             pass        # 关闭过程中 fd 已释放，忽略这一拍
-        if not self.entry.has_focus():
-            self.entry.set_text("")
+        if not self.entry.has_focus() and self.entry.get_text():
+            self.entry.set_text("")     # 只在有内容时清空，避免无谓的重排
         # 频率变了（外部调台/换台）就刷新列表里的"当前台"高亮
         i = self.station_index()
         if i >= 0:
             self.stations[i]["signal"] = self.signal    # 当前台的强度实时更新
-        self.info.queue_draw()
+        # 只在内容变化时重绘（信号量化到 2%，避免每拍整窗重画）
+        # LCD 只在"频率/文字/状态"变化时重画；信号强度交给小得多的 S 表
+        key = (self.radio.freq, self.stereo, clean(self.radio.ps), clean(self.radio.rt),
+               self.radio.pi, self.hint, self.station_index(), len(self.stations),
+               bool(self.scanning), self.mono)
+        if key != getattr(self, "_draw_key", None):
+            self._draw_key = key
+            self.lcd.queue_draw()          # 不点亮 CRT 动画，只有调台时才动
+            self.info.queue_draw()
+        mkey = int(self.signal / 3277)     # 5% 一档
+        if mkey != getattr(self, "_meter_key", None):
+            self._meter_key = mkey
+            self.meter.queue_draw()
+        # 频谱只在"指针/窗口/门限/数据"变化时才重画（待机基本不烧 CPU）
+        sk = (self.radio.freq, tuple(self.span), round(self.squelch_db()),
+              round(self.theme.get("gain", 24)), len(self.spectrum),
+              self.theme.get("spec", "line"))
+        if sk != getattr(self, "_spec_key", None):
+            self._spec_key = sk
+            self.spectrum_view.queue_draw()
+        if getattr(self, "freq_anim", 0.0) > 0.0:
+            self.freq_anim = max(0.0, self.freq_anim - 0.075)   # 约 220 ms 落定
         if int(time.time()) % 5 == 0:                  # 每 5 秒跟一次系统音量
             v = self.read_volume()
             if v is not None and v != self.volume:
@@ -2016,10 +2152,6 @@ class App(Gtk.Window):
             if now - getattr(self, "_bridge_try", 0) > 10:
                 self._bridge_try = now
                 self.start_bridge(self.radio.freq)
-        for fr, sig in self.spectrum.items():          # 峰值保持：上升立即、下降缓慢
-            self.peak[fr] = max(sig, int(self.peak.get(fr, 0) * 0.985))
-        self.queue_draws()
-        self.spectrum_view.queue_draw()
         return True
 
     def fatal(self, msg):
