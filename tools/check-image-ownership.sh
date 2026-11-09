@@ -54,6 +54,12 @@ check /usr/bin/sudo 0 0 4755
 check /usr/bin/su 0 0 4755
 check /usr/bin/passwd 0 0 4755
 check /usr/bin/mount 0 0 4755
+# 2026-11-09：unix_chkpwd 是 pam_unix 以非 root 身份校验密码时用的 setuid 助手，
+# 掉成 0755 后锁屏/切换用户输正确密码也永远失败。mount.cifs / utempter 同理
+# （前者 6755 = setuid+setgid，正是老正则会漏掉的那一类）。
+check /usr/bin/unix_chkpwd 0 0 6755
+check /usr/bin/mount.cifs 0 0 6755
+check /usr/lib/utempter/utempter 0 0 2711
 check /etc/shadow 0 0 600
 check /etc/passwd 0 0 644
 

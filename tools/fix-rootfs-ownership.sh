@@ -113,8 +113,11 @@ while IFS= read -r mtree; do
 			for (i = 2; i <= NF; i++) {
 				if ($i ~ /^mode=/) mode = substr($i, 6)
 			}
-			# setuid 4xxx / setgid 2xxx / sticky+sgid 1xxx only
-			if (mode ~ /^[124][0-7][0-7][0-7]$/) print mode, $1
+			# 任何带 setuid(4)/setgid(2)/sticky(1) 的模式：1xxx..7xxx
+			# 注意 6xxx = setuid+setgid 同时置位（unix_chkpwd / mount.cifs 就是
+			# 6755）——老版本只收了 [124]xxx，于是这两个最关键的 PAM/mount 助手
+			# 被打回 0755，锁屏输密码永远失败（2026-11-09 实机踩到）。
+			if (mode ~ /^[1-7][0-7][0-7][0-7]$/) print mode, $1
 		}' >> "$mtree_list"
 done < <(find "$ROOT/var/lib/pacman/local" -name mtree -type f 2>/dev/null)
 

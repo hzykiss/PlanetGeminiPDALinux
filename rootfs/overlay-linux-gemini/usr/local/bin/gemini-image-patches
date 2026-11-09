@@ -234,6 +234,88 @@ patch_ksplash() {
 # ------------------------------------------------- 5. pacman NoExtract 体检
 # /etc/pacman.conf 是 pacman 的 Backup File，升级只写 .pacnew、不会覆盖本地版本，
 # 所以这里只体检不修改（真被换成 .pacnew 版本时手工处理）。
+patch_ksysguard_pages() {
+	# 系统监视器（plasma-systemmonitor）的 overview/history 页里各有一张 GPU 图，
+	# 引用 ksystemstats 的 gpu/* 传感器。这些传感器只有 nvtop 支持的厂商驱动才会
+	# 产生（NVIDIA/AMD），我们这块 Mali-T880（panfrost）永远没有，于是每次打开
+	# 系统监视器都弹"缺少部分传感器，它将无法正常显示"（2026-11-09 用户报告）。
+	#
+	# 修法：把那两个引用 gpu/* 的图（Face 块）连同页面布局里指向它的 section
+	# 一起删掉，其它图照旧。页面是 KConfig 格式，用 python 按块处理最稳。
+	local dir="$ROOT/usr/share/plasma-systemmonitor"
+	[ -d "$dir" ] || { say "跳过系统监视器页面：$dir 不存在"; return; }
+	# 判断"还需不需要修"用最朴素的字面匹配，别在这上面玩反斜杠/正则转义
+	if ! grep -qsls -e 'gpu/' -e 'disk/(?!all)' -e 'cpu/cpu' "$dir"/*.page; then
+		say "系统监视器页面里已没有不存在的传感器规格"
+		return
+	fi
+	if [ "$CHECK" = 1 ]; then
+		echo "[gemini-patches] ✗ 系统监视器页面又引用 gpu/* 传感器了（panfrost 没这传感器，会弹缺少传感器）"
+		needs=1
+		return
+	fi
+	python3 - "$dir" <<'PYEOF'
+import glob, io, os, re, sys
+dirpath = sys.argv[1]
+# 这台机器上 ksystemstats 只产出 disk/all/*（没有 disk/<设备>/*）和 cpu/all/* 之外的
+# 具体核心，而 KDE 自带页面里写的是"正则式"规格：
+#   overview: disk/(?!all).*/used      -> 改成 disk/all/used
+#   history : cpu/cpu\\d+/usage       -> 改成 cpu/all/usage
+# 不换就会一直有"缺传感器"的提示、图也是空的。
+# 用正则，避开 KConfig 里反斜杠层数（"cpu/cpu\\\\d+/usage" 这种）的转义地狱
+SUBS = [
+    (re.compile(r"disk/\(\?!all\)\.\*/used"), "disk/all/used"),
+    (re.compile(r"cpu/cpu\\+d\+/usage"), "cpu/all/usage"),
+    (re.compile(r"cpu/cpu\.\*/usage"), "cpu/all/usage"),
+]
+def fix_specs(text):
+    for rx, b in SUBS:
+        text = rx.sub(b, text)
+    return text
+for path in sorted(glob.glob(os.path.join(dirpath, "*.page"))):
+    text = io.open(path, encoding="utf-8").read()
+    if "gpu/" not in text:
+        continue
+    blocks, cur = [], []
+    for line in text.splitlines(True):
+        if line.startswith("[") and cur:
+            blocks.append(cur); cur = []
+        cur.append(line)
+    if cur:
+        blocks.append(cur)
+    drop_faces = set()
+    for b in blocks:
+        m = b[0]
+        if not m.startswith("[Face-"):
+            continue
+        fid = m[1:m.index("]")]
+        if any("gpu/" in l for l in b):
+            drop_faces.add(fid)
+    if not drop_faces:
+        continue
+    out = []
+    for b in blocks:
+        head = b[0]
+        if head.startswith("[Face-") and head[1:head.index("]")] in drop_faces:
+            continue
+        if head.startswith("[page]"):
+            if any(l.split("=", 1)[0].strip() == "face" and l.split("=", 1)[1].strip() in drop_faces
+                   for l in b if "=" in l):
+                continue
+        out.append(b)
+    io.open(path, "w", encoding="utf-8").write("".join("".join(b) for b in out))
+    print("[gemini-patches] 已从 %s 删掉 GPU 图（%s）" % (os.path.basename(path), ", ".join(sorted(drop_faces))))
+# 第二遍：把所有页面里"正则式"传感器规格换成这台机器真实存在的聚合传感器
+for path in sorted(glob.glob(os.path.join(dirpath, "*.page"))):
+    text = io.open(path, encoding="utf-8").read()
+    fixed = fix_specs(text)
+    if fixed != text:
+        io.open(path, "w", encoding="utf-8").write(fixed)
+        print("[gemini-patches] 已把 %s 的传感器规格换成聚合传感器" % os.path.basename(path))
+PYEOF
+	changed=1
+}
+
 check_noextract() {
 	local conf="${P}/etc/pacman.conf"
 	[ -f "$conf" ] || return
@@ -248,6 +330,7 @@ patch_xkb
 patch_kde_portals
 patch_kwallet_portal
 patch_ksplash
+patch_ksysguard_pages
 check_noextract
 
 if [ "$CHECK" = 1 ]; then

@@ -5,6 +5,7 @@
 #   xkeyboard-config → /usr/share/X11/xkb/symbols/us 的四个键
 #   plasma-workspace → xdg-desktop-portal/kde-portals.conf 的 Secret=kwallet
 #   kwallet          → portals/kwallet.portal 改名 .disabled
+#   plasma-systemmonitor → overview/history 页里的 gpu/* 图与这台机器没有的传感器规格
 #
 # 以后新增"改动包内文件"的调整，除了往脚本里加一对 patch_/check_，也要把对应的
 # 包名加到下面的 Target 列表，否则升级后不会自动补。
@@ -16,8 +17,9 @@ Type = Package
 Target = xkeyboard-config
 Target = plasma-workspace
 Target = kwallet
+Target = plasma-systemmonitor
 
 [Action]
-Description = Gemini: 重打升级会覆盖的包内补丁（xkb 四键 / KWallet 门户）
+Description = Gemini: 重打升级会覆盖的包内补丁（xkb 四键 / KWallet 门户 / 系统监视器页面）
 When = PostTransaction
 Exec = /usr/local/bin/gemini-image-patches --quiet

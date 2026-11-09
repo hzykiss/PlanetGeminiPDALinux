@@ -160,14 +160,6 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	exfatprogs ntfs-3g \
 	python3 python-gobject python-cairo audit
 
-# REUSE 构建跳过整个 pacman 阶段，所以"新增依赖"不会自动进镜像（2026-11-09 的坑：
-# python-cairo 加到上面的基础包列表后，reuse 打出来的镜像仍然没有它，界面直接起不来）。
-# 这里在复用模式下把"基础包里必须存在"的几个后加依赖补齐，代价很小、走本地缓存。
-if [ "${REUSE}" = 1 ]; then
-	pacman_install "复用基线补齐（reuse 跳过 pacman 阶段）" \
-		python-cairo ffmpeg audit
-fi
-
 if [ "${DESKTOP}" != none ]; then
 	pacman_install "图形栈（mesa/pipewire/字体/portal…）" \
 		mesa mesa-utils libglvnd fontconfig noto-fonts noto-fonts-cjk \
@@ -217,6 +209,14 @@ EOS
 
 # 装完包后桌面自己的收尾（NextKDE 标记、XFCE 主题编译…）。
 hook desktop_in_root_setup
+fi
+
+# REUSE 构建跳过上面整个 pacman 阶段，所以"新增依赖"不会自动进镜像（2026-11-09 踩过：
+# python-cairo 加进基础包列表后，reuse 打出来的镜像仍然没有它，FM 界面直接起不来）。
+# 注意必须在 else 分支的 fi **之后**——放在 else 里面就跟着全量分支一起被跳过。
+if [ "${REUSE}" = 1 ]; then
+	pacman_install "复用基线补齐（reuse 跳过 pacman 阶段）" \
+		python-cairo ffmpeg audit
 fi
 
 beat_stop
@@ -800,6 +800,22 @@ umount "$ROOT" 2>/dev/null || true
 SETID_LIST=/tmp/gemini-setid.list
 ( cd "$ROOT" && find etc usr boot var -xdev -type f \( -perm -4000 -o -perm -2000 \) -printf '%m %p\n' 2>/dev/null ) > "$SETID_LIST" || true
 chown -R 0:0 "$ROOT/etc" "$ROOT/usr" "$ROOT/boot" "$ROOT/var" 2>/dev/null || true
+# 光靠 SETID_LIST 不够：它记录的是"chown 前树上还在的位"，而 6xxx（setuid+setgid
+# 同时置位，如 /usr/bin/unix_chkpwd 6755、/usr/bin/mount.cifs 6755）一旦丢过就再也
+# 拿不回来——2026-11-09 实机就是因此"锁屏输正确密码永远失败"（pam_unix 靠
+# unix_chkpwd 这个 setuid 助手校验密码）。所以再从 pacman 的 mtree 里把所有带
+# setuid/setgid/sticky 的模式套一遍，两个来源互补。
+if [ -d "$ROOT/var/lib/pacman/local" ]; then
+	find "$ROOT/var/lib/pacman/local" -name mtree -type f 2>/dev/null | while IFS= read -r m; do
+		gzip -dc "$m" 2>/dev/null \
+			| awk '{mode="";for(i=2;i<=NF;i++) if($i ~ /^mode=/) mode=substr($i,6); if (mode ~ /^[1-7][0-7][0-7][0-7]$/) print mode, $1}' \
+			| while read -r m_mode m_path; do
+				[ -n "$m_mode" ] && [ -e "$ROOT/${m_path#./}" ] && \
+					chmod "$m_mode" "$ROOT/${m_path#./}" 2>/dev/null || true
+			done
+	done
+	say "re-applied setuid/setgid modes from pacman mtree"
+fi
 if [ -s "$SETID_LIST" ]; then
 	while read -r mode path; do
 		[ -n "$mode" ] && [ -n "$path" ] && chmod "$mode" "$ROOT/$path" 2>/dev/null || true
