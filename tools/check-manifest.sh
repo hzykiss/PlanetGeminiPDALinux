@@ -107,6 +107,14 @@ while read -r f; do
 	rel=${f#"$OVERLAY"/}
 	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
 done < <(find "$OVERLAY/etc/ssh/sshd_config.d" -name '*.conf' -type f 2>/dev/null | sort)
+# 内存/电源这类"系统级调参"文件（sysctl、environment.d）同样必须登记：
+# 2026-11-09 就出现过"写了 60-gemini-malloc.conf 却没进镜像"的隐患，靠这条兜住。
+for d in "$OVERLAY/etc/sysctl.d" "$OVERLAY/etc/environment.d"; do
+	while read -r f; do
+		rel=${f#"$OVERLAY"/}
+		printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
+	done < <(find "$d" -name '*.conf' -type f 2>/dev/null | sort)
+done
 [ "$unregistered" = 0 ] && ok "overlay / patches 里没有未登记的文件"
 
 # --- 3. optional: verify a built rootfs tree -----------------------------

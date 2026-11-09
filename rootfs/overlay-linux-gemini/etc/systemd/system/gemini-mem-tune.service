@@ -1,0 +1,11 @@
+[Unit]
+Description=Gemini: park cold pages into zram to keep RAM usage low
+Documentation=file:/usr/local/bin/gemini-mem-tune
+ConditionPathExists=!/etc/gemini/no-mem-tune
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/gemini-mem-tune
+TimeoutStartSec=120

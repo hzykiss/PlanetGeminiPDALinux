@@ -30,6 +30,7 @@
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
+| `gemini-mem-tune` | 把用户会话的冷页压进 zram：`--status` / `--dry-run` / `--target 30` / `--chunk 64`；配置 `/etc/gemini/mem-tune.conf`，`/etc/gemini/no-mem-tune` 可关 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
 | `gemini-battery-profile` | 电池档位：原厂 3.85 V（4.352 V / 4268 mAh）⇄ 副厂 3.7 V（4.200 V / 4x4000 mAh） | 写 charger 的 `constant_charge_voltage` 和 `/sys/module/mt6351_fgadc/parameters/pack_37`；设置存 `/etc/gemini/battery-profile` |
@@ -293,6 +294,12 @@ cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
 cfg etc/ssh/sshd_config.d/10-gemini-password-login.conf
 cfg etc/ssh/sshd_config.d/20-gemini-locale.conf
 cfg usr/share/libalpm/hooks/90-gemini-image-patches.hook
+cfg etc/systemd/user/plasma-plasmashell.service.d/55-malloc.conf
+cfg etc/systemd/user/plasma-kwin_wayland.service.d/55-malloc.conf
+cfg etc/systemd/user/plasma-kded6.service.d/55-malloc.conf
+cfg etc/sysctl.d/60-gemini-zram.conf
+cfg etc/environment.d/60-gemini-malloc.conf
+cfg etc/environment.d/50-gemini-codecs.conf
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audit
@@ -320,6 +327,7 @@ cmd gemini-gnss-tray
 cmd gemini-gpu-freq
 cmd gemini-health
 cmd gemini-image-patches
+cmd gemini-mem-tune
 cmd gemini-info
 cmd gemini-kde-rotation
 cmd gemini-keymap
@@ -354,6 +362,8 @@ unit gemini-bootlog-push.service
 unit gemini-remote-exec.socket
 unit gemini-remote-exec@.service
 unit gemini-boot-boost.service
+unit gemini-mem-tune.service
+unit gemini-mem-tune.timer
 unit gemini-bt-load.service
 unit gemini-bt-load.timer
 unit gemini-config-apply.service

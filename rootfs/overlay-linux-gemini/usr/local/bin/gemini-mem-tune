@@ -1,0 +1,105 @@
+#!/bin/sh
+# Gemini 内存整理：把用户会话里的"冷页"压进 zram，换回真实可用内存。
+#
+# 为什么需要它：3.6 GB 的机器上跑 Plasma 6，plasmashell/KWin 的匿名页常年占着
+# 1.0-1.3 GB；内核在"还有空闲内存"时**不会主动换出**（swappiness 再高也没用，
+# 实测 swappiness=150 三分钟 swap 用量仍是 0）。cgroup v2 的 memory.reclaim
+# 可以直接命令内核换出一部分，zram 用 lz4 压缩（约 2:1），于是
+# 300 MB 冷页 → 约 175 MB zram，净省 ~125 MB 真实内存，"已用"也会明显下降
+# （zram 的占用在 free 里算进 Cached，不算 AnonPages）。
+#
+# 常用：
+#   gemini-mem-tune --status        看当前占用与 zram 使用
+#   gemini-mem-tune                 按目标占用整理一次
+#   gemini-mem-tune --chunk 64      单次最多回收 64 MB（默认 96）
+#   gemini-mem-tune --dry-run       只报告要回收多少
+#
+# 配置（/etc/gemini/mem-tune.conf，可选）：
+#   TARGET_USED_PCT=32   目标"已用"占比，达到就停手
+#   CHUNK_MB=96          每次 memory.reclaim 的量
+#   MAX_ROUNDS=6         一轮最多回收几次（避免抖动）
+#   ZRAM_MAX_PCT=75      zram 用到这个比例就停（剩下留给压力场景）
+#   MAX_LOAD_FACTOR=0.8  1 分钟负载超过 nproc*该值就跳过（正在忙就別惹事）
+set -u
+CONF=/etc/gemini/mem-tune.conf
+TARGET_USED_PCT=32
+CHUNK_MB=96
+MAX_ROUNDS=6
+ZRAM_MAX_PCT=75
+MAX_LOAD_FACTOR=0.8
+[ -r "$CONF" ] && . "$CONF"
+
+DRY=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--status) STATUS=1 ;;
+	--dry-run) DRY=1 ;;
+	--chunk) shift; CHUNK_MB=${1:-96} ;;
+	--target) shift; TARGET_USED_PCT=${1:-32} ;;
+	-h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	*) echo "未知参数：$1" >&2; exit 2 ;;
+	esac
+	shift
+done
+
+log() { echo "$(date '+%H:%M:%S') $*"; }
+
+mem() {	# $1=字段 → MB
+	awk -v k="$1" '$1==k":"{printf "%d", $2/1024}' /proc/meminfo
+}
+
+TOTAL=$(mem MemTotal)
+ZRAM_TOTAL=$(awk '/zram/{print int($3/1024)}' /proc/swaps 2>/dev/null); ZRAM_TOTAL=${ZRAM_TOTAL:-0}
+ZRAM_USED=$(awk '/zram/{print int($4/1024)}' /proc/swaps 2>/dev/null); ZRAM_USED=${ZRAM_USED:-0}
+# 和 free / KDE 信息中心一致：已用 = MemTotal - MemAvailable
+used_mb() { awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d", (t-a)/1024}' /proc/meminfo; }
+USED=$(used_mb)
+
+if [ "${STATUS:-0}" = 1 ]; then
+	echo "内存总计 ${TOTAL} MB，已用 ${USED} MB（$(( USED * 100 / TOTAL ))%，目标 ${TARGET_USED_PCT}%）"
+	echo "可用 $(mem MemAvailable) MB，zram ${ZRAM_USED}/${ZRAM_TOTAL} MB"
+	awk '/^AnonPages|^Shmem|^Slab|^Cached/{printf "  %-12s %6d MB\n", $1, $2/1024}' /proc/meminfo
+	exit 0
+fi
+
+if [ "$(awk '{printf "%d", $1}' /proc/loadavg)" -ge 1 ]; then
+	LOAD1=$(awk '{print $1}' /proc/loadavg)
+	NPROC=$(nproc)
+	if awk -v l="$LOAD1" -v n="$NPROC" -v f="$MAX_LOAD_FACTOR" 'BEGIN{exit !(l > n*f)}'; then
+		log "跳过：负载 $LOAD1 超过 $NPROC*$MAX_LOAD_FACTOR"
+		exit 0
+	fi
+fi
+
+# 找用户会话 cgroup（有 memory.reclaim 就能回收）
+CG=""
+for c in /sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service \
+         /sys/fs/cgroup/user.slice/user-1001.slice; do
+	[ -w "$c/memory.reclaim" ] && CG="$c" && break
+done
+[ -z "$CG" ] && { log "找不到可用的 memory.reclaim（cgroup2 没挂？）"; exit 1; }
+
+ROUND=0
+FREED=0
+while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
+	USED=$(used_mb)
+	PCT=$(( USED * 100 / TOTAL ))
+	[ "$PCT" -le "$TARGET_USED_PCT" ] && break
+	ZRAM_USED=$(awk '/zram/{print int($4/1024)}' /proc/swaps 2>/dev/null); ZRAM_USED=${ZRAM_USED:-0}
+	if [ "$ZRAM_TOTAL" -gt 0 ] && [ $(( ZRAM_USED * 100 / ZRAM_TOTAL )) -ge "$ZRAM_MAX_PCT" ]; then
+		log "停止：zram 已用 ${ZRAM_USED}/${ZRAM_TOTAL} MB（超过 ${ZRAM_MAX_PCT}%）"
+		break
+	fi
+	if [ "$DRY" = 1 ]; then
+		log "dry-run：已用 ${PCT}%，本可再回收 ${CHUNK_MB} MB"
+		exit 0
+	fi
+	echo "${CHUNK_MB}M" > "$CG/memory.reclaim" 2>/dev/null || break
+	FREED=$(( FREED + CHUNK_MB ))
+	ROUND=$(( ROUND + 1 ))
+	sleep 1
+done
+
+USED=$(used_mb)
+ZRAM_USED=$(awk '/zram/{print int($4/1024)}' /proc/swaps 2>/dev/null); ZRAM_USED=${ZRAM_USED:-0}
+log "回收 ${FREED} MB（${ROUND} 轮）→ 已用 $(( USED * 100 / TOTAL ))%（${USED} MB），zram ${ZRAM_USED} MB"

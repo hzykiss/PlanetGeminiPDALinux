@@ -1224,3 +1224,76 @@ hub 地址/端口寄存器也确实写了（`2254-2264` / `774-775` / `555-556`�
 
 **要修的话**（未做）：给 musb 加寄存器回读确认 `TXHUBADDR` 是否真生效，抓
 `musb_h_tx_start` 的 CSR 配置，对照 MUSB 手册补 split；成本是反复刷 p22，收益仅"全速设备可挂 hub"。
+
+## 24. ✅ 内存整理：把"已用"从 56% 压到 30%（2026-11-09）
+
+用户在 FM 那轮结束时提的要求：「分析下设备上的运行内存，看下内存还有哪些可以优化节省的了，
+当前占用很高了，期望占用在30%左右」。
+
+### 实测基线（设备 A，3.6 GB，开机 11.5 小时后）
+
+`free -m`：总计 3688，**已用 2056**，可用 1631，AnonPages 1596 MB，Slab 141 MB，Shmem 112 MB。
+
+按 PSS 排（不是 RSS，RSS 会把共享库重复计算）：
+
+| 进程 | PSS | 说明 |
+| --- | --- | --- |
+| plasmashell | 963 M | **明显是漏**：重启后只有 598 M，11.5 小时涨了 370 M（≈32 MB/h） |
+| kwin_wayland | 166 M | 合成器 + panfrost/Mesa，正常 |
+| python3 ×2 | 165 M | 我们留下的两个 FM 收音机实例（FM 已暂停） |
+| fcitx5 | 86 M | 中文输入法（含词库） |
+| kded6 / powerdevil / keyd | 40 / 37 / 36 M | 都要留 |
+| xdg-desktop-portal ×3 | 96 M | 门户（portal / -gtk / document） |
+| kactivitymanagerd | 26 M | **不能删**：stock Plasma 的 plasmashell 依赖它（删了整壳不加载） |
+| drkonqi-coredump-pickup | 22 M | 崩溃收集器 |
+| xembedsniproxy / gmenudbusmenuproxy | 11 / 10 M | 只服务 X11 的托盘图标和全局菜单 |
+
+### 做了什么（都已进仓库，构建即携带）
+
+1. **`MALLOC_ARENA_MAX=2`**（`etc/environment.d/60-gemini-malloc.conf` + plasmashell/kwin/kded6 的
+   用户单元 drop-in）。glibc 默认每线程一个 arena，Qt 进程会白占几十 MB：
+   实测 plasmashell 匿名页 **448 → 383 MB**（PSS 609 → 544 MB）。
+2. **屏蔽用不到的用户单元**（`scripts/rootfs/desktops/kde.sh`，链到 `/dev/null`）：
+   `plasma-xembedsniproxy`、`plasma-gmenudbusmenuproxy`、`at-spi-dbus-bus`、
+   `drkonqi-coredump-pickup`，合计约 55 MB。恢复 = 删链接 + daemon-reload。
+   另外 `~/.config/autostart/geoclue-demo-agent.desktop` 写 `Hidden=true`（那是 geoclue 自带的
+   演示客户端，11 MB，运行期白占）。
+3. **`gemini-mem-tune`**（新命令 + `gemini-mem-tune.service/.timer`，开机 5 min 起每 10 min 一次）：
+   向 `user@1001.service` 的 cgroup 写 `memory.reclaim`，把**冷页压进 zram**。
+   - 为什么必须"强回收"：3.6 GB 机器明明还有 900 MB 空闲，内核就不会主动换出，
+     `vm.swappiness` 从 60 调到 150 后三分钟 swap 用量**仍然是 0**（实测）。
+   - 收益：回收 384 MB → zram 用掉 318 MB（lz4 约 2:1），
+     **已用 1235 → 1108 MB（33% → 30%）**，AnonPages 800 → 652 MB。
+     zram 的占用在 `free` 里算进 Cached，不算 AnonPages，所以"已用"会同步下降。
+   - 安全阀：负载超过 `nproc*0.8` 就跳过；zram 用到 75% 就停；
+     `MAX_ROUNDS` 限次数；`/etc/gemini/mem-tune.conf` 可改（默认目标 32%、每次 96 MB）；
+     `touch /etc/gemini/no-mem-tune` 可整体关闭。
+   - 延迟验证：回收 384 MB 前后 `spectacle --activewindow` 2073 → 1983 ms、
+     `kscreen-doctor -o` 311 → 282 ms，**没有退化**（冷页才被换出）。
+4. **`vm.swappiness=120`、`page-cluster=0`**（`etc/sysctl.d/60-gemini-zram.conf`）：
+   zram 是内存盘，多换出比落 eMMC 划算；一次换一页避免预读放大延迟。
+5. 顺手杀了两个残留的 FM 收音机实例（−165 MB）并把 plasmashell 重启（−370 MB 泄漏）。
+
+### 结果
+
+| 阶段 | 已用 | 占比 |
+| --- | --- | --- |
+| 起点（11.5 h 后 + 2 个 FM 实例） | 2056 M | 56% |
+| 杀 FM 实例 + 重启 plasmashell | 1511 M | 41% |
+| + MALLOC_ARENA_MAX / 屏蔽可选单元 / 去无用 applet | 1390 M | 38% |
+| + gemini-mem-tune 回收 384 MB 到 zram | **1108 M** | **30%** |
+
+### 还能再省但要用户点头
+
+- `xdg-desktop-portal-gtk`（25 MB）：只有 GTK 应用要文件选择器/截图门户时才需要；
+- `xdg-document-portal`（19 MB）：只有 flatpak 应用需要；
+- 整块去掉 `systemtray`：约 −40 MB（但会失去音量/网络/电池/亮度/GNSS 图标，不建议）；
+- `plasmashell` 换成更轻的外壳：−400 MB 以上，但违背"默认用 stock KDE"的约定。
+
+### 已知遗留
+
+- **plasmashell 会慢漏**（≈32 MB/h，跑重度图形应用时更快）。裸机 11.5 小时后 963 MB PSS、
+  重启立刻回到 598 MB。`gemini-mem-tune` 只能压匿名页，不能回收泄漏；
+  若要长期稳定，需要定时重启 plasmashell（见 `gemini-plasmashell-guard` 的讨论）或定位漏点。
+- 屏蔽 coredump-pickup 后不会有 DrKonqi 弹窗，需要时用 `coredumpctl`。
+

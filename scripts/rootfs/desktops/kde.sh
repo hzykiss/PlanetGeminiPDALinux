@@ -71,6 +71,17 @@ KRDPDROP
 	# 钱包关掉后，"用 PAM 凭据解锁钱包" 这个单元也没意义了（自动登录本来就没密码），
 	# 开机它会白跑一次并留下 "Started Unlock kwallet from pam credentials" 一行。
 	ln -sfn /dev/null "$ucfg/systemd/user/plasma-kwallet-pam.service"
+	# 2026-11-09 内存整理（3.6 GB 机器上 Plasma 常驻 ~1.4 GB，目标压到 ~1.1-1.2 GB）：
+	# 这几个用户单元默认没用，实测合计约 55 MB（PSS）：
+	#   plasma-xembedsniproxy    只给老式 X11 托盘图标（XEmbed）用，纯 Wayland 会话不需要
+	#   plasma-gmenudbusmenuproxy 把 GTK 应用的菜单代理给 Plasma 全局菜单，我们没用全局菜单
+	#   at-spi-dbus-bus / at-spi Registry  无障碍总线，没开读屏软件时白占
+	#   drkonqi-coredump-pickup 崩溃收集器（会再拉一个 22 MB 的 launcher），用 coredumpctl 就够
+	# 想恢复：删掉对应链接后 daemon-reload 即可。
+	for u in plasma-xembedsniproxy plasma-gmenudbusmenuproxy at-spi-dbus-bus \
+	         drkonqi-coredump-pickup; do
+		ln -sfn /dev/null "$ucfg/systemd/user/$u.service"
+	done
 
 	# KWallet / ksecretd：自动登录拿不到密码，钱包本来就解不开（KDE 会一直弹解锁框），
 	# 而 ksecretd 实测常驻 ~70 MB RSS（free -m 视角约省 25 MB）。所以直接禁用钱包：
