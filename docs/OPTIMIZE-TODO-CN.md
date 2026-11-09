@@ -1384,3 +1384,18 @@ battery-profile/lid-power/wifi-power` 这些配置项，以及 `gnssd/lid-watch/
 顺带把 `check-manifest.sh` 的 cfg 反向扫描扩到 `etc/gemini/`（battery-profile、
 completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"放假文件 → 报错 → 删掉 → 一致 ✓"的自测。
 
+## 26. ✅ s2idle 休眠打通（2026-11-09，默认关，等现场验证）
+
+- 之前记的"这台机器不能 suspend"只对 vendor 的 `mem` 深睡成立；`/sys/power/mem_sleep` 是
+  `[s2idle]`，`echo freeze > /sys/power/state` 实测可进可出（45 s / 180 s 两次 RTC 准点唤醒，
+  WiFi / DRM / 键盘 / 音频 / eMMC / 摄像头 / FM / GNSS 全活）。
+- 工具：`gemini-suspend`（`status|check|enter [秒]|test [秒]|verify|guard`）、
+  开机守卫 `gemini-suspend-guard.service`、配置 `/etc/gemini/suspend.conf`；
+  合盖集成是 `gemini-config` →「7 合盖省电」→ **合盖真休眠**（写 `lid-power.conf` 的 `LID_SUSPEND`，
+  **默认关**）。真休眠优先，失败才退回原来的深省电（深省电保留，没删）。
+- 四层自恢复：RTC 唤醒 / mtk-wdt 31 s（已用"占住 /dev/watchdog 不喂狗"验证：31 s 自动重启）/
+  醒后 240 s 单调钟兜底重启 / 开机守卫发现未收尾的 `begin` 就记 `died` 并把开关改回 0。
+- 坑：mtu3 在 USB 线插着时 `ip sleep failed!!!` → `-EBUSY`；这台 RTC 清告警只认写 `0`；
+  `pm_test=devices` 不是安全测试（会把 WiFi 打进 HIF fault）。
+- **待现场验证**：物理开合盖唤醒、电池下真实续航、>1 h 休眠后的重连质量——
+  步骤与判据见 `docs/SUSPEND-CN.md` 的「待现场验证」一节。

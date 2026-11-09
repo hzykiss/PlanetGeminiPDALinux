@@ -49,11 +49,49 @@ WiFi / DRM / 键盘 / 音频 / eMMC / 摄像头 / FM / GNSS 全部存活。
 端到端实测（2026-11-09，`gemini-lid-power test 40`）：亮度 1023→0、GPU 钉 238 MHz、
 cpu8/9 下线、键盘 unbind、进 s2idle、40 s 后 RTC 叫醒、开盖流程把 GPU/大核/键盘全部恢复。
 
-## 还没验证
+## 待现场验证（人回来按这个顺序做，约 20 分钟）
 
-- **电池下的真实续航**（机器一直插着电，充电时量电流没意义）；
-- **物理合盖/开盖唤醒**（需要人真的开合盖子；目前只验证了 RTC 唤醒与 wakeup 开关状态）；
-- 长时间（>1 h）休眠后的 WiFi/蓝牙重连质量。
+> 现在**开关默认是关的**（`LID_SUSPEND=0`），下面全部是"打开之前/之后"的手工确认。
+> 任何一步出问题都能自己恢复：`gemini-suspend bail-cancel` 取消兜底重启、
+> `gemini-lid-power opened` 手工点亮、重启后 `gemini-suspend guard` 会把开关自动关掉。
+
+### 1. 物理唤醒（最关键，5 分钟）
+
+```sh
+sudo gemini-suspend test 30      # 30 s 后 RTC 自动叫醒，先确认这条路没问题
+sudo sed -i 's/^LID_SUSPEND=.*/LID_SUSPEND=1/' /etc/gemini/lid-power.conf
+```
+然后**真的合上盖子**，等 10 s 再打开。期望：合盖瞬间屏幕灭、风扇/温度降下来；
+开盖立刻亮屏、锁屏没有、桌面还在（`gemini-lid-power status` 里 GPU/大核都恢复）。
+判据（回来后在设备上跑）：
+```sh
+journalctl -b -t gemini-lid-power -t gemini-suspend --no-pager | tail -20
+cat /var/lib/gemini/suspend.state     # 应该是 ok …（不是 begin / died）
+```
+如果开盖没醒：长按电源键 11 s 硬断电重启，开机后看 `gemini-suspend status` 与
+`/var/log/gemini-suspend.log`（守卫会把 `LID_SUSPEND` 改回 0 并记下上轮内核日志尾部）。
+
+### 2. 电池续航（10 分钟 + 放着不管）
+
+只能拔掉充电器量：`upower -d | grep -E "percentage|time to empty"`、或直接看 1 h 掉多少 %。
+对照：现在合盖只做深省电时能省多少、真休眠能省多少。**充电时量电流没有意义**（CV 阶段电流会掉到 0）。
+建议先量「合盖深省电 1 h」再量「合盖真休眠 1 h」，两次都从满电或同一电量开始。
+
+### 3. 长时间休眠后的重连（顺手）
+
+合盖放 1 h 后开盖，看：
+```sh
+ip -4 -br addr show wlan0            # 40-60 s 内应该回到 192.168.88.137
+sudo gemini-suspend verify           # 全绿
+bluetoothctl show | head -3          # 蓝牙适配器还在（合盖时没关，应该秒回）
+```
+
+### 4. 已知还没做（不是 bug，别重复踩）
+
+- 醒后 WiFi 要 40–60 s 重连（驱动自愈，期间内核刷 `terminal TX queue …`）——
+  要更快得移植 ixoo 的 wifi 断连/重连补丁（0628–0638），代价是新的补丁面。
+- RNDIS（usb0）在用过「解绑 mtu3」这条路径后**要重启才恢复**，只影响 USB 线备用通道。
+- 充电器插着时 mtu3 会拒绝休眠，靠 `SUSPEND_UNBIND_MTU3=1` 绕过；拔线时同样走这条路（无害）。
 
 ## 与「合盖省电」的关系（2026-11-09 晚定稿）
 
