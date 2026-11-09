@@ -254,28 +254,27 @@ do_closed() {
 	else
 		log "合盖：找不到可写背光，跳过亮度"
 	fi
+	# 真休眠（s2idle）优先：SoC 整个停下来了，GPU/CPU 变频、关无线电这些深省电动作
+	# 全都没有意义，只保留"背光 0 + 锁键盘"（合着的盖子会压住按键，醒来那一瞬间
+	# 可能往聚焦窗口灌字符）。休眠失败才退回下面的深省电，免得合着盖还全速跑。
+	if [ "${LID_SUSPEND:-0}" = 1 ] && [ -x /usr/local/bin/gemini-suspend ]; then
+		kbd_lock
+		# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
+		arm_restore "$max_dark"
+		log "合盖：进入 s2idle（最长 ${max_dark}s 由 RTC 叫醒）"
+		if /usr/local/bin/gemini-suspend enter "$max_dark"; then
+			log "合盖：已从 s2idle 返回"
+			return 0
+		fi
+		log "合盖：s2idle 失败，退回深省电"
+	fi
 	# 顺序很重要：先 deep_on（可能把 cpu8/9 下线），再 cpu_mode eco。
 	# 反过来时 eco 会去写即将消失的 policy8 的 scaling_max_freq，内核报
 	# "cpufreq: __target_index: Failed to change cpu frequency: -16"（实测 2026-11-09）。
-	# 真休眠时不要把 WiFi/蓝牙关掉：s2idle 本身就把 SoC 停了，留着无线电
-	# 反而能保证醒来立刻能远程连上（关掉的话合盖后就真联系不上了）。
-	if [ "${LID_SUSPEND:-0}" = 1 ] && { [ "${LID_WIFI:-0}" = 1 ] || [ "${LID_BT:-0}" = 1 ]; }; then
-		log "合盖：真休眠模式下跳过关 WiFi/蓝牙（保证醒来能远程连上）"
-		LID_WIFI=0
-		LID_BT=0
-	fi
 	deep_on
 	cpu_mode eco
 	kbd_lock
-	# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
 	arm_restore "$max_dark"
-	# 可选：真进 s2idle（默认关）。这里同步调用，醒来后继续往下走——
-	# 醒来自检由 gemini-suspend 自己打日志；亮度/频率恢复交给开盖流程。
-	if [ "${LID_SUSPEND:-0}" = 1 ] && [ -x /usr/local/bin/gemini-suspend ]; then
-		log "合盖：进入 s2idle（最长 ${max_dark}s 由 RTC 叫醒）"
-		/usr/local/bin/gemini-suspend enter "$max_dark" >/dev/null 2>&1 || true
-		log "合盖：已从 s2idle 返回"
-	fi
 }
 
 do_opened() {
