@@ -586,7 +586,7 @@ if in_root <<'EOS'
 # 增量构建：上次已经编译装好了就跳过（gcc 装/卸 + clone + make，qemu 下 38 s）
 [ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && \
 	[ -x /usr/local/bin/gemini-fm-audio ] && [ -x /usr/local/bin/fm ] && \
-	[ -x /usr/local/bin/gemini-radio ] && exit 0
+	[ -x /usr/local/bin/gemini-radio ] && [ -f /usr/local/bin/gemini-radio-skins.py ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	gcc make pkgconf git dbus-glib >/dev/null
 rm -rf /tmp/TouchpadEmulator
@@ -628,6 +628,9 @@ if [ -d /tmp/fm-src ]; then
 	if [ "$fm_ok" = 1 ] && fm_gcc gcc -O2 -o /usr/local/bin/gemini-fm-audio /tmp/fm-src/gemini-fm-audio.c; then
 		chmod 755 /usr/local/bin/gemini-fm-audio
 		install -Dm755 /tmp/fm-src/gemini-radio.py /usr/local/bin/gemini-radio
+		# 皮肤定义（界面显示与功能分离）：脚本按同目录找它
+		install -Dm644 /tmp/fm-src/gemini-radio-skins.py /usr/local/bin/gemini-radio-skins.py
+		[ -f /usr/local/bin/gemini-radio-skins.py ] && echo "皮肤文件 OK" >&2
 		install -Dm644 /tmp/fm-src/gemini-radio.desktop /usr/share/applications/gemini-radio.desktop
 		python3 -m py_compile /usr/local/bin/gemini-radio || echo "warning: gemini-radio 语法检查失败" >&2
 		rm -rf /usr/local/bin/__pycache__

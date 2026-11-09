@@ -267,6 +267,57 @@ gemini-fm-audio on 100.8 --headphone   # 起桥时指定输出端
   空载 CPU 从 **39% 单核降到约 17-19%**（1662×831 全窗口 cairo 重绘的代价，
   再往下就得把面板改成离屏缓存，收益不大）。
 
+### 界面显示与功能分离：皮肤系统（2026-11-09）
+
+界面外观全部搬到了 `tools/fm/gemini-radio-skins.py`（装到 `/usr/local/bin/gemini-radio-skins.py`），
+它只描述长什么样，逻辑仍然只在 `gemini-radio.py` 里——**换皮肤不动任何功能代码**。
+
+每个皮肤提供的字段：
+
+| 字段 | 作用 |
+| --- | --- |
+| `layout` | 排版引擎：`classic`（左频谱右列表）/ `tiles`（磁贴卡片）/ `paper`（大字排版）/ `console`（终端单列） |
+| `bg` | 背景画法：`space`（星空/星云）/ `grid` / `synth`（合成波落日）/ `blobs`（玻璃光斑）/ `paper` / `terminal` / `steel`（金属拉丝） |
+| `panel_style` | `fill`（实心卡片）或 `outline`（**荧光线框**，内部半透明） |
+| `freq` | 大号频率画法：`solid` / `outline`（空心霓虹）/ `mono`（终端） |
+| `gauge` / `spec` / `mono` / `scan` / `radius` / `pal` | S 表样式、频谱样式、等宽字体、扫描线、圆角、调色板 |
+
+现有 11 套皮肤：军规 HUD、合成波、绿色荧光终端、极简白纸、玻璃拟态、霓虹线框、
+磁贴仪表盘、复古掌机 LCD、杂志排版、SDR 工作台、**荧光线框（星空）**。
+设置对话框第一栏就是皮肤九宫格，点一下就换（会写进 `theme.json` 的 `skin`）。
+
+**分区颜色与透明度**（对应"各个功能区可以设置透明度和颜色"）：
+`theme.json` 的 `areas` 支持 8 个分区各自配 `color` + `alpha`（0-100）：
+
+```
+"areas": {
+  "lcd":   {"color": "#22e6ff", "alpha": 100},   # 主显示屏底盘
+  "freq":  {"color": "#22e6ff", "alpha": 100},   # 频率数字
+  "spec":  {"color": "#a78bfa", "alpha": 100},   # 频谱轨迹
+  "gauge": {"color": "#c4a7ff", "alpha": 100},   # 信号表盘
+  "panel": {"color": "#22e6ff", "alpha": 100},   # 面板边框
+  "button":{"color": "#22e6ff", "alpha": 100},   # 按钮
+  "list":  {"color": "#22e6ff", "alpha": 100},   # 频道列表
+  "info":  {"color": "#22e6ff", "alpha": 100}    # 信息条
+}
+```
+
+在荧光线框皮肤下，`alpha` 直接决定面板内部的透明程度，`color` 决定线条/文字颜色。
+
+**背景可自定义**：`theme.json` 的 `bgconf`
+
+```
+"bgconf": {"mode": "space",        # space 星空 / color 纯色 / gradient 渐变 / image 图片
+           "color": "#0a0b1e", "color2": "#2a0a44",
+           "image": "/home/gemini/图片/bg.png", "dim": 45}
+```
+
+设置里能选背景样式、两个颜色、挑一张 PNG/JPEG 当背景、以及"背景压暗"滑条
+（图片模式下 `dim` 就是压暗百分比）。
+
+实测：11 套皮肤逐一切换都能正常渲染（`/tmp/allskins.sh` 循环跑，11 张截图 0 报错），
+截图见 `~/Pictures/FM-皮肤/`。
+
 ### 复用与坑
 
 - 采集能和音频桥**同时**存在（桥只占 hostless 的 pcm9p/9c），所以频谱不需要动 C。

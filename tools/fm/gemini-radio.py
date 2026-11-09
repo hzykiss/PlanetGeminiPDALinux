@@ -198,12 +198,54 @@ PTY_NAMES = ["未定义", "新闻", "时事", "信息", "体育", "教育", "戏
 
 STATIONS = os.path.expanduser("~/.config/gemini-radio/stations.json")
 SPECTRUM = os.path.expanduser("~/.config/gemini-radio/spectrum.json")
+# ---- 皮肤（界面显示）与功能分离：皮肤只描述外观，逻辑都在本文件 ----
+def _load_skins():
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for cand in (os.path.join(here, "gemini-radio-skins.py"),
+                 "/usr/local/bin/gemini-radio-skins.py"):
+        if os.path.exists(cand):
+            spec = importlib.util.spec_from_file_location("radio_skins", cand)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise ImportError("找不到 gemini-radio-skins.py")
+
+
+_SKIN_MOD = _load_skins()
+SKIN_DEFS = _SKIN_MOD.SKINS          # dict: key -> 皮肤定义
+SKIN_ORDER = _SKIN_MOD.order()       # 设置里的显示顺序
+SKIN_DEFAULT = _SKIN_MOD.DEFAULT_SKIN
+SKINS = _SKIN_MOD                   # 兼容其它地方按模块用的写法
+
+
 THEME = os.path.expanduser("~/.config/gemini-radio/theme.json")
 # 两块"屏幕"的默认底色（黑白界面里唯一的彩色区域，用户可改）
-DEFAULT_THEME = {"lcd": "#04161d", "lcd_ink": "#00ffd5",
-                "meter": "#12222f", "meter_ink": "#00e0ff", "ui": "dark",
+DEFAULT_AREAS = {
+    # 每个功能区可以单独配色 + 调透明度（0-100），面板都是荧光描边
+    "lcd":    {"color": "#22e6ff", "alpha": 100},
+    "freq":   {"color": "#22e6ff", "alpha": 100},
+    "spec":   {"color": "#a78bfa", "alpha": 100},
+    "gauge":  {"color": "#c4a7ff", "alpha": 100},
+    "panel":  {"color": "#22e6ff", "alpha": 100},
+    "button": {"color": "#22e6ff", "alpha": 100},
+    "list":   {"color": "#22e6ff", "alpha": 100},
+    "info":   {"color": "#22e6ff", "alpha": 100},
+}
+DEFAULT_BG = {"mode": "space", "color": "#0a0b1e", "color2": "#2a0a44",
+              "image": "", "dim": 55}
+
+DEFAULT_THEME = {"skin": "hud", "lcd": "#04161d", "lcd_ink": "#00ffd5",
+                "meter": "#12222f", "meter_ink": "#00e0ff",
+                "areas": {}, "bgconf": {}, "ui": "dark",
                 "squelch": -92.0, "gain": 24.0, "spec": "line"}
 # 射频频谱的画法：曲线 = SDR++ 那种趋势线（填充 + 峰值保持），柱状 = 频谱仪
+AREA_NAMES = [("lcd", "主显示屏底盘"), ("freq", "频率数字"), ("spec", "频谱轨迹"),
+              ("gauge", "信号表盘"), ("panel", "面板边框"), ("button", "按钮"),
+              ("list", "频道列表"), ("info", "信息条")]
+
+BAND = "FM %.1f – %.1f MHz" % (FMIN / 1000.0, FMAX / 1000.0)
+
 SPEC_STYLES = (("line", "曲线"), ("bars", "柱状"))
 FINE = 10            # 微调步进：10 kHz = 0.01 MHz（驱动的最小可信步长）
 SETTLE = 0.13        # 搜台每一步的驻留时间（秒）
@@ -272,64 +314,61 @@ def save_json(path, data):
 
 
 # 界面（除两块屏之外）只有两套配色：普通=白底黑字，深色=黑底白字。
-PALETTE = {
-    # 赛博朋克：近黑底 + 霓虹青(主) / 品红(强调)
-    "dark": dict(window="#05060a", panel="#070d15", ink="#6ff8ff", dim="#2f9bb4",
-                 line="#0d3b52", btn="#08131d", btn_ink="#9ffcff", btn_hover="#0e2433",
-                 btn_fn="#060e17", btn_on="#ff2bd6", btn_on_ink="#0a0510",
-                 entry="#040a11", grid=(0.11, 0.50, 0.62),
-                 bar=(0.15, 0.98, 1.0), knob_face=(0.06, 0.12, 0.18),
-                 knob_ring=(0.20, 0.85, 0.95), slot=(0.03, 0.07, 0.11)),
-    # 紫青（合成波）：深紫底 + 霓虹紫(主) + 青色(强调)
-    "violet": dict(window="#0a0614", panel="#120a20", ink="#d59bff", dim="#8a63b8",
-                   line="#341d52", btn="#150c26", btn_ink="#e8c7ff", btn_hover="#25143c",
-                   btn_fn="#100820", btn_on="#00f0ff", btn_on_ink="#05010a",
-                   entry="#0b0518", grid=(0.52, 0.34, 0.72),
-                   bar=(0.84, 0.52, 1.0), knob_face=(0.10, 0.06, 0.18),
-                   knob_ring=(0.70, 0.40, 1.0), slot=(0.07, 0.04, 0.13)),
-    # 日间版：仍然霓虹，只是把底换成冷白
-    "light": dict(window="#e8f6f8", panel="#ffffff", ink="#0a2b36", dim="#2f7d92",
-                  line="#a9d8e2", btn="#ffffff", btn_ink="#0a2b36", btn_hover="#d8eef2",
-                  btn_fn="#effafc", btn_on="#d1009c", btn_on_ink="#ffffff",
-                  entry="#ffffff", grid=(0.15, 0.55, 0.66),
-                  bar=(0.00, 0.62, 0.74), knob_face=(0.88, 0.96, 0.98),
-                  knob_ring=(0.10, 0.55, 0.66), slot=(0.62, 0.80, 0.85)),
-}
+def build_css(sk, areas=None):
+    """按皮肤生成样式表：皮肤只给调色板/字体/圆角，排版由布局引擎负责。
 
-def build_css(ui):
-    p = PALETTE.get(ui, PALETTE["dark"])
+    areas 里每个功能区的 {color, alpha} 会覆盖按钮/列表/信息条的颜色，
+    alpha 用来做"荧光线框 + 半透明底"的观感。
+    """
+    p = dict(sk["pal"])
+    areas = areas or {}
+
+    def rgba(key, base_alpha):
+        c = hex_rgb((areas.get(key) or {}).get("color", p["ink"]))
+        a = (areas.get(key) or {}).get("alpha", 100) / 100.0
+        return "rgba(%d,%d,%d,%.2f)" % (int(c[0] * 255), int(c[1] * 255),
+                                        int(c[2] * 255), base_alpha * a)
+    btn_line = rgba("button", 0.95)
+    btn_text = ((areas.get("button") or {}).get("color", p["btn_ink"]))
+    btn_fill = rgba("button", 0.12) if sk["panel_style"] == "outline" else p["btn"]
+    list_line = rgba("list", 0.55)
+    list_fill = rgba("list", 0.10) if sk["panel_style"] == "outline" else (
+        p["panel"] if sk["panel"] else p["window"])
+    fam = ("MesloLGS NF, monospace" if sk["mono"]
+           else "Noto Sans CJK SC, Sans")
+    r = sk["radius"]
+    card_bg = p["panel"] if sk["panel"] else p["window"]
+    border = p["line"] if sk["panel"] else p["line"]
     return """
-window { background-color: %(window)s; }
-.lcd { background-color: %(panel)s; border-radius: 6px; }
-panel, .body { background-color: %(panel)s; border-radius: 8px; }
-label { color: %(ink)s; }
+window { background-color: %(window)s; color: %(ink)s; }
+.lcd { background-color: %(card)s; border-radius: %(r)dpx; }
+panel, .body { background-color: %(card)s; border-radius: %(r)dpx; }
+label { color: %(ink)s; font-family: %(fam)s; }
 button {
-    background-image: none; background-color: %(btn)s; color: %(btn_ink)s;
-    border: 1px solid %(line)s; border-radius: 3px;
-    font-family: monospace; font-size: 20px; font-weight: bold;
-    min-height: 60px; padding: 2px 4px; letter-spacing: 1px;
-    text-shadow: none;
+    background-image: none; background-color: %(btnfill)s; color: %(btntext)s;
+    border: %(bw)dpx solid %(btnline)s; border-radius: %(br)dpx;
+    font-family: %(fam)s; font-size: 19px; font-weight: bold;
+    min-height: 56px; padding: 2px 6px;
 }
 button { transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease; }
 button:hover { background-color: %(btn_hover)s; border-color: %(ink)s; color: %(ink)s;
                box-shadow: 0 0 6px %(ink)s; }
 button:active { background-color: %(btn_on)s; color: %(btn_on_ink)s; }
-button.fn { font-size: 16px; min-height: 46px; color: %(dim)s;
-            background-color: %(btn_fn)s; letter-spacing: 2px; }
+button.fn { font-size: 15px; min-height: 44px; color: %(dim)s;
+            background-color: %(btn_fn)s; letter-spacing: 1px; }
 button.fn:hover { color: %(ink)s; }
 button.fn:checked, button.fn:checked label, togglebutton.fn:checked,
 togglebutton.fn:checked label {
     background-image: none; background-color: %(btn_on)s; color: %(btn_on_ink)s;
     border-color: %(btn_on)s; }
-button.fn:checked { border-width: 1px; }
-button.tiny { min-height: 30px; font-size: 14px; padding: 0 4px; letter-spacing: 1px; }
+button.tiny { min-height: 30px; font-size: 13px; padding: 0 4px; }
 button.tiny:checked, button.tiny:checked label { min-height: 30px; }
-entry { background-color: %(entry)s; color: %(ink)s; border: 1px solid %(line)s;
-        border-radius: 3px; font-family: monospace; font-size: 19px; min-height: 40px;
+entry { background-color: %(entry)s; color: %(ink)s; border: 1px solid %(border)s;
+        border-radius: %(br)dpx; font-family: %(fam)s; font-size: 18px; min-height: 38px;
         caret-color: %(ink)s; }
 entry:focus { border-color: %(ink)s; }
-label.tag { color: %(dim)s; font-family: monospace; font-size: 12px; letter-spacing: 2px; }
-scale trough { background-color: %(entry)s; border: 1px solid %(line)s;
+label.tag { color: %(dim)s; font-family: %(fam)s; font-size: 12px; letter-spacing: 1px; }
+scale trough { background-color: %(entry)s; border: 1px solid %(border)s;
                border-radius: 2px; min-height: 10px; }
 scale trough highlight, scale highlight { background-color: %(ink)s;
                background-image: none; border-radius: 2px; }
@@ -340,29 +379,251 @@ window.dialog, window.dialog.background, dialog, dialog.background {
 window.dialog label, dialog label { color: %(ink)s; }
 window.dialog button, dialog button {
     background-image: none; background-color: %(btn)s; color: %(btn_ink)s;
-    border: 1px solid %(line)s; border-radius: 3px; }
+    border: 1px solid %(border)s; border-radius: 3px; }
 window.dialog button:hover, dialog button:hover { background-color: %(btn_hover)s; }
-combobox button { font-size: 16px; min-height: 44px; color: %(dim)s; }
-list, listbox, row { background-color: %(panel)s; color: %(ink)s; }
-listbox row { border-bottom: 1px solid %(line)s; }
+combobox button { font-size: 15px; min-height: 40px; color: %(dim)s; }
+list, listbox, row { background-color: %(listfill)s; color: %(ink)s; }
+listbox row { border-bottom: 1px solid %(listline)s; }
 listbox row:hover { background-color: %(btn_hover)s; }
 listbox row:selected { background-color: %(btn_on)s; color: %(btn_on_ink)s; }
 listbox row:selected label { color: %(btn_on_ink)s; }
 listbox row:selected entry { background-color: %(btn_on)s; color: %(btn_on_ink)s;
                              border-color: %(btn_on_ink)s; }
-.stfreq { font-family: monospace; font-size: 20px; font-weight: bold; color: %(ink)s;
-          letter-spacing: 1px; }
-.stname { font-family: monospace; font-size: 14px; color: %(dim)s; }
-.gval { font-family: monospace; font-size: 19px; font-weight: bold; color: %(ink)s; }
-.stalias { font-family: monospace; font-size: 14px; min-height: 28px; padding: 0 6px;
-           background-color: %(entry)s; color: %(ink)s; border: 1px solid %(line)s;
+.stfreq { font-family: %(fam)s; font-size: 19px; font-weight: bold; color: %(ink)s; }
+.stname { font-family: %(fam)s; font-size: 13px; color: %(dim)s; }
+.gval { font-family: %(fam)s; font-size: 18px; font-weight: bold; color: %(ink)s; }
+.stalias { font-family: %(fam)s; font-size: 13px; min-height: 26px; padding: 0 6px;
+           background-color: %(entry)s; color: %(ink)s; border: 1px solid %(border)s;
            border-radius: 3px; }
 button image, button label { color: %(btn_ink)s; }
 button:hover image { color: %(ink)s; }
 popover, popover.background, popover > box {
-    background-color: %(panel)s; border: 1px solid %(ink)s; border-radius: 4px; }
-.tiny-label { font-family: monospace; font-size: 13px; color: %(dim)s; }
-""" % p
+    background-color: %(panel)s; border: 1px solid %(ink)s; border-radius: %(br)dpx; }
+""" % dict(p, card=card_bg, fam=fam, r=r, br=min(r, 6), border=border,
+            btnfill=btn_fill, btnline=btn_line, btntext=btn_text,
+            bw=2 if sk["panel_style"] == "outline" else 1,
+            listfill=list_fill, listline=list_line)
+
+
+# ---------------------------------------------------------------- 背景（皮肤）
+class BackgroundView(Gtk.DrawingArea):
+    """只负责画皮肤背景：由 skin["bg"] 决定画法，跟功能无关。"""
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.connect("draw", self.on_draw)
+
+    def on_draw(self, _w, cr):
+        a = self.app
+        sk = a.skin()
+        pal = sk["pal"]
+        W = self.get_allocated_width()
+        H = self.get_allocated_height()
+        bg = hex_rgb(pal["bg"])
+        cr.set_source_rgb(*bg)
+        cr.paint()
+        kind = sk["bg"]
+        acc = hex_rgb(pal["accent"])
+        acc2 = hex_rgb(pal["accent2"])
+        bgc = a.bg_conf()
+
+        if kind == "space" or bgc["mode"] in ("space", "image", "gradient", "color") \
+                and kind == "space":
+            mode = bgc["mode"]
+            if mode == "color":
+                cr.set_source_rgb(*hex_rgb(bgc["color"]))
+                cr.paint()
+            elif mode == "gradient":
+                g = cairo.LinearGradient(0, 0, W, H)
+                g.add_color_stop_rgb(0, *hex_rgb(bgc["color"]))
+                g.add_color_stop_rgb(1, *hex_rgb(bgc["color2"]))
+                cr.set_source(g)
+                cr.paint()
+            elif mode == "image" and bgc.get("image"):
+                try:
+                    surf = cairo.ImageSurface.create_from_png(bgc["image"])
+                    iw, ih = surf.get_width(), surf.get_height()
+                    sc = max(W / iw, H / ih)
+                    cr.save()
+                    cr.translate((W - iw * sc) / 2, (H - ih * sc) / 2)
+                    cr.scale(sc, sc)
+                    cr.set_source_surface(surf, 0, 0)
+                    cr.paint_with_alpha(1.0 - bgc["dim"] / 100.0)
+                    cr.restore()
+                    cr.set_source_rgba(0, 0, 0, bgc["dim"] / 100.0)
+                    cr.paint()
+                except Exception:
+                    cr.set_source_rgb(*hex_rgb(bgc["color"]))
+                    cr.paint()
+            else:                          # space：星云 + 星点（确定性，不闪）
+                cr.set_source_rgb(*hex_rgb(bgc["color"]))
+                cr.paint()
+                import random as _rnd
+                rnd = _rnd.Random(20261109)
+                for cx, cy, rad, col in ((W * 0.12, H * 0.18, H * 0.75, acc),
+                                         (W * 0.92, H * 0.72, H * 0.8, acc2),
+                                         (W * 0.55, H * 0.95, H * 0.6, (0.35, 0.25, 0.9))):
+                    g2 = cairo.RadialGradient(cx, cy, 8, cx, cy, rad)
+                    g2.add_color_stop_rgba(0, col[0], col[1], col[2], 0.30)
+                    g2.add_color_stop_rgba(1, col[0], col[1], col[2], 0.0)
+                    cr.set_source(g2)
+                    cr.arc(cx, cy, rad, 0, 2 * math.pi)
+                    cr.fill()
+                for _ in range(260):
+                    sx, sy = rnd.uniform(0, W), rnd.uniform(0, H)
+                    sz = rnd.choice((0.8, 0.8, 1.1, 1.6, 2.2))
+                    cr.set_source_rgba(1, 1, 1, rnd.uniform(0.18, 0.85))
+                    cr.arc(sx, sy, sz, 0, 2 * math.pi)
+                    cr.fill()
+                cr.set_source_rgba(*hex_rgb(pal["line"]), 0.5)
+                cr.set_line_width(1)
+                for i in range(1, 5):
+                    cr.move_to(W * 0.60 + i * 26, H * 0.62)
+                    cr.line_to(W * 0.60 + i * 26, H)
+                cr.stroke()
+
+        if kind in ("grid", "synth"):
+            if kind == "synth":
+                g = cairo.LinearGradient(0, 0, 0, H)
+                g.add_color_stop_rgb(0.0, bg[0], bg[1], bg[2])
+                g.add_color_stop_rgb(0.55, min(1, bg[0] + 0.12),
+                                     bg[1] * 0.6, min(1, bg[2] + 0.10))
+                g.add_color_stop_rgb(1.0, bg[0], bg[1], bg[2])
+                cr.set_source(g)
+                cr.paint()
+                sun = cairo.RadialGradient(W / 2, H * 0.34, 20, W / 2, H * 0.34, H * 0.5)
+                sun.add_color_stop_rgba(0, 1.0, 0.62, 0.38, 0.55)
+                sun.add_color_stop_rgba(0.5, acc[0], acc[1] * 0.4, acc[2], 0.30)
+                sun.add_color_stop_rgba(1, acc[0], acc[1], acc[2], 0.0)
+                cr.set_source(sun)
+                cr.arc(W / 2, H * 0.34, H * 0.5, 0, 2 * math.pi)
+                cr.fill()
+            hor = H * 0.62
+            cr.set_source_rgba(*acc, 0.22 if kind == "synth" else 0.10)
+            cr.set_line_width(1.2)
+            for i in range(-16, 17):
+                cr.move_to(W / 2 + i * 46, hor)
+                cr.line_to(W / 2 + i * 380, H)
+            for i in range(1, 13):
+                y = hor + (H - hor) * (i / 12.0) ** 2.0
+                cr.move_to(0, y)
+                cr.line_to(W, y)
+            cr.stroke()
+            cr.set_source_rgba(*acc, 0.20 if kind == "synth" else 0.07)
+            cr.set_line_width(1)
+            for x in range(0, W, 48):
+                cr.move_to(x, 0)
+                cr.line_to(x, hor)
+            for y in range(0, int(hor), 48):
+                cr.move_to(0, y)
+                cr.line_to(W, y)
+            cr.stroke()
+        elif kind == "blobs":
+            for cx, cy, r, col in ((W * 0.18, H * 0.18, H * 0.55, acc2),
+                                   (W * 0.86, H * 0.80, H * 0.6, acc),
+                                   (W * 0.62, H * 0.10, H * 0.45, (0.55, 0.45, 1.0))):
+                rad = cairo.RadialGradient(cx, cy, 10, cx, cy, r)
+                rad.add_color_stop_rgba(0, col[0], col[1], col[2], 0.55)
+                rad.add_color_stop_rgba(1, col[0], col[1], col[2], 0.0)
+                cr.set_source(rad)
+                cr.arc(cx, cy, r, 0, 2 * math.pi)
+                cr.fill()
+        elif kind == "paper":
+            cr.set_source_rgba(*hex_rgb(pal["dim"]), 0.10)
+            cr.set_line_width(1)
+            for y in range(0, H, 28):
+                cr.move_to(0, y + 0.5)
+                cr.line_to(W, y + 0.5)
+            cr.stroke()
+        elif kind == "terminal":
+            cr.set_source_rgba(*acc, 0.035)
+            for yy in range(0, H, 3):
+                cr.rectangle(0, yy, W, 1)
+            cr.fill()
+        elif kind == "steel":
+            g = cairo.LinearGradient(0, 0, 0, H)
+            g.add_color_stop_rgb(0, min(1, bg[0] * 1.5), min(1, bg[1] * 1.5), min(1, bg[2] * 1.5))
+            g.add_color_stop_rgb(0.5, bg[0] * 1.05, bg[1] * 1.05, bg[2] * 1.05)
+            g.add_color_stop_rgb(1, bg[0] * 0.7, bg[1] * 0.7, bg[2] * 0.7)
+            cr.set_source(g)
+            cr.paint()
+            cr.set_source_rgba(1, 1, 1, 0.035)
+            for y in range(0, H, 2):
+                cr.rectangle(0, y, W, 1)
+            cr.fill()
+        # 皮肤要求的话叠 CRT 扫描线
+        if sk["scan"]:
+            cr.set_source_rgba(*hex_rgb(pal["ink"]), 0.030)
+            for yy in range(0, H, 3):
+                cr.rectangle(0, yy, W, 1)
+            cr.fill()
+
+
+# ---------------------------------------------------------------- 磁贴板（tiles 布局）
+class TileBoard(Gtk.DrawingArea):
+    """磁贴仪表盘：频率 / 信号 / 状态 三块卡片，全是皮肤色。"""
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.set_size_request(-1, 250)
+        self.connect("draw", self.on_draw)
+
+    def on_draw(self, _w, cr):
+        a = self.app
+        W = self.get_allocated_width()
+        H = self.get_allocated_height()
+        pal = a.skin()["pal"]
+        card = hex_rgb(pal["panel"])
+        ink = hex_rgb(pal["ink"])
+        dim = hex_rgb(pal["dim"])
+        acc = hex_rgb(pal["accent"])
+        r = a.skin()["radius"]
+        w1 = W * 0.42
+        w2 = W * 0.26
+        gap = 14
+        # 频率卡
+        rounded(cr, 0, 0, w1, H, r)
+        cr.set_source_rgb(*card)
+        cr.fill()
+        text(cr, "频率", 26, 22, 13, dim, weight=1)
+        text(cr, "%.2f" % (a.radio.freq / 1000.0), 22, 46, 92, ink, weight=2)
+        text(cr, "MHz", 22 + 26, H - 44, 20, dim, weight=1)
+        text(cr, "%s · %s" % (clean(a.radio.ps) or "----",
+                              "立体声" if a.stereo else "单声道"),
+             22, H - 22, 16, acc, weight=1)
+        # 信号卡
+        x = w1 + gap
+        rounded(cr, x, 0, w2, H, r)
+        cr.set_source_rgb(*card)
+        cr.fill()
+        text(cr, "信号", x + 20, 22, 13, dim, weight=1)
+        text(cr, "%d%%" % int(100 * a.signal / 65535.0), x + 16, 46, 62, acc, weight=2)
+        text(cr, "%d · %.0f dBm" % (a.signal, sig_dbm(a.signal)), x + 18, 118, 14, dim)
+        barw = w2 - 36
+        rounded(cr, x + 18, H - 54, barw, 12, 6)
+        cr.set_source_rgba(1, 1, 1, 0.12)
+        cr.fill()
+        rounded(cr, x + 18, H - 54, barw * min(1.0, a.signal / 65535.0), 12, 6)
+        cr.set_source_rgb(*acc)
+        cr.fill()
+        text(cr, "%.0f dBm" % sig_dbm(a.signal), x + 18, H - 26, 13, dim)
+        # 状态卡
+        x2 = x + w2 + gap
+        w3 = W - x2
+        rounded(cr, x2, 0, w3, H, r)
+        cr.set_source_rgb(*card)
+        cr.fill()
+        text(cr, "状态", x2 + 20, 22, 13, dim, weight=1)
+        rows = [("调谐器", "MT6631", ink), ("音量", "%d%%" % a.volume, ink),
+                ("录音", "开" if a.rec_proc else "关", acc if a.rec_proc else dim),
+                ("输出", a.output, ink)]
+        step = (H - 60) / len(rows)
+        for i, (k, v, col) in enumerate(rows):
+            y = 50 + i * step
+            text(cr, k, x2 + 20, y, 14, dim)
+            text(cr, v, x2 + w3 - 20, y, 15, col, weight=1, anchor="right")
 
 
 # ---------------------------------------------------------------- 绘图小工具
@@ -402,6 +663,7 @@ class LCD(Gtk.DrawingArea):
     def __init__(self, app):
         super().__init__()
         self.app = app
+        self.mode = "panel"               # panel / plain / bare（由皮肤布局决定）
         self.set_size_request(-1, 240)
         self.connect("draw", self.on_draw)
         self.t0 = time.time()
@@ -430,28 +692,58 @@ class LCD(Gtk.DrawingArea):
         W = self.get_allocated_width()
         H = self.get_allocated_height()
         k = H / 300.0                      # 面板高度按比例缩放（不同窗口高度都能看）
-        bg = a.lcd_rgb()
-        ink = ink_for(bg)
-        hint = a.theme.get("lcd_ink")
-        if hint:
-            c = hex_rgb(hint)
-            lum = lambda rgb: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
-            if abs(lum(c) - lum(bg)) > 0.35:      # 和底色对比够才用自定义墨色
-                ink = c
-        dim = tuple(c * 0.55 + b * 0.45 for c, b in zip(ink, bg))
+        mode = getattr(self, "mode", "panel")
+        pal = a.skin()["pal"]
+        if mode == "panel":
+            bg = a.lcd_rgb()
+            ink = ink_for(bg)
+            hint = a.theme.get("lcd_ink")
+            if hint:
+                c = hex_rgb(hint)
+                lum = lambda rgb: 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+                if abs(lum(c) - lum(bg)) > 0.35:      # 和底色对比够才用自定义墨色
+                    ink = c
+        else:
+            bg = hex_rgb(pal["window"])
+            ink = hex_rgb(pal["ink"])
+        dim = tuple(c * 0.55 + b2 * 0.45 for c, b2 in zip(ink, bg))
+        if mode == "bare":                 # 终端风：纯等宽文字块
+            self._draw_bare(cr, W, H, pal, k)
+            return
+        if mode == "plain":
+            self._draw_plain(cr, W, H, ink, dim, pal, k)
+            return
 
-        cr.set_source_rgb(0.02, 0.02, 0.04)
-        rounded(cr, 0, 0, W, H, 8)
-        cr.fill()
-        cr.set_source_rgb(*bg)
-        rounded(cr, 5, 5, W - 10, H - 10, 5)
-        cr.fill()
-        # 霓虹外框
-        for w, alpha in ((6.0, 0.10), (1.5, 0.55)):
-            cr.set_source_rgba(*ink, alpha)
-            cr.set_line_width(w)
-            rounded(cr, 1, 1, W - 2, H - 2, 8)
-            cr.stroke()
+        outline = a.skin()["panel_style"] == "outline"
+        if outline:
+            # 荧光线框：内部是带透明度的深底，四周霓虹描边（颜色/透明度可调）
+            ar = a.area_rgb("lcd")
+            aa = a.area_a("lcd")
+            rr_ = a.skin()["radius"]
+            cr.set_source_rgba(bg[0] * 0.30, bg[1] * 0.30, bg[2] * 0.35,
+                               0.55 * max(0.15, aa))
+            rounded(cr, 0, 0, W, H, rr_)
+            cr.fill()
+            for w, al in ((7.0, 0.10 * aa), (1.8, 0.85 * aa)):
+                cr.set_source_rgba(ar[0], ar[1], ar[2], al)
+                cr.set_line_width(w)
+                rounded(cr, 1.5, 1.5, W - 3, H - 3, rr_)
+                cr.stroke()
+            ink = hex_rgb(a.area("lcd")["color"])
+            dim = tuple(c * 0.5 + b2 * 0.5 for c, b2 in zip(ink, bg))
+        else:
+            cr.set_source_rgb(0.02, 0.02, 0.04)
+            rounded(cr, 0, 0, W, H, 8)
+            cr.fill()
+            cr.set_source_rgb(*bg)
+            rounded(cr, 5, 5, W - 10, H - 10, 5)
+            cr.fill()
+            # 霓虹外框
+            for w, alpha in ((6.0, 0.10), (1.5, 0.55)):
+                cr.set_source_rgba(*ink, alpha)
+                cr.set_line_width(w)
+                rounded(cr, 1, 1, W - 2, H - 2, 8)
+                cr.stroke()
         t = time.time() - self.t0
         # CRT 扫描线（慢速下移，看起来像在刷新）
         off = int(t * 9) % 4
@@ -491,7 +783,8 @@ class LCD(Gtk.DrawingArea):
         f = a.radio.freq / 1000.0
         # 调台时数字短促"滑入"并闪一下（220 ms）
         pr = getattr(a, "freq_anim", 0.0)
-        num_ink = ink
+        num_ink = (hex_rgb(a.area("freq")["color"])
+                   if a.skin()["panel_style"] == "outline" else ink)
         if pr > 0.02:
             # 调台瞬间：品红残影 + 亮一点 + 从右侧滑入（只在动画期间多画两遍）
             slide = (1.0 - pr) * 46 * k
@@ -545,6 +838,74 @@ class LCD(Gtk.DrawingArea):
              20 * k, dim, weight=1)
 
 
+    # ---- 无面板的排版（纸感 / 杂志 / 磁贴）：只有大字和细线 ----
+    def _draw_plain(self, cr, W, H, ink, dim, pal, k):
+        a = self.app
+        acc = hex_rgb(pal["accent"])
+        st = a.skin()
+        big = 190 * k if H > 240 else 120 * k
+        text(cr, "FM", 4, 6 * k, 13, dim, weight=1)
+        text(cr, "%s · 立体声" % (clean(a.radio.ps) or "——"), W - 4, 6 * k, 13, dim,
+             anchor="right")
+        y = H * 0.30
+        if st["freq"] == "outline":
+            self._outline_freq(cr, "%.2f" % (a.radio.freq / 1000.0), 0, y, big, acc)
+        else:
+            text(cr, "%.2f" % (a.radio.freq / 1000.0), 0, y, big, ink, weight=2)
+        tw = text(cr, "", 0, 0, big, ink)   # 占位
+        text(cr, "MHz", W * 0.46, y + big * 0.62, big * 0.18, acc, weight=1)
+        text(cr, clean(a.radio.rt)[:52] or (a.station_name() or ""), 4, H - 16 * k,
+             18 * k, dim)
+        text(cr, "SIG %d%%  ·  %.0f dBm" % (int(100 * a.signal / 65535.0),
+                                            sig_dbm(a.signal)),
+             W - 4, H - 16 * k, 15 * k, dim, anchor="right")
+
+    # ---- 终端风：一行行等宽文字 ----
+    def _draw_bare(self, cr, W, H, pal, k):
+        a = self.app
+        ink = hex_rgb(pal["ink"])
+        dim = hex_rgb(pal["dim"])
+        acc = hex_rgb(pal["accent"])
+        y = 18 * k
+        text(cr, "+" + "-" * 74 + "+", 4, y, 14, dim, weight=1)
+        y += 22 * k
+        text(cr, "| fm-radio :: %s :: tuner MT6631" % RADIO_DEV, 10, y, 15, ink)
+        y += 20 * k
+        text(cr, "| %s" % BAND, 10, y, 14, dim)
+        y += 26 * k
+        text(cr, "> %.2f MHz" % (a.radio.freq / 1000.0), 10, y, 76 * k, ink, weight=2)
+        y += 86 * k
+        text(cr, "stereo=%s  rssi=%d%%  ps=%s" % ("yes" if a.stereo else "no",
+                                                  int(100 * a.signal / 65535.0),
+                                                  (clean(a.radio.ps) or "--").replace(" ", "_")),
+             10, y, 16, acc)
+        y += 22 * k
+        text(cr, "rt: %s" % (clean(a.radio.rt) or "…"), 10, y, 14, dim)
+        y += 20 * k
+        text(cr, "+" + "-" * 74 + "+", 4, y, 14, dim)
+
+    def _outline_freq(self, cr, s, x, y, size, color):
+        d = Pango.FontDescription()
+        d.set_family(pal_mono(self.app))
+        d.set_absolute_size(size * Pango.SCALE)
+        d.set_weight(Pango.Weight.BOLD)
+        lay = PangoCairo.create_layout(cr)
+        lay.set_font_description(d)
+        lay.set_text(s, -1)
+        w, h = lay.get_pixel_size()
+        cr.save()
+        cr.move_to(x, y)
+        PangoCairo.layout_path(cr, lay)
+        cr.set_line_width(2.0)
+        cr.set_source_rgba(color[0], color[1], color[2], 0.95)
+        cr.stroke_preserve()
+        cr.set_source_rgba(color[0], color[1], color[2], 0.10)
+        cr.set_line_width(10)
+        cr.stroke()
+        cr.restore()
+        return w, h
+
+
 # ---------------------------------------------------------------- 指针 S 表
 class SMeter(Gtk.DrawingArea):
     """参考图上那圈绿/黄/红刻度和指针。"""
@@ -561,6 +922,8 @@ class SMeter(Gtk.DrawingArea):
         H = self.get_allocated_height()
         bg = self.app.meter_rgb()
         ink = ink_for(bg)
+        if self.app.skin()["panel_style"] == "outline":
+            ink = self.app.area_rgb("gauge")
         hint = self.app.theme.get("meter_ink")
         if hint:
             c = hex_rgb(hint)
@@ -733,7 +1096,8 @@ class Spectrum(Gtk.DrawingArea):
     def _draw_trace(self, cr, seg, bot, strong, a):
         """一段趋势线：先填到底部，再描线。strong=False 时用很淡的颜色。"""
         if strong:
-            col = a.pal_hex("ink")
+            col = (a.area_rgb("spec") if a.skin()["panel_style"] == "outline"
+                   else a.pal_hex("ink"))
             fill_a = 0.16
             line_a = 0.92
         else:
@@ -772,14 +1136,27 @@ class Spectrum(Gtk.DrawingArea):
         pad = self.pad()
         top, bot = 10, H - 26
         lo, hi = a.span
-        cr.set_source_rgb(*a.pal_hex("panel"))
-        rounded(cr, 0, 0, W, H, 10)
-        cr.fill()
-        inkc = a.pal_hex("ink")
-        cr.set_source_rgba(inkc[0], inkc[1], inkc[2], 0.35)
-        rounded(cr, 0.5, 0.5, W - 1, H - 1, 6)
-        cr.set_line_width(1.5)
-        cr.stroke()
+        outline = a.skin()["panel_style"] == "outline"
+        inkc = a.area_rgb("spec") if outline else a.pal_hex("ink")
+        aa = a.area_a("spec")
+        if outline:
+            _rr = a.skin()["radius"]
+            cr.set_source_rgba(*a.pal_hex("panel"), 0.30)
+            rounded(cr, 0, 0, W, H, _rr)
+            cr.fill()
+            for w, al in ((7, 0.09 * aa), (1.6, 0.80 * aa)):
+                cr.set_source_rgba(inkc[0], inkc[1], inkc[2], al)
+                cr.set_line_width(w)
+                rounded(cr, 1, 1, W - 2, H - 2, _rr)
+                cr.stroke()
+        else:
+            cr.set_source_rgb(*a.pal_hex("panel"))
+            rounded(cr, 0, 0, W, H, 10)
+            cr.fill()
+            cr.set_source_rgba(inkc[0], inkc[1], inkc[2], 0.35)
+            rounded(cr, 0.5, 0.5, W - 1, H - 1, 6)
+            cr.set_line_width(1.5)
+            cr.stroke()
         # HUD 四角括号
         cr.set_source_rgba(inkc[0], inkc[1], inkc[2], 0.9)
         cr.set_line_width(2)
@@ -996,13 +1373,26 @@ class InfoStrip(Gtk.DrawingArea):
         H = self.get_allocated_height()
         ink = a.pal_hex("ink")
         dim = a.pal_hex("dim")
-        cr.set_source_rgb(*a.pal_hex("panel"))
-        rounded(cr, 0, 0, W, H, 6)
-        cr.fill()
-        cr.set_source_rgba(ink[0], ink[1], ink[2], 0.28)
-        rounded(cr, 0.5, 0.5, W - 1, H - 1, 6)
-        cr.set_line_width(1.2)
-        cr.stroke()
+        if a.skin()["panel_style"] == "outline":
+            ar = a.area_rgb("info")
+            aa = a.area_a("info")
+            ink = ar
+            cr.set_source_rgba(*a.pal_hex("panel"), 0.30)
+            rounded(cr, 0, 0, W, H, a.skin()["radius"])
+            cr.fill()
+            for w, al in ((6, 0.08 * aa), (1.5, 0.80 * aa)):
+                cr.set_source_rgba(ar[0], ar[1], ar[2], al)
+                cr.set_line_width(w)
+                rounded(cr, 1, 1, W - 2, H - 2, a.skin()["radius"])
+                cr.stroke()
+        else:
+            cr.set_source_rgb(*a.pal_hex("panel"))
+            rounded(cr, 0, 0, W, H, 6)
+            cr.fill()
+            cr.set_source_rgba(ink[0], ink[1], ink[2], 0.28)
+            rounded(cr, 0.5, 0.5, W - 1, H - 1, 6)
+            cr.set_line_width(1.2)
+            cr.stroke()
 
         ps = clean(a.radio.ps) or "----"
         pi = ("%04X" % a.radio.pi) if getattr(a.radio, "pi", 0) else "----"
@@ -1073,78 +1463,16 @@ class App(Gtk.Window):
             self.fatal("调台失败：%s" % e)
 
         self.apply_css()
-        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        root.set_border_width(14)
-        self.add(root)
+        overlay = Gtk.Overlay()
+        self.bgview = BackgroundView(self)
+        overlay.add(self.bgview)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        self.body.set_border_width(16)
+        overlay.add_overlay(self.body)
+        self.add(overlay)
 
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        right.set_size_request(440, -1)
-        root.pack_start(left, True, True, 0)
-        root.pack_end(right, False, False, 0)
-
-        self.lcd = LCD(self)
-        left.pack_start(self.lcd, False, False, 0)
-
-        spec_row = Gtk.Box(spacing=10)
-        self.spectrum_view = Spectrum(self)
-        spec_row.pack_start(self.spectrum_view, True, True, 0)
-        spec_row.pack_start(self.build_gainbox(), False, False, 0)
-        left.pack_start(spec_row, False, False, 0)
-
-
-        fn = Gtk.Box(spacing=8)
-        fn.set_homogeneous(True)
-        self.mono_btn = Gtk.ToggleButton(label="单声道")
-        self.mono_btn.get_style_context().add_class("fn")
-        self.mono_btn.connect("clicked", self.on_mono)
-        self.pause_btn = Gtk.Button(label="暂停")
-        self.pause_btn.get_style_context().add_class("fn")
-        self.pause_btn.connect("clicked", self.on_pause)
-        scan_btn = Gtk.Button(label="扫描存台")
-        scan_btn.get_style_context().add_class("fn")
-        scan_btn.connect("clicked", lambda *_: self.scan())
-        out_btn = Gtk.Button(label="输出")
-        out_btn.get_style_context().add_class("fn")
-        out_btn.connect("clicked", self.on_output)
-        color_btn = Gtk.Button(label="设置")
-        color_btn.get_style_context().add_class("fn")
-        color_btn.connect("clicked", self.open_settings)
-        sweep_btn = Gtk.Button(label="扫窗口")
-        sweep_btn.get_style_context().add_class("fn")
-        sweep_btn.set_tooltip_text("把当前显示的这段频率扫一遍（结果会保存）")
-        sweep_btn.connect("clicked", lambda *_: self.sweep_once())
-        rec_btn = Gtk.ToggleButton(label="录音")
-        rec_btn.get_style_context().add_class("fn")
-        rec_btn.set_tooltip_text("把当前 FM 声音录成 WAV（存到 ~/音乐）")
-        rec_btn.connect("toggled", self.on_record)
-        self.rec_btn = rec_btn
-        for w in (self.mono_btn, self.pause_btn, scan_btn, sweep_btn, rec_btn,
-                  out_btn, color_btn):
-            fn.pack_start(w, True, True, 0)
-        left.pack_start(fn, False, False, 0)
-
-        entry_row = Gtk.Box(spacing=10)
-        lbl = Gtk.Label(label="直接输入 MHz")
-        lbl.get_style_context().add_class("tag")
-        entry_row.pack_start(lbl, False, False, 0)
-        self.entry = Gtk.Entry()
-        self.entry.set_width_chars(7)
-        self.entry.set_placeholder_text("91.40")
-        self.entry.connect("activate", self.on_entry)
-        entry_row.pack_start(self.entry, False, False, 0)
-        self.out_label = Gtk.Label(label="")
-        self.out_label.get_style_context().add_class("tag")
-        entry_row.pack_end(self.out_label, False, False, 0)
-        left.pack_start(entry_row, False, False, 0)
-
-        self.info = InfoStrip(self)
-        left.pack_start(self.info, True, True, 0)
-
-        self.meter = SMeter(self)
-        right.pack_start(self.meter, False, False, 0)
-        right.pack_start(self.build_volrow(), False, False, 0)
-        right.pack_start(self.build_stationlist(), True, True, 0)
+        self.build_widgets()
+        self.build_layout()
 
         self.update_output_label()
         vol = self.read_volume()
@@ -1155,6 +1483,144 @@ class App(Gtk.Window):
         self.connect("destroy", self.on_destroy)
         self.install_signals()
         GLib.timeout_add(700, self.tick)
+
+    # ------------------------------------------------------------ 界面组装（皮肤驱动）
+    def build_widgets(self):
+        """把所有控件建一次；布局引擎只负责把它们摆到容器里。"""
+        self.lcd = LCD(self)
+        self.spectrum_view = Spectrum(self)
+        self.gainbox = self.build_gainbox()
+        self.info = InfoStrip(self)
+        self.meter = SMeter(self)
+        self.tileboard = TileBoard(self)
+        self.volrow = self.build_volrow()
+        self.stationlist = self.build_stationlist()
+
+        # 功能按钮行
+        self.fn_box = Gtk.Box(spacing=8)
+        self.fn_box.set_homogeneous(True)
+        self.mono_btn = Gtk.ToggleButton(label="单声道")
+        self.mono_btn.get_style_context().add_class("fn")
+        self.mono_btn.connect("clicked", self.on_mono)
+        self.pause_btn = Gtk.Button(label="暂停")
+        self.pause_btn.get_style_context().add_class("fn")
+        self.pause_btn.connect("clicked", self.on_pause)
+        scan_btn = Gtk.Button(label="扫描存台")
+        scan_btn.get_style_context().add_class("fn")
+        scan_btn.connect("clicked", lambda *_: self.scan())
+        sweep_btn = Gtk.Button(label="扫窗口")
+        sweep_btn.get_style_context().add_class("fn")
+        sweep_btn.set_tooltip_text("把当前显示的这段频率扫一遍（结果会保存）")
+        sweep_btn.connect("clicked", lambda *_: self.sweep_once())
+        self.rec_btn = Gtk.ToggleButton(label="录音")
+        self.rec_btn.get_style_context().add_class("fn")
+        self.rec_btn.set_tooltip_text("把当前 FM 声音录成 WAV（存到 ~/音乐）")
+        self.rec_btn.connect("toggled", self.on_record)
+        out_btn = Gtk.Button(label="输出")
+        out_btn.get_style_context().add_class("fn")
+        out_btn.connect("clicked", self.on_output)
+        color_btn = Gtk.Button(label="设置")
+        color_btn.get_style_context().add_class("fn")
+        color_btn.connect("clicked", self.open_settings)
+        for w in (self.mono_btn, self.pause_btn, scan_btn, sweep_btn, self.rec_btn,
+                  out_btn, color_btn):
+            self.fn_box.pack_start(w, True, True, 0)
+
+        # 直接输入 + 输出方式
+        self.entry_box = Gtk.Box(spacing=10)
+        lbl = Gtk.Label(label="直接输入 MHz")
+        lbl.get_style_context().add_class("tag")
+        self.entry_box.pack_start(lbl, False, False, 0)
+        self.entry = Gtk.Entry()
+        self.entry.set_width_chars(7)
+        self.entry.set_placeholder_text("91.40")
+        self.entry.connect("activate", self.on_entry)
+        self.entry_box.pack_start(self.entry, False, False, 0)
+        self.out_label = Gtk.Label(label="")
+        self.out_label.get_style_context().add_class("tag")
+        self.entry_box.pack_end(self.out_label, False, False, 0)
+
+    def _clear(self, box):
+        for ch in box.get_children():
+            box.remove(ch)
+
+    def build_layout(self):
+        """按皮肤的 layout 字段换排版：功能控件都是同一批，只是换个摆法。"""
+        if not hasattr(self, "body"):
+            return
+        layout = self.skin()["layout"]
+        self._clear(self.body)
+        for b in (self.body,):
+            b.set_orientation(Gtk.Orientation.HORIZONTAL)
+            b.set_spacing(16)
+            b.set_border_width(16)
+
+        if layout == "tiles":
+            self.lcd.mode = "plain"
+            self.body.set_orientation(Gtk.Orientation.VERTICAL)
+            self.body.pack_start(self.tileboard, False, False, 0)
+            mid = Gtk.Box(spacing=16)
+            mid.pack_start(self.spectrum_view, True, True, 0)
+            mid.pack_start(self.stationlist, False, False, 0)
+            self.stationlist.set_size_request(460, -1)
+            self.body.pack_start(mid, True, True, 0)
+            self.body.pack_start(self.fn_box, False, False, 0)
+            self.lcd.hide()
+
+        elif layout == "paper":
+            self.lcd.mode = "plain"
+            self.lcd.set_size_request(-1, 300)
+            self.body.set_orientation(Gtk.Orientation.VERTICAL)
+            self.body.pack_start(self.lcd, False, False, 0)
+            self.spectrum_view.set_size_request(-1, 200)
+            self.body.pack_start(self.spectrum_view, True, True, 0)
+            low = Gtk.Box(spacing=16)
+            self.stationlist.set_size_request(-1, 200)
+            low.pack_start(self.stationlist, True, True, 0)
+            self.volrow.set_size_request(220, -1)
+            low.pack_start(self.volrow, False, False, 0)
+            self.body.pack_start(low, False, False, 0)
+            self.body.pack_start(self.entry_box, False, False, 0)
+            self.body.pack_start(self.fn_box, False, False, 0)
+
+        elif layout == "console":
+            self.lcd.mode = "bare"
+            self.lcd.set_size_request(-1, 230)
+            self.body.set_orientation(Gtk.Orientation.VERTICAL)
+            self.body.set_spacing(10)
+            self.body.pack_start(self.lcd, False, False, 0)
+            self.spectrum_view.set_size_request(-1, 200)
+            self.body.pack_start(self.spectrum_view, True, True, 0)
+            self.stationlist.set_size_request(-1, 190)
+            self.body.pack_start(self.stationlist, False, False, 0)
+            self.body.pack_start(self.entry_box, False, False, 0)
+            self.body.pack_start(self.fn_box, False, False, 0)
+
+        else:                                    # classic
+            self.lcd.mode = "panel"
+            self.lcd.set_size_request(-1, 240)
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            right.set_size_request(440, -1)
+            self.body.pack_start(left, True, True, 0)
+            self.body.pack_end(right, False, False, 0)
+            left.pack_start(self.lcd, False, False, 0)
+            spec_row = Gtk.Box(spacing=10)
+            self.spectrum_view.set_size_request(-1, 300)
+            spec_row.pack_start(self.spectrum_view, True, True, 0)
+            spec_row.pack_start(self.gainbox, False, False, 0)
+            left.pack_start(spec_row, False, False, 0)
+            left.pack_start(self.fn_box, False, False, 0)
+            left.pack_start(self.entry_box, False, False, 0)
+            left.pack_start(self.info, True, True, 0)
+            right.pack_start(self.meter, False, False, 0)
+            right.pack_start(self.volrow, False, False, 0)
+            right.pack_start(self.stationlist, True, True, 0)
+
+        self.body.set_size_request(-1, -1)
+        self.body.show_all()
+        if layout == "tiles":
+            self.lcd.hide()
 
     # ------------------------------------------------------------ 键盘快捷键
     def on_key(self, _w, ev):
@@ -1662,12 +2128,54 @@ class App(Gtk.Window):
                     pass
         return out
 
-    def ui_mode(self):
-        ui = self.theme.get("ui", "dark")
-        return ui if ui in PALETTE else "dark"
+    # ---- 皮肤（只影响外观） ----
+    def skin(self):
+        return SKIN_DEFS.get(self.theme.get("skin", SKIN_DEFAULT),
+                             SKIN_DEFS[SKIN_DEFAULT])
+
+    def skin_key(self):
+        return self.skin()["key"]
 
     def pal(self, key):
-        return PALETTE[self.ui_mode()][key]
+        return self.skin()["pal"][key]
+
+    # ---- 分区颜色与透明度（荧光线框用；其它皮肤也认，只是默认 100%）----
+    def area(self, key):
+        conf = dict(DEFAULT_AREAS.get(key, {"color": "#22e6ff", "alpha": 100}))
+        conf.update((self.theme.get("areas") or {}).get(key) or {})
+        return conf
+
+    def area_rgb(self, key):
+        return hex_rgb(self.area(key)["color"])
+
+    def area_a(self, key, base=1.0):
+        return base * max(0, min(100, self.area(key)["alpha"])) / 100.0
+
+    def set_area(self, key, color=None, alpha=None):
+        areas = self.theme.setdefault("areas", {})
+        cur = dict(areas.get(key) or {})
+        if color is not None:
+            cur["color"] = rgb_hex(color)
+        if alpha is not None:
+            cur["alpha"] = int(max(0, min(100, alpha)))
+        areas[key] = cur
+        self.save_theme()
+        self.apply_css()
+        if hasattr(self, "bgview"):
+            self.bgview.queue_draw()
+        self.queue_draws()
+
+    def bg_conf(self):
+        conf = dict(DEFAULT_BG)
+        conf.update(self.theme.get("bgconf") or {})
+        return conf
+
+    def set_bg(self, **kw):
+        conf = self.theme.setdefault("bgconf", {})
+        conf.update(kw)
+        self.save_theme()
+        if hasattr(self, "bgview"):
+            self.bgview.queue_draw()
 
     def pal_hex(self, key):
         val = self.pal(key)
@@ -1676,7 +2184,7 @@ class App(Gtk.Window):
         return val
 
     def apply_css(self):
-        css = build_css(self.ui_mode())
+        css = build_css(self.skin(), {k: self.area(k) for k in DEFAULT_AREAS})
         provider = Gtk.CssProvider()
         provider.load_from_data(css.encode())
         screen = Gdk.Screen.get_default()
@@ -1686,10 +2194,43 @@ class App(Gtk.Window):
             screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
         self._css_provider = provider
 
-    def set_ui_mode(self, ui):
-        self.theme["ui"] = ui
+    def set_skin(self, key):
+        """换皮肤：只换外观（调色/字体/背景/排版），功能完全不动。"""
+        if key not in SKIN_DEFS:
+            return
+        self.theme["skin"] = key
         self.save_theme()
         self.apply_css()
+        if hasattr(self, "bgview"):
+            self.bgview.queue_draw()
+        if hasattr(self, "body"):
+            self.build_layout()
+        self.queue_draws()
+        self.hint = "皮肤：%s" % SKIN_DEFS[key]["name"]
+
+    def on_skin_toggled(self, btn, key):
+        if btn.get_active():
+            self.set_skin(key)
+
+    def on_spec_toggled(self, btn, key):
+        if not btn.get_active():
+            return
+        self.theme["spec"] = key
+        self.save_theme()
+        if hasattr(self, "spectrum_view"):
+            self.spectrum_view.queue_draw()
+
+    def reset_look(self):
+        self.theme.update(DEFAULT_THEME)
+        self.theme["areas"] = {}
+        self.theme["bgconf"] = {}
+        self.theme["skin"] = SKIN_DEFAULT
+        self.save_theme()
+        self.apply_css()
+        if hasattr(self, "bgview"):
+            self.bgview.queue_draw()
+        if hasattr(self, "body"):
+            self.build_layout()
         self.queue_draws()
 
     def lcd_rgb(self):
@@ -1707,51 +2248,140 @@ class App(Gtk.Window):
         self.queue_draws()
 
     def open_settings(self, _b=None):
-        dlg = Gtk.Dialog(title="设置 · 显示颜色 / 界面主题 / 频谱样式", transient_for=self, modal=True)
-        dlg.set_default_size(560, -1)
+        """设置对话框：皮肤 / 每个功能区的颜色和透明度 / 背景 / 频谱样式。"""
+        dlg = Gtk.Dialog(title="设置 · 皮肤 / 分区颜色与透明度 / 背景",
+                         transient_for=self, modal=True)
+        dlg.set_default_size(760, 780)
         dlg.add_button("关闭", Gtk.ResponseType.CLOSE)
-        area = dlg.get_content_area()
-        area.set_border_width(18)
-        area.set_spacing(12)
+        outer = dlg.get_content_area()
+        outer.set_border_width(14)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        outer.pack_start(scroll, True, True, 0)
+        area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        area.set_border_width(6)
+        scroll.add(area)
 
-        note = Gtk.Label()
-        note.set_markup("界面有三套霓虹配色（日间 / 赛博青 / 紫青），"
-                        "两块屏的底色另外单独可调，屏里的文字会自动选深/浅色保证对比度。")
-        note.set_line_wrap(True)
+        def title(text):
+            lbl = Gtk.Label()
+            lbl.set_markup("<b>%s</b>" % text)
+            lbl.set_xalign(0)
+            area.pack_start(lbl, False, False, 0)
+
+        # ---------------- 皮肤（界面显示，与功能无关） ----------------
+        title("皮肤（界面显示，随时可换，功能不变）")
+        sgrid = Gtk.Grid(row_spacing=8, column_spacing=8)
+        sgrid.set_column_homogeneous(True)
+        for i, key in enumerate(SKIN_ORDER):
+            sk = SKIN_DEFS[key]
+            b = Gtk.ToggleButton(label=sk["name"])
+            b.get_style_context().add_class("fn")
+            b.set_active(self.skin_key() == key)
+            b.connect("toggled", self.on_skin_toggled, key)
+            sgrid.attach(b, i % 3, i // 3, 1, 1)
+        area.pack_start(sgrid, False, False, 0)
+
+        # ---------------- 分区颜色与透明度 ----------------
+        title("功能区颜色与透明度（荧光线框皮肤最明显）")
+        note = Gtk.Label(label="每个面板可以单独配色和调透明度；100% = 完全不透明。")
         note.set_xalign(0)
+        note.set_line_wrap(True)
+        note.get_style_context().add_class("tag")
         area.pack_start(note, False, False, 0)
 
-        grid = Gtk.Grid(row_spacing=12, column_spacing=14)
-        for row, (key, label) in enumerate((("lcd", "主显示屏（频率）"),
-                                            ("meter", "信号表盘"))):
-            lbl = Gtk.Label(label=label)
+        for key, name in AREA_NAMES:
+            row = Gtk.Box(spacing=10)
+            lbl = Gtk.Label(label=name)
             lbl.set_xalign(0)
-            btn = Gtk.ColorButton()
-            btn.set_use_alpha(False)
-            btn.set_rgba(Gdk.RGBA(*hex_rgb(self.theme.get(key, "#808080")), 1.0))
-            btn.connect("color-set", lambda b, k=key: self.set_screen_color(k, (
-                b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue)))
-            grid.attach(lbl, 0, row, 1, 1)
-            grid.attach(btn, 1, row, 1, 1)
-        area.pack_start(grid, False, False, 0)
+            lbl.set_size_request(120, -1)
+            row.pack_start(lbl, False, False, 0)
+            cb = Gtk.ColorButton()
+            cb.set_use_alpha(False)
+            conf = self.area(key)
+            cb.set_rgba(Gdk.RGBA(*hex_rgb(conf["color"]), 1.0))
+            cb.connect("color-set", lambda b, k=key: self.set_area(
+                k, color=(b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue)))
+            row.pack_start(cb, False, False, 0)
+            sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            sc.set_value(conf["alpha"])
+            sc.set_size_request(220, -1)
+            sc.set_draw_value(True)
+            row.pack_start(sc, True, True, 0)
+            sc.connect("value-changed", lambda w2, k=key: self.set_area(
+                k, alpha=int(w2.get_value())))
+            area.pack_start(row, False, False, 0)
 
-        uibox = Gtk.Box(spacing=10)
-        uilbl = Gtk.Label(label="界面主题")
-        uilbl.set_xalign(0)
-        uibox.pack_start(uilbl, False, False, 0)
-        for key, name in (("light", "日间（冷白）"), ("dark", "赛博（青/品红）"),
-                          ("violet", "紫青（合成波）")):
-            b = Gtk.ToggleButton(label=name)
-            b.get_style_context().add_class("fn")
-            b.set_active(self.ui_mode() == key)
-            b.connect("toggled", self.on_ui_toggled, key)
-            uibox.pack_start(b, True, True, 0)
-        area.pack_start(uibox, False, False, 0)
+        # ---------------- 背景 ----------------
+        title("背景")
+        bconf = self.bg_conf()
+        brow = Gtk.Box(spacing=10)
+        mode_lbl = Gtk.Label(label="背景样式")
+        mode_lbl.set_size_request(120, -1)
+        mode_lbl.set_xalign(0)
+        brow.pack_start(mode_lbl, False, False, 0)
+        combo = Gtk.ComboBoxText()
+        for mid, mname in (("space", "星空（默认）"), ("color", "纯色"),
+                           ("gradient", "渐变"), ("image", "图片")):
+            combo.append(mid, mname)
+        combo.set_active_id(bconf["mode"])
+        combo.connect("changed", lambda c: self.set_bg(mode=c.get_active_id()))
+        brow.pack_start(combo, True, True, 0)
+        area.pack_start(brow, False, False, 0)
 
+        crow = Gtk.Box(spacing=10)
+        c1 = Gtk.Label(label="背景色")
+        c1.set_size_request(120, -1)
+        c1.set_xalign(0)
+        crow.pack_start(c1, False, False, 0)
+        cb1 = Gtk.ColorButton()
+        cb1.set_rgba(Gdk.RGBA(*hex_rgb(bconf["color"]), 1.0))
+        cb1.connect("color-set", lambda b: self.set_bg(color=rgb_hex((
+            b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue))))
+        crow.pack_start(cb1, False, False, 0)
+        c2 = Gtk.Label(label="渐变第二色")
+        c2.set_xalign(0)
+        crow.pack_start(c2, False, False, 0)
+        cb2 = Gtk.ColorButton()
+        cb2.set_rgba(Gdk.RGBA(*hex_rgb(bconf["color2"]), 1.0))
+        cb2.connect("color-set", lambda b: self.set_bg(color2=rgb_hex((
+            b.get_rgba().red, b.get_rgba().green, b.get_rgba().blue))))
+        crow.pack_start(cb2, False, False, 0)
+        area.pack_start(crow, False, False, 0)
+
+        irow = Gtk.Box(spacing=10)
+        i1 = Gtk.Label(label="背景图片")
+        i1.set_size_request(120, -1)
+        i1.set_xalign(0)
+        irow.pack_start(i1, False, False, 0)
+        fb = Gtk.FileChooserButton(title="选背景图片",
+                                   action=Gtk.FileChooserAction.OPEN)
+        flt = Gtk.FileFilter()
+        flt.set_name("图片")
+        flt.add_mime_type("image/png")
+        flt.add_mime_type("image/jpeg")
+        fb.add_filter(flt)
+        if bconf.get("image") and os.path.exists(bconf["image"]):
+            fb.set_filename(bconf["image"])
+        fb.connect("file-set", lambda _b: self.set_bg(
+            mode="image", image=fb.get_filename()))
+        irow.pack_start(fb, True, True, 0)
+        area.pack_start(irow, False, False, 0)
+
+        drow = Gtk.Box(spacing=10)
+        d1 = Gtk.Label(label="背景压暗")
+        d1.set_size_request(120, -1)
+        d1.set_xalign(0)
+        drow.pack_start(d1, False, False, 0)
+        dsc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 90, 1)
+        dsc.set_value(bconf["dim"])
+        dsc.set_draw_value(True)
+        dsc.connect("value-changed", lambda w2: self.set_bg(dim=int(w2.get_value())))
+        drow.pack_start(dsc, True, True, 0)
+        area.pack_start(drow, False, False, 0)
+
+        # ---------------- 频谱样式 ----------------
+        title("频谱显示")
         pbox = Gtk.Box(spacing=10)
-        plbl2 = Gtk.Label(label="频谱样式")
-        plbl2.set_xalign(0)
-        pbox.pack_start(plbl2, False, False, 0)
         for key, name in SPEC_STYLES:
             b = Gtk.ToggleButton(label=name)
             b.get_style_context().add_class("fn")
@@ -1760,42 +2390,14 @@ class App(Gtk.Window):
             pbox.pack_start(b, True, True, 0)
         area.pack_start(pbox, False, False, 0)
 
-        presets = Gtk.Box(spacing=8)
-        plbl = Gtk.Label(label="预设")
-        plbl.get_style_context().add_class("tag")
-        presets.pack_start(plbl, False, False, 0)
-        for name, lcd, meter in (("军绿", "#b9e34d", "#deddd6"),
-                                 ("琥珀", "#ffb000", "#f2e6cf"),
-                                 ("冰蓝", "#8fd6ff", "#e2eef4"),
-                                 ("纸白", "#f2f2f2", "#e8e8e5"),
-                                 ("夜间", "#2b2b2b", "#242424")):
-            b = Gtk.Button(label=name)
-            b.get_style_context().add_class("fn")
-            b.connect("clicked", lambda _x, l=lcd, m=meter: (
-                self.theme.update({"lcd": l, "meter": m}),
-                self.save_theme(), self.queue_draws()))
-            presets.pack_start(b, True, True, 0)
-        area.pack_start(presets, False, False, 0)
-
-        reset = Gtk.Button(label="恢复默认")
+        reset = Gtk.Button(label="恢复默认外观")
         reset.get_style_context().add_class("fn")
-        reset.connect("clicked", lambda *_: (
-            self.theme.update(DEFAULT_THEME), self.save_theme(), self.queue_draws()))
+        reset.connect("clicked", lambda *_: self.reset_look())
         area.pack_start(reset, False, False, 0)
 
         dlg.show_all()
         dlg.run()
         dlg.destroy()
-
-    def on_spec_toggled(self, btn, key):
-        if btn.get_active():
-            self.theme["spec"] = key
-            self.save_theme()
-            self.spectrum_view.queue_draw()
-
-    def on_ui_toggled(self, btn, key):
-        if btn.get_active():
-            self.set_ui_mode(key)
 
     def save_spectrum(self):
         save_json(SPECTRUM, {str(f): s for f, s in self.spectrum.items()})
@@ -2100,6 +2702,9 @@ class App(Gtk.Window):
     # ------------------------------------------------------------ 周期刷新
     def queue_draws(self):
         for w in (self.lcd, self.meter):
+            if hasattr(self, "tileboard"):
+                break
+        for w in (self.lcd, self.meter, getattr(self, "tileboard", self.lcd)):
             w.queue_draw()
 
     def tick(self):
@@ -2131,6 +2736,7 @@ class App(Gtk.Window):
         if mkey != getattr(self, "_meter_key", None):
             self._meter_key = mkey
             self.meter.queue_draw()
+            self.tileboard.queue_draw()
         # 频谱只在"指针/窗口/门限/数据"变化时才重画（待机基本不烧 CPU）
         sk = (self.radio.freq, tuple(self.span), round(self.squelch_db()),
               round(self.theme.get("gain", 24)), len(self.spectrum),
