@@ -32,7 +32,7 @@ FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk lidpower"
 [ -x /usr/local/bin/gemini-battery-profile ] && FEATURES="$FEATURES bat37"
 # 合盖省电的子项：合盖时关/降什么（具体值写在 /etc/gemini/lid-power.conf）
 [ -x /usr/local/bin/gemini-lid-power ] &&
-	FEATURES="$FEATURES lidgpu lidwifi lidbt lidcpuoff"
+	FEATURES="$FEATURES lidgpu lidwifi lidbt lidcpuoff lidkbd"
 
 # Wi-Fi power save is driver dependent: mt6797-wifi rejects it with
 # "Operation not supported", so do not offer a switch that can never work.
@@ -68,7 +68,7 @@ known_feature() {
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
 	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37) echo 0 ;;
-	lidpower|lidgpu|lidwifi|lidbt|lidcpuoff) echo 0 ;;
+	lidpower|lidgpu|lidwifi|lidbt|lidcpuoff|lidkbd) echo 0 ;;
 	*)                               echo 1 ;;
 	esac
 }
@@ -141,6 +141,7 @@ feat_name() {
 	lidwifi)    echo "合盖时关 WiFi" ;;
 	lidbt)      echo "合盖时停蓝牙" ;;
 	lidcpuoff)  echo "合盖时把 A72 大核下线" ;;
+	lidkbd)     echo "合盖时锁住内置键盘" ;;
 	*)          echo "$1" ;;
 	esac
 }
@@ -168,6 +169,7 @@ feat_short() {
 	lidwifi)    echo "合盖关 WiFi" ;;
 	lidbt)      echo "合盖停蓝牙" ;;
 	lidcpuoff)  echo "合盖下线大核" ;;
+	lidkbd)     echo "合盖锁键盘" ;;
 	*)          echo "$1" ;;
 	esac
 }
@@ -193,6 +195,7 @@ feat_desc() {
 	lidwifi)    echo "开（默认）=合盖时 nmcli radio wifi off，开盖（或 15 分钟救生定时器）自动开回来。⚠️ 合盖后 ssh / RDP 会断，要合盖后仍能远程就把这项关掉" ;;
 	lidbt)      echo "开（默认）=合盖时停掉 bluetooth.service，开盖自动启回来；蓝牙键鼠要重连 1-2 秒" ;;
 	lidcpuoff)  echo "开（默认）=合盖时把 cpu8/9（A72）直接下线，开盖重新上电（实测在线核 0-9 正常恢复）；关=只把 policy8 压到最低 OPP 338 MHz" ;;
+	lidkbd)     echo "开（默认）=合盖时把内置键盘的驱动 unbind，开盖再 bind。机身合上会压住按键，实测会不停往当前窗口灌字符（2026-11-09）；只动 keyboard-matrix，电源键（mtk-pmic-keys）不受影响，合盖时仍能长按电源关机" ;;
 	lidpower)   echo "开（默认）=合盖时背光归零、CPU 压到 eco 档，开盖恢复原亮度与全频段；每次合盖都会 arm 一个 /etc/gemini/lid-power.conf 里 MAX_DARK_SEC（默认 900 秒）的救生定时器，到点无条件点亮，防止无人值守时卡在黑屏。手工恢复：gemini-lid-power opened" ;;
 	*)          echo "" ;;
 	esac
@@ -400,10 +403,12 @@ get_lidgpu()  { [ "$(lid_var LID_GPU_PARK 1)" = 1 ]; }
 get_lidwifi() { [ "$(lid_var LID_WIFI 0)" = 1 ]; }
 get_lidbt()   { [ "$(lid_var LID_BT 0)" = 1 ]; }
 get_lidcpuoff() { [ "$(lid_var LID_CPU_PARK cap)" = offline ]; }
+get_lidkbd()  { [ "$(lid_var LID_KB_LOCK 1)" = 1 ]; }
 do_lidgpu()   { lid_set LID_GPU_PARK "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
 do_lidwifi()  { lid_set LID_WIFI "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
 do_lidbt()    { lid_set LID_BT "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
 do_lidcpuoff() { lid_set LID_CPU_PARK "$([ "${1:-}" = 0 ] && echo offline || echo cap)"; }
+do_lidkbd()   { lid_set LID_KB_LOCK "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
 
 do_als()     { sensor_set sensortek,stk3310 "$1"; }
 do_accel()   { sensor_set bosch,bmi160 "$1"; }
@@ -679,21 +684,27 @@ do_finish() {
 do_menu() {
 	while :; do
 		title="Gemini PDA 设置 SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel) CPU$(MARK cpu) GPU$(MARK gpu)"
+		# 菜单项用数组拼：**「恢复默认」永远固定在倒数第二个**（最后一项是 <完成>），
+		# 以后新增条目只要往 ITEMS 里 append（编号取没被占用的），不要再手写整张表，
+		# 否则又会出现"新增功能后恢复默认跑到中间"的问题（2026-11-09 用户要求）。
+		local ITEMS=(
+			"1" "系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒"
+			"2" "硬件开关   传感器 / 大核 / CPU / GPU / 插耳机也能外放"
+			"3" "当前状态   列出全部开关与重启提示"
+			"4" "系统信息   内核 / 电池 / 网络"
+			"6" "编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
+			"7" "合盖省电   背光/GPU/大核/关 WiFi/停蓝牙/锁键盘$(MARK lidpower)"
+		)
+		ITEMS+=("5" "恢复默认")
+		ITEMS+=("0" "<完成>")
 		choice=$($TUI --title "$title" --menu \
 			"选择项目（标题栏显示当前开关状态，[ ] 关 / [*] 开）" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" \
-			"1" "系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒" \
-			"2" "硬件开关   传感器 / 大核 / CPU / GPU / 插耳机也能外放" \
-			"3" "当前状态   列出全部开关与重启提示" \
-			"4" "系统信息   内核 / 电池 / 网络" \
-			"5" "恢复默认" \
-			"6" "编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）" \
-			"7" "合盖省电   背光/GPU/大核/关 WiFi/停蓝牙$(MARK lidpower)" \
-			"0" "<完成>" 3>&1 1>&2 2>&3) || do_finish
+			"${ITEMS[@]}" 3>&1 1>&2 2>&3) || do_finish
 		case "${choice:-}" in
 		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
 		2) GROUP_IDS="als accel a72 cpu gpu spk bat37 touchpad gnss"; do_group "硬件开关" ;;
-		7) GROUP_IDS="lidpower lidgpu lidwifi lidbt lidcpuoff"; do_group "合盖省电" ;;
+		7) GROUP_IDS="lidpower lidgpu lidwifi lidbt lidcpuoff lidkbd"; do_group "合盖省电" ;;
 		3) do_status ;;
 		4) do_info ;;
 		5) do_reset ;;

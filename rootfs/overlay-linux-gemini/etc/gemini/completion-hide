@@ -1,0 +1,48 @@
+# 这些 gemini-* 命令不再出现在 shell 补全里（它们仍然可以直接执行）。
+#
+# 为什么：`gemini<TAB>` 会一次列出几十个候选，其中大部分是"已经被 gemini-config
+# 收纳的功能"或者只给 systemd 用的内部守护脚本，日常根本不用手敲（2026-11-09 用户要求）。
+# 想加/减就改这个文件，zsh 的补全过滤（~/.zshrc 里的 ignored-patterns）会在下一次
+# 开新 shell 时按它生成，不需要改脚本。用 `ls /usr/local/bin/gemini-*` 看全量。
+#
+# --- 已经被 gemini-config 收纳的功能命令（别再当快捷命令用） ---
+gemini-bt
+gemini-wifi-power
+gemini-time-sync
+gemini-cpufreq
+gemini-gpu-freq
+gemini-audio
+gemini-gnss
+gemini-battery-profile
+gemini-lid-power
+#
+# --- 只给 systemd / 其它脚本调用的内部件 ---
+gemini-a72-online
+gemini-boot-boost
+gemini-bootlog-push
+gemini-display-daemon
+gemini-dvfsp-late-probe
+gemini-fg-log
+gemini-firstboot-resize
+gemini-forward-early-log
+gemini-gnss-nmea
+gemini-gnss-tray
+gemini-gnssd
+gemini-image-patches
+gemini-kde-rotation
+gemini-kos-wait
+gemini-libs-preload
+gemini-lid-watch
+gemini-output-rotate
+gemini-pstore-forward
+gemini-rdp-certgen
+gemini-remote-exec
+gemini-scale-guard
+gemini-session-guard
+gemini-swapfile
+gemini-touchpad-check
+gemini-usb-gateway
+gemini-wifi-bestap
+gemini-wifi-mac
+gemini-wifi-start
+gemini-radio-skins*

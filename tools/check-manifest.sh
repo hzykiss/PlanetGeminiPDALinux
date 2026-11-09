@@ -109,6 +109,12 @@ while read -r f; do
 done < <(find "$OVERLAY/etc/ssh/sshd_config.d" -name '*.conf' -type f 2>/dev/null | sort)
 # 内存/电源这类"系统级调参"文件（sysctl、environment.d）同样必须登记：
 # 2026-11-09 就出现过"写了 60-gemini-malloc.conf 却没进镜像"的隐患，靠这条兜住。
+# /etc/gemini 下的功能数据文件（开关状态、补全屏蔽名单、合盖配置…）也要登记：
+# 它们决定了 gemini-config 的行为，漏掉就是"改了却没进镜像"。
+while read -r f; do
+	rel=${f#"$OVERLAY"/}
+	printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
+done < <(find "$OVERLAY/etc/gemini" -maxdepth 1 -type f 2>/dev/null | sort)
 for d in "$OVERLAY/etc/sysctl.d" "$OVERLAY/etc/environment.d"; do
 	while read -r f; do
 		rel=${f#"$OVERLAY"/}

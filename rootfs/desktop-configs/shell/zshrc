@@ -26,6 +26,18 @@ fi
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 
+# --- 补全里不再列出已经被 gemini-config 收纳的命令 / 内部守护脚本 --------------
+# 名单在 /etc/gemini/completion-hide（一行一个，允许 # 注释）；改完开新 shell 生效。
+# 只是"不显示在补全候选里"，命令本身照样能执行。
+if [[ -r /etc/gemini/completion-hide ]]; then
+  typeset -a _gemini_hide
+  _gemini_hide=( ${(f)"$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' /etc/gemini/completion-hide 2>/dev/null)"} )
+  if (( ${#_gemini_hide} )); then
+    zstyle ':completion:*:*:-command-:*' ignored-patterns "(${(j:|:)_gemini_hide})"
+  fi
+  unset _gemini_hide
+fi
+
 # --- prompt -------------------------------------------------------------
 if [[ -r /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme ]]; then
   source /usr/share/zsh-theme-powerlevel10k/powerlevel10k.zsh-theme

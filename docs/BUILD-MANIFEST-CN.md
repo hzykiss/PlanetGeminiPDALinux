@@ -300,6 +300,9 @@ cfg etc/systemd/user/plasma-kded6.service.d/55-malloc.conf
 cfg etc/sysctl.d/60-gemini-zram.conf
 cfg etc/environment.d/60-gemini-malloc.conf
 cfg etc/environment.d/50-gemini-codecs.conf
+cfg etc/gemini/battery-profile
+cfg etc/gemini/completion-hide
+cfg etc/gemini/lid-power.conf
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audit

@@ -28,6 +28,10 @@
 #   LID_CPU_PARK=cap    大核（policy8）压到最低 OPP；=offline 则把 cpu8/9 直接下线
 #                       （更省，但 A72 集群的掉电/上电在 mainline 没验证过，默认 cap）
 #   LID_RADIO=0         1 = 合盖时关掉 WiFi + 蓝牙（最大续航，但合盖后就远程连不上了）
+#   LID_KB_LOCK=1       合盖时把内置键盘的驱动 unbind（开盖再 bind）——合盖后机身会
+#                       压住键盘，实测会不停往当前窗口灌字符（2026-11-09 用户报的）。
+#                       只动 keyboard-matrix（AW9523 矩阵键盘），电源键（mtk-pmic-keys）
+#                       不受影响，所以合盖时仍能长按电源关机/开机。
 # 没有真 suspend：这台机器没有 cpuidle、SPM 没移植，`echo mem > /sys/power/state`
 # 会把机器挂死（vendor PSCI 的 0x0010000 直接卡在 BL31）。所以上面只是"把能关的关掉"。
 #
@@ -49,6 +53,7 @@ LID_GPU_PARK=1
 LID_CPU_PARK=cap
 LID_WIFI=0
 LID_BT=0
+LID_KB_LOCK=1
 GPU_DEV=/sys/class/devfreq/13040000.gpu
 # 老版本只有一个 LID_RADIO 总开关，保留兼容
 [ "${LID_RADIO:-0}" = 1 ] && LID_WIFI=1 && LID_BT=1
@@ -92,6 +97,37 @@ cpu_mode() {
 min_opp() { # <频率列表文件>
 	awk '{for (i = 1; i <= NF; i++) { v = $i + 0; if (v > 0 && (min == "" || v < min)) min = v }}
 	     END { if (min != "") print min }' "$1" 2>/dev/null
+}
+
+# ---- 合盖锁键盘：机身压住按键会一直输入文本，只能把驱动摘掉 -------------
+KBD_DRV=/sys/bus/platform/drivers/matrix-keypad
+KBD_DEV=keyboard-matrix
+KBD_STATE=/run/gemini-lid-power.kbd
+
+kbd_locked() { [ -f "$KBD_STATE" ]; }
+
+kbd_lock() {
+	[ "$LID_KB_LOCK" = 1 ] || return 0
+	[ -w "$KBD_DRV/unbind" ] || { log "锁键盘：$KBD_DRV/unbind 不可写，跳过"; return 0; }
+	# 驱动是内建的，但平台设备仍可 unbind；unbind 后 /dev/input 里的事件节点消失，
+	# keyd 也随之失效，于是合盖压住的按键不会变成文本。
+	if printf '%s\n' "$KBD_DEV" > "$KBD_DRV/unbind" 2>/dev/null; then
+		: > "$KBD_STATE"
+		log "合盖：内置键盘已锁定（unbind $KBD_DEV）"
+	else
+		log "警告：锁键盘失败（unbind $KBD_DEV 返回错误）"
+	fi
+}
+
+kbd_unlock() {
+	kbd_locked || return 0
+	if printf '%s\n' "$KBD_DEV" > "$KBD_DRV/bind" 2>/dev/null; then
+		rm -f "$KBD_STATE"
+		log "开盖：内置键盘已解锁（bind $KBD_DEV）"
+	else
+		# bind 失败时留着标记，让 status / 下次开盖继续重试
+		log "警告：解锁键盘失败（bind $KBD_DEV）——可用 gemini-lid-power opened 重试"
+	fi
 }
 
 # ---- 深省电：GPU 停低频档 / 大核压底或下线 / 可选关无线 -------------------
@@ -216,6 +252,7 @@ do_closed() {
 	fi
 	cpu_mode eco
 	deep_on
+	kbd_lock
 	# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
 	arm_restore "$max_dark"
 }
@@ -233,6 +270,7 @@ do_opened() {
 		log "开盖：没有记录的亮度，保持当前亮度不动"
 	fi
 	deep_off
+	kbd_unlock
 	cpu_mode full
 	cancel_restore
 }

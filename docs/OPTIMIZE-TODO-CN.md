@@ -1319,3 +1319,68 @@ hub 地址/端口寄存器也确实写了（`2254-2264` / `774-775` / `555-556`�
   若要长期稳定，需要定时重启 plasmashell（见 `gemini-plasmashell-guard` 的讨论）或定位漏点。
 - 屏蔽 coredump-pickup 后不会有 DrKonqi 弹窗，需要时用 `coredumpctl`。
 
+## 25. ✅ 合盖锁键盘 / gemini-config 菜单顺序 / 补全去重（2026-11-09）
+
+三件小但很影响日常的改动。
+
+### 25.1 合盖时锁住内置键盘
+
+现象：合盖后机身会压住键盘，窗口里被不停灌字符（用户 2026-11-09 报的）。
+根因：面板合上时键帽被压，矩阵键盘照常扫描上报，谁也没拦。
+
+做法：`gemini-lid-power` 里新增 `kbd_lock`/`kbd_unlock`，合盖把**驱动 unbind**、
+开盖 bind：
+
+```sh
+echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/unbind   # 合盖
+echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/bind     # 开盖
+```
+
+实测（A 机）：合盖后 `/dev/input/by-path/platform-keyboard-matrix-event` 消失、keyd 日志
+`DEVICE: removed keyboard-matrix`；开盖后节点回来、keyd 重新 match、键盘可正常输入。
+只动 `keyboard-matrix`，**电源键（`mtk-pmic-keys`）不受影响**，所以合盖时仍能长按电源
+关机/开机；触摸屏也没动。
+
+安全网沿用原来的：`gemini-lid-restore` 定时器到点会跑 `gemini-lid-power opened`，
+它一定会 bind 回来；开盖、守护进程收到 SIGTERM、`gemini-lid-power opened` 手工调用
+都会解锁（`/run/gemini-lid-power.kbd` 是锁定标记，重启后 /run 清空且内核状态复位）。
+
+开关：`gemini-config` 合盖省电组里新增 **合盖锁键盘（`lidkbd`，默认开）**，
+真实配置是 `/etc/gemini/lid-power.conf` 的 `LID_KB_LOCK=1`。
+
+### 25.2 gemini-config 主菜单：「恢复默认」固定在倒数第二
+
+用户要求：恢复默认永远在**倒数第二个**，以后新增条目也要保持。
+做法是把菜单项改成数组构建，`恢复默认` 在数组末尾之前 append，`<完成>` 最后一项：
+
+```sh
+local ITEMS=( "1" "系统服务 ..." "2" "硬件开关 ..." ... )
+ITEMS+=("5" "恢复默认")     # 永远倒数第二
+ITEMS+=("0" "<完成>")       # 永远最后
+```
+
+以后加功能只往 `ITEMS` 里追加（编号挑没被占用的），不要手写整张表。
+当前顺序：1 系统服务 / 2 硬件开关 / 3 当前状态 / 4 系统信息 / 6 编译并发数 /
+7 合盖省电 / **5 恢复默认** / 0 完成（已用 pty 抓屏确认）。
+
+### 25.3 `gemini<TAB>` 的补全去重
+
+现象：输入 `gemini` 会弹出 57 个候选，其中大量是"已经被 gemini-config 收纳的功能命令"
+和只给 systemd 用的内部守护脚本。
+
+做法：名单放 `/etc/gemini/completion-hide`（一行一个，允许 `#` 注释、支持通配），
+`~/.zshrc` 在 `compinit` 之后把它变成补全的 `ignored-patterns`：
+
+```zsh
+_gemini_hide=( ${(f)"$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' /etc/gemini/completion-hide)"} )
+zstyle ':completion:*:*:-command-:*' ignored-patterns "(${(j:|:)_gemini_hide})"
+```
+
+只是"不显示在候选里"，命令照样能执行。实测（设备 A，pty 抓 zsh 补全）：
+**57 → 20 个**，隐藏的正是 `gemini-bt/cpufreq/gpu-freq/audio/gnss/time-sync/
+battery-profile/lid-power/wifi-power` 这些配置项，以及 `gnssd/lid-watch/scale-guard/...`
+之类内部件；留下的都是日常工具（`gemini-config/info/health/radio/fm-audio/rdp/screenshot…`）。
+
+顺带把 `check-manifest.sh` 的 cfg 反向扫描扩到 `etc/gemini/`（battery-profile、
+completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"放假文件 → 报错 → 删掉 → 一致 ✓"的自测。
+
