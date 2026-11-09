@@ -28,6 +28,9 @@
 #   LID_CPU_PARK=cap    大核（policy8）压到最低 OPP；=offline 则把 cpu8/9 直接下线
 #                       （更省，但 A72 集群的掉电/上电在 mainline 没验证过，默认 cap）
 #   LID_RADIO=0         1 = 合盖时关掉 WiFi + 蓝牙（最大续航，但合盖后就远程连不上了）
+#   LID_SUSPEND=0       1 = 合盖做完上面这些后真的进 s2idle（调 gemini-suspend）。
+#                       默认 0：先在电池下实测续航再打开。异常中断时开机由
+#                       gemini-suspend-guard 自动把它改回 0（防反复挂死）。
 #   LID_KB_LOCK=1       合盖时把内置键盘的驱动 unbind（开盖再 bind）——合盖后机身会
 #                       压住键盘，实测会不停往当前窗口灌字符（2026-11-09 用户报的）。
 #                       只动 keyboard-matrix（AW9523 矩阵键盘），电源键（mtk-pmic-keys）
@@ -54,6 +57,7 @@ LID_CPU_PARK=cap
 LID_WIFI=0
 LID_BT=0
 LID_KB_LOCK=1
+LID_SUSPEND=0
 GPU_DEV=/sys/class/devfreq/13040000.gpu
 # 老版本只有一个 LID_RADIO 总开关，保留兼容
 [ "${LID_RADIO:-0}" = 1 ] && LID_WIFI=1 && LID_BT=1
@@ -192,17 +196,17 @@ deep_off() {
 		[ -n "${gov:-}" ] && echo "$gov" > "$GPU_DEV/governor" 2>/dev/null
 		log "开盖：GPU 恢复 min=${min} max=${max:-?} gov=${gov:-?}"
 	fi
-	if grep -q '^cpu[89]=offline' "$DEEP_STATE"; then
+	if grep -q '^cpu[89]=offline' "$DEEP_STATE" 2>/dev/null; then
 		for c in 8 9; do
 			[ -w "/sys/devices/system/cpu/cpu$c/online" ] || continue
 			echo 1 > "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null || log "警告：cpu$c 上电失败"
 		done
 		log "开盖：大核已重新上线"
 	fi
-	if grep -q '^wifi=off' "$DEEP_STATE"; then
+	if grep -q '^wifi=off' "$DEEP_STATE" 2>/dev/null; then
 		command -v nmcli >/dev/null 2>&1 && nmcli radio wifi on >/dev/null 2>&1 && log "开盖：WiFi 已开"
 	fi
-	if grep -q '^bt=stopped' "$DEEP_STATE"; then
+	if grep -q '^bt=stopped' "$DEEP_STATE" 2>/dev/null; then
 		systemctl start bluetooth >/dev/null 2>&1 && log "开盖：蓝牙已启"
 	fi
 	rm -f "$DEEP_STATE"
@@ -253,11 +257,25 @@ do_closed() {
 	# 顺序很重要：先 deep_on（可能把 cpu8/9 下线），再 cpu_mode eco。
 	# 反过来时 eco 会去写即将消失的 policy8 的 scaling_max_freq，内核报
 	# "cpufreq: __target_index: Failed to change cpu frequency: -16"（实测 2026-11-09）。
+	# 真休眠时不要把 WiFi/蓝牙关掉：s2idle 本身就把 SoC 停了，留着无线电
+	# 反而能保证醒来立刻能远程连上（关掉的话合盖后就真联系不上了）。
+	if [ "${LID_SUSPEND:-0}" = 1 ] && { [ "${LID_WIFI:-0}" = 1 ] || [ "${LID_BT:-0}" = 1 ]; }; then
+		log "合盖：真休眠模式下跳过关 WiFi/蓝牙（保证醒来能远程连上）"
+		LID_WIFI=0
+		LID_BT=0
+	fi
 	deep_on
 	cpu_mode eco
 	kbd_lock
 	# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
 	arm_restore "$max_dark"
+	# 可选：真进 s2idle（默认关）。这里同步调用，醒来后继续往下走——
+	# 醒来自检由 gemini-suspend 自己打日志；亮度/频率恢复交给开盖流程。
+	if [ "${LID_SUSPEND:-0}" = 1 ] && [ -x /usr/local/bin/gemini-suspend ]; then
+		log "合盖：进入 s2idle（最长 ${max_dark}s 由 RTC 叫醒）"
+		/usr/local/bin/gemini-suspend enter "$max_dark" >/dev/null 2>&1 || true
+		log "合盖：已从 s2idle 返回"
+	fi
 }
 
 do_opened() {
@@ -300,6 +318,7 @@ status)
 	echo "守护进程 : $(systemctl is-active gemini-lid-power.service 2>/dev/null || echo inactive)"
 	echo "最长黑屏 : ${MAX_DARK_SEC}s（$CONF）"
 	echo "深省电   : $([ "$LID_DEEP" = 1 ] && echo "开 (GPU=$LID_GPU_PARK 大核=$LID_CPU_PARK 关WiFi=$LID_WIFI 关蓝牙=$LID_BT)" || echo 关)"
+	echo "真休眠   : $([ "${LID_SUSPEND:-0}" = 1 ] && echo "开（合盖进 s2idle）" || echo 关)"
 	if [ -f "$DEEP_STATE" ]; then
 		echo "深省电状态: $(tr '\n' ' ' < "$DEEP_STATE")"
 	fi

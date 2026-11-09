@@ -1,0 +1,237 @@
+#!/bin/bash
+# gemini-suspend —— s2idle（freeze）休眠，带三层"挂死自恢复"
+#
+# 背景：这台机器 PSCI 只支持 s2idle（/sys/power/mem_sleep = [s2idle]），vendor 那套
+# 深睡（`echo mem > /sys/power/state`）会挂死；但 `freeze` 实测可进可出：
+#   2026-11-09 实测：45 s / 180 s 两次，RTC 准点唤醒，WiFi、DRM、键盘、音频、
+#   eMMC、摄像头、FM、GNSS 全部存活（详见 docs/SUSPEND-CN.md）。
+#
+# 用法：
+#   gemini-suspend status           # 能力/安全网/上次结果
+#   gemini-suspend check            # 只检查三张安全网（不改任何状态）
+#   gemini-suspend enter [秒]       # 真睡；秒=RTC 唤醒保险（默认 300，0=不设）
+#   gemini-suspend verify           # 醒后自检（wifi/usb/mmc/drm/音频/键盘/摄像头/FM）
+#   gemini-suspend guard            # 开机检查上次是否异常（由 gemini-suspend-guard.service 调用）
+#   gemini-suspend bail-cancel      # 取消软件兜底重启
+#
+# 三层自恢复（重要：机器可能无人值守）
+#   1) RTC 唤醒：进 s2idle 前把 rtc0 的 wakealarm 设到 +N 秒，硬件保证到点醒；
+#      就算软件全卡住，SoC 也会被 RTC 中断叫醒。
+#   2) 硬件看门狗：mtk-wdt，31 s、nowayout。内核 keepalive 在 s2idle 里仍然跑
+#      （实测睡 180 s 没被复位），所以一旦内核真挂住 → 31 s 后整机复位重启，
+#      自动回到"能 ssh 的状态"（2026-11-09 用"占用 /dev/watchdog 不喂狗"验证过）。
+#   3) 软件兜底：醒后 BAIL_SEC 秒（单调钟，只算清醒时间）还没被取消就 systemctl reboot——
+#      防止"醒了但用户态卡死、网络起不来"的僵尸状态。
+#   另外开机时 guard 会看 /var/lib/gemini/suspend.state 里有没有未收尾的 "begin"：
+#   有就说明上次是异常退出（看门狗复位/掉电），写 "died"、把上一轮最后 60 行内核日志
+#   存进 /var/log/gemini-suspend.log，并把 /etc/gemini/lid-power.conf 的 LID_SUSPEND
+#   自动关掉，避免无人值守时反复挂死。
+#
+# 配置 /etc/gemini/suspend.conf（都有默认值）：
+#   SUSPEND_UNBIND_MTU3=1   睡之前解绑 USB3 控制器（mtu3）——USB 线插着、对面主机
+#                           不睡时它的 IP 进不了 sleep，s2idle 会被 -EBUSY 拒掉；
+#                           醒来自动 bind 回来（注意：RNDIS 网卡要重启才彻底恢复）
+#   SUSPEND_BAIL_SEC=240    软件兜底重启的秒数（0=不排）
+#   SUSPEND_LID_WAKE=1      提示项：开盖能否唤醒取决于 DT 里 gpio-keys 的 wakeup
+#                           （实测 enabled），这里只记录，不参与逻辑
+
+set -u
+
+CONF=/etc/gemini/suspend.conf
+LOG=/var/log/gemini-suspend.log
+STATE=/var/lib/gemini/suspend.state
+MARK=/run/gemini-suspend.begin
+BAIL_UNIT=gemini-suspend-bail
+LID_CONF=/etc/gemini/lid-power.conf
+MTU3_DEV=11271000.usb
+MTU3_DRV=/sys/bus/platform/drivers/mtu3
+
+UNBIND_MTU3=1
+BAIL_SEC=240
+
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+log() {
+	local ts; ts=$(date -Is)
+	printf '%s %s\n' "$ts" "$*" >>"$LOG" 2>/dev/null
+	logger -t gemini-suspend -- "$*" 2>/dev/null
+}
+say() { printf '%s\n' "$*"; }
+
+# --- 安全网 1：RTC -----------------------------------------------------------
+# 注意：这台机器的 RTC 是 mt6397，清告警只认写 0——写空串会被内核忽略
+#（实测：残留告警时再 arm 会 -EBUSY，"echo +45" 直接失败）。
+rtc_clear() {
+	[ -w /sys/class/rtc/rtc0/wakealarm ] || return 0
+	echo 0 >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+	[ -z "$(cat /sys/class/rtc/rtc0/wakealarm 2>/dev/null)" ]
+}
+rtc_arm() {
+	local sec=$1
+	[ -w /sys/class/rtc/rtc0/wakealarm ] || return 1
+	rtc_clear || log "RTC 里有没清掉的旧告警，继续尝试 arm"
+	echo "+$sec" >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || return 1
+	[ -n "$(cat /sys/class/rtc/rtc0/wakealarm 2>/dev/null)" ]
+}
+
+# --- 安全网 2：硬件看门狗（只报告，喂狗由内核 keepalive 负责）-------------------
+wd_info() {
+	local d=/sys/class/watchdog/watchdog0
+	[ -d "$d" ] || { echo "无"; return; }
+	echo "$(cat "$d/timeout" 2>/dev/null)s nowayout=$(cat "$d/nowayout" 2>/dev/null) state=$(cat "$d/state" 2>/dev/null)"
+}
+
+# --- 安全网 3：软件兜底重启 ---------------------------------------------------
+bail_arm() {
+	local sec=$1
+	[ "${sec:-0}" -gt 0 ] 2>/dev/null || return 0
+	systemctl reset-failed "$BAIL_UNIT" >/dev/null 2>&1 || true
+	systemd-run --on-active="$sec" --unit="$BAIL_UNIT" \
+		--description="gemini-suspend 兜底重启（醒来 ${sec}s 未取消）" \
+		/usr/bin/systemctl reboot >/dev/null 2>&1
+}
+bail_cancel() {
+	systemctl stop "$BAIL_UNIT.timer" "$BAIL_UNIT.service" >/dev/null 2>&1 || true
+	systemctl reset-failed "$BAIL_UNIT" >/dev/null 2>&1 || true
+}
+
+# --- mtu3 -------------------------------------------------------------------
+mtu3_bound() { [ -e "$MTU3_DRV/$MTU3_DEV" ]; }
+mtu3_off() {
+	[ "${UNBIND_MTU3:-1}" = 1 ] || return 0
+	mtu3_bound || return 0
+	echo "$MTU3_DEV" >"$MTU3_DRV/unbind" 2>/dev/null && log "已解绑 mtu3（USB3 控制器）"
+}
+mtu3_on() {
+	mtu3_bound && return 0
+	[ -e "$MTU3_DRV/unbind" ] || return 0
+	echo "$MTU3_DEV" >"$MTU3_DRV/bind" 2>/dev/null && log "已重新绑定 mtu3"
+}
+
+# --- 会话用户（wpctl/wpctl 之类必须带会话 env，root 直接跑是空的）-------------
+sess_user() {
+	loginctl list-sessions --no-legend 2>/dev/null | awk '$4=="seat0"{print $3; exit}'
+}
+sess_cmd() {
+	local u; u=$(sess_user)
+	[ -n "$u" ] || return 1
+	local uid; uid=$(id -u "$u" 2>/dev/null) || return 1
+	runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+		HOME="/home/$u" "$@" 2>/dev/null
+}
+
+# --- 状态 -------------------------------------------------------------------
+state_begin() { printf 'begin %s %s %s\n' "$(date +%s)" "${1:-0}" "$(date -Is)" >"$STATE"; }
+state_ok()    { printf 'ok %s %s\n' "$(date +%s)" "$(date -Is)" >"$STATE"; }
+state_died()  { printf 'died %s %s\n' "$(date +%s)" "$(date -Is)" >"$STATE"; }
+state_prev()  { [ -r "$STATE" ] && head -1 "$STATE" || echo "none"; }
+
+do_check() {
+	local rc=0
+	if grep -q s2idle /sys/power/mem_sleep 2>/dev/null; then
+		say "s2idle      : 可用（$(cat /sys/power/mem_sleep)）"
+	else
+		say "s2idle      : ✗ 不可用（$(cat /sys/power/mem_sleep 2>/dev/null)）"; rc=1
+	fi
+	if rtc_arm 60; then
+		say "RTC 唤醒    : ✓（已试设 +60s，然后清掉）"
+		rtc_clear
+	else
+		say "RTC 唤醒    : ✗ 写 /sys/class/rtc/rtc0/wakealarm 失败"; rc=1
+	fi
+	say "硬件看门狗  : $(wd_info)"
+	say "软件兜底    : systemd-run 可用=$([ -x /usr/bin/systemd-run ] && echo 是 || echo 否)  超时=${BAIL_SEC}s"
+	say "mtu3 解绑   : $([ "${UNBIND_MTU3:-1}" = 1 ] && echo 开 || echo 关)（当前 $([ "$(mtu3_bound && echo 1)" = 1 ] && echo 已绑定 || echo 未绑定)）"
+	say "开盖唤醒    : gpio-keys(lid) wakeup=$(cat /sys/devices/platform/gpio-keys/power/wakeup 2>/dev/null)"
+	say "上次结果    : $(state_prev)"
+	return $rc
+}
+
+do_enter() {
+	local secs=${1:-300}
+	grep -q s2idle /sys/power/mem_sleep 2>/dev/null || { say "✗ 这台机器不支持 s2idle"; return 1; }
+	[ "${secs:-0}" -gt 0 ] 2>/dev/null || secs=0
+	if [ "$secs" -gt 0 ]; then
+		rtc_arm "$secs" || { say "✗ RTC 唤醒设置失败，拒绝进入休眠（没有硬件唤醒保险）"; log "拒绝休眠：RTC arm 失败"; return 1; }
+		log "RTC 唤醒已设：+${secs}s"
+	fi
+	sync
+	mtu3_off
+	bail_arm "$BAIL_SEC"
+	state_begin "$secs"
+	echo 1 >/sys/power/pm_print_times 2>/dev/null || true
+	log "进入 s2idle（RTC ${secs}s，兜底 ${BAIL_SEC}s，uptime=$(cut -d' ' -f1 /proc/uptime)）"
+	echo freeze >/sys/power/state
+	local rc=$? t
+	t=$(cut -d' ' -f1 /proc/uptime)
+	log "从 s2idle 返回 rc=$rc（uptime=$t）"
+	rtc_clear
+	bail_cancel
+	mtu3_on
+	if [ $rc -eq 0 ]; then state_ok; else state_died; fi
+	do_verify
+	return $rc
+}
+
+do_verify() {
+	local rc=0 w
+	w=$(ip -4 -br addr show wlan0 2>/dev/null | awk '{print $3}')
+	say "-- 醒后自检 --"
+	[ -n "$w" ] && say "wifi        : ✓ $w" || { say "wifi        : ✗ 还没地址（NM 可能要几十秒重连）"; rc=1; }
+	say "USB gadget  : udc=$(cat /sys/class/udc/$MTU3_DEV/state 2>/dev/null || echo 无)（RNDIS 可能要重启才恢复）"
+	say "eMMC/SD     : $(cat /sys/block/mmcblk0/size 2>/dev/null || echo ?) / $(cat /sys/block/mmcblk1/size 2>/dev/null || echo ?)"
+	say "显示        : dpms=$(cat /sys/class/drm/card0-DSI-1/dpms 2>/dev/null) 亮度=$(cat /sys/class/backlight/*/brightness 2>/dev/null)"
+	say "键盘        : $([ -e /sys/bus/platform/drivers/matrix-keypad/keyboard-matrix ] && echo ✓ 已绑定 || echo ✗ 未绑定)"
+	local sink=0
+	sink=$(sess_cmd wpctl status | grep -c 'Headphones')
+	say "音频        : card0=$([ -e /proc/asound/card0 ] && echo ✓ || echo ✗) 会话 sink(Headphones)=$sink"
+	say "摄像头/FM   : video=$(ls /dev/video* 2>/dev/null | wc -l) 个 radio=$([ -e /dev/radio0 ] && echo ✓ || echo ✗)"
+	say "GNSS        : $([ -e /sys/kernel/debug/mt6797-fm ] && echo 'debugfs ✓' || echo '-')"
+	return $rc
+}
+
+do_guard() {
+	# 开机调用：上次若是 "begin" 没收尾 = 异常退出（看门狗复位/掉电/挂死）
+	local prev; prev=$(state_prev)
+	if [ "${prev%% *}" = begin ]; then
+		log "检测到上次休眠没有正常返回（$prev）：判为异常，抓上一轮内核日志尾部"
+		{
+			echo "--- $prev 异常退出，上一轮内核日志尾部 ---"
+			journalctl -b -1 -k --no-pager 2>/dev/null | tail -60
+			echo "--- 结束 ---"
+		} >>"$LOG" 2>/dev/null
+		state_died
+		if grep -qE '^[[:space:]]*LID_SUSPEND=1' "$LID_CONF" 2>/dev/null; then
+			sed -i 's/^[[:space:]]*LID_SUSPEND=1/LID_SUSPEND=0/' "$LID_CONF"
+			log "为安全起见已把 $LID_CONF 的 LID_SUSPEND 改回 0"
+		elif ! grep -qE '^[[:space:]]*LID_SUSPEND=' "$LID_CONF" 2>/dev/null; then
+			printf '\n# 上次休眠异常退出后由 gemini-suspend-guard 追加\nLID_SUSPEND=0\n' >>"$LID_CONF"
+			log "$LID_CONF 里原来没有 LID_SUSPEND，已补一条 0（关）"
+		fi
+		logger -t gemini-suspend -- "上次休眠异常退出，已记录并关闭合盖休眠"
+	else
+		log "开机检查：上次休眠结果 ${prev%% *}"
+	fi
+	rm -f "$MARK" 2>/dev/null || true
+	# 上一轮的兜底定时器不应该活着
+	bail_cancel
+}
+
+case "${1:-status}" in
+status)
+	say "能力      : mem_sleep=$(cat /sys/power/mem_sleep 2>/dev/null)  state=$(cat /sys/power/state 2>/dev/null)"
+	say "安全网    : RTC=$([ -w /sys/class/rtc/rtc0/wakealarm ] && echo ✓ || echo ✗)  看门狗=$(wd_info)  兜底=${BAIL_SEC}s"
+	say "唤醒源    : $(for d in /sys/class/wakeup/*; do printf '%s ' "$(cat "$d/name" 2>/dev/null)"; done)"
+	say "上次结果  : $(state_prev)"
+	say "mtu3      : $([ "$(mtu3_bound && echo 1)" = 1 ] && echo 已绑定 || echo 未绑定)"
+	;;
+check) do_check ;;
+enter) shift; do_enter "${1:-300}" ;;
+test)  shift; do_enter "${1:-30}" ;;
+verify) do_verify ;;
+guard) do_guard ;;
+bail-cancel) bail_cancel; say "兜底重启已取消" ;;
+*) say "用法: gemini-suspend {status|check|enter [秒]|test [秒]|verify|guard|bail-cancel}"; exit 2 ;;
+esac

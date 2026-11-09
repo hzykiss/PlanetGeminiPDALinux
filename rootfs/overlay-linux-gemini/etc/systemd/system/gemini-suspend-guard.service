@@ -1,0 +1,14 @@
+[Unit]
+Description=Gemini: 检查上次 s2idle 是否异常退出（异常则记录并关掉合盖休眠）
+Documentation=file:/usr/local/bin/gemini-suspend
+ConditionPathExists=!/etc/gemini/no-suspend-guard
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-suspend guard
+TimeoutStartSec=30
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

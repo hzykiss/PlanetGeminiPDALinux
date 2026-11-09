@@ -30,6 +30,7 @@
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
+| `gemini-suspend` | s2idle 休眠：`status` / `check` / `enter [秒]` / `test [秒]` / `verify` / `guard`；三层自恢复（RTC 唤醒 + 31 s 硬件看门狗 + 醒后兜底重启），配置 `/etc/gemini/suspend.conf`，开机守卫 `gemini-suspend-guard.service` |
 | `gemini-fm-tray` | 托盘里的 FM 快捷启动（StatusNotifierItem + dbusmenu）：左键开 `gemini-radio`，右键菜单有 开始/停止播放、静音、频道列表、退出；图标 `usr/share/icons/hicolor/scalable/apps/gemini-fm-{dark,light,off}.svg`，自启条目 `desktop-configs/kde/autostart/gemini-fm-tray.desktop` |
 | `gemini-mem-tune` | 把用户会话的冷页压进 zram：`--status` / `--dry-run` / `--target 30` / `--chunk 64`；配置 `/etc/gemini/mem-tune.conf`，`/etc/gemini/no-mem-tune` 可关 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
@@ -301,6 +302,7 @@ cfg etc/systemd/user/plasma-kded6.service.d/55-malloc.conf
 cfg etc/sysctl.d/60-gemini-zram.conf
 cfg etc/environment.d/60-gemini-malloc.conf
 cfg etc/environment.d/50-gemini-codecs.conf
+cfg etc/gemini/suspend.conf
 cfg etc/gemini/battery-profile
 cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
@@ -332,6 +334,7 @@ cmd gemini-gpu-freq
 cmd gemini-health
 cmd gemini-image-patches
 cmd gemini-fm-tray
+cmd gemini-suspend
 cmd gemini-mem-tune
 cmd gemini-info
 cmd gemini-kde-rotation
@@ -367,6 +370,7 @@ unit gemini-bootlog-push.service
 unit gemini-remote-exec.socket
 unit gemini-remote-exec@.service
 unit gemini-boot-boost.service
+unit gemini-suspend-guard.service
 unit gemini-mem-tune.service
 unit gemini-mem-tune.timer
 unit gemini-bt-load.service
