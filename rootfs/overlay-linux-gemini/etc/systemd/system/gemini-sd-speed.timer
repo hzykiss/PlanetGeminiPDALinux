@@ -1,0 +1,13 @@
+# 不放进多用户启动事务：自动模式第一次要实测（卡上顺序读 ~128 MiB，慢卡要 20 s），
+# 放进开机关键路径会白白拖慢桌面。开机 40 s 后跑一次即可（改档要重扫卡，
+# 那一下会短暂中断卡上的读写）。
+[Unit]
+Description=Gemini: 开机 40 秒后应用 microSD 速度档位
+
+[Timer]
+OnBootSec=40s
+AccuracySec=5s
+Unit=gemini-sd-speed.service
+
+[Install]
+WantedBy=timers.target

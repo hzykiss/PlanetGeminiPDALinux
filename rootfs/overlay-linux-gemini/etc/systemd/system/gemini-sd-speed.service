@@ -1,0 +1,17 @@
+[Unit]
+Description=Gemini: 应用 microSD 速度档位（auto/sdr104/sdr50/hs50）
+Documentation=file:/usr/share/doc/gemini/SD-SPEED.md
+After=local-fs.target
+ConditionPathExists=!/etc/gemini/no-sd-speed
+ConditionPathExists=/sys/module/mtk_sd/parameters/sd_speed_mode
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+ExecStart=/usr/local/bin/gemini-sd-speed apply
+TimeoutStartSec=240
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+# 由 gemini-sd-speed.timer 触发（不进开机关键路径）

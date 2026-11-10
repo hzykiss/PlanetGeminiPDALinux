@@ -691,6 +691,60 @@ do_finish() {
 	exit 0
 }
 
+# microSD 速度档位：4 选 1 的菜单（自动 / HS50 / SDR104 / SDR50）。
+# 实现在 /usr/local/bin/gemini-sd-speed（内核参数 sd_speed_mode + 重扫卡）。
+sd_speed_label() {
+	case "$1" in
+	auto) echo "自动" ;;
+	hs50) echo "HS50（50 MHz/3.3 V）" ;;
+	sdr104) echo "SDR104（UHS-I 96 MHz）" ;;
+	sdr50) echo "SDR50（UHS-I ≤100 MHz）" ;;
+	dt) echo "按设备树" ;;
+	*) echo "${1:-自动}" ;;
+	esac
+}
+
+sd_speed_status() {
+	local m
+	m=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)
+	case "${m:-auto}" in
+	auto) echo "自动" ;;
+	hs50) echo "HS50" ;;
+	sdr104) echo "SDR104" ;;
+	sdr50) echo "SDR50" ;;
+	dt) echo "按设备树" ;;
+	*) echo "${m:-自动}" ;;
+	esac
+}
+
+do_sdspeed_menu() {
+	local cur curdesc choice
+	cur=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)
+	[ -n "$cur" ] || cur=auto
+	curdesc=$(sd_speed_label "$cur")
+	choice=$($TUI --title "SD 卡速度（当前：$curdesc）" --menu \
+		"选择 microSD 的速度档位（卡槽 11240000.mmc）\n\n自动模式会先试 SDR104，遇到 CRC 告警或掉速就退回 HS50，结论按卡的身份记在 /var/lib/gemini/sd-speed.result。" \
+		"$HEIGHT" "$WIDTH" 12 \
+		"auto" "自动  先试 SDR104，不稳自动退 HS50" \
+		"hs50" "HS50  50 MHz / 3.3 V，最稳（约 20 MB/s）" \
+		"sdr104" "SDR104  UHS-I 96 MHz（快卡 37-41 MB/s）" \
+		"sdr50" "SDR50  UHS-I ≤100 MHz（折中）" 3>&1 1>&2 2>&3) || return 0
+	[ -n "${choice:-}" ] || return 0
+	if [ "$choice" != "$cur" ]; then
+		$TUI --title "确认" --yesno \
+			"把 microSD 速度档位改成「$(sd_speed_label "$choice")」？\n\n切换会重新初始化卡，卡上正在读写的文件会中断。" \
+			11 74 3>&1 1>&2 2>&3 || return 0
+		is_root || die "需要 root"
+		if ! /usr/local/bin/gemini-sd-speed "$choice"; then
+			$TUI --title "失败" --msgbox "切换失败，看 /usr/local/bin/gemini-sd-speed status 的输出。" 10 70 || true
+			return 0
+		fi
+	fi
+	$TUI --title "SD 卡速度" --msgbox \
+		"当前档位：$(sd_speed_status)\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡:|上次结论' | sed 's/^/  /')\n\n（结果会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
+		18 78 || true
+}
+
 do_menu() {
 	while :; do
 		title="Gemini PDA 设置 SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel) CPU$(MARK cpu) GPU$(MARK gpu)"
@@ -704,6 +758,7 @@ do_menu() {
 			"4" "系统信息   内核 / 电池 / 网络"
 			"6" "编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
 			"7" "合盖省电   背光/GPU/大核/关 WiFi/停蓝牙/锁键盘/真休眠$(MARK lidpower)"
+			"8" "SD 卡速度   当前 $(sd_speed_status)（自动/HS50/SDR50/SDR104）"
 		)
 		ITEMS+=("5" "恢复默认")
 		ITEMS+=("0" "<完成>")
@@ -715,6 +770,7 @@ do_menu() {
 		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
 		2) GROUP_IDS="als accel a72 cpu gpu spk bat37 touchpad gnss"; do_group "硬件开关" ;;
 		7) GROUP_IDS="lidpower lidsuspend lidgpu lidwifi lidbt lidcpuoff lidkbd"; do_group "合盖省电" ;;
+		8) do_sdspeed_menu ;;
 		3) do_status ;;
 		4) do_info ;;
 		5) do_reset ;;

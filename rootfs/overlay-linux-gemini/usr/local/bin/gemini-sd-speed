@@ -1,0 +1,230 @@
+#!/bin/bash
+# gemini-sd-speed — microSD（11240000.mmc）速度档位开关
+#
+# 背景：这块板的 microSD 是 1.8 V UHS-I 链路，能不能跑 SDR104 完全看卡。
+# 2026-11-10 两台实测：
+#   设备 B 的 EC1S5：SDR104@96 MHz 稳定 37-41 MB/s（4 GiB 压测 0 告警），
+#                    HS50 只有 20.2 MB/s；192 MHz 会掉到 22 MB/s 且刷告警。
+#   设备 A 的 SDU1 ：SDR104 起手 57 MB/s，几百 MB 后掉到 11 MB/s；
+#                    96 MHz 更糟（dd 超时），只能 HS50（20-22 MB/s）。
+# 所以做成"每台自己选"：内核参数 /sys/module/mtk_sd/parameters/sd_speed_mode
+# 决定上限，再 unbind/bind 让卡按新上限重新初始化。
+#
+# 模式（存在 /etc/gemini/sd-speed.conf 的 MODE=）：
+#   auto    自动：按卡的身份查缓存结论；没有结论就跑一次实测（SDR104 → 校验
+#           → 不稳就退 HS50），结果记到 /var/lib/gemini/sd-speed.result
+#   sdr104  手工：UHS SDR104（f_max 150 MHz → 实际 96 MHz）
+#   sdr50   手工：UHS SDR50（≤100 MHz）
+#   hs50    手工：只用 high speed（50 MHz / 3.3 V，两块板都稳）
+#   dt      手工：完全按设备树（当前就是 UHS 150 MHz）
+#
+# 用法：
+#   gemini-sd-speed status            # 配置、当前实际时序、估算速度
+#   gemini-sd-speed auto|sdr104|sdr50|hs50|dt
+#   gemini-sd-speed detect            # 只跑一次实测并打印结论（不改配置）
+#   gemini-sd-speed test [MB]         # 直接测当前档位顺序读速度（默认 256 MiB）
+#   gemini-sd-speed apply             # 开机用：按配置应用（auto 用缓存结论）
+# 说明：改档位会打断卡上正在读写的文件，桌面里最好不要同时挂载它。
+set -u
+
+CONF=/etc/gemini/sd-speed.conf
+RESULT=/var/lib/gemini/sd-speed.result
+PARAM=/sys/module/mtk_sd/parameters/sd_speed_mode
+HOSTDEV=11240000.mmc
+DRIVER=/sys/bus/platform/drivers/mtk-msdc
+DEV=/dev/mmcblk1
+MMCROOT=/sys/class/mmc_host/mmc1
+
+# 进度信息一律走 stderr，stdout 只留"机器可读"的结果（detect 要 echo 模式名给
+# 调用者用 $(detect) 捕获；混着打印会让调用方拿到一整段文字，2026-11-10 踩过）。
+say() { echo "$*" >&2; }
+out() { echo "$*"; }
+err() { echo "✗ $*" >&2; }
+
+conf_mode() {
+	if [ -r "$CONF" ]; then
+		sed -n 's/^MODE=\([a-z0-9]*\).*/\1/p' "$CONF" | tail -1
+	fi
+}
+
+card_id() {
+	# 卡的身份：厂商名/型号 + 序列号 + 容量（换卡就要重新判定）
+	local name serial size
+	name=$(cat "$MMCROOT"/mmc1:*/name 2>/dev/null | head -1)
+	serial=$(cat "$MMCROOT"/mmc1:*/serial 2>/dev/null | head -1)
+	size=$(blockdev --getsize64 "$DEV" 2>/dev/null || echo 0)
+	[ -n "$name" ] && echo "${name}-${serial}-${size}"
+}
+
+card_present() { [ -n "$(card_id)" ]; }
+
+timing() {
+	grep -E "timing spec|actual clock|signal voltage" /sys/kernel/debug/mmc1/ios 2>/dev/null |
+		tr -s ' \t' ' ' | sed 's/^ //' | tr '\n' ' '
+}
+
+set_param() {  # set_param <mode>
+	if [ ! -w "$PARAM" ]; then
+		err "$PARAM 不可写（内核没带 sd_speed_mode 参数？）"
+		return 1
+	fi
+	echo "$1" > "$PARAM" || { err "写 $PARAM 失败"; return 1; }
+}
+
+rebind() {
+	[ -d "$DRIVER" ] || { err "找不到 $DRIVER"; return 1; }
+	echo "$HOSTDEV" > "$DRIVER/unbind" 2>/dev/null
+	sleep 1
+	echo "$HOSTDEV" > "$DRIVER/bind" 2>/dev/null || { err "重新绑定 $HOSTDEV 失败"; return 1; }
+	# 卡重新初始化 + 分区扫描，给足时间
+	for _ in $(seq 1 30); do
+		card_present && break
+		sleep 0.2
+	done
+	sleep 0.5
+}
+
+apply_mode() {  # apply_mode <mode>：改内核上限并重扫卡
+	case "$1" in
+	hs50 | sdr50 | sdr104 | dt) ;;
+	*) err "未知模式 $1"; return 1 ;;
+	esac
+	set_param "$1" || return 1
+	rebind || return 1
+	[ -n "$(card_id)" ] || { err "重扫后没看到卡（卡被拔了？）"; return 1; }
+	return 0
+}
+
+measure() {  # measure [MB] -> "MB/s 错误数"
+	local mb=${1:-256} t0 t1 ms before after rc
+	local skip=2048
+	before=$(journalctl -b -k 2>/dev/null | grep -c 'msdc_track_cmd_data')
+	t0=$(date +%s%N)
+	timeout 120 dd if="$DEV" of=/dev/null bs=1M count="$mb" skip="$skip" iflag=direct 2>/dev/null
+	rc=$?
+	t1=$(date +%s%N)
+	after=$(journalctl -b -k 2>/dev/null | grep -c 'msdc_track_cmd_data')
+	ms=$(( (t1 - t0) / 1000000 ))
+	local speed=0
+	[ "$ms" -gt 0 ] && speed=$(awk -v m="$ms" -v n="$mb" 'BEGIN{printf "%.1f", n*1000/m}')
+	echo "$speed $((after - before)) $rc"
+}
+
+write_result() {  # write_result <card-id> <mode> <speed>
+	mkdir -p "$(dirname "$RESULT")"
+	{
+		echo "CARD=$1"
+		echo "MODE=$2"
+		echo "SPEED=$3"
+		echo "TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	} > "$RESULT"
+}
+
+cached_mode() {  # 缓存结论只对同一张卡有效
+	local id; id=$(card_id)
+	[ -r "$RESULT" ] || return 1
+	[ "$(sed -n 's/^CARD=//p' "$RESULT")" = "$id" ] || return 1
+	sed -n 's/^MODE=//p' "$RESULT"
+}
+
+detect() {  # 实测一次，返回最优模式
+	local id speed errs rc hs
+	id=$(card_id)
+	[ -n "$id" ] || { err "没有卡，跳过检测"; return 1; }
+	say "检测卡：$id"
+	say "  → 先试 SDR104"
+	apply_mode sdr104 || return 1
+	read -r speed errs rc <<<"$(measure 128)"
+	say "     SDR104: ${speed} MB/s，msdc 告警 ${errs}，dd rc=${rc}（$(timing)）"
+		# 判定：dd 不能失败、不能刷 CRC 告警、速度要明显高于这张卡在 HS50 下的水平
+	# （2026-11-10 实测：B 的卡 HS50 21 MB/s / SDR104 38-42 MB/s；
+	#   A 的卡 HS50 6 MB/s、SDR104 时好时坏，所以 30 MB/s 这条线能分开两者）
+	if [ "$rc" = 0 ] && [ "$errs" -eq 0 ] && awk -v s="$speed" 'BEGIN{exit !(s >= 30)}'; then
+		say "     → 稳，采用 SDR104"
+		write_result "$id" sdr104 "$speed"
+		echo sdr104
+		return 0
+	fi
+	say "  → SDR104 不稳，退回 HS50"
+	apply_mode hs50 || return 1
+	read -r hs errs rc <<<"$(measure 96)"
+	say "     HS50: ${hs} MB/s，msdc 告警 ${errs}，dd rc=${rc}"
+	write_result "$id" hs50 "$hs"
+	echo hs50
+}
+
+do_apply() {  # 开机/切换用：按配置落实
+	local mode; mode=$(conf_mode)
+	[ -n "$mode" ] || mode=auto
+	if ! card_present; then
+		say "没有 SD 卡，跳过（配置 MODE=$mode 保留）"
+		return 0
+	fi
+	if [ "$mode" = auto ]; then
+		mode=$(cached_mode) || mode=$(detect) || mode=hs50
+		say "自动模式 → $mode"
+	fi
+	apply_mode "$mode" || return 1
+	# 	auto 之外的档位也要测一下，让人看到实际效果（失败不算错）
+	if [ "$mode" != auto ]; then
+		read -r speed errs rc <<<"$(measure 128)"
+		say "$mode：${speed} MB/s（msdc 告警 ${errs}，dd rc=${rc}）"
+	fi
+}
+
+set_mode() {  # set_mode <mode>：写配置 + 立即生效
+	mkdir -p "$(dirname "$CONF")"
+	{
+		echo "# Gemini SD 卡速度档位：auto | sdr104 | sdr50 | hs50 | dt"
+		echo "# 由 gemini-sd-speed / gemini-config 维护"
+		echo "MODE=$1"
+	} > "$CONF"
+	say "配置已写入 $CONF（MODE=$1）"
+	do_apply
+}
+
+do_status() {
+	out "配置文件: $CONF"
+	out "  当前配置 MODE=$(conf_mode)"
+	out "内核参数: $(cat "$PARAM" 2>/dev/null || echo '不可用')"
+	if card_present; then
+		out "卡: $(card_id)"
+		out "时序: $(timing)"
+		if [ -r "$RESULT" ]; then
+			out "上次结论: $(sed -n 's/^MODE=//p' "$RESULT") / $(sed -n 's/^SPEED=//p' "$RESULT") MB/s（$(sed -n 's/^TIME=//p' "$RESULT")）"
+		fi
+	else
+		out "卡: 未插入"
+	fi
+}
+
+case "${1:-status}" in
+status) do_status ;;
+auto | sdr104 | sdr50 | hs50 | dt) set_mode "$1" ;;
+detect) detect ;;
+apply) do_apply ;;
+test)
+	if card_present; then
+		read -r speed errs rc <<<"$(measure "${2:-256}")"
+		out "当前档位 $(cat "$PARAM" 2>/dev/null)：${speed} MB/s（msdc 告警 ${errs}，dd rc=${rc}）"
+		out "时序: $(timing)"
+	else
+		err "没有卡"
+		exit 1
+	fi
+	;;
+*)
+	cat >&2 <<EOF
+用法: gemini-sd-speed [status|auto|sdr104|sdr50|hs50|dt|detect|apply|test [MB]]
+  status   看配置、当前时序、上次结论
+  auto     自动：按卡身份用缓存结论，没结论就实测（SDR104 → 不稳退 HS50）
+  sdr104   固定 UHS SDR104（f_max 150 MHz → 实际 96 MHz）
+  sdr50    固定 UHS SDR50（≤100 MHz）
+  hs50     固定 high speed（50 MHz/3.3 V，两块板都稳）
+  dt       完全按设备树
+  detect   只实测并给出结论（不改配置）
+  test     测当前档位顺序读速度
+EOF
+	exit 2
+	;;
+esac

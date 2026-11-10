@@ -2962,17 +2962,26 @@
 	pinctrl-1 = <&microsd_mmc1_pins_uhs>;
 	bus-width = <4>;
 	/*
-	 * SD high speed only: 50 MHz, 4 bits, 3.3 V.  UHS was retried on
-	 * 2026-11-08 with the vendor pad settings above: SDR104 negotiated at
-	 * 192 MHz/1.8 V and SDR50 at 96 MHz/1.8 V, both read 11.4 MB/s for the
-	 * first 512 MiB and then fell into I/O-error retries (SDR50 wedged a
-	 * 512 MiB read outright), so the link is not usable above high speed on
-	 * this unit.  The pad fields stay: with them high speed reads 21.5-21.9
-	 * MB/s (91% of the 24 MB/s ceiling of 4-bit at 48 MHz; 6.4 MB/s was
-	 * measured before the pad values were applied).
+	 * 外置 microSD：设备树按 UHS-I 配好（1.8 V、SDR104、时钟源 MSDCPLL_D2），
+	 * 实际跑哪一档由用户态开关决定，见 drivers/mmc/host/mtk-sd.c 里的
+	 * sd_speed_mode 与 /usr/local/bin/gemini-sd-speed：
+	 *   auto（默认）/ sdr104 / sdr50 / hs50 / dt
+	 * 为什么必须能退：1.8 V 信号质量看卡。2026-11-10 实测
+	 *   B 的 EC1S5：SDR104@96 MHz 稳定 37-41 MB/s（4 GiB 压测 0 告警），
+	 *               192 MHz 会掉到 22 MB/s 并刷 msdc_track_cmd_data 告警；
+	 *   A 的 SDU1  ：SDR104 起手 57 MB/s，几百 MB 后掉到 11 MB/s，
+	 *               96 MHz 甚至会让 dd 超时，只能 HS50（20-22 MB/s）。
+	 * 所以 f_max 取 150 MHz（192 MHz 二分频 = 96 MHz）。
 	 */
-	max-frequency = <50000000>;
+	assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC30_1>;
+	assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_D2>;
+	max-frequency = <150000000>;
 	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	gemini,sd-speed-mode;
 	disable-wp;
 	broken-cd;
 	vmmc-supply = <&mt6351_vmch_reg>;

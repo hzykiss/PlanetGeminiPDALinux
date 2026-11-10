@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Tue, 10 Nov 2026 13:58:34 +0800
+Subject: [PATCH] mmc: mtk-sd: let userspace cap the SD slot speed (Gemini)
+
+microSD 走 1.8 V UHS-I时能不能跑 SDR104 完全看卡：同一颗内核下，B 的卡 SDR104@96 MHz
+稳定 37-41 MB/s，A 的卡起手 57 MB/s 之后掉到 11 MB/s。所以把速度上限做成运行时可切换的
+参数，由 /usr/local/bin/gemini-sd-speed 写它再 unbind/bind 重扫卡生效。
+
+Signed-off-by: Gemini PDA Linux <gemini@localhost>
+---
+ drivers/mmc/host/mtk-sd.c | 42 ++++++++++++++++++++++++++++++++++++++++
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -24,6 +24,29 @@
+ #include <linux/spinlock.h>
+ #include <linux/interrupt.h>
+ #include <linux/reset.h>
++
++/*
++ * Gemini：SD 卡（11240000.mmc）速度档位的运行时开关。
++ *
++ * 这条链路是 1.8 V 的 UHS-I，能不能跑 SDR104 完全看卡和信号质量：同一天实测
++ * 设备 B 的卡（EC1S5）在 SDR104@96 MHz 稳定 37-41 MB/s，而设备 A 的卡（SDU1）
++ * 起手 57 MB/s 之后掉到 11 MB/s、96 MHz 更会直接超时。DT 里默认按 UHS 配好
++ * （板级节点带 gemini,sd-speed-mode 属性），具体用哪一档由用户态
++ * /usr/local/bin/gemini-sd-speed 写这个参数再 unbind/bind 重扫卡决定：
++ *   dt      = 按设备树（默认 150 MHz → 实际 96 MHz SDR104）
++ *   sdr104  = 强制 UHS SDR104，上限 150 MHz
++ *   sdr50   = 退回 SDR50（≤100 MHz）
++ *   hs50    = 只允许 high speed（50 MHz / 3.3 V，两块板都稳）
++ */
++static char *sd_speed_mode = "dt";
++module_param(sd_speed_mode, charp, 0644);
++MODULE_PARM_DESC(sd_speed_mode,
++		 "SD speed cap for the slot marked gemini,sd-speed-mode: dt|sdr104|sdr50|hs50");
++
++#define GEMINI_SD_UHS_MAX_HZ	150000000U
++#define GEMINI_SD_SDR50_MAX_HZ	100000000U
++#define GEMINI_SD_HS_MAX_HZ	50000000U
++
+ #include <linux/mmc/card.h>
+ #include <linux/mmc/core.h>
+ #include <linux/mmc/host.h>
+@@ -3544,6 +3567,30 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* 只有板级标了 gemini,sd-speed-mode 的槽位（外置 SD）才受这个开关影响，
++	 * eMMC（11230000.mmc，HS400）不能动。 */
++	if (device_property_read_bool(&pdev->dev, "gemini,sd-speed-mode")) {
++		/* 注意：charp 型模块参数会把 sysfs 写进来的换行一起存下
++		 * （"hs50\n"），所以这里必须用 sysfs_streq() 而不是 strcmp()。 */
++		if (sysfs_streq(sd_speed_mode, "hs50")) {
++			mmc->caps &= ~(MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_SDR50 |
++				       MMC_CAP_UHS_SDR25 | MMC_CAP_UHS_SDR12 |
++				       MMC_CAP_UHS_DDR50);
++			mmc->caps2 &= ~(MMC_CAP2_HS200_1_8V_SDR |
++					MMC_CAP2_HS200_1_2V_SDR |
++					MMC_CAP2_HS400_1_8V |
++					MMC_CAP2_HS400_1_2V |
++					MMC_CAP2_HS400_ES);
++			mmc->f_max = min(mmc->f_max, GEMINI_SD_HS_MAX_HZ);
++		} else if (sysfs_streq(sd_speed_mode, "sdr50")) {
++			mmc->caps &= ~(MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_DDR50);
++			mmc->f_max = min(mmc->f_max, GEMINI_SD_SDR50_MAX_HZ);
++		} else if (sysfs_streq(sd_speed_mode, "sdr104")) {
++			mmc->f_max = min(mmc->f_max, GEMINI_SD_UHS_MAX_HZ);
++		}
++		dev_info(&pdev->dev, "gemini: SD speed mode \"%s\" (f_max %u Hz)\n",
++			 sd_speed_mode, mmc->f_max);
++	}
+ 
+ 	host->base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(host->base))

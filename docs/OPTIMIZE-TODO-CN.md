@@ -1473,3 +1473,37 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   所以镜像里是 2711、运行起来变 2755（`pacman -Qkk` 会因此报 Permissions/GID mismatch，
   属正常）。体检工具已把 `/usr/lib/utempter` 放进白名单，只作提示不算致命。
 - 设备 B（192.168.88.184）本轮不可达，未刷。
+
+## 29. ✅ microSD 速度档位开关（auto / sdr104 / sdr50 / hs50，2026-11-10）
+
+**问题**：这块板的 microSD 是 1.8 V UHS-I，能不能跑 SDR104 完全看卡。实测（同一颗内核）：
+
+| 卡 | HS50 | SDR50 | SDR104@96 MHz | SDR104@192 MHz |
+| --- | --- | --- | --- | --- |
+| B：EC1S5 59.7 GiB（12/2023） | 21.2 MB/s | 41.9 MB/s | **37-42 MB/s 稳定**（4 GiB 压测 0 告警） | 起手 57 → 掉到 22 MB/s，刷 `msdc_track_cmd_data` 告警 |
+| A：SDU1 58.2 GiB（2022） | **6.1-6.2 MB/s 稳定** | 5.7 MB/s（13 条告警） | 3.0-10.8 MB/s 抖动（最多 55 条告警） | dd 直接超时 |
+
+**做法**：
+- 内核补丁 `0069-mmc-mtk-sd-let-userspace-cap-the-sd-slot-speed.patch`：mtk-sd 增加模块参数
+  `sd_speed_mode`（`dt|sdr104|sdr50|hs50`），只在板级标了 `gemini,sd-speed-mode` 的槽位
+  （外置 SD，11240000.mmc）上生效，eMMC 不受影响。写参数后 `unbind/bind` 重扫卡即生效。
+  ⚠️ charp 型模块参数会把 sysfs 写进来的**换行**一起存下，所以判断必须用 `sysfs_streq()`
+  而不是 `strcmp()`（第一版就是这么失效的：日志照样打印 `mode "hs50"`，实际什么都没改）。
+- 板级 DTS 的 `&mmc1` 改成 UHS 默认（`max-frequency = <150000000>` → MSDCPLL_D2 二分频
+  = 96 MHz，`sd-uhs-sdr12/25/50/104`，`gemini,sd-speed-mode`）。
+- 用户态 `/usr/local/bin/gemini-sd-speed`：`status | auto | sdr104 | sdr50 | hs50 | dt |
+  detect | apply | test`。`auto` 按卡的身份（型号+序列号+容量）查
+  `/var/lib/gemini/sd-speed.result`；没结论就实测（先 SDR104，读 128 MiB，判据 =
+  dd 成功 + 0 条 msdc 告警 + ≥30 MB/s），不稳就退 HS50 并记住结论。
+- 开机由 `gemini-sd-speed.timer`（`OnBootSec=40s`）触发，**不进开机关键路径**
+  （自动模式第一次要实测，慢卡要 20 s）。
+- `gemini-config` 主菜单新增 **8 SD 卡速度**：4 选 1（自动 / HS50 / SDR104 / SDR50），
+  选完立即生效并写回 `/etc/gemini/sd-speed.conf`。
+
+**实测（设备 A，2026-11-10）**：`gemini-sd-speed auto` → 试 SDR104 得 3.0 MB/s + 55 条告警 →
+自动退回 HS50（6.1 MB/s，0 告警），结论记 `MODE=hs50`；`status` 显示
+`actual clock 47999984 Hz timing spec 2 (sd high-speed) signal voltage 0 (3.30 V)`。
+四个手动档位都在 A 上验证过能切换（时序分别为 HS / SDR50 / SDR104）。
+
+**设备 A 的卡本身就是瓶颈**：HS50 下 1 MiB×128、4 MiB×32、不同偏移全是 20-21 s（6.1 MB/s），
+而同一颗内核在 B 的卡上 HS50 有 21.2 MB/s —— 所以 A 的 6 MB/s 是卡的问题，不是链路。

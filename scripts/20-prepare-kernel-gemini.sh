@@ -162,7 +162,8 @@ for p in \
 	patches/kernel/0065-input-matrix-keypad-adaptive-poll.patch \
 	patches/kernel/0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch \
 	patches/kernel/0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch \
-	patches/kernel/0068-clk-mediatek-mt6797-dont-register-clk13m-twice.patch; do
+	patches/kernel/0068-clk-mediatek-mt6797-dont-register-clk13m-twice.patch \
+	patches/kernel/0069-mmc-mtk-sd-let-userspace-cap-the-sd-slot-speed.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

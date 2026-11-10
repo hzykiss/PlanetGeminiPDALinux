@@ -303,6 +303,7 @@ cfg etc/systemd/user/plasma-kded6.service.d/55-malloc.conf
 cfg etc/sysctl.d/60-gemini-zram.conf
 cfg etc/environment.d/60-gemini-malloc.conf
 cfg etc/environment.d/50-gemini-codecs.conf
+cfg etc/gemini/sd-speed.conf
 cfg etc/gemini/suspend.conf
 cfg etc/gemini/battery-profile
 cfg etc/gemini/completion-hide
@@ -335,6 +336,7 @@ cmd gemini-gpu-freq
 cmd gemini-health
 cmd gemini-image-patches
 cmd gemini-fm-tray
+cmd gemini-sd-speed
 cmd gemini-suspend
 cmd gemini-mem-tune
 cmd gemini-info
@@ -371,6 +373,8 @@ unit gemini-bootlog-push.service
 unit gemini-remote-exec.socket
 unit gemini-remote-exec@.service
 unit gemini-boot-boost.service
+unit gemini-sd-speed.service
+unit gemini-sd-speed.timer
 unit gemini-suspend-guard.service
 unit gemini-mem-tune.service
 unit gemini-mem-tune.timer
@@ -476,6 +480,7 @@ patch 0065-input-matrix-keypad-adaptive-poll.patch
 patch 0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch
 patch 0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch
 patch 0068-clk-mediatek-mt6797-dont-register-clk13m-twice.patch
+patch 0069-mmc-mtk-sd-let-userspace-cap-the-sd-slot-speed.patch
 patch 0062-drm-mediatek-mt6797-small-framebuffer.patch
 patch 0063-input-matrix-keypad-poll-override.patch
 patch 0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch
