@@ -1564,6 +1564,22 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
    （Linux `mkfs.vfat` 对这么大分区的 FAT 布局 + 这张卡），exFAT/ext4 正常。
    大卡一律建议 exFAT。
 
+### 已知可接受噪音：触摸屏首次重启 -EIO（偶发，1/5 重试即成功）
+
+设备 A 偶尔在开机会看到一条错误级日志：
+
+```
+novatek-nt36xxx 3-0062: error -EIO: invalid firmware information
+novatek-nt36xxx 3-0062: controller restart failed: -5; retry 1 of 5
+novatek-nt36xxx 3-0062: firmware 0x05, INT mode byte 0x01     ← 重试成功
+novatek-nt36xxx 3-0062: NT36772 trim 00 00 03 72 66 03 detected (1080x2160)
+```
+
+驱动自带 5 次重试，第 1 次就恢复正常、触摸屏（`input4` / `event4`）正常注册，
+历史上多次启动里 0 条。所以判"日志干净"时这一条按可接受噪音看待（不是 0 条 err 的例外，
+而是偶发一次）。设备 B 的屏是 SSD2092，驱动直接报 "board has the SSD2092 LCM,
+this controller is absent"，不注册触摸屏，属正常。
+
 ### 第五个坑：卡上没有文件系统时会把整机拖成 degraded（2026-11-10 晚修）
 
 `gemini-tfcard-mount.service` 由 udev 在插卡/开机时拉起。如果卡上只有分区表、没有可识别的
