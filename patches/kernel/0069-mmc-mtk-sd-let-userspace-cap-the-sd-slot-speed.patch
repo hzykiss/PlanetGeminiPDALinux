@@ -1,15 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini PDA Linux <gemini@localhost>
-Date: Tue, 10 Nov 2026 13:58:34 +0800
+Date: Tue, 10 Nov 2026 14:27:13 +0800
 Subject: [PATCH] mmc: mtk-sd: let userspace cap the SD slot speed (Gemini)
 
-microSD 走 1.8 V UHS-I时能不能跑 SDR104 完全看卡：同一颗内核下，B 的卡 SDR104@96 MHz
-稳定 37-41 MB/s，A 的卡起手 57 MB/s 之后掉到 11 MB/s。所以把速度上限做成运行时可切换的
-参数，由 /usr/local/bin/gemini-sd-speed 写它再 unbind/bind 重扫卡生效。
+microSD 走 1.8 V UHS-I，能不能跑 SDR104 完全看卡：同一颗内核下，B 的卡在
+SDR104@96 MHz 稳定 37-42 MB/s，A 的卡起手 57 MB/s 之后掉到 11 MB/s、96 MHz 更会
+让读请求超时。所以把速度上限做成运行时参数，由 /usr/local/bin/gemini-sd-speed 写入
+再 unbind/bind 重扫卡生效；只有板级标了 gemini,sd-speed-mode 的槽位（外置 SD）
+受影响，eMMC 不动。
+
+注意：charp 型模块参数会把 sysfs 写进来的换行一起存下（"hs50\n"），所以这里先把
+尾部空白去掉再比较/打印——用 strcmp()/sysfs_streq() 直接比会在日志里留下断行的引号。
 
 Signed-off-by: Gemini PDA Linux <gemini@localhost>
 ---
- drivers/mmc/host/mtk-sd.c | 42 ++++++++++++++++++++++++++++++++++++++++
+ drivers/mmc/host/mtk-sd.c | 47 ++++++++++++++++++++++++++++++++++++++++
+
 --- a/drivers/mmc/host/mtk-sd.c
 +++ b/drivers/mmc/host/mtk-sd.c
 @@ -24,6 +24,29 @@
@@ -42,7 +48,7 @@ Signed-off-by: Gemini PDA Linux <gemini@localhost>
  #include <linux/mmc/card.h>
  #include <linux/mmc/core.h>
  #include <linux/mmc/host.h>
-@@ -3544,6 +3567,30 @@
+@@ -3544,6 +3567,39 @@
  	if (ret)
  		return ret;
  
@@ -51,7 +57,16 @@ Signed-off-by: Gemini PDA Linux <gemini@localhost>
 +	if (device_property_read_bool(&pdev->dev, "gemini,sd-speed-mode")) {
 +		/* 注意：charp 型模块参数会把 sysfs 写进来的换行一起存下
 +		 * （"hs50\n"），所以这里必须用 sysfs_streq() 而不是 strcmp()。 */
-+		if (sysfs_streq(sd_speed_mode, "hs50")) {
++		char mode[16];
++		size_t mlen = strcspn(sd_speed_mode, "\r\n");
++
++		/* charp 型模块参数会把 sysfs 写进来的换行一起存下（"hs50\n"），
++		 * 去掉尾部空白再比较/打印，否则日志会断成两行。 */
++		if (mlen >= sizeof(mode))
++			mlen = sizeof(mode) - 1;
++		memcpy(mode, sd_speed_mode, mlen);
++		mode[mlen] = '\0';
++		if (!strcmp(mode, "hs50")) {
 +			mmc->caps &= ~(MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_SDR50 |
 +				       MMC_CAP_UHS_SDR25 | MMC_CAP_UHS_SDR12 |
 +				       MMC_CAP_UHS_DDR50);
@@ -61,14 +76,14 @@ Signed-off-by: Gemini PDA Linux <gemini@localhost>
 +					MMC_CAP2_HS400_1_2V |
 +					MMC_CAP2_HS400_ES);
 +			mmc->f_max = min(mmc->f_max, GEMINI_SD_HS_MAX_HZ);
-+		} else if (sysfs_streq(sd_speed_mode, "sdr50")) {
++		} else if (!strcmp(mode, "sdr50")) {
 +			mmc->caps &= ~(MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_DDR50);
 +			mmc->f_max = min(mmc->f_max, GEMINI_SD_SDR50_MAX_HZ);
-+		} else if (sysfs_streq(sd_speed_mode, "sdr104")) {
++		} else if (!strcmp(mode, "sdr104")) {
 +			mmc->f_max = min(mmc->f_max, GEMINI_SD_UHS_MAX_HZ);
 +		}
 +		dev_info(&pdev->dev, "gemini: SD speed mode \"%s\" (f_max %u Hz)\n",
-+			 sd_speed_mode, mmc->f_max);
++			 mode, mmc->f_max);
 +	}
  
  	host->base = devm_platform_ioremap_resource(pdev, 0);
