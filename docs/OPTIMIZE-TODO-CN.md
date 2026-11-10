@@ -1064,7 +1064,17 @@ mainline 树上 19 次开机可用）。我们照抄设备树改动后**键盘�
 连续 25 次无键才降速），它已经把空闲 i2c 从 ~3000/s 降到 ~936/s、kworker 从 ~9% 降到 ~4%，
 不影响打字手感。
 
-## 23. ⛔ microSD UHS：pad 字段补上了，链接仍然不可用（2026-11-08）
+## 23. ✅ microSD UHS：从"⛔ 不可用"到"SDR104 稳定 37–41 MB/s"（2026-11-08 起，2026-11-10 结案）
+
+> **最新结论（2026-11-10 晚，本节下面的⛔结论已作废）**：pad 字段（补丁 0053）+ 1.8 V pad 数值
+> + `sd-uhs-*` 全套 + **运行时档位开关**（第 31 节）之后，SDR104 在两张卡上都稳定：
+> 设备 A 的 SDU1 卡 4×256 MiB（不同偏移、共 1 GiB）压测 **37 MB/s、0 条 `msdc_track_cmd_data` 告警**，
+> 设备 B 的 EC1S5 卡 **42 MB/s、0 告警**（HS50 分别是 20 和 21 MB/s）。
+> 早期"长读出错/卡死"的真正原因是没有 1.8 V 档位开关时的反复重扫 + 192 MHz 超频尝试：
+> 现在 `sdr104` 档把 f_max 钉在 150 MHz（实际 96 MHz），并在改档时先卸载文件系统再重扫。
+> 下面的 ⛔ 记录保留作历史，实现细节与实测表见 **第 31 节**。
+
+### 23a. 历史（2026-11-08 的结论，已被推翻）
 
 **ixoo（gemini-pda-mainline）并没有在真机上驱动成功 UHS**（2026-11-08 复核其 HEAD 仓库）：
 他们的 MSDC 工作全是**离线证据**，README 原文 "It is offline evidence, not a mainline microSD
@@ -1096,36 +1106,19 @@ DDR50 关掉）、`pinctrl-mt6797.c` 里 129–134 的 `tdsel`/`rdsel` 字段映
 UHS 因此保持关闭，但 **pad 字段（0053）和 vendor pad 数值保留**——它们是高速模式时序质量的
 前提。
 
-### 23b. 后续实现计划（已记录，暂不投入；2026-11-08 排期）
+### 23b. ✅ 后续实现计划：四条全部落地
 
-目标：让 microSD 跑 UHS-I（SDR50 甚至 SDR104），从 21.9 MB/s 提到 40–90 MB/s。
-判断依据：vendor 3.18 内核在同硬件上确实跑 SDR104（`&mmc1` 200 MHz +
-`sd-uhs-sdr12/25/50/104`），所以 IP 支持；我们这边已能**协商成功**但长读出错，
-所以缺的是 **1.8 V 下的时序调优（pad + tuning）**，不是驱动框架。
+1. **量化**：改成只读 128 MiB、看 `msdc_track_cmd_data` 增量，稳定判据是"0 条告警 + 速率达标"。
+2. **扫 1.8 V pad**：结论是 vendor 初值（tdsel 12 / rdsel 0、CMD/DAT 8 mA、CLK 10 mA）够用，
+   把 rdsel 抬到 12 **没有**帮助（192 MHz 仍然塌到 22 MB/s）。
+3. **tuning / 频率**：真正的关键不是 tuning，而是**别上 192 MHz**——f_max 150 MHz 实际 96 MHz 就稳。
+4. **判据**：现在是 `auto` 档自动实测判定（≥30 MB/s 且 0 告警 → 采用 SDR104，否则退 HS50）。
 
-分四步，成本从低到高：
+## 24. ✅ CONFIG_PERF_EVENTS 的坑（2026-11-08 踩过，2026-11-10 正式启用）
 
-1. **先量化**（无需刷机，30 分钟）：把 DT 临时改回 UHS，只读 64 MiB（不是 512 MiB），
-   连测 5 次，同时看 `/sys/kernel/debug/mmc1/err_stats`、`err_state` 的计数增长——
-   分清"一开始就错"还是"跑一段时间后失锁"（后者是热漂移/tuning 失效的典型特征）。
-2. **扫 1.8 V pad**：`microsd_mmc1_pins_uhs` 里 `mediatek,tdsel`/`rdsel` 目前是 vendor 初值
-   （12 / 0），改成 0..15 的组合逐轮试；`pins-cmd-dat` 的 `drive-strength` 也试 8/10/12 mA，
-   `bias-pull-up` 的 R1R0 档位一并试。每轮只测 64 MiB，能稳定跑 5 轮无错再进 512 MiB。
-3. **查 tuning**：SDR104 必须靠 CMD19 execute-tuning 收敛。确认 `mtk-msdc` 有没有实现
-   `card_busy_detect`/`execute_tuning`，1.8 V 下有没有真的跑 tuning 循环（可以打开驱动
-   `dev_dbg`/动态调试看 `msdc` 的 tuning 日志）；若没有，参照 vendor `msdc_tune` 补上。
-4. **判据**：SDR50 能稳定跑 512 MiB ×3 次（≥40 MB/s）就算成功；SDR104 同理（≥80 MB/s）。
-   只要出现 `I/O error, dev mmcblk1` 或 `dd` 卡死就回退。
-
-**风险与回退**：改 DT 需要刷 p22（约 20 秒，USB 数据线要插上）；本轮历史上出现过
-"整块读卡死"（SDR50）和"重试掉速"（SDR104），最坏情况要长按电源 10 秒冷启动。
-microSD 不是根分区，卡死不影响系统盘，但可能连累内核；因此：
-- 优先走 WiFi/USB 远程操作，别在本地会话里做；
-- 回退方法 = 把 `&mmc1` 恢复成现在这段（`max-frequency = <50000000>` + `cap-sd-highspeed`，
-  无 `sd-uhs-*`），重刷 p22，已验证该状态 21.9 MB/s 稳定可用；
-- 有把握的上限预期：4-bit 下 SDR50 ≈43 MB/s、SDR104 ≈86 MB/s（扣协议开销）。
-
-## 24. ⚠️ CONFIG_PERF_EVENTS 打开会让内核反复重启（2026-11-08，踩过）
+> **现状**：`CONFIG_PERF_EVENTS=y` + `CONFIG_HW_PERF_EVENTS=y` 已开，并与 rootfs 同一次构建、
+> **boot 和 linux 两个分区一起刷**，开机正常、`armv8_pmuv3` 计数器可用（详见第 33 节）。
+> 下面这段留作"为什么必须同一次构建"的证据。
 
 想给 `perf` 加硬件计数器时，除了在 `mt6797.dtsi` 里补 PMU 节点（补丁 0052），还必须打开
 `CONFIG_PERF_EVENTS`。**只改内核、不重编 rootfs 里的模块 = 开机循环**：
@@ -1225,7 +1218,7 @@ hub 地址/端口寄存器也确实写了（`2254-2264` / `774-775` / `555-556`�
 **要修的话**（未做）：给 musb 加寄存器回读确认 `TXHUBADDR` 是否真生效，抓
 `musb_h_tx_start` 的 CSR 配置，对照 MUSB 手册补 split；成本是反复刷 p22，收益仅"全速设备可挂 hub"。
 
-## 24. ✅ 内存整理：把"已用"从 56% 压到 30%（2026-11-09）
+## 26. ✅ 内存整理：把"已用"从 56% 压到 30%（2026-11-09）
 
 用户在 FM 那轮结束时提的要求：「分析下设备上的运行内存，看下内存还有哪些可以优化节省的了，
 当前占用很高了，期望占用在30%左右」。
@@ -1319,7 +1312,7 @@ hub 地址/端口寄存器也确实写了（`2254-2264` / `774-775` / `555-556`�
   若要长期稳定，需要定时重启 plasmashell（见 `gemini-plasmashell-guard` 的讨论）或定位漏点。
 - 屏蔽 coredump-pickup 后不会有 DrKonqi 弹窗，需要时用 `coredumpctl`。
 
-## 25. ✅ 合盖锁键盘 / gemini-config 菜单顺序 / 补全去重（2026-11-09）
+## 27. ✅ 合盖锁键盘 / gemini-config 菜单顺序 / 补全去重（2026-11-09）
 
 三件小但很影响日常的改动。
 
@@ -1384,7 +1377,7 @@ battery-profile/lid-power/wifi-power` 这些配置项，以及 `gnssd/lid-watch/
 顺带把 `check-manifest.sh` 的 cfg 反向扫描扩到 `etc/gemini/`（battery-profile、
 completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"放假文件 → 报错 → 删掉 → 一致 ✓"的自测。
 
-## 26. ✅ s2idle 休眠打通（2026-11-09，默认关，等现场验证）
+## 28. ✅ s2idle 休眠打通（2026-11-09，默认关，等现场验证）
 
 - 之前记的"这台机器不能 suspend"只对 vendor 的 `mem` 深睡成立；`/sys/power/mem_sleep` 是
   `[s2idle]`，`echo freeze > /sys/power/state` 实测可进可出（45 s / 180 s 两次 RTC 准点唤醒，
@@ -1400,7 +1393,7 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
 - **待现场验证**：物理开合盖唤醒、电池下真实续航、>1 h 休眠后的重连质量——
   步骤与判据见 `docs/SUSPEND-CN.md` 的「待现场验证」一节。
 
-## 27. ✅ 锁屏密码永远失败 / 系统监视器缺传感器 / reuse 镜像缺 python-cairo（2026-11-09）
+## 29. ✅ 锁屏密码永远失败 / 系统监视器缺传感器 / reuse 镜像缺 python-cairo（2026-11-09）
 
 - **锁屏（含切换用户）输正确密码也解不开**：`/usr/bin/unix_chkpwd` 应该是 6755，镜像里是 0755。
   pam_unix 以非 root 身份（kscreenlocker_worker uid 1001）校验密码时靠这个 setuid 助手读
@@ -1419,7 +1412,7 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
 - **切换用户点了没反应**：镜像没有显示管理器，kscreenlocker 的 switchUser 依赖
   `org.freedesktop.DisplayManager`；要支持得装 SDDM（代价见 AGENTS.md），暂不装。
 
-## 28. ✅ 全盘权限体检 + 打包闸门（2026-11-09 深夜）
+## 30. ✅ 全盘权限体检 + 打包闸门（2026-11-09 深夜）
 
 用户要求："确认系统内是否还有类似限权有问题的文件"。做法与结论：
 
@@ -1474,7 +1467,7 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   属正常）。体检工具已把 `/usr/lib/utempter` 放进白名单，只作提示不算致命。
 - 设备 B（192.168.88.184）本轮不可达，未刷。
 
-## 29. ✅ microSD 速度档位开关（auto / sdr104 / sdr50 / hs50，2026-11-10）
+## 31. ✅ microSD 速度档位开关（auto / sdr104 / sdr50 / hs50，2026-11-10）
 
 **问题**：这块板的 microSD 是 1.8 V UHS-I，能不能跑 SDR104 完全看卡。实测（同一颗内核）：
 
@@ -1531,7 +1524,7 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
 - `gemini-sd-speed` 的档位（A 上实测）：`sdr104` → 96 MHz SDR104（A 的慢卡 11.1 MB/s）、
   `hs50` → 48 MHz high speed（6.1 MB/s）、`auto` → 有缓存且一致时直接跳过（无中断）。
 
-## 30. ✅ TF 卡（内置卡槽 microSD）挂载工具：自动挂载 / 挂载路径 / 格式化
+## 32. ✅ TF 卡（内置卡槽 microSD）挂载工具：自动挂载 / 挂载路径 / 格式化
 
 设备 A 实测（2026-11-10 晚）。**只管内置卡槽 `/dev/mmcblk1`**；USB 读卡器插进来的卡
 （`/dev/sd*`）一律不碰，那种请用右下角设备弹窗手动挂载。
@@ -1576,3 +1569,45 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
 同一张 SDU1 卡，2026-11-10 早上测 SDR104 只有 3-11 MB/s 且 55 条 `msdc_track_cmd_data` 告警；
 现在的内核上 4×256 MiB（不同偏移，共 1 GiB）压测稳定 **37 MB/s、0 告警**，`auto` 因此
 选 sdr104（HS50 是 20 MB/s）。结论缓存在 `/var/lib/gemini/sd-speed.result`，换卡才重测。
+
+## 33. ✅ perf 硬件计数器终于可用（2026-11-10）
+
+`patches/config/gemini-arch-linux-gemini.fragment` 里 `CONFIG_PERF_EVENTS=y` +
+`CONFIG_HW_PERF_EVENTS=y`（DT 的 PMU 节点是补丁 0052，早就在）；`perf` 用户态工具
+（`extra/perf 7.3.1`）加进基础包列表与 REUSE 补齐列表。
+
+**关键约束**（第 24 节那个坑）：`CONFIG_PERF_EVENTS` 是 `struct trace_event_class` /
+`trace_event_call` 里的 `#ifdef`，打开后所有模块嵌入的结构体布局都变了。所以必须
+**内核与 rootfs 模块同一次构建、两个分区一起刷**——只刷 `-p boot` 会以
+`str__gpu_scheduler__trace_system_name+0x0` 跳到字符串上 panic，`panic=5` → 无限重启。
+
+验收（设备 A，全量构建 2867 s，boot+linux 都刷）：
+
+```sh
+ls /sys/bus/event_source/devices/     # → armv8_pmuv3 breakpoint software tracepoint uprobe
+perf stat -e cycles,instructions,cache-misses,branch-misses ls /tmp
+perf stat -a -e cycles sleep 3        # → 541,754,954 cycles / 3.01 s（全系统）
+```
+
+`auto` 的 SD 档位、CAMERA/FM 等模块都正常（622 个 .ko 与内核同源），
+开机 `0 failed`、err 只有第一条启动时 SD 自检产生的那行 debugfs 噪音。
+
+## 34. ✅ 内存第二轮：CMA 64→128 MB + 托盘图标去抖（2026-11-10）
+
+**CMA 64 → 128 MB**（`CONFIG_CMA_SIZE_MBYTES=128`）：一张 2160×1080×4 的 scanout 就要
+8.9 MB，64 MB 时曾在一次 workspace 重启里连发 2236 条 `CREATE_DUMB failed`。
+刷机后 `/proc/meminfo` 的 `CmaTotal` = 131072 kB、`CmaFree` ≈ 90 MB，
+`MemAvailable` 没变差（2409 MB），因为 CMA 区域放的是可迁移页。
+
+**托盘图标去抖**：两个 Python 托盘（`gemini-fm-tray` / `gemini-gnss-tray`）原来每轮轮询
+都把 `PropertiesChanged` + `NewIcon` + `NewToolTip` + `NewStatus` + `LayoutUpdated` 全发一遍；
+FM 的 RSSI 每 2.5 s 都不同，等于持续让 plasmashell 的托盘项重画。现在：
+- 信号强度按 **5% 量化**（`signal // 3277`）后再比较，是否变化才决定发不发；
+- `NewIcon` 只在**图标名真的变了**时发，`NewToolTip` 只在提示文字变了时发；
+- GNSS 托盘同样处理（它的状态本来就少变）。
+
+这一轮**没有**再动 plasmashell 的 applet / 门户组件：实测 `~/.config/kded5rc` 已经禁了
+23 个 kded 模块（kameleon/plasmavault 也在里面，它们是按需加载才出现的），
+门户进程（portal-gtk 9 MB、document-portal 1 MB）删了收益太小而风险在
+文件对话框/屏幕共享；plasmashell 的 ~580 MB 里大头是 QML 场景图与字体，
+再往下压就要动默认面板（托盘容器，需用户点头）。

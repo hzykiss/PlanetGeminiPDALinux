@@ -191,6 +191,8 @@ class Gnss(object):
         self.note = "-"
         self.sats = ""
         self.unit_enabled = False
+        self._last_icon = None
+        self._last_tip = None
         self._refresh()
 
     # ---- 状态 ----
@@ -302,8 +304,14 @@ class Gnss(object):
                                       GLib.Variant("(sa{sv}as)", ("org.kde.StatusNotifierItem",
                                                                   self._props_variant(),
                                                                   names)))
-            self.sni_conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewIcon", None)
-            self.sni_conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewToolTip", None)
+            icon = ICON_ON if self.active else ICON_OFF
+            if icon != self._last_icon:
+                self._last_icon = icon
+                self.sni_conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewIcon", None)
+            tip = self.tooltip()
+            if tip != self._last_tip:
+                self._last_tip = tip
+                self.sni_conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewToolTip", None)
             self.sni_conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewStatus",
                                       GLib.Variant("(s)", ("Active",)))
         except Exception as exc:

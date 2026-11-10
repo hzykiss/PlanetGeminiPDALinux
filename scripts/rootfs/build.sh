@@ -158,7 +158,8 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	bluez bluez-utils alsa-utils \
 	ffmpeg \
 	exfatprogs dosfstools ntfs-3g ntfsprogs \
-	python3 python-gobject python-cairo audit
+	python3 python-gobject python-cairo audit \
+	perf
 
 if [ "${DESKTOP}" != none ]; then
 	pacman_install "图形栈（mesa/pipewire/字体/portal…）" \
@@ -216,7 +217,7 @@ fi
 # 注意必须在 else 分支的 fi **之后**——放在 else 里面就跟着全量分支一起被跳过。
 if [ "${REUSE}" = 1 ]; then
 	pacman_install "复用基线补齐（reuse 跳过 pacman 阶段）" \
-		python-cairo ffmpeg audit dosfstools ntfsprogs
+		python-cairo ffmpeg audit dosfstools ntfsprogs perf
 fi
 
 beat_stop

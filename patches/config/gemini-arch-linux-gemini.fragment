@@ -138,8 +138,10 @@ CONFIG_NTFS3_LZX_XPRESS=y
 # that into a boot loop.  Re-enable it together with a rootfs build so the
 # modules match; the MT6797 PMU node in the device tree (patch 0052) then makes
 # perf report hardware counters instead of software events only.
-# CONFIG_PERF_EVENTS=y
-# CONFIG_HW_PERF_EVENTS=y
+# 2026-11-10 重新打开：这一次和 rootfs 一起全量构建并**同时刷 boot + linux**，
+# 保证内核与 /usr/lib/modules 里的每个 .ko 都出自同一个 .config。
+CONFIG_PERF_EVENTS=y
+CONFIG_HW_PERF_EVENTS=y
 
 # FM 收音机：CONSYS 背后的 MT6631，走 WMT 功能 1 / STP task 1，V4L2 radio 设备
 # /dev/radio0。取 ixoo/gemini-pda-mainline 的做法（他们的补丁 0581-0594），
@@ -165,3 +167,10 @@ CONFIG_AUDITSYSCALL=y
 #   mount -o iocharset=utf8 → "FAT-fs: IO charset utf8 not found" 挂不上；
 # 打开后 vfat 可以正常显示/写入中文名（exFAT 驱动自带 UTF-8，不受影响）。
 CONFIG_NLS_UTF8=y
+
+# CMA 64 → 128 MB（2026-11-10）。一张 2160x1080x4 的 scanout 缓冲就要 8.9 MB，
+# KWin 的 swapchain 要好几张；CmaTotal 只有 64 MB 时曾在一次 workspace 重启里
+# 连发 2236 条 "DRM_IOCTL_MODE_CREATE_DUMB failed: 无法分配内存"，随后 KWin 退化成
+# "Failed to find a working output layer configuration"（表面看着就是屏幕不刷新）。
+# CMA 区域只放可迁移页，空闲时仍能被普通分配使用，所以加大它对 MemAvailable 影响很小。
+CONFIG_CMA_SIZE_MBYTES=128

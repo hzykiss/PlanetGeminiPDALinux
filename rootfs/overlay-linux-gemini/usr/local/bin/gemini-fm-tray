@@ -256,6 +256,8 @@ class Fm(object):
         self.stations = []
         self.last_freq = DEFAULT_FREQ
         self._last_bridge_try = 0.0
+        self._last_icon = None    # 只有图标真的变了才发 NewIcon（见 sni_props_changed）
+        self._last_tip = None
         self._refresh()
 
     # ---- 状态 ----
@@ -432,8 +434,16 @@ class Fm(object):
                                   "PropertiesChanged",
                                   GLib.Variant("(sa{sv}as)", ("org.kde.StatusNotifierItem",
                                                               self._props_variant(), names)))
-            self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewIcon", None)
-            self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewToolTip", None)
+            # 只在图标/提示真的变化时才发 NewIcon/NewToolTip：信号强度每秒都在抖，
+            # 无条件发会让 plasmashell 的托盘项反复重建（会看到 plasmashell 内存慢慢涨）。
+            icon = self._icon_name()
+            if icon != self._last_icon:
+                self._last_icon = icon
+                self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewIcon", None)
+            tip = self.tooltip()
+            if tip != self._last_tip:
+                self._last_tip = tip
+                self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewToolTip", None)
             self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewStatus",
                                   GLib.Variant("(s)", ("Active",)))
         except Exception as exc:
@@ -654,9 +664,11 @@ def main():
         return False
 
     def poll():
-        before = (app.running, app.freq, app.signal, app.stereo, app.muted, len(app.stations))
+        # 信号强度按 5% 量化后再比较：不量化的话 RSSI 每次都不同，2.5 s 一轮的属性刷新
+        # 会把 plasmashell 的托盘项搅得一直在重画。
+        before = (app.running, app.freq, app.signal // 3277, app.stereo, app.muted, len(app.stations))
         app._refresh()
-        if before != (app.running, app.freq, app.signal, app.stereo, app.muted, len(app.stations)):
+        if before != (app.running, app.freq, app.signal // 3277, app.stereo, app.muted, len(app.stations)):
             app.emit_changed()
         return True
 
