@@ -1455,3 +1455,21 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
 - ⚠️ `make arch-x25-spflash`（那个可分享的 zip）目前**不可用**：`scripts/79` 会把 p29
   缩到 `P29_SIZE=3G`，而我们的镜像用了 4.7G，`resize2fs` 缩不下去。要出 zip 得先改这个
   默认值（未做）。
+
+### 28.1 刷机结果（2026-11-10 11:0x，设备 A）
+
+- 先刷 p22：`./scripts/81-spft-flash.sh --reboot 192.168.88.137 gemini-boot.img` → 14 s，
+  之后 `dd if=/dev/mmcblk0p22 bs=1M count=11 | head -c 10555392 | sha256sum` 与本地
+  `2a97fab8…` 一致（注意 `count=161` 只有 10,551,296 字节，比镜像小 4 KB，会得出错的哈希）。
+- 再刷 p29：`-p linux` → 186 s / 6.00 GB，正常重启。
+- 刷后核对：`running`、0 failed、**开机错误级日志 0 条**、启动 1.694 s + 15.214 s（首次含
+  firstboot-resize）；`unix_chkpwd` 6755、`mount.cifs` 6755、`utempter` **2755**（见下）、
+  sudo 4755、`/etc/shadow` 600、`/etc/sudoers` 440、`/home/gemini` 1001:1001；
+  cairo 1.29.2、系统监视器页面 0 处 gpu/、KSplash `Exec=/bin/true`、kwinrc 走
+  `InputMethod[$e]` 路径式、FM 五个工具都在、`/dev/radio0` + 3 个 video + `/dev/gnss0`、
+  键盘仍是 adaptive polling、wlan0 192.168.88.137；桌面截图有壁纸 + 带托盘的底栏。
+- **utempter 2755 不是回归**：`libutempter` 的 `/usr/lib/tmpfiles.d/libutempter.conf` 每次
+  开机执行 `z /usr/lib/utempter/utempter 2755 root utmp`，而包 mtree 记的是 2711 root:utmp。
+  所以镜像里是 2711、运行起来变 2755（`pacman -Qkk` 会因此报 Permissions/GID mismatch，
+  属正常）。体检工具已把 `/usr/lib/utempter` 放进白名单，只作提示不算致命。
+- 设备 B（192.168.88.184）本轮不可达，未刷。

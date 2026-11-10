@@ -40,7 +40,8 @@ BUILTIN_IGNORE = [
     ("/etc/NetworkManager/system-connections", "NM 要求 0700 目录"),
     ("/etc/bluetooth", "bluez 要求收敛目录权限"),
     ("/etc/sudoers.d", "sudo 要求 0750 目录"),
-    ("/usr/lib/utempter", "setgid 目录，属主 group 由 utmp 决定"),
+    ("/usr/lib/utempter",
+     "libutempter 的 tmpfiles.d 每次开机执行 'z ... 2755 root utmp'，故意把 2711 改成 2755"),
     ("/etc/polkit-1/rules.d", "我们自己建的目录（764→755）；polkit 只要求 root 所有、非全局可写"),
 ]
 
@@ -157,7 +158,7 @@ def main():
     if not args.quiet:
         print(f"[权限体检] {root}：{npkg} 个包，{len(expect)} 个受管路径")
 
-    setid_missing, setid_extra, owner_bad, mode_diff = [], [], [], []
+    setid_missing, setid_extra, owner_bad, mode_diff, whitelisted = [], [], [], [], []
     missing = checked = 0
 
     # 注意：path 以 "/" 开头，os.path.join 会把它当成绝对路径而**丢掉 root**，
@@ -176,7 +177,10 @@ def main():
         want_setid = {m for m in modes if m & 0o7000}
         if want_setid:
             if actual_mode not in modes:
-                setid_missing.append((path, "/".join("%04o" % m for m in sorted(modes)), actual_mode))
+                if ignored(path, ign):
+                    whitelisted.append((path, "/".join("%04o" % m for m in sorted(modes)), actual_mode))
+                else:
+                    setid_missing.append((path, "/".join("%04o" % m for m in sorted(modes)), actual_mode))
             continue
         if actual_mode & 0o7000:
             setid_extra.append((path, "/".join("%04o" % m for m in sorted(modes)) or "-", actual_mode))
@@ -205,6 +209,8 @@ def main():
          "%s  mtree=%s 实际=%04o")
     show("✗ 属主不对", owner_bad, "%s  期望 uid=%s 实际 uid=%s")
     show("? 实际带 setid 但没有任何包这么记（人工核实）", setid_extra,
+         "%s  mtree=%s 实际=%04o")
+    show("· 白名单内的已知差异（不影响功能，例如 tmpfiles 开机改的权限）", whitelisted,
          "%s  mtree=%s 实际=%04o")
     show("· 其它 mode 差异（多为故意的目录 chmod）", mode_diff,
          "%s  mtree=%s 实际=%04o")
