@@ -373,7 +373,17 @@ automount)
 	card_present || exit 0
 	# 拿不到锁说明正在格式化/别的实例在处理，直接退出（不要在格式化中途插一脚）
 	take_lock || exit 0
-	do_mount
+	# 卡上没有可识别文件系统（新卡/被别的系统格式化过/分区表残留）时
+	# 不该让 gemini-tfcard-mount.service 失败 —— 那会把整机拖成 degraded。
+	# 这种情况只记一行日志，退出码 0（要格式化请用 gemini-tfcard format）。
+	if ! pick_src >/dev/null 2>&1; then
+		logit "卡上没有可识别的文件系统，跳过自动挂载（需要时先 gemini-tfcard format exfat）"
+		exit 0
+	fi
+	do_mount || {
+		logit "自动挂载失败（见上面的报文）；不记为服务失败，可手动 gemini-tfcard mount 重试"
+		exit 0
+	}
 	;;
 lazy-umount)
 	local_t=$(cur_mount "$(pick_src 2>/dev/null || echo "$DEV")")
