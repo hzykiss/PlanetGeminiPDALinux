@@ -2962,10 +2962,10 @@
 	pinctrl-1 = <&microsd_mmc1_pins_uhs>;
 	bus-width = <4>;
 	/*
-	 * 外置 microSD：设备树按 UHS-I 配好（1.8 V、SDR104、时钟源 MSDCPLL_D2），
-	 * 实际跑哪一档由用户态开关决定，见 drivers/mmc/host/mtk-sd.c 里的
-	 * sd_speed_mode 与 /usr/local/bin/gemini-sd-speed：
-	 *   auto（默认）/ sdr104 / sdr50 / hs50 / dt
+	 * 外置 microSD：设备树把 UHS-I 能力全部打开（1.8 V、SDR104/SDR50、时钟源
+	 * MSDCPLL_D2），但内核参数的默认值是 hs50（最稳），要更快由
+	 * /usr/local/bin/gemini-sd-speed 写 sd_speed_mode 再重扫卡：
+	 *   默认 hs50 / 可选 sdr104 / sdr50 / dt
 	 * 为什么必须能退：1.8 V 信号质量看卡。2026-11-10 实测
 	 *   B 的 EC1S5：SDR104@96 MHz 稳定 37-41 MB/s（4 GiB 压测 0 告警），
 	 *               192 MHz 会掉到 22 MB/s 并刷 msdc_track_cmd_data 告警；

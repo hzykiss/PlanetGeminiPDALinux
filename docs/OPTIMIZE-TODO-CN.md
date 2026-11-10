@@ -1507,3 +1507,16 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
 
 **设备 A 的卡本身就是瓶颈**：HS50 下 1 MiB×128、4 MiB×32、不同偏移全是 20-21 s（6.1 MB/s），
 而同一颗内核在 B 的卡上 HS50 有 21.2 MB/s —— 所以 A 的 6 MB/s 是卡的问题，不是链路。
+
+### 29.1 落地细节（2026-11-10 收尾，设备 A 实测）
+
+- 内核默认档位取 **hs50**（最稳），UHS 能力仍由设备树提供；`gemini-sd-speed` 只在
+  "需要的档位与当前内核参数不一致" 时才 `unbind/bind` 重扫卡，所以正常开机**不会**动卡、
+  也不会产生日志噪音（实测开机 `journalctl -b -p err` = 空）。
+- 改档仍会留一条已知噪音：unbind 后 debugfs 里以设备名命名的条目（`11240000.mmc`、
+  `11230000.mmc` 都有，是内核框架建的）不会被清理，重新 bind 时核心打印
+  `debugfs: '11240000.mmc' already exists in '/'`。只在真正切换档位时出现，属框架行为。
+  曾试过在驱动内"标记拔出 + mmc_detect_change()"来避免 unbind，结果是重新初始化期间
+  `mmc1: error -110 whilst initialising SD card`、卡时有时无，比这条日志糟糕得多，已放弃。
+- `gemini-sd-speed` 的档位（A 上实测）：`sdr104` → 96 MHz SDR104（A 的慢卡 11.1 MB/s）、
+  `hs50` → 48 MHz high speed（6.1 MB/s）、`auto` → 有缓存且一致时直接跳过（无中断）。

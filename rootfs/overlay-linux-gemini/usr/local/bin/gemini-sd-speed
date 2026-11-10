@@ -27,11 +27,11 @@
 # 说明：改档位会打断卡上正在读写的文件，桌面里最好不要同时挂载它。
 set -u
 
+DRIVER=/sys/bus/platform/drivers/mtk-msdc
+HOSTDEV=11240000.mmc
 CONF=/etc/gemini/sd-speed.conf
 RESULT=/var/lib/gemini/sd-speed.result
 PARAM=/sys/module/mtk_sd/parameters/sd_speed_mode
-HOSTDEV=11240000.mmc
-DRIVER=/sys/bus/platform/drivers/mtk-msdc
 DEV=/dev/mmcblk1
 MMCROOT=/sys/class/mmc_host/mmc1
 
@@ -72,16 +72,26 @@ set_param() {  # set_param <mode>
 }
 
 rebind() {
+	# 改内核上限之后要让卡按新上限重新初始化：unbind/bind 平台设备最省事。
+	# 副作用：debugfs 里那个以设备名命名的条目不会被清理，重建时核心会打印一条
+	#   debugfs: '11240000.mmc' already exists in '/'
+	# 的 error 级日志（内核框架的既有行为）。所以下面"档位没变就直接跳过"很关键：
+	# 正常开机不该有任何 rebind。
 	[ -d "$DRIVER" ] || { err "找不到 $DRIVER"; return 1; }
 	echo "$HOSTDEV" > "$DRIVER/unbind" 2>/dev/null
 	sleep 1
 	echo "$HOSTDEV" > "$DRIVER/bind" 2>/dev/null || { err "重新绑定 $HOSTDEV 失败"; return 1; }
-	# 卡重新初始化 + 分区扫描，给足时间
-	for _ in $(seq 1 30); do
-		card_present && break
-		sleep 0.2
+	local i
+	for i in $(seq 1 40); do
+		[ -n "$(card_id)" ] && { sleep 0.5; return 0; }
+		sleep 0.25
 	done
-	sleep 0.5
+	err "重新绑定后没看到卡"
+	return 1
+}
+
+same_mode() {  # 内核参数已经是目标档位，且卡在
+	[ "$(cat "$PARAM" 2>/dev/null)" = "$1" ] && [ -n "$(card_id)" ]
 }
 
 apply_mode() {  # apply_mode <mode>：改内核上限并重扫卡
@@ -89,9 +99,12 @@ apply_mode() {  # apply_mode <mode>：改内核上限并重扫卡
 	hs50 | sdr50 | sdr104 | dt) ;;
 	*) err "未知模式 $1"; return 1 ;;
 	esac
+	if same_mode "$1"; then
+		say "已经是 $1，跳过重新初始化"
+		return 0
+	fi
 	set_param "$1" || return 1
 	rebind || return 1
-	[ -n "$(card_id)" ] || { err "重扫后没看到卡（卡被拔了？）"; return 1; }
 	return 0
 }
 

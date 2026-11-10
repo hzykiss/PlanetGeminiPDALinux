@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini PDA Linux <gemini@localhost>
-Date: Tue, 10 Nov 2026 14:27:13 +0800
+Date: Tue, 10 Nov 2026 15:35:21 +0800
 Subject: [PATCH] mmc: mtk-sd: let userspace cap the SD slot speed (Gemini)
 
 microSD 走 1.8 V UHS-I，能不能跑 SDR104 完全看卡：同一颗内核下，B 的卡在
@@ -18,54 +18,56 @@ Signed-off-by: Gemini PDA Linux <gemini@localhost>
 
 --- a/drivers/mmc/host/mtk-sd.c
 +++ b/drivers/mmc/host/mtk-sd.c
-@@ -24,6 +24,29 @@
- #include <linux/spinlock.h>
- #include <linux/interrupt.h>
- #include <linux/reset.h>
-+
+@@ -3525,6 +3525,33 @@
+ 	.write = msdc_tune_write,
+ };
+ 
 +/*
 + * Gemini：SD 卡（11240000.mmc）速度档位的运行时开关。
 + *
 + * 这条链路是 1.8 V 的 UHS-I，能不能跑 SDR104 完全看卡和信号质量：同一天实测
-+ * 设备 B 的卡（EC1S5）在 SDR104@96 MHz 稳定 37-41 MB/s，而设备 A 的卡（SDU1）
-+ * 起手 57 MB/s 之后掉到 11 MB/s、96 MHz 更会直接超时。DT 里默认按 UHS 配好
-+ * （板级节点带 gemini,sd-speed-mode 属性），具体用哪一档由用户态
-+ * /usr/local/bin/gemini-sd-speed 写这个参数再 unbind/bind 重扫卡决定：
-+ *   dt      = 按设备树（默认 150 MHz → 实际 96 MHz SDR104）
-+ *   sdr104  = 强制 UHS SDR104，上限 150 MHz
-+ *   sdr50   = 退回 SDR50（≤100 MHz）
-+ *   hs50    = 只允许 high speed（50 MHz / 3.3 V，两块板都稳）
++ * 设备 B 的卡（EC1S5）在 SDR104@96 MHz 稳定 37-42 MB/s，而设备 A 的卡（SDU1）
++ * 起手 57 MB/s 之后掉到 11 MB/s、96 MHz 更会让读请求超时。
++ *
++ * 默认取 "hs50"（最稳，两块卡都能跑）：UHS 能力仍然由设备树提供，需要更快的
++ * 时候由用户态 /usr/local/bin/gemini-sd-speed 写这个参数，再 unbind/bind 让卡
++ * 按新的上限重新初始化：
++ *   hs50    = 只允许 high speed（50 MHz / 3.3 V）
++ *   sdt104/sdr104 = UHS SDR104（上限 150 MHz → 实际 96 MHz）
++ *   sdr50   = UHS SDR50（≤100 MHz）
++ *   dt      = 完全按设备树（等同 sdr104）
++ *
++ * 注意：charp 型模块参数会把 sysfs 写进来的换行一起存下（"hs50\n"），所以这里
++ * 把尾部空白裁掉再比较，否则日志里会留下断成两行的引号（2026-11-10 踩过）。
 + */
-+static char *sd_speed_mode = "dt";
++static char *sd_speed_mode = "hs50";
 +module_param(sd_speed_mode, charp, 0644);
 +MODULE_PARM_DESC(sd_speed_mode,
-+		 "SD speed cap for the slot marked gemini,sd-speed-mode: dt|sdr104|sdr50|hs50");
++		 "SD speed cap for the slot marked gemini,sd-speed-mode: hs50|sdr104|sdr50|dt");
 +
 +#define GEMINI_SD_UHS_MAX_HZ	150000000U
 +#define GEMINI_SD_SDR50_MAX_HZ	100000000U
 +#define GEMINI_SD_HS_MAX_HZ	50000000U
 +
- #include <linux/mmc/card.h>
- #include <linux/mmc/core.h>
- #include <linux/mmc/host.h>
-@@ -3544,6 +3567,39 @@
+ static int msdc_drv_probe(struct platform_device *pdev)
+ {
+ 	struct mmc_host *mmc;
+@@ -3546,6 +3573,37 @@
  	if (ret)
  		return ret;
  
 +	/* 只有板级标了 gemini,sd-speed-mode 的槽位（外置 SD）才受这个开关影响，
-+	 * eMMC（11230000.mmc，HS400）不能动。 */
++	 * eMMC（11230000.mmc，HS400）不能动。改动后需要 unbind/bind 这个平台设备
++	 * 才会按新上限重新初始化卡（见文件头的说明）。 */
 +	if (device_property_read_bool(&pdev->dev, "gemini,sd-speed-mode")) {
-+		/* 注意：charp 型模块参数会把 sysfs 写进来的换行一起存下
-+		 * （"hs50\n"），所以这里必须用 sysfs_streq() 而不是 strcmp()。 */
 +		char mode[16];
 +		size_t mlen = strcspn(sd_speed_mode, "\r\n");
 +
-+		/* charp 型模块参数会把 sysfs 写进来的换行一起存下（"hs50\n"），
-+		 * 去掉尾部空白再比较/打印，否则日志会断成两行。 */
 +		if (mlen >= sizeof(mode))
 +			mlen = sizeof(mode) - 1;
 +		memcpy(mode, sd_speed_mode, mlen);
 +		mode[mlen] = '\0';
++
 +		if (!strcmp(mode, "hs50")) {
 +			mmc->caps &= ~(MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_SDR50 |
 +				       MMC_CAP_UHS_SDR25 | MMC_CAP_UHS_SDR12 |
