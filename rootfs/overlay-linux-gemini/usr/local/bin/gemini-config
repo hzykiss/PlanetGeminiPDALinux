@@ -749,17 +749,17 @@ do_sdspeed_menu() {
 	eff=$(cat /sys/module/mtk_sd/parameters/sd_speed_mode 2>/dev/null)
 	[ -n "$eff" ] || eff=$cur
 	curdesc=$(sd_speed_label "$eff")
-	# 生效的那一档前面打勾，其余留两个空格保持对齐
-	mk() { [ "$1" = "$eff" ] && printf '✓ %s' "$2" || printf '   %s' "$2"; }
+	# 和「系统服务」菜单一致：开头用中括号框住，[*] = 当前生效，[ ] = 其它
+	mk() { [ "$1" = "$eff" ] && printf '[*] %s' "$2" || printf '[ ] %s' "$2"; }
 	choice=$($TUI --title "SD 卡速度（当前生效：$curdesc）" --default-item "$eff" --menu \
 		"microSD 速度档位（卡槽 11240000.mmc，4 bit 总线）\n\
-理论最大 = 时钟 × 4 ÷ 8。✓ 是当前生效的档位。\n\
+理论最大 = 时钟 × 4 ÷ 8。[*] 是当前生效的档位。\n\
 自动模式会实测后挑最快且稳定的那一档。" \
 		"$HEIGHT" "$WIDTH" 8 \
-		"auto"   "$(mk auto '  自动     按卡实测挑最快稳定档')" \
-		"hs50"   "$(mk hs50 '  HS50     50 MHz / 3.3 V   理论 25 MB/s')" \
-		"sdr50"  "$(mk sdr50 '  SDR50    ≤100 MHz / 1.8 V  理论 50 MB/s')" \
-		"sdr104" "$(mk sdr104 '  SDR104   96 MHz / 1.8 V   理论 104 MB/s')" 3>&1 1>&2 2>&3) || return 0
+		"auto"   "$(mk auto '自动     按卡实测挑最快稳定档')" \
+		"hs50"   "$(mk hs50 'HS50     50 MHz / 3.3 V   理论 25 MB/s')" \
+		"sdr50"  "$(mk sdr50 'SDR50    ≤100 MHz / 1.8 V  理论 50 MB/s')" \
+		"sdr104" "$(mk sdr104 'SDR104   96 MHz / 1.8 V   理论 104 MB/s')" 3>&1 1>&2 2>&3) || return 0
 	[ -n "${choice:-}" ] || return 0
 	if [ "$choice" != "$cur" ]; then
 		$TUI --title "确认" --yesno \
