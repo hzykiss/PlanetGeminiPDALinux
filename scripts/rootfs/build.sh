@@ -818,6 +818,24 @@ if [ -d "$ROOT/var/lib/pacman/local" ]; then
 			done
 	done
 	say "re-applied setuid/setgid modes from pacman mtree"
+
+	# 校验：mtree 里每一个带 setid 的文件，树上必须一模一样。少一个都可能让某个
+	# 功能静默失效（unix_chkpwd=6755 掉了就是锁屏进不去），所以这里直接让构建失败。
+	setid_bad=$(find "$ROOT/var/lib/pacman/local" -name mtree -type f 2>/dev/null | while IFS= read -r m; do
+		gzip -dc "$m" 2>/dev/null \
+			| awk '{mode="";for(i=2;i<=NF;i++) if($i ~ /^mode=/) mode=substr($i,6); if (mode ~ /^[1-7][0-7][0-7][0-7]$/) print mode, $1}' \
+			| while read -r v_mode v_path; do
+				t="$ROOT/${v_path#./}"
+				[ -e "$t" ] || continue
+				a=$(stat -c %a "$t" 2>/dev/null)
+				[ "$a" = "$v_mode" ] || echo "${v_path#./} 应为 $v_mode 实际 ${a:-?}"
+			done
+	done)
+	if [ -n "$setid_bad" ]; then
+		printf '%s\n' "$setid_bad" | sed 's/^/  /' >&2
+		die "mtree 里有 $(printf '%s\n' "$setid_bad" | wc -l) 个 setid 文件与记录不符（见上）"
+	fi
+	say "mtree 里的 setid 文件全部与记录一致"
 fi
 if [ -s "$SETID_LIST" ]; then
 	while read -r mode path; do

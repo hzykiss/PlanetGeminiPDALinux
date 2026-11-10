@@ -238,6 +238,7 @@
 | --- | --- |
 | `tools/fix-rootfs-ownership.sh` | 打包前把 rootfs 树的属主校正成 `root:root`（`/home/*` 与 passwd 里的非 root 用户除外），并从 pacman `mtree` 恢复所有 setuid/setgid 位；校验失败退出 1 |
 | `tools/check-image-ownership.sh` | 用 `debugfs` 直接读镜像 inode，断言 `empty.sshd/sshd/sudo/su/passwd/mount/shadow/passwd` 的属主与模式 —— 属主错了的镜像刷上去 sshd 必然起不来 |
+| `tools/audit-package-permissions.py` | 按 pacman `mtree` 逐条比对 mode/uid/gid：专抓"该带 setuid 却掉了"（`unix_chkpwd` 6755 → 锁屏输密码永远失败就是这一类）和"该是 root 属主却不是"。`--root DIR` 可体检挂载好的镜像，`--only-setid` 给构建当断言；`scripts/72-pack-rootfs.sh` 打包前强制跑它，不过就拒绝出镜像 |
 | `tools/gemini-remote.sh` | 走 `gemini-remote-exec`（2222，仅 USB 线侧）的应急命令通道，sshd 坏掉时仍能进设备 |
 | `tools/nm-export-wifi.sh` | 主机侧（root）：把家里的 WiFi 档案导到 `~/.pi/agent/.secrets/wifi/`（700/600），构建时以只读挂进容器并去掉 `interface-name`/`bssid`，刷完开机即自动连；PSK 永不进仓库 |
 | `tools/gnss-capture/flash-watch.sh` | 盯一个 USB 口等 `0e8d:2000` 自动刷机（口是唯一可靠的机器区分手段）；`flash-gemian.sh --expect-port` 负责拒绝刷错 |

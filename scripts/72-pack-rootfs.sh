@@ -42,7 +42,7 @@ if ! docker image inspect "$ROOTFS_PACKER_IMAGE" >/dev/null 2>&1; then
 	# `alpine:latest` 这个标签曾经被 arm64 变体占住（那样打包会悄悄跑 qemu，白慢 5 倍）。
 	docker build --platform linux/amd64 -q -t "$ROOTFS_PACKER_IMAGE" - <<'DOCKERFILE' >/dev/null ||
 FROM alpine:latest
-RUN apk add --no-cache e2fsprogs zstd tar findutils coreutils gawk bash gzip
+RUN apk add --no-cache e2fsprogs zstd tar findutils coreutils gawk bash gzip python3
 DOCKERFILE
 		docker image inspect "$ROOTFS_PACKER_IMAGE" >/dev/null 2>&1 ||
 			die "打包容器构建失败（离线？）。可以 ROOTFS_PACK=container 回退到容器内打包"
@@ -64,6 +64,19 @@ tree="/out/${ROOTFS_SUBDIR}"
 
 # 1. 属主 + setuid（这一步以前要宿主的 sudo，现在容器里就是 root）
 /tools/fix-rootfs-ownership.sh "$tree" --quiet
+
+# 1b. 全量对比 pacman mtree：任何"该带 setuid 却没了"或"该是 root 属主却不是"的
+#     文件都必须在这里拦住。2026-11-09 的教训是 unix_chkpwd(6755) 掉了 setuid，
+#     系统照样开机，只是**锁屏输正确密码永远失败**——这种问题只有在打包时用
+#     mtree 逐条核对才能发现（fix-rootfs-ownership.sh 里的硬编码断言覆盖不到）。
+if [ -x /tools/audit-package-permissions.py ]; then
+	if ! python3 /tools/audit-package-permissions.py --root "$tree" --only-setid; then
+		echo "[pack] ERROR: 权限体检发现致命问题（见上），拒绝打包" >&2
+		exit 1
+	fi
+else
+	echo "[pack] 警告：找不到 tools/audit-package-permissions.py，跳过权限体检" >&2
+fi
 
 # 2. ext4
 rm -f gemini-rootfs.img

@@ -160,6 +160,32 @@ check /usr/bin/su 0 4755
 check /usr/bin/passwd 0 4755
 check /etc/shadow 0 600
 
+# 6b. 全量 mtree 校验：凡是 mtree 记着带 setuid/setgid/sticky 的文件，树里必须
+#     一模一样。上面那几条硬编码断言只覆盖"忘了就进不去系统"的那几个，而
+#     unix_chkpwd(6755) 这种"进得去但功能全废"的正是被漏掉的（2026-11-09）。
+{
+while IFS= read -r mtree; do
+	gzip -dc "$mtree" 2>/dev/null | awk '
+		{
+			mode = ""
+			for (i = 2; i <= NF; i++) if ($i ~ /^mode=/) mode = substr($i, 6)
+			if (mode ~ /^[1-7][0-7][0-7][0-7]$/) print mode, $1
+		}' | while read -r mode path; do
+		target="$ROOT/${path#./}"
+		[ -e "$target" ] || continue
+		actual=$(stat -c %a "$target" 2>/dev/null)
+		[ "$actual" = "$mode" ] || echo "setid 不符: $path 应为 $mode 实际 ${actual:-?}"
+	done
+done < <(find "$ROOT/var/lib/pacman/local" -name mtree -type f 2>/dev/null)
+} > "$TMP/mtree-bad" 2>&1
+if [ -s "$TMP/mtree-bad" ]; then
+	echo "[ownership] mtree 里这些 setid 文件仍不符：" >&2
+	sed 's/^/  /' "$TMP/mtree-bad" >&2
+	fail=1
+else
+	say "mtree 里所有 setid 文件与实际一致"
+fi
+
 # 7. No stray non-root file anywhere outside /home.
 stray=$(not_home -not -uid 0 -print 2>/dev/null | head -5)
 if [ -n "$stray" ]; then
