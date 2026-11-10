@@ -742,21 +742,24 @@ sd_speed_status() {
 }
 
 do_sdspeed_menu() {
-	local cur curdesc choice
+	local cur eff curdesc choice mk
 	cur=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)
 	[ -n "$cur" ] || cur=auto
-	curdesc=$(sd_speed_label "$cur")
-	# 菜单按速度由低到高排列（HS50 → SDR50 → SDR104），自动模式放在最前面；
-	# 每项都带上协议理论最大速度，方便选的时候对比。
-	choice=$($TUI --title "SD 卡速度（当前：$curdesc）" --default-item "$cur" --menu \
+	# 当前"实际生效"的档位看内核参数，配置写的可能还没生效
+	eff=$(cat /sys/module/mtk_sd/parameters/sd_speed_mode 2>/dev/null)
+	[ -n "$eff" ] || eff=$cur
+	curdesc=$(sd_speed_label "$eff")
+	# 生效的那一档前面打勾，其余留两个空格保持对齐
+	mk() { [ "$1" = "$eff" ] && printf '✓ %s' "$2" || printf '   %s' "$2"; }
+	choice=$($TUI --title "SD 卡速度（当前生效：$curdesc）" --default-item "$eff" --menu \
 		"microSD 速度档位（卡槽 11240000.mmc，4 bit 总线）\n\
-理论最大 = 时钟 × 4 ÷ 8（4 bit 总线）。\n\
-下面按速度由低到高排列，自动模式会实测后挑最快且稳定的那一档。" \
+理论最大 = 时钟 × 4 ÷ 8。✓ 是当前生效的档位。\n\
+自动模式会实测后挑最快且稳定的那一档。" \
 		"$HEIGHT" "$WIDTH" 8 \
-		"auto"   "自动   按卡实测挑最快稳定档（默认，推荐）" \
-		"hs50"   "HS50   50 MHz / 3.3 V   理论 25 MB/s   最稳" \
-		"sdr50"  "SDR50  ≤100 MHz / 1.8 V  理论 50 MB/s   折中" \
-		"sdr104" "SDR104 96 MHz / 1.8 V   理论 104 MB/s" 3>&1 1>&2 2>&3) || return 0
+		"auto"   "$(mk auto '  自动     按卡实测挑最快稳定档')" \
+		"hs50"   "$(mk hs50 '  HS50     50 MHz / 3.3 V   理论 25 MB/s')" \
+		"sdr50"  "$(mk sdr50 '  SDR50    ≤100 MHz / 1.8 V  理论 50 MB/s')" \
+		"sdr104" "$(mk sdr104 '  SDR104   96 MHz / 1.8 V   理论 104 MB/s')" 3>&1 1>&2 2>&3) || return 0
 	[ -n "${choice:-}" ] || return 0
 	if [ "$choice" != "$cur" ]; then
 		$TUI --title "确认" --yesno \
@@ -767,9 +770,11 @@ do_sdspeed_menu() {
 			$TUI --title "失败" --msgbox "切换失败，看 /usr/local/bin/gemini-sd-speed status 的输出。" 10 70 || true
 			return 0
 		fi
+		eff=$(cat /sys/module/mtk_sd/parameters/sd_speed_mode 2>/dev/null)
+		[ -n "$eff" ] || eff=$choice
 	fi
 	$TUI --title "SD 卡速度" --msgbox \
-		"当前档位：$(sd_speed_status)（$(sd_speed_theory "$cur")）\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡:|上次结论' | sed 's/^/  /')\n\n（结果会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
+		"当前生效：$(sd_speed_label "$eff")（$(sd_speed_theory "$eff")）\n配置文件：MODE=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡|上次结论' | sed 's/^/  /')\n\n（设置会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
 		18 78 || true
 }
 # --- TF 卡（外置 microSD）挂载 ------------------------------------------------
@@ -906,7 +911,7 @@ do_menu() {
 		# 否则又会出现"新增功能后恢复默认跑到中间"的问题（2026-11-09 用户要求）。
 		local ITEMS=(
 			"1" "系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒"
-			"2" "硬件开关   传感器 / 大核 / CPU / GPU / 插耳机也能外放"
+			"2" "硬件开关   传感器 / 大核 / CPU / GPU / 插耳机也能外放 / 3.5mm 天线"
 			"3" "当前状态   列出全部开关与重启提示"
 			"4" "系统信息   内核 / 电池 / 网络"
 			"6" "编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
