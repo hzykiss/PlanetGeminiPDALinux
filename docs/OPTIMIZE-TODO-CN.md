@@ -1609,6 +1609,16 @@ novatek-nt36xxx 3-0062: NT36772 trim 00 00 03 72 66 03 detected (1080x2160)
 而是偶发一次）。设备 B 的屏是 SSD2092，驱动直接报 "board has the SSD2092 LCM,
 this controller is absent"，不注册触摸屏，属正常。
 
+### 构建坑：REUSE 构建会跳过 stage 7，GUI 改动进不了镜像（2026-11-10 晚修）
+
+stage 7 的开头有一句"增量构建：上次已经编译装好了就跳过"（`[ -e /.gemini-reuse ] && … exit 0`），
+它把**纯文件拷贝**（`gemini-radio.py` / 皮肤 / `.desktop`）和昂贵的 TouchpadEmulator 编译放在一起，
+所以 REUSE 构建时改了 `tools/fm/gemini-radio.py` 也**不会**刷新镜像（实测：镜像里的脚本还是旧的，
+`grep usable_stations` = 0）。现在在守卫**之前**加了一个无条件的小块，只做三件事：
+`install -Dm755 gemini-radio.py`、`install -Dm644 gemini-radio-skins.py`、
+`install -Dm644 gemini-radio.desktop` + `py_compile`；日志里会打印「GUI/皮肤文件已刷新」。
+任何"只是拷文件"的产物都应该放在这类无条件块里，别塞进编译守卫。
+
 ### 第五个坑：卡上没有文件系统时会把整机拖成 degraded（2026-11-10 晚修）
 
 `gemini-tfcard-mount.service` 由 udev 在插卡/开机时拉起。如果卡上只有分区表、没有可识别的

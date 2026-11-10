@@ -587,6 +587,21 @@ else
 	warn "找不到 /tools/fm（tools 没挂进容器？），镜像里不会有收音机工具"
 fi
 
+# GUI/皮肤是纯文件拷贝，任何构建（含 REUSE）都必须刷新一次：
+# 否则 REUSE 时会走进下面的"已装好就跳过"分支，改了 gemini-radio.py 也进不了镜像。
+if in_root <<'EOS'
+[ -d /tmp/fm-src ] || exit 0
+install -Dm755 /tmp/fm-src/gemini-radio.py /usr/local/bin/gemini-radio
+install -Dm644 /tmp/fm-src/gemini-radio-skins.py /usr/local/bin/gemini-radio-skins.py
+install -Dm644 /tmp/fm-src/gemini-radio.desktop /usr/share/applications/gemini-radio.desktop
+python3 -m py_compile /usr/local/bin/gemini-radio >/dev/null 2>&1 || true
+rm -rf /usr/local/bin/__pycache__
+echo "GUI/皮肤文件已刷新"
+EOS
+then
+	say "GUI/皮肤文件已刷新（每次构建都会做）"
+fi
+
 if in_root <<'EOS'
 # 增量构建：上次已经编译装好了就跳过（gcc 装/卸 + clone + make，qemu 下 38 s）
 [ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && \
