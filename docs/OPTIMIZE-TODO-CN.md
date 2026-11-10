@@ -1518,5 +1518,9 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   `debugfs: '11240000.mmc' already exists in '/'`。只在真正切换档位时出现，属框架行为。
   曾试过在驱动内"标记拔出 + mmc_detect_change()"来避免 unbind，结果是重新初始化期间
   `mmc1: error -110 whilst initialising SD card`、卡时有时无，比这条日志糟糕得多，已放弃。
+- 刷完镜像的**第一次**启动会跑一次 auto 实测：A 上是 sdr104（11.1 MB/s、0 告警但不如 hs50 稳）
+  → 再切回 hs50，因此这一次会有 2 条 debugfs 噪音；结论写进
+  `/var/lib/gemini/sd-speed.result` 后，**以后每次启动都是 0 条**（第二次启动实测
+  `journalctl -b -p err` 为空、启动 13.1 s、只有 1 条 probe 期的 `SD speed mode` 日志）。
 - `gemini-sd-speed` 的档位（A 上实测）：`sdr104` → 96 MHz SDR104（A 的慢卡 11.1 MB/s）、
   `hs50` → 48 MHz high speed（6.1 MB/s）、`auto` → 有缓存且一致时直接跳过（无中断）。
