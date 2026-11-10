@@ -1528,9 +1528,16 @@ class App(Gtk.Window):
         overlay = Gtk.Overlay()
         self.bgview = BackgroundView(self)
         overlay.add(self.bgview)
+        # 顶栏固定不随皮肤变：设置/单声道/暂停/扫描/录音/输出/音量 永远在这里，
+        # 这样任何皮肤（那怕是超高的 paper/console）都不会把按钮挤出屏幕。
+        self.topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.topbar.set_border_width(10)
         self.body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         self.body.set_border_width(16)
-        overlay.add_overlay(self.body)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.pack_start(self.topbar, False, False, 0)
+        root.pack_start(self.body, True, True, 0)
+        overlay.add_overlay(root)
         self.add(overlay)
 
         self.build_widgets()
@@ -1603,15 +1610,44 @@ class App(Gtk.Window):
         self.out_label.get_style_context().add_class("tag")
         self.entry_box.pack_end(self.out_label, False, False, 0)
 
+        # 顶栏：功能按钮 + 音量（固定显示，皮肤只影响下面的 body）
+        self.topbar.pack_start(self.fn_box, True, True, 0)
+        self.topbar.pack_start(self.entry_box, False, False, 0)
+        self.topbar.pack_start(self.volrow, False, False, 0)
+
     def _clear(self, box):
         for ch in box.get_children():
             box.remove(ch)
+
+    def _box(self, name, **kw):
+        """取（或建）一个布局容器并复用它。
+
+        换皮肤时必须复用同一个 Gtk.Box：如果每次新建、旧容器被 Python 回收，
+        它里面的 LCD/频谱/列表会跟着被销毁，再往新容器里摆就会 GTK 断言甚至段错误
+        —— 这就是"切主题闪退"的根因（容器一旦销毁，子控件就是 destroyed 状态）。
+        """
+        boxes = self.__dict__.setdefault("_layout_boxes", {})
+        b = boxes.get(name)
+        if b is None:
+            b = Gtk.Box()
+            boxes[name] = b
+        else:
+            self._clear(b)
+        if "orientation" in kw:
+            b.set_orientation(kw["orientation"])
+        if "spacing" in kw:
+            b.set_spacing(kw["spacing"])
+        return b
 
     def build_layout(self):
         """按皮肤的 layout 字段换排版：功能控件都是同一批，只是换个摆法。"""
         if not hasattr(self, "body"):
             return
         layout = self.skin()["layout"]
+        # 所有复用容器先清空：否则上一个布局用过的容器还攥着 LCD/频谱/列表，
+        # 再 pack 到新容器里就会触发 gtk_box_pack 断言（child 已经有 parent）。
+        for b in list(self.__dict__.get("_layout_boxes", {}).values()):
+            self._clear(b)
         self._clear(self.body)
         for b in (self.body,):
             b.set_orientation(Gtk.Orientation.HORIZONTAL)
@@ -1622,29 +1658,24 @@ class App(Gtk.Window):
             self.lcd.mode = "plain"
             self.body.set_orientation(Gtk.Orientation.VERTICAL)
             self.body.pack_start(self.tileboard, False, False, 0)
-            mid = Gtk.Box(spacing=16)
+            mid = self._box("mid", spacing=16)
             mid.pack_start(self.spectrum_view, True, True, 0)
             mid.pack_start(self.stationlist, False, False, 0)
             self.stationlist.set_size_request(460, -1)
             self.body.pack_start(mid, True, True, 0)
-            self.body.pack_start(self.fn_box, False, False, 0)
             self.lcd.hide()
 
         elif layout == "paper":
             self.lcd.mode = "plain"
-            self.lcd.set_size_request(-1, 300)
+            self.lcd.set_size_request(-1, 220)
             self.body.set_orientation(Gtk.Orientation.VERTICAL)
             self.body.pack_start(self.lcd, False, False, 0)
-            self.spectrum_view.set_size_request(-1, 200)
+            self.spectrum_view.set_size_request(-1, 150)
             self.body.pack_start(self.spectrum_view, True, True, 0)
-            low = Gtk.Box(spacing=16)
-            self.stationlist.set_size_request(-1, 200)
+            low = self._box("low", spacing=16)
+            self.stationlist.set_size_request(-1, 150)
             low.pack_start(self.stationlist, True, True, 0)
-            self.volrow.set_size_request(220, -1)
-            low.pack_start(self.volrow, False, False, 0)
-            self.body.pack_start(low, False, False, 0)
-            self.body.pack_start(self.entry_box, False, False, 0)
-            self.body.pack_start(self.fn_box, False, False, 0)
+            self.body.pack_start(low, True, True, 0)
 
         elif layout == "console":
             self.lcd.mode = "bare"
@@ -1655,29 +1686,24 @@ class App(Gtk.Window):
             self.spectrum_view.set_size_request(-1, 200)
             self.body.pack_start(self.spectrum_view, True, True, 0)
             self.stationlist.set_size_request(-1, 190)
-            self.body.pack_start(self.stationlist, False, False, 0)
-            self.body.pack_start(self.entry_box, False, False, 0)
-            self.body.pack_start(self.fn_box, False, False, 0)
+            self.body.pack_start(self.stationlist, True, True, 0)
 
         else:                                    # classic
             self.lcd.mode = "panel"
             self.lcd.set_size_request(-1, 240)
-            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            left = self._box("left", orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            right = self._box("right", orientation=Gtk.Orientation.VERTICAL, spacing=12)
             right.set_size_request(440, -1)
             self.body.pack_start(left, True, True, 0)
             self.body.pack_end(right, False, False, 0)
             left.pack_start(self.lcd, False, False, 0)
-            spec_row = Gtk.Box(spacing=10)
+            spec_row = self._box("spec_row", spacing=10)
             self.spectrum_view.set_size_request(-1, 300)
             spec_row.pack_start(self.spectrum_view, True, True, 0)
             spec_row.pack_start(self.gainbox, False, False, 0)
             left.pack_start(spec_row, False, False, 0)
-            left.pack_start(self.fn_box, False, False, 0)
-            left.pack_start(self.entry_box, False, False, 0)
             left.pack_start(self.info, True, True, 0)
             right.pack_start(self.meter, False, False, 0)
-            right.pack_start(self.volrow, False, False, 0)
             right.pack_start(self.stationlist, True, True, 0)
 
         self.body.set_size_request(-1, -1)
@@ -1894,9 +1920,12 @@ class App(Gtk.Window):
         return DBM_MIN + (36.0 - gain)
 
     def set_squelch(self, dbm):
+        """改门限：只影响"哪些台算可用"，不会删掉存台（删除是「按门限重筛」按钮）。"""
         self.theme["squelch"] = max(DBM_MIN, min(DBM_MAX - 1.0, float(dbm)))
         self.save_theme()
         self.sync_gainbox()
+        # 门限变了以后"哪些台算可用"就变了，列表要立刻跟着变（存台本身不删）
+        self.refresh_station_list()
         self.queue_draws()
 
     def set_gain(self, db):
@@ -1989,7 +2018,7 @@ class App(Gtk.Window):
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sw.set_shadow_type(Gtk.ShadowType.NONE)
-        sw.set_min_content_height(140)
+        sw.set_min_content_height(110)
         # 三列网格（频率 / 别名 / 信号）的表头
         self.list_head = Gtk.Grid(column_spacing=10)
         self.list_head.set_border_width(4)
@@ -2012,47 +2041,27 @@ class App(Gtk.Window):
         sw.add(self.station_list)
         box.pack_start(sw, True, True, 0)
 
-        r1 = Gtk.Box(spacing=8)
-        r1.set_homogeneous(True)
-        prev_b = Gtk.Button(label="◀◀ 上一台")
-        prev_b.get_style_context().add_class("fn")
-        prev_b.connect("clicked", lambda *_: self.jump(-1))
-        nxt_b = Gtk.Button(label="下一台 ▶▶")
-        nxt_b.get_style_context().add_class("fn")
-        nxt_b.connect("clicked", lambda *_: self.jump(+1))
-        r1.pack_start(prev_b, True, True, 0)
-        r1.pack_start(nxt_b, True, True, 0)
-        box.pack_start(r1, False, False, 0)
+        # 频道操作按钮：一整行 tiny 按钮（早先分三行 'fn' 按钮，占掉 ~120 px，
+        # 在 paper/console 这类竖向排版的皮肤里会把最后一行挤出屏幕）。
+        acts = Gtk.Box(spacing=6)
+        acts.set_homogeneous(True)
 
-        r2 = Gtk.Box(spacing=8)
-        r2.set_homogeneous(True)
-        minus = Gtk.Button(label="微调 −")
-        minus.get_style_context().add_class("fn")
-        minus.connect("clicked", lambda *_: self.fine(-1))
-        plus = Gtk.Button(label="微调 +")
-        plus.get_style_context().add_class("fn")
-        plus.connect("clicked", lambda *_: self.fine(+1))
-        store = Gtk.Button(label="存台")
-        store.get_style_context().add_class("fn")
-        store.set_tooltip_text("把当前频率存进列表")
-        store.connect("clicked", lambda *_: self.store_current())
-        r2.pack_start(minus, True, True, 0)
-        r2.pack_start(store, True, True, 0)
-        r2.pack_start(plus, True, True, 0)
-        box.pack_start(r2, False, False, 0)
+        def act(label, tip, cb):
+            b = Gtk.Button(label=label)
+            b.get_style_context().add_class("tiny")
+            b.set_tooltip_text(tip)
+            b.connect("clicked", lambda *_: cb())
+            acts.pack_start(b, True, True, 0)
+            return b
 
-        r3 = Gtk.Box(spacing=8)
-        r3.set_homogeneous(True)
-        ren = Gtk.Button(label="改别名")
-        ren.get_style_context().add_class("fn")
-        ren.set_tooltip_text("给选中的频道起个名字（也可以双击频道）")
-        ren.connect("clicked", lambda *_: self.rename_selected())
-        dele = Gtk.Button(label="删除")
-        dele.get_style_context().add_class("fn")
-        dele.connect("clicked", lambda *_: self.delete_selected())
-        r3.pack_start(ren, True, True, 0)
-        r3.pack_start(dele, True, True, 0)
-        box.pack_start(r3, False, False, 0)
+        act("◀◀", "上一台（只跳信号高于门限的）", lambda: self.jump(-1))
+        act("▶▶", "下一台（只跳信号高于门限的）", lambda: self.jump(+1))
+        act("微调−", "减 10 kHz", lambda: self.fine(-1))
+        act("微调+", "加 10 kHz", lambda: self.fine(+1))
+        act("存台", "把当前频率存进列表", self.store_current)
+        act("别名", "给选中的频道起名（也可双击）", self.rename_selected)
+        act("删除", "删除选中的频道", self.delete_selected)
+        box.pack_start(acts, False, False, 0)
 
         self._list_freq = None
         self.refresh_station_list()
@@ -2075,7 +2084,9 @@ class App(Gtk.Window):
         for child in self.station_list.get_children():
             self.station_list.remove(child)
         cur = self.radio.freq if hasattr(self, "radio") else 0
-        for st in self.stations:
+        good = self.usable_stations()
+        hidden = len(self.stations) - len(good)
+        for st in good:
             row = Gtk.ListBoxRow()
             row.freq = st["freq"]
             hb = Gtk.Grid(column_spacing=10)
@@ -2107,7 +2118,10 @@ class App(Gtk.Window):
         self.station_list.show_all()
         if hasattr(self, "list_head"):
             self.list_head.show_all()
-        self.count_label.set_text("%d 台" % len(self.stations))
+        if hidden > 0:
+            self.count_label.set_text("%d 台（%d 台低于门限已隐藏）" % (len(good), hidden))
+        else:
+            self.count_label.set_text("%d 台" % len(good))
         self._list_freq = cur
 
     def on_alias_commit(self, entry, _ev, st):
@@ -2174,6 +2188,16 @@ class App(Gtk.Window):
         self.refresh_station_list()
         self.hint = "已删除 %s" % mhz(st["freq"])
         self.queue_draws()
+
+    def usable_stations(self):
+        """信号高于门限的频道才算"可用"。
+
+        下一个/上一个、数字召回、列表显示都只走这一份，避免切到听不清的弱台。
+        全部都不达标时退回完整列表（否则会卡住切不了台）。
+        """
+        sq = dbm_sig(self.squelch_db())
+        good = [st for st in self.stations if st.get("signal", 0) >= sq]
+        return good or list(self.stations)
 
     def refilter_stations(self):
         keep = [st for st in self.stations if sig_dbm(st.get("signal", 0)) >= self.squelch_db()]
@@ -2293,12 +2317,17 @@ class App(Gtk.Window):
             return
         self.theme["skin"] = key
         self.save_theme()
-        self.apply_css()
-        self.sync_bg_anim()
-        if hasattr(self, "body"):
-            self.build_layout()
-        self.queue_draws()
-        self.hint = "皮肤：%s" % SKIN_DEFS[key]["name"]
+        try:
+            self.apply_css()
+            self.sync_bg_anim()
+            if hasattr(self, "body"):
+                self.build_layout()
+            self.queue_draws()
+            self.hint = "皮肤：%s" % SKIN_DEFS[key]["name"]
+        except Exception as exc:                    # 绝不能因为换皮肤把界面搞崩
+            import traceback
+            traceback.print_exc()
+            self.hint = "换皮肤失败：%s（已保留界面）" % exc
 
     def on_skin_toggled(self, btn, key):
         if btn.get_active():
@@ -2579,13 +2608,16 @@ class App(Gtk.Window):
         self.tune(max(FMIN, min(FMAX, f)), "微调 %.2f MHz" % (max(FMIN, min(FMAX, f)) / 1000.0))
 
     def jump(self, direction):
-        """频道切换：只在可用频道之间跳（首尾循环）。"""
-        freqs = [s["freq"] for s in self.stations]
+        """频道切换：只在**信号高于门限**的频道之间跳（首尾循环）。"""
+        freqs = [s["freq"] for s in self.usable_stations()]
         cur = self.radio.freq
         if not freqs:
             self.tune(cur + direction * STEP)
             self.hint = "还没有可用频道，先扫描"
             return
+        hidden = len(self.stations) - len(self.usable_stations())
+        if hidden > 0:
+            self.hint = "已跳过 %d 个弱台（门限 %.0f dBm）" % (hidden, self.squelch_db())
         if direction > 0:
             later = [f for f in freqs if f > cur]
             target = later[0] if later else freqs[0]
@@ -2595,10 +2627,11 @@ class App(Gtk.Window):
         self.tune(target)
 
     def recall(self, n):
-        if n <= len(self.stations):
-            self.tune(self.stations[n - 1]["freq"])
+        good = self.usable_stations()
+        if n <= len(good):
+            self.tune(good[n - 1]["freq"])
         else:
-            self.hint = "只有 %d 个可用频道" % len(self.stations)
+            self.hint = "只有 %d 个可用频道（门限以上）" % len(good)
 
     def store_current(self):
         f = self.radio.freq
