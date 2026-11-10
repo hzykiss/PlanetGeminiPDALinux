@@ -117,11 +117,17 @@ auto)
 	# 例外：开了"3.5 mm 天线模式"时插头当纯天线（没有耳机单元），
 	# 必须保持外放功放使能，否则插上天线就完全没有声音。
 	if antenna_on; then
+		# 让内核把 3.5mm 插头当"没插东西"：不报耳机、外放照旧、PipeWire 也不会
+		# 切到 Headphones 档位。检测器同时被关掉（不往插头灌偏置电流）。
+		# 收台靠的是导线当天线，跟插头检测无关，所以 FM 功能不受影响。
+		cset 'Antenna Mode' 1
 		playback_route
 		if spk_allowed; then cset 'Speaker Override' 1; else cset 'Speaker Override' 0; fi
-		echo "routed to the internal speakers (antenna mode: plug treated as antenna)"
+		echo "routed to the internal speakers (antenna mode: jack ignored)"
 		exit 0
 	fi
+	# 非天线模式：确保检测器是开着的（旧内核没有这个控件，cset 会静默失败）
+	cset 'Antenna Mode' 0
 	jack=$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null |
 		sed -n 's/^ *: values=//p')
 	cset 'Speaker Override' 0

@@ -487,6 +487,7 @@ patch 0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch
 patch 0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch
 patch 0068-clk-mediatek-mt6797-dont-register-clk13m-twice.patch
 patch 0069-mmc-mtk-sd-let-userspace-cap-the-sd-slot-speed.patch
+patch 0070-ASoC-mt6351-add-antenna-mode-jack-ignore.patch
 patch 0062-drm-mediatek-mt6797-small-framebuffer.patch
 patch 0063-input-matrix-keypad-poll-override.patch
 patch 0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch

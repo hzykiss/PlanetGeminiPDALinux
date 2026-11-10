@@ -598,12 +598,38 @@ PMIC 不做耳机负载阻抗测量，代码里也没有任何阻抗/直流偏�
 （`mt6351.c` 只有功放短路保护的中断，没有可读阻抗），所以**软件无法区分"插的是耳机还是天线"**。
 真耳机插上时把外放关掉是正确行为，不能被"自动"破坏。
 
-### 做法：一个显式开关 + 一个事件监听器
+### 内核层面：`Antenna Mode` 混音控件（补丁 0070）
+
+`mt6351-accdet.c` 新增 `mt6351_accdet_ignore_plug()`，由 codec 的 **`Antenna Mode`** 混音控件驱动：
+
+| 打开（1） | 关掉（0） |
+| --- | --- |
+| 停检测器（`ACCDET_CTRL` 清 ENABLE）、关偏置（`SWCTRL=0x08`）、取消工作队列 | 按"有插头"重新使能检测，300 ms 后重新分类 |
+| 状态锁死 `present=false / status=0`，并向 ALSA 报 `0` | 恢复正常插拔检测 |
+| IRQ/work 在忽略态下**只清中断、绝不再使能检测器**（否则会往插头灌偏置电流） | — |
+
+效果：`Headphone Jack` 这个 CARD 控件变 **off**，于是
+① 机器驱动认为没插耳机 → 外放功放常开；
+② PipeWire/WirePlumber 保持 **`内置音频 Internal speakers`** 作为默认 sink（音量、UCM 档位全都正常，
+不再需要"强制 Speaker Override"那种绕过手段）；
+③ PMIC 不再向插头注入检测电流。
+**FM 不受影响**：调谐器只把导线当天线用，与插头检测无关（实测开着 Antenna Mode 仍能收到 100.8 MHz）。
+
+判据（设备 B 实测）：
+
+```
+开启前：Headphone Jack=on,  默认 sink=内置音频 Headphones
+开启后：Headphone Jack=off, 默认 sink=内置音频 Internal speakers, 功放 GPIO243/244=hi
+内核日志：antenna mode on (jack ignored) / MT6351 headset report present=0
+FM 100.8 MHz：音频桥运行中，频率 100.8
+```
+
+### 用户态：一个开关 + 一个事件监听器
 
 | 部件 | 作用 |
 | --- | --- |
 | `/etc/gemini/antenna-mode` | `1` = 插头当天线（默认不存在 = 关）。`sudo gemini-config nonint do_ant 0` 打开、`do_ant 1` 关闭，TUI 在「硬件开关」组 |
-| `gemini-audio auto` | 开启天线模式时 **不再看插头**，直接按"外放"处理：`Speaker Switch=1` + `Speaker Override=1`（受 `spk` 开关约束） |
+| `gemini-audio auto` | 开启天线模式时先 `cset 'Antenna Mode' 1`（内核忽略插头），再按"外放"处理；关闭时 `Antenna Mode 0` 恢复检测 |
 | `gemini-audio-jack`（用户服务 `gemini-audio-jack.service`） | 用 `alsactl monitor` 盯 `Headphone Jack / Speaker Switch / Speaker Override / Headset Mic Jack` 事件，一有变化就重跑 `gemini-audio auto`。**插件插入后 ≤2 s 抢回外放**，也负责在 WirePlumber 把 `Speaker Switch` 关掉时恢复 |
 | `gemini-fm-audio` | 默认输出档是 `auto`，所以天线模式下 FM 的软件回环自动落到外放 |
 

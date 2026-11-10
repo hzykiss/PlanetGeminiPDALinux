@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Wed, 11 Nov 2026 00:58:00 +0800
+Subject: [PATCH] ASoC: mt6351: add an Antenna Mode switch that ignores the 3.5mm jack
+
+A 3.5mm FM antenna and a pair of headphones are both 3-pole plugs and the
+MT6351 accessory detector only reports 3-pole/4-pole, so software cannot
+tell them apart.  When the plug is a bare antenna the whole machine should
+behave as if nothing was plugged in (speakers keep working, PipeWire keeps
+the speaker sink, no detection bias pushed into the wire) while FM keeps
+receiving, because the tuner only needs the wire as an antenna.
+
+Add mt6351_accdet_ignore_plug() which stops the detector, turns its bias
+off, latches the state to "no plug" and reports 0; the IRQ/work handlers
+never re-arm the detector while ignored.  Expose it as the "Antenna Mode"
+mixer control of the codec.  Clearing the switch restarts detection.
+
+---
+--- a/sound/soc/codecs/mt6351-accdet.c
++++ b/sound/soc/codecs/mt6351-accdet.c
+@@ -72,6 +72,12 @@
+ 	bool bias_on;
+ 	bool fault;
+ 	bool reported;
++	/*
++	 * "天线模式"：3.5 mm 插头当纯天线用时，要求整机表现得跟没插东西一样
++	 * （外放照旧、PipeWire 不切耳机口），同时彻底停掉检测器偏置，
++	 * 不往插头里灌电流。由 codec 的 "Antenna Mode" 混音控件设置。
++	 */
++	bool ignore;
+ 	unsigned int reported_status;
+ };
+ 
+@@ -332,6 +338,12 @@
+ 	mutex_lock(&accdet->lock);
+ 	if (!accdet->enabled || accdet->fault)
+ 		goto unlock;
++	if (accdet->ignore) {
++		/* 永远报告"没插东西"，这样机器驱动保持外放、PipeWire 不切耳机口。 */
++		accdet->present = false;
++		accdet->status = 0;
++		goto report;
++	}
+ 	ret = regmap_read(accdet->regmap, ACCDET_EINT_STATE, &eint);
+ 	if (ret)
+ 		goto fault;
+@@ -391,6 +403,13 @@
+ 		goto fault;
+ 	if (!(status & (ACCDET_IRQ_PENDING | ACCDET_EINT_PENDING)))
+ 		goto out;
++	if (accdet->ignore) {
++		/* 天线模式：只清中断，绝不重新使能检测器（那会往插头灌偏置电流）。 */
++		ret = mt6351_accdet_ack(accdet, status, 0);
++		if (ret)
++			goto fault;
++		goto out;
++	}
+ 	present = accdet->present;
+ 	if (status & ACCDET_EINT_PENDING) {
+ 		ret = regmap_read(accdet->regmap, ACCDET_EINT_STATE, &eint);
+@@ -474,6 +493,52 @@
+ 	return ret;
+ }
+ 
++/*
++ * 天线模式开关：ignore=true 时停掉检测器的偏置与中断处理，并把状态锁成"无插头"。
++ * 恢复时重新按"有插头"启动一次检测（300 ms 后重新分类）。
++ * 注意：调用者不要同时持有 accdet->lock / lifecycle_lock。
++ */
++int mt6351_accdet_ignore_plug(struct mt6351_accdet *accdet, bool ignore)
++{
++	struct snd_soc_jack *jack = NULL;
++	int ret = 0;
++
++	if (!accdet)
++		return -EOPNOTSUPP;
++	mutex_lock(&accdet->lifecycle_lock);
++	mutex_lock(&accdet->lock);
++	if (accdet->ignore == ignore)
++		goto out;
++	accdet->ignore = ignore;
++	if (accdet->enabled && !accdet->fault) {
++		if (ignore) {
++			cancel_delayed_work(&accdet->work);
++			cancel_delayed_work(&accdet->bias_off_work);
++			/* 关检测器 + 关偏置（SWCTRL=0x08 是"只留 EINT 机械检测"） */
++			ret = regmap_update_bits(accdet->regmap, ACCDET_CTRL,
++						 ACCDET_ENABLE, 0);
++			if (!ret)
++				ret = regmap_update_bits(accdet->regmap, ACCDET_SWCTRL,
++							 0x007f, BIT(3));
++			accdet->present = false;
++			accdet->status = 0;
++			accdet->reported = false;
++			jack = accdet->jack;
++		} else {
++			ret = mt6351_accdet_presence(accdet, true);
++			if (!ret)
++				mod_delayed_work(system_wq, &accdet->work,
++						 msecs_to_jiffies(300));
++		}
++	}
++out:
++	mutex_unlock(&accdet->lock);
++	mutex_unlock(&accdet->lifecycle_lock);
++	if (jack)
++		snd_soc_jack_report(jack, 0, ACCDET_JACK_MASK);
++	return ret;
++}
++
+ int mt6351_accdet_micbias(struct mt6351_accdet *accdet, bool enable)
+ {
+ 	unsigned int value;
+--- a/sound/soc/codecs/mt6351-accdet.h
++++ b/sound/soc/codecs/mt6351-accdet.h
+@@ -12,5 +12,6 @@
+ int mt6351_accdet_set_jack(struct mt6351_accdet *accdet,
+ 			   struct snd_soc_jack *jack);
+ int mt6351_accdet_micbias(struct mt6351_accdet *accdet, bool enable);
++int mt6351_accdet_ignore_plug(struct mt6351_accdet *accdet, bool ignore);
+ 
+ #endif
+--- a/sound/soc/codecs/mt6351.c
++++ b/sound/soc/codecs/mt6351.c
+@@ -191,6 +191,8 @@
+ 	 */
+ 	struct mutex init_mutex;
+ 	bool initialized;
++	/* "Antenna Mode" 混音控件：3.5 mm 插头当纯天线用（见 mt6351-accdet.c） */
++	bool antenna_mode;
+ 
+ 	unsigned int dl_rate;
+ 	unsigned int ul_rate;
+@@ -1483,11 +1485,55 @@
+ 	return ret;
+ }
+ 
++static int mt6351_antenna_mode_get(struct snd_kcontrol *kctl,
++				   struct snd_ctl_elem_value *u)
++{
++	struct mt6351_priv *priv = snd_kcontrol_chip(kctl);
++
++	u->value.integer.value[0] = priv->antenna_mode ? 1 : 0;
++	return 0;
++}
++
++static int mt6351_antenna_mode_put(struct snd_kcontrol *kctl,
++				   struct snd_ctl_elem_value *u)
++{
++	struct mt6351_priv *priv = snd_kcontrol_chip(kctl);
++	bool on = !!u->value.integer.value[0];
++	int ret;
++
++	if (on == priv->antenna_mode)
++		return 0;
++	ret = mt6351_accdet_ignore_plug(priv->accdet, on);
++	if (ret)
++		return ret;
++	priv->antenna_mode = on;
++	dev_info(priv->dev, "antenna mode %s\n", on ? "on (jack ignored)" : "off");
++	return 1;
++}
++
++static const struct snd_kcontrol_new mt6351_antenna_mode_ctl = {
++	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	.name = "Antenna Mode",
++	.info = snd_ctl_boolean_mono_info,
++	.get = mt6351_antenna_mode_get,
++	.put = mt6351_antenna_mode_put,
++};
++
+ static int mt6351_codec_probe(struct snd_soc_component *cmpnt)
+ {
+ 	struct mt6351_priv *priv = snd_soc_component_get_drvdata(cmpnt);
++	struct snd_kcontrol *kctl;
++	int ret;
+ 
+ 	snd_soc_component_init_regmap(cmpnt, priv->regmap);
++	if (!cmpnt->card || !cmpnt->card->snd_card)
++		return 0;
++	kctl = snd_ctl_new1(&mt6351_antenna_mode_ctl, priv);
++	if (!kctl)
++		return -ENOMEM;
++	ret = snd_ctl_add(cmpnt->card->snd_card, kctl);
++	if (ret)
++		return ret;
+ 	return 0;
+ }
+ 
