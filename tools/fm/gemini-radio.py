@@ -870,19 +870,22 @@ class LCD(Gtk.DrawingArea):
             slide = (1.0 - pr) * 46 * k
             num_ink = tuple(min(1.0, c + (1.0 - c) * pr) for c in ink)
             cr.set_source_rgba(1.0, 0.17, 0.84, 0.30 * pr)
-            text(cr, "%.2f" % f, W / 2 - 40 * k + slide * 1.8, y0 + 34 * k,
-                 132 * k, (1.0, 0.17, 0.84), anchor="right")
+            text(cr, "%.2f" % f, W / 2 + slide * 1.8, y0 + 34 * k,
+                 min(132 * k, (W - 60 * k) / 3.6), (1.0, 0.17, 0.84), anchor="center")
             cr.set_source_rgba(num_ink[0], num_ink[1], num_ink[2], 0.22)
-            text(cr, "%.2f" % f, W / 2 - 40 * k + slide + 2, y0 + 34 * k, 132 * k,
-                 num_ink, anchor="right")
+            text(cr, "%.2f" % f, W / 2 + slide + 2, y0 + 34 * k,
+                 min(132 * k, (W - 60 * k) / 3.6),
+                 num_ink, anchor="center")
             cr.set_source_rgb(*num_ink)
-            text(cr, "%.2f" % f, W / 2 - 40 * k + slide, y0 + 34 * k, 132 * k,
-                 num_ink, anchor="right")
+            text(cr, "%.2f" % f, W / 2 + slide, y0 + 34 * k,
+                 min(132 * k, (W - 60 * k) / 3.6),
+                 num_ink, anchor="center")
         else:
             cr.set_source_rgb(*num_ink)
-            text(cr, "%.2f" % f, W / 2 - 40 * k, y0 + 34 * k, 132 * k,
-                 num_ink, anchor="right")
-        text(cr, "MHz", W / 2 - 30 * k, y0 + 118 * k, 30 * k, ink)
+            text(cr, "%.2f" % f, W / 2, y0 + 34 * k,
+                 min(132 * k, (W - 60 * k) / 3.6),
+                 num_ink, anchor="center")
+        text(cr, "MHz", W / 2 + 92 * k, y0 + 118 * k, 30 * k, ink, anchor="center")
 
         cr.set_source_rgba(*ink, 0.75)
         cr.set_line_width(max(2, 3 * k))
@@ -1491,6 +1494,10 @@ class App(Gtk.Window):
     def __init__(self, freq_khz, audio=True):
         super().__init__(title="FM 收音机")
         self.set_default_size(1600, 820)
+        # 允许缩得很小；具体怎么让出空间交给 apply_responsive() 动态处理
+        self.set_size_request(360, 300)
+        self._size_mode = None
+        self.connect("size-allocate", self.on_size_allocate)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.audio = audio
         self.bridge = None
@@ -1530,13 +1537,33 @@ class App(Gtk.Window):
         overlay.add(self.bgview)
         # 顶栏固定不随皮肤变：设置/单声道/暂停/扫描/录音/输出/音量 永远在这里，
         # 这样任何皮肤（那怕是超高的 paper/console）都不会把按钮挤出屏幕。
-        self.topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # 顶栏用 FlowBox：窗口变窄时按钮自动换行，不会被裁掉/盖住
+        self.topbar = Gtk.FlowBox()
+        self.topbar.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.topbar.set_homogeneous(False)
+        self.topbar.set_row_spacing(6)
+        self.topbar.set_column_spacing(8)
+        self.topbar.set_valign(Gtk.Align.START)
         self.topbar.set_border_width(10)
         self.body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         self.body.set_border_width(16)
+        # body 套一层 ScrolledWindow：窗口缩到比内容还小时自动出滚动条，
+        # 永远不会出现"按钮被裁掉/盖住够不到"的情况（顶栏在滚动区外，始终可见）。
+        self.bodyscroll = Gtk.ScrolledWindow()
+        self.bodyscroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.bodyscroll.set_shadow_type(Gtk.ShadowType.NONE)
+        self.bodyscroll.set_overlay_scrolling(False)   # 太小的时候让滚动条一直可见
+        self.bodyscroll.set_propagate_natural_width(False)
+        self.bodyscroll.set_propagate_natural_height(False)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        # Overlay 的 overlay 子控件默认按"自然尺寸"摆，不写这两句缩小窗口会直接裁掉底部
+        root.set_hexpand(True)
+        root.set_vexpand(True)
+        root.set_halign(Gtk.Align.FILL)
+        root.set_valign(Gtk.Align.FILL)
         root.pack_start(self.topbar, False, False, 0)
-        root.pack_start(self.body, True, True, 0)
+        self.bodyscroll.add(self.body)
+        root.pack_start(self.bodyscroll, True, True, 0)
         overlay.add_overlay(root)
         self.add(overlay)
 
@@ -1555,7 +1582,7 @@ class App(Gtk.Window):
         GLib.timeout_add(700, self.tick)
 
     # ------------------------------------------------------------ 界面组装（皮肤驱动）
-    def build_widgets(self):
+    def build_widgets(self):  # noqa: C901
         """把所有控件建一次；布局引擎只负责把它们摆到容器里。"""
         self.lcd = LCD(self)
         self.spectrum_view = Spectrum(self)
@@ -1566,9 +1593,7 @@ class App(Gtk.Window):
         self.volrow = self.build_volrow()
         self.stationlist = self.build_stationlist()
 
-        # 功能按钮行
-        self.fn_box = Gtk.Box(spacing=8)
-        self.fn_box.set_homogeneous(True)
+        # 功能按钮不再单独成行：它们直接进顶栏 FlowBox（窗口变窄时自动折行）
         self.mono_btn = Gtk.ToggleButton(label="单声道")
         self.mono_btn.get_style_context().add_class("fn")
         self.mono_btn.connect("clicked", self.on_mono)
@@ -1592,9 +1617,11 @@ class App(Gtk.Window):
         color_btn = Gtk.Button(label="设置")
         color_btn.get_style_context().add_class("fn")
         color_btn.connect("clicked", self.open_settings)
-        for w in (self.mono_btn, self.pause_btn, scan_btn, sweep_btn, self.rec_btn,
-                  out_btn, color_btn):
-            self.fn_box.pack_start(w, True, True, 0)
+        self.settings_btn = color_btn
+        # 这几个也要留着引用：顶栏直接放它们（不再经过 fn_box）
+        self.scan_btn = scan_btn
+        self.sweep_btn = sweep_btn
+        self.out_btn = out_btn
 
         # 直接输入 + 输出方式
         self.entry_box = Gtk.Box(spacing=10)
@@ -1611,9 +1638,11 @@ class App(Gtk.Window):
         self.entry_box.pack_end(self.out_label, False, False, 0)
 
         # 顶栏：功能按钮 + 音量（固定显示，皮肤只影响下面的 body）
-        self.topbar.pack_start(self.fn_box, True, True, 0)
-        self.topbar.pack_start(self.entry_box, False, False, 0)
-        self.topbar.pack_start(self.volrow, False, False, 0)
+        for w in (self.mono_btn, self.pause_btn, self.scan_btn, self.sweep_btn,
+                  self.rec_btn, self.out_btn, self.settings_btn):
+            self.topbar.add(w)
+        self.topbar.add(self.entry_box)
+        self.topbar.add(self.volrow)
 
     def _clear(self, box):
         for ch in box.get_children():
@@ -1694,6 +1723,7 @@ class App(Gtk.Window):
             left = self._box("left", orientation=Gtk.Orientation.VERTICAL, spacing=12)
             right = self._box("right", orientation=Gtk.Orientation.VERTICAL, spacing=12)
             right.set_size_request(440, -1)
+            self.right_col = right
             self.body.pack_start(left, True, True, 0)
             self.body.pack_end(right, False, False, 0)
             left.pack_start(self.lcd, False, False, 0)
@@ -1710,6 +1740,51 @@ class App(Gtk.Window):
         self.body.show_all()
         if layout == "tiles":
             self.lcd.hide()
+        # show_all() 会把 apply_responsive() 隐藏过的控件又显示出来，收尾再套一次
+        self.apply_responsive(getattr(self, "_size_mode", None) or "wide")
+
+    # ------------------------------------------------------------ 响应式
+    def on_size_allocate(self, _w, alloc):
+        """窗口变大变小都跟着重排（用户要求：缩小窗口时 UI 也要跟着变）。
+
+        分三档：
+          wide   >= 1200 且 >= 700 高   —— 原样
+          mid    < 1200 宽或 < 700 高   —— 收紧 LCD/频谱最小高度，隐藏 RDS 信息条
+          small  < 900 宽 或 < 560 高   —— 再收紧，并隐藏 S 表（纯装饰）
+        """
+        mode = "wide"
+        if alloc.width < 1200 or alloc.height < 700:
+            mode = "mid"
+        if alloc.width < 900 or alloc.height < 560:
+            mode = "small"
+        if mode == self._size_mode:
+            return
+        self._size_mode = mode
+        self.apply_responsive(mode)
+
+    def apply_responsive(self, mode):
+        compact = mode != "wide"
+        tiny = mode == "small"
+        if hasattr(self, "lcd"):
+            self.lcd.set_size_request(-1, 150 if tiny else (200 if compact else 240))
+        if hasattr(self, "spectrum_view"):
+            cur = self.skin()["layout"]
+            base = {"paper": 150, "console": 200, "tiles": 300}.get(cur, 300)
+            self.spectrum_view.set_size_request(-1, max(110, base // 2) if compact else base)
+        if hasattr(self, "zoom_row"):
+            self.zoom_row.set_visible(not compact)
+        if hasattr(self, "info"):
+            self.info.set_visible(not compact)
+        if hasattr(self, "meter"):
+            self.meter.set_visible(not tiny)
+        if hasattr(self, "tileboard"):
+            self.tileboard.set_size_request(-1, 180 if compact else 250)
+        if hasattr(self, "stationlist"):
+            sw = getattr(self, "list_scroller", None)
+            if sw is not None:
+                sw.set_min_content_height(60 if tiny else (90 if compact else 110))
+        if hasattr(self, "right_col"):
+            self.right_col.set_size_request(320 if compact else 440, -1)
 
     # ------------------------------------------------------------ 键盘快捷键
     def on_key(self, _w, ev):
@@ -1984,6 +2059,7 @@ class App(Gtk.Window):
             b.connect("clicked", lambda _b, f=cb: f())
             zrow.pack_start(b, True, True, 0)
         box.pack_start(zrow, False, False, 0)
+        self.zoom_row = zrow          # 紧凑模式下隐藏它，给频谱腾高度
 
         rescan = Gtk.Button(label="按门限重筛")
         rescan.get_style_context().add_class("tiny")
@@ -2016,6 +2092,7 @@ class App(Gtk.Window):
         box.pack_start(head, False, False, 0)
 
         sw = Gtk.ScrolledWindow()
+        self.list_scroller = sw
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sw.set_shadow_type(Gtk.ShadowType.NONE)
         sw.set_min_content_height(110)
