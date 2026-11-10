@@ -1599,12 +1599,23 @@ perf stat -a -e cycles sleep 3        # → 541,754,954 cycles / 3.01 s（全系
 刷机后 `/proc/meminfo` 的 `CmaTotal` = 131072 kB、`CmaFree` ≈ 90 MB，
 `MemAvailable` 没变差（2409 MB），因为 CMA 区域放的是可迁移页。
 
-**托盘图标去抖**：两个 Python 托盘（`gemini-fm-tray` / `gemini-gnss-tray`）原来每轮轮询
-都把 `PropertiesChanged` + `NewIcon` + `NewToolTip` + `NewStatus` + `LayoutUpdated` 全发一遍；
-FM 的 RSSI 每 2.5 s 都不同，等于持续让 plasmashell 的托盘项重画。现在：
-- 信号强度按 **5% 量化**（`signal // 3277`）后再比较，是否变化才决定发不发；
-- `NewIcon` 只在**图标名真的变了**时发，`NewToolTip` 只在提示文字变了时发；
-- GNSS 托盘同样处理（它的状态本来就少变）。
+**托盘：从"桥一开就吃 76% 单核"到 0%（2026-11-10 晚深挖）**
+
+起因是发现 `gemini-fm-tray` 在 FM 播放时持续吃 CPU、并且 **D-Bus 不应答**（Plasma 会把图标
+当成死掉，图标一瞬间消失再回来）。逐层量出来的原因和改法：
+
+| 问题 | 实测 | 改法 |
+| --- | --- | --- |
+| 每次发属性变更都整包发（含 18 KB 的 `IconPixmap`） | 一次 `emit_changed` 300–614 ms | `sni_props_changed(names)` 只发**变化的那几个**属性；只有开关状态变了才全发，信号/频率变化只发 `ToolTip` |
+| 每轮轮询都发 `PropertiesChanged`+`NewIcon`+`NewToolTip`+`NewStatus`+`LayoutUpdated` | RSSI 每 2.5 s 都不同 | 信号强度按 **5% 量化**（`signal // 3277`）再比较决定发不发 |
+| `_icon_fields()` 每次读属性都重新栅格化 5 个尺寸的 SVG | 470–614 ms/次 | `GetAll` 只算一次；预览算好并缓存；最终按"Plasma 只认 IconName"直接**不再生成 pixmap** |
+| `_fg_color()` 每次读属性都 fork `kreadconfig6` | 20–40 ms/次 × 每次 GetAll | 缓存 30 s |
+| `_muted()` 每次轮询 fork `wpctl` | 56 ms/次，每 2.5 s | 缓存 10 s |
+| 播放/停止/换台是**同步**调 `_run()`（桥启动要好几秒） | 主循环停住 → D-Bus 名字被回收 → 图标消失 | 动作丢到后台线程，`GLib.idle_add` 回来刷新 |
+
+结果（设备 A，45 s 窗口平均）：播放中 **76% → 0%**，桥停 **5% → 0%**，且播放中随时能应答
+D-Bus 查询；面板里 FM 图标正常（关=灰色 `gemini-fm-off`，开=深色 `gemini-fm-dark`）。
+教训：SNI 托盘的每次"属性变更"都可能被 Plasma 放大成一整轮 GetAll，**别整包发**。
 
 这一轮**没有**再动 plasmashell 的 applet / 门户组件：实测 `~/.config/kded5rc` 已经禁了
 23 个 kded 模块（kameleon/plasmavault 也在里面，它们是按需加载才出现的），

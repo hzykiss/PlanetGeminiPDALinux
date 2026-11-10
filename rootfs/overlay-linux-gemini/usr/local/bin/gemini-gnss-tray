@@ -132,6 +132,19 @@ def _kde_color(key):
     return "#%02x%02x%02x" % (r, g, b)
 
 
+_TINT_CACHE = {"t": 0.0, "v": None}
+
+
+def _fg_color_cached():
+    """_fg_color() 每次都会 fork kreadconfig6（20-40 ms），而 Plasma 一个 GetAll
+    要读 14 个属性、每个属性都会重算图标 → 必须缓存。"""
+    global _TINT_CACHE
+    now = time.time()
+    if _TINT_CACHE["v"] is None or now - _TINT_CACHE["t"] > 30:
+        _TINT_CACHE = {"t": now, "v": _fg_color()}
+    return _TINT_CACHE["v"]
+
+
 def _fg_color():
     """图标该用什么颜色：跟随面板明暗（浅色面板画深色图标，深色面板画浅色）。
 
@@ -345,8 +358,7 @@ class Gnss(object):
     def _icons(self):
         """开 = 跟随主题前景色（深色面板上就是白色，和 WiFi 一样亮）；
         关 = 固定灰色（和 WiFi 断开时的置灰效果一致），一眼能看出没开。"""
-        tint = _fg_color() if self.active else ICON_GREY
-        sys.stderr.write("gemini-gnss-tray: 图标颜色 %s（active=%s）\n" % (tint, self.active))
+        tint = _fg_color_cached() if self.active else ICON_GREY
         key = (tint, self.active)
         if key not in ICON_CACHE:
             ICON_CACHE[key] = _pixmaps(ICON_ON if self.active else ICON_OFF, tint,
@@ -391,7 +403,16 @@ class Gnss(object):
                  "OverlayIconName", "OverlayIconPixmap", "AttentionIconName",
                  "AttentionIconPixmap", "AttentionMovieName", "ToolTip",
                  "ItemIsMenu", "Menu")
-        return dict((k, self._sni_prop(k)) for k in props)
+        fields = self._icon_fields()      # 一次算好，别让每个属性都重新栅格化
+        out = {}
+        for k in props:
+            if k == "IconName":
+                out[k] = GLib.Variant("s", fields[0])
+            elif k == "IconPixmap":
+                out[k] = GLib.Variant("a(iiay)", fields[1])
+            else:
+                out[k] = self._sni_prop(k)
+        return out
 
     def on_sni_get(self, conn, sender, path, iface, prop, inv=None):
         return self._ret(inv, self._sni_prop(prop))

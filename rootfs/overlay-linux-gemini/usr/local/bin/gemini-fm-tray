@@ -20,7 +20,9 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import sys
+import time
 
 import gi
 gi.require_version("Gio", "2.0")
@@ -229,6 +231,8 @@ def _pixmaps(name, tint, alpha_scale=1.0):
 
 
 ICON_CACHE = {}
+_TINT_CACHE = {"t": 0.0, "v": None}
+_MUTE_CACHE = {"t": 0.0, "v": False}   # 前景色缓存（见 _ink_tint）
 
 
 def _run(args, timeout=25, capture=True):
@@ -324,8 +328,18 @@ class Fm(object):
         return out
 
     def _muted(self):
-        rc, out, _ = _run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], timeout=5)
-        return "[MUTED]" in out if rc == 0 else False
+        """wpctl 每次都要 fork（实测 56 ms）。原来 poll 每 2.5 s 调一次，
+        白白吃掉 2% 单核；静音状态几乎不变，缓存 10 s 足够。"""
+        global _MUTE_CACHE
+        now = time.time()
+        if now - _MUTE_CACHE["t"] > 10:
+            try:
+                out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+                                     capture_output=True, text=True, timeout=4).stdout
+                _MUTE_CACHE = {"t": now, "v": "[MUTED]" in out}
+            except Exception:
+                _MUTE_CACHE = {"t": now, "v": False}
+        return _MUTE_CACHE["v"]
 
     def _refresh(self):
         self.running = self._bridge_pid() is not None
@@ -347,9 +361,11 @@ class Fm(object):
         return "%.2f MHz" % (khz / 1000.0)
 
     @staticmethod
-    def _dbm(sig):
-        """radio-mt6797 的 signal 是 -111..-51 dBm 的线性 0..65535。"""
-        return "%d dBm" % round(sig / 65535.0 * 60 - 111)
+    def _dbm(sig, step=1):
+        """radio-mt6797 的 signal 是 -111..-51 dBm 的线性 0..65535。
+        提示文字里用 step=3 粗量化，免得每 2.5 s 就因为 1 dB 抖动触发全属性刷新。"""
+        v = sig / 65535.0 * 60 - 111
+        return "%d dBm" % (round(v / step) * step)
 
     def state_text(self):
         if self.running and self.freq:
@@ -364,7 +380,19 @@ class Fm(object):
         return "未播放 · 上次 %s" % self._mhz(self.last_freq)
 
     def tooltip(self):
-        return "FM 收音机：%s\n点一下打开 FM 界面" % self.state_text()
+        # 提示文字决定 Plasma 要不要刷新托盘项：用 3 dB 粗量化，避免 1 dB 抖动就刷新
+        if self.running and self.freq:
+            t = "FM 收音机：播放中 · %s" % self._mhz(self.freq)
+            if self.signal:
+                t += " · %s · %s" % ("立体声" if self.stereo else "单声道",
+                                    self._dbm(self.signal, 3))
+            if self.muted:
+                t += " · 已静音"
+        elif self.running:
+            t = "FM 收音机：播放中（读不到调谐器状态）"
+        else:
+            t = "FM 收音机：未播放 · 上次 %s" % self._mhz(self.last_freq)
+        return t + "\n点一下打开 FM 界面"
 
     # ---- 动作 ----
     def open_gui(self):
@@ -394,58 +422,85 @@ class Fm(object):
         return False
 
     def toggle_bridge(self, freq=None):
+        # 一定要放到后台线程：桥启动要做混音器切换 + 打开 hostless PCM + 拉起
+        # arecord|ffmpeg，实测能阻塞好几秒。同步做的话主循环停住，Plasma 会把图标
+        # 当成死掉（连 D-Bus 名字都会被回收），表现为“点一下播放，图标就没了”。
         if self.running:
-            _run([BRIDGE, "off"], timeout=20, capture=False)
+            self._bg(lambda: _run([BRIDGE, "off"], timeout=20, capture=False), wait=1.0)
         else:
             khz = freq or self.freq or self.last_freq
-            _run([BRIDGE, "on", "%.2f" % (khz / 1000.0)], timeout=40, capture=False)
-        GLib.timeout_add(1500, self._after_action)
+            self._bg(lambda: _run([BRIDGE, "on", "%.2f" % (khz / 1000.0)],
+                                  timeout=40, capture=False), wait=1.5)
         return True
 
     def tune(self, khz):
         """频道项：直接换台（桥在跑就只调台，不在跑就连桥一起拉起来）。"""
-        if self.running:
-            _run(["fm", "-q", "%.2f" % (khz / 1000.0)], timeout=15, capture=False)
-        else:
-            _run([BRIDGE, "on", "%.2f" % (khz / 1000.0)], timeout=40, capture=False)
+        def work():
+            if self.running:
+                _run(["fm", "-q", "%.2f" % (khz / 1000.0)], timeout=15, capture=False)
+            else:
+                _run([BRIDGE, "on", "%.2f" % (khz / 1000.0)], timeout=40, capture=False)
+        self._bg(work, wait=1.2)
         self.last_freq = khz
-        GLib.timeout_add(1200, self._after_action)
         return True
 
     def toggle_mute(self):
-        _run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], timeout=5)
-        GLib.timeout_add(600, self._after_action)
+        self._bg(lambda: _run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], timeout=5),
+                 wait=0.4)
         return True
+
+    def _bg(self, fn, wait=0.0):
+        """把会 fork 子进程的动作放到后台线程，做完再回主循环刷新。
+        原来 toggle_bridge/tune 是同步调用的，桥启动要 3-10 s，这段时间托盘的
+        D-Bus 方法全部不响应（Plasma 会以为图标死了）。"""
+        def runner():
+            try:
+                fn()
+            except Exception as exc:
+                sys.stderr.write("gemini-fm-tray: 后台动作失败 %s\n" % exc)
+            if wait:
+                time.sleep(wait)
+            GLib.idle_add(self._after_action)
+        threading.Thread(target=runner, daemon=True).start()
 
     def _after_action(self):
         self._refresh()
         self.emit_changed()
         return False
 
-    def emit_changed(self):
-        self.sni_props_changed()
-        self.menu_changed()
+    def emit_changed(self, names=None):
+        self.sni_props_changed(names)
+        if names is None or ({"Title", "Status", "IconName"} & set(names)):
+            self.menu_changed()
 
     # ---- SNI ----
-    def sni_props_changed(self):
-        names = ["IconName", "IconPixmap", "Status", "ToolTip", "Title"]
+    def sni_props_changed(self, names=None):
+        """只发确实变了的属性。整包（含 18 KB 的 IconPixmap）发一次要 300-600 ms，
+        而信号强度每轮几乎都在动——那种情况只发 ToolTip 就够（几毫秒）。
+        以前每次都全发，桥一开托盘就持续吃掉 70%+ 单核，还会让 Plasma 以为图标死了。"""
+        names = list(names) if names else ["IconName", "IconPixmap", "Status",
+                                           "ToolTip", "Title"]
+        only = set(names)
         try:
+            props = self._props_variant()
             self.conn.emit_signal(None, SNI_PATH, "org.freedesktop.DBus.Properties",
                                   "PropertiesChanged",
                                   GLib.Variant("(sa{sv}as)", ("org.kde.StatusNotifierItem",
-                                                              self._props_variant(), names)))
-            # 只在图标/提示真的变化时才发 NewIcon/NewToolTip：信号强度每秒都在抖，
-            # 无条件发会让 plasmashell 的托盘项反复重建（会看到 plasmashell 内存慢慢涨）。
+                                                              {k: props[k] for k in names
+                                                               if k in props}, names)))
             icon = self._icon_name()
-            if icon != self._last_icon:
+            if icon != self._last_icon and only & {"IconName", "IconPixmap"}:
                 self._last_icon = icon
-                self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewIcon", None)
+                self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem",
+                                      "NewIcon", None)
             tip = self.tooltip()
-            if tip != self._last_tip:
+            if tip != self._last_tip and "ToolTip" in only:
                 self._last_tip = tip
-                self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewToolTip", None)
-            self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem", "NewStatus",
-                                  GLib.Variant("(s)", ("Active",)))
+                self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem",
+                                      "NewToolTip", None)
+            if "Status" in only:
+                self.conn.emit_signal(None, SNI_PATH, "org.kde.StatusNotifierItem",
+                                      "NewStatus", GLib.Variant("(s)", ("Active",)))
         except Exception as exc:
             sys.stderr.write("gemini-fm-tray: 发属性变更失败 %s\n" % exc)
 
@@ -471,7 +526,16 @@ class Fm(object):
         return self._ret(inv)
 
     def _ink_tint(self):
-        return _fg_color() if self.running else ICON_GREY
+        # _fg_color() 会 fork 一次 kreadconfig6（约 20-40 ms）。原来每次读托盘属性都会
+        # 调它一次，而 Plasma 一个 GetAll 就要读 14 个属性 → 每次刷新 fork 几十次，
+        # 实测能把托盘进程吃到 50% 单核。这里缓存 30 s。
+        global _TINT_CACHE
+        if not self.running:
+            return ICON_GREY
+        now = time.time()
+        if _TINT_CACHE["v"] is None or now - _TINT_CACHE["t"] > 30:
+            _TINT_CACHE = {"t": now, "v": _fg_color()}
+        return _TINT_CACHE["v"]
 
     def _ink_is_dark(self):
         tint = self._ink_tint()
@@ -492,13 +556,12 @@ class Fm(object):
         return ICON_CACHE[key]
 
     def _icon_fields(self):
-        """Plasma 6.8：IconName 非空就只用主题图标、忽略 IconPixmap。想跟随面板明暗 +
-        开关两态不同色，必须把 IconName 置空、只给 IconPixmap（同 gemini-gnss-tray）。"""
-        name = self._icon_name()
-        pm = self._icons()
-        if pm:
-            return "", pm          # 有 pixmap 就给 pixmap（部分托盘实现只认这个）
-        return name, []            # 没有就退回主题图标（Plasma 实际走这条）
+        """Plasma 6.8 实测只认 IconName（主题图标），IconPixmap 一律忽略
+        （2026-11-09 用 GEMINI_FM_NO_PIXMAP=1 的 A/B 截图对比证实两者一样）。
+        而生成 pixmap 要栅格化 5 个尺寸的 SVG ≈ 0.5 s，还让每个 GetAll 多搬 18 KB，
+        所以干脆只给 IconName —— 图标颜色由 gemini-fm-dark / gemini-fm-light
+        两套 SVG 自己保证（按面板明暗选）。"""
+        return self._icon_name(), []
 
     def _sni_prop(self, prop):
         table = {
@@ -525,7 +588,18 @@ class Fm(object):
                  "OverlayIconName", "OverlayIconPixmap", "AttentionIconName",
                  "AttentionIconPixmap", "AttentionMovieName", "ToolTip",
                  "ItemIsMenu", "Menu")
-        return dict((k, self._sni_prop(k)) for k in props)
+        # 一次算好 icon 字段再复用：_sni_prop() 每个属性都会重算一遍，
+        # 14 个属性 × 2 次 = 28 次栅格化 SVG，是托盘 CPU 的最大来源。
+        fields = self._icon_fields()
+        out = {}
+        for k in props:
+            if k == "IconName":
+                out[k] = GLib.Variant("s", fields[0])
+            elif k == "IconPixmap":
+                out[k] = GLib.Variant("a(iiay)", fields[1])
+            else:
+                out[k] = self._sni_prop(k)
+        return out
 
     def on_sni_get(self, conn, sender, path, iface, prop, inv=None):
         return self._ret(inv, self._sni_prop(prop))
@@ -666,10 +740,15 @@ def main():
     def poll():
         # 信号强度按 5% 量化后再比较：不量化的话 RSSI 每次都不同，2.5 s 一轮的属性刷新
         # 会把 plasmashell 的托盘项搅得一直在重画。
-        before = (app.running, app.freq, app.signal // 3277, app.stereo, app.muted, len(app.stations))
+        before = (app.running, app.freq, app.signal // 3277, app.stereo, app.muted,
+                  len(app.stations))
         app._refresh()
-        if before != (app.running, app.freq, app.signal // 3277, app.stereo, app.muted, len(app.stations)):
+        after = (app.running, app.freq, app.signal // 3277, app.stereo, app.muted,
+                 len(app.stations))
+        if before[:1] != after[:1]:                 # 开关状态变了 → 全发（含图标）
             app.emit_changed()
+        elif before[1:] != after[1:]:               # 只是频率/信号/静音/台表变了 → 只发提示
+            app.emit_changed(["ToolTip"])
         return True
 
     def bye(*_a):
@@ -681,6 +760,19 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(bye))
 
     LOOP = GLib.MainLoop()
+    def prewarm():
+        # 首次切到“播放中”那套图标要栅格化 5 个尺寸（实测 470-600 ms），
+        # 会在点播放的一瞬间卡住主循环。启动 1 s 后在主线程里先算好。
+        try:
+            app.running = True
+            app._icon_fields()
+            app.running = False
+            app._icon_fields()
+        except Exception as exc:
+            sys.stderr.write("gemini-fm-tray: 预热图标失败 %s\n" % exc)
+        return False
+
+    GLib.timeout_add(1000, prewarm)
     GLib.timeout_add(500, register)
     GLib.timeout_add(2500, poll)
     LOOP.run()
