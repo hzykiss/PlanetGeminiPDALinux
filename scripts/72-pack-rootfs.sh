@@ -48,6 +48,22 @@ DOCKERFILE
 			die "打包容器构建失败（离线？）。可以 ROOTFS_PACK=container 回退到容器内打包"
 fi
 
+# 镜像存在不代表它跟得上 Dockerfile：改过 apk 列表（2026-11-09 加了 python3 才能跑
+# 权限体检）后，老镜像会让打包在最后一步突然 "python3: command not found" 而失败。
+# 所以每次核对一下工具齐不齐，缺了就 --no-cache 重建一次（约 15 s）。
+packer_missing=$(docker run --rm --platform linux/amd64 "$ROOTFS_PACKER_IMAGE" sh -c '
+	for t in mke2fs e2fsck zstd tar python3; do
+		command -v "$t" >/dev/null 2>&1 || echo -n "$t "
+	done' 2>/dev/null || echo "docker")
+if [ -n "${packer_missing// /}" ]; then
+	log "打包容器缺工具（${packer_missing:-docker}），重建 $ROOTFS_PACKER_IMAGE"
+	docker build --no-cache --platform linux/amd64 -q -t "$ROOTFS_PACKER_IMAGE" - <<'DOCKERFILE' >/dev/null ||
+FROM alpine:latest
+RUN apk add --no-cache e2fsprogs zstd tar findutils coreutils gawk bash gzip python3
+DOCKERFILE
+		die "打包容器重建失败（离线？）。可以 ROOTFS_PACK=container 回退到容器内打包"
+fi
+
 log "打包 $ROOTFS_DIR → $(basename "$OUT_DIR")/gemini-rootfs.img（${ROOTFS_SIZE_MB} MiB，label $ROOTFS_LABEL）"
 docker run --rm --privileged --platform linux/amd64 -i \
 	-e ROOTFS_SIZE_MB="$ROOTFS_SIZE_MB" \
@@ -69,13 +85,14 @@ tree="/out/${ROOTFS_SUBDIR}"
 #     文件都必须在这里拦住。2026-11-09 的教训是 unix_chkpwd(6755) 掉了 setuid，
 #     系统照样开机，只是**锁屏输正确密码永远失败**——这种问题只有在打包时用
 #     mtree 逐条核对才能发现（fix-rootfs-ownership.sh 里的硬编码断言覆盖不到）。
-if [ -x /tools/audit-package-permissions.py ]; then
-	if ! python3 /tools/audit-package-permissions.py --root "$tree" --only-setid; then
-		echo "[pack] ERROR: 权限体检发现致命问题（见上），拒绝打包" >&2
-		exit 1
-	fi
+if [ -x /tools/audit-package-permissions.py ] && command -v python3 >/dev/null 2>&1; then
+	python3 /tools/audit-package-permissions.py --root "$tree" --only-setid ||
+		{ echo "[pack] ERROR: 权限体检发现致命问题（见上），拒绝打包" >&2; exit 1; }
 else
-	echo "[pack] 警告：找不到 tools/audit-package-permissions.py，跳过权限体检" >&2
+	echo "[pack] 警告：没有 python3 或 tools/audit-package-permissions.py，跳过权限体检" >&2
+	# 退一步也要挡住最要命的一类：setuid 位丢了
+	bad=$(find "$tree/usr/bin" -maxdepth 1 -name unix_chkpwd -printf '%m\n' 2>/dev/null)
+	case "$bad" in 6755) : ;; *) echo "[pack] ERROR: unix_chkpwd 不是 6755（实际 ${bad:-缺}）" >&2; exit 1 ;; esac
 fi
 
 # 2. ext4

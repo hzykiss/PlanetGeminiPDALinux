@@ -1418,3 +1418,40 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   python-cairo / ffmpeg / audit。
 - **切换用户点了没反应**：镜像没有显示管理器，kscreenlocker 的 switchUser 依赖
   `org.freedesktop.DisplayManager`；要支持得装 SDDM（代价见 AGENTS.md），暂不装。
+
+## 28. ✅ 全盘权限体检 + 打包闸门（2026-11-09 深夜）
+
+用户要求："确认系统内是否还有类似限权有问题的文件"。做法与结论：
+
+- 新工具 **`tools/audit-package-permissions.py`**：把 pacman `mtree` 里记录的
+  mode/uid/gid 与磁盘上真实的逐条比对（172,642 个受管路径 / 本次实查 103,293 个），
+  分类输出：
+  - ✗ 期望带 setuid/setgid 实际没有（致命，`unix_chkpwd` 6755 掉了就是这个）
+  - ✗ 属主不对（期望 root 却不是）
+  - ? 实际带 setid 但没有任何包记录（人工核实）
+  - · 其它 mode 差异（多为故意的目录 chmod，有内置白名单）
+  - 缺文件只统计（NoExtract 裁掉的 doc/locale，约 6.9 万个）
+  同一个路径可能被多个包记成不同 mode（`filesystem` 建 `/etc/ssl/private` 0755、
+  `openssl` 再改 0700），所以判定是"等于任一记录即通过"。
+- **设备 A 实查结果：干净**。setid 只有 mount/newgrp/passwd/pkexec/su/sudo/umount
+  (4755) + mount.cifs/unix_chkpwd (6755) + utempter (2711)，全部与 mtree 一致；
+  root 之外的文件属主只有 systemd-timesync / systemd-network / geoclue /
+  plasmalogin / tss / uuidd 这些系统账号的 state 目录；全局可写的只有
+  `/var/spool/mail`(1777) 和一堆符号链接；`/etc/shadow` 600、`/etc/sudoers` 440、
+  ssh 主机密钥 600 都对。
+- **三处闸门**（以后不许再静默漏掉）：
+  1. `tools/fix-rootfs-ownership.sh` 新增 6b：从 mtree 全量核对所有 setid 文件，不符即失败；
+  2. `scripts/72-pack-rootfs.sh` 打包前调用体检工具（`--only-setid`），致命问题拒绝出镜像；
+     同时给打包容器加了"工具自检"——apk 列表变过（本轮加 python3）但老镜像还在时，
+     会自动 `--no-cache` 重建，不再出现打包到最后一步 `python3: command not found`；
+  3. `scripts/rootfs/build.sh` 的容器内打包路径也加了同样的 mtree setid 校验。
+- **完整镜像**（2026-11-10 10:16）：全量 `make rootfs-kde` 26m04s（pacman 阶段 qemu 慢），
+  原生打包 91s，产物 `out-gemini/gemini-rootfs-kde.img`（6,442,450,944 B）+
+  `gemini-rootfs.tar.zst`（1.4 GB，同时刷新 `cache/rootfs-base-kde.tar.zst`）。
+  挂载只读后逐项核对：体检 ✓、`unix_chkpwd` 6755、`mount.cifs` 6755、`utempter` 2711、
+  sudo/su/passwd/pkexec/mount/umount/newgrp 4755、`/etc/shadow` 600、`/etc/sudoers` 440、
+  `empty.sshd` 0:0 755、`/home/gemini` 1001:1001、python-cairo 在、
+  系统监视器页面 0 处 gpu/，`make manifest-check-rootfs` 一致 ✓。
+- ⚠️ `make arch-x25-spflash`（那个可分享的 zip）目前**不可用**：`scripts/79` 会把 p29
+  缩到 `P29_SIZE=3G`，而我们的镜像用了 4.7G，`resize2fs` 缩不下去。要出 zip 得先改这个
+  默认值（未做）。
