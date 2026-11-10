@@ -312,6 +312,7 @@ cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cmd gemini-a72-online
 cmd gemini-audio
+cmd gemini-audio-jack
 cmd gemini-audit
 cmd gemini-battery
 cmd gemini-brightness

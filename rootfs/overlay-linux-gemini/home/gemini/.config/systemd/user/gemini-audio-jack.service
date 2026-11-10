@@ -1,0 +1,16 @@
+# 插拔 3.5mm 插头后重新应用音频路由（配合"3.5mm 天线模式"）。
+# 事件驱动：内部是 alsactl monitor，不轮询、不吃 CPU。
+[Unit]
+Description=Gemini: re-apply audio routing on 3.5mm plug/unplug
+After=pipewire.service wireplumber.service sound.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-audio-jack
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=default.target

@@ -587,3 +587,42 @@ runuser -u gemini -- env XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-
 #    见 tools 里的一次性脚本：GetLayout(0) 打印 label 列表
 # 3) 动作：Event(id, "clicked")：1=开界面 2=播放/停止 3=静音 100..=频道 7=退出
 ```
+
+## 3.5 mm 天线模式（插上插头仍用外放，2026-11-10）
+
+### 为什么需要"模式"而不是自动识别
+
+本机的耳机检测（MT6351 ACCDET，`sound/soc/codecs/mt6351-accdet.c`）只上报两种结论：
+**3 段（无麦）/ 4 段（带麦）**。FM 用的 3.5 mm 天线和普通耳机**都是 3 段插头**，
+PMIC 不做耳机负载阻抗测量，代码里也没有任何阻抗/直流偏置读数可读
+（`mt6351.c` 只有功放短路保护的中断，没有可读阻抗），所以**软件无法区分"插的是耳机还是天线"**。
+真耳机插上时把外放关掉是正确行为，不能被"自动"破坏。
+
+### 做法：一个显式开关 + 一个事件监听器
+
+| 部件 | 作用 |
+| --- | --- |
+| `/etc/gemini/antenna-mode` | `1` = 插头当天线（默认不存在 = 关）。`sudo gemini-config nonint do_ant 0` 打开、`do_ant 1` 关闭，TUI 在「硬件开关」组 |
+| `gemini-audio auto` | 开启天线模式时 **不再看插头**，直接按"外放"处理：`Speaker Switch=1` + `Speaker Override=1`（受 `spk` 开关约束） |
+| `gemini-audio-jack`（用户服务 `gemini-audio-jack.service`） | 用 `alsactl monitor` 盯 `Headphone Jack / Speaker Switch / Speaker Override / Headset Mic Jack` 事件，一有变化就重跑 `gemini-audio auto`。**插件插入后 ≤2 s 抢回外放**，也负责在 WirePlumber 把 `Speaker Switch` 关掉时恢复 |
+| `gemini-fm-audio` | 默认输出档是 `auto`，所以天线模式下 FM 的软件回环自动落到外放 |
+
+### 一个反直觉但关键的点：不用管 PipeWire 的 sink
+
+插头插着时 PipeWire 只有 `内置音频 Headphones` 这个 sink，没有 speaker sink，
+所以"把默认 sink 改成外放"是做不到的、也不需要：
+本机外放功放与耳机插孔取自**同一路模拟输出**（DAC → HPL/HPR → 功放/插孔），
+只要 `Speaker Override=1` 让功放使能，**送到 Headphones sink 的声音就会从扬声器出来**。
+天线没有耳机单元，插孔那一路自然听不见，不冲突。
+
+### 实测（设备 B，天线插着）
+
+```
+Headphone Jack = on, Headset Mic Jack = off   # 与真耳机完全一样，无法区分
+antenna-mode=1 → gemini-audio auto → "routed to the internal speakers (antenna mode …)"
+Speaker Override=on, Speaker Switch=on, speaker-enable GPIO243/244 = hi
+FM 100.8 MHz 播放中（信号 45874），声音从扬声器出
+手动把 Override 关掉 → 1 s 内被监听器改回 on；手动关 Speaker Switch → 同样 1 s 内恢复
+监听器空闲 CPU = 0% 单核（事件驱动，不轮询）
+```
+

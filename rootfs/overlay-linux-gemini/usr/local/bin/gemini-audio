@@ -15,11 +15,21 @@
 #   gemini-audio speaker           # route to the internal speakers
 #   gemini-audio headphone         # route to the headphone jack
 #   gemini-audio auto              # headphone if plugged in, else speakers
+#                                  # （开了 /etc/gemini/antenna-mode=1 时，插头当
+#                                  #   3.5mm 天线看待，仍然走外放）
+#   gemini-audio antenna           # 打印/应用"天线模式"当前结论
 #   gemini-audio test              # 2 s 440 Hz tone on the speaker
 #   gemini-audio record FILE [SEC] # capture from the built-in mic
 set -u
 
 C=0
+ANTENNA_FILE=/etc/gemini/antenna-mode
+# 3.5 mm 天线模式：本机耳机检测只有"3 段（无麦）/4 段（带麦）"两种结论，
+# 天线和耳机都是 3 段插头，硬件分不出来（MT6351 accdet 不做负载阻抗测量）。
+# 所以由用户显式声明：/etc/gemini/antenna-mode 里 1 = 插头当天线，保持外放。
+antenna_on() { [ "$(head -1 "$ANTENNA_FILE" 2>/dev/null)" = 1 ]; }
+# /etc/gemini/spk-override 为 0 = 回到原厂行为（插头一插入就关外放功放）
+spk_allowed() { [ "$(head -1 /etc/gemini/spk-override 2>/dev/null)" != 0 ]; }
 w() { amixer -c "$C" "$@" >/dev/null 2>&1; }
 cset() { w cset name="$1" "$2"; }
 cget() {
@@ -90,10 +100,10 @@ speaker)
 	# Speaker Override：插着插头也允许外放功放使能（耳机线/纯线可只当天线）。
 	# 受 gemini-config 的 spk 开关控制：/etc/gemini/spk-override 为 0 时回到
 	# 原厂行为（插头一插入外放功放就禁用）。文件缺失时按"开"处理。
-	if [ "$(head -1 /etc/gemini/spk-override 2>/dev/null)" = 0 ]; then
-		cset 'Speaker Override' 0
-	else
+	if spk_allowed; then
 		cset 'Speaker Override' 1
+	else
+		cset 'Speaker Override' 0
 	fi
 	echo "routed to the internal speakers (even if headphones are plugged in)"
 	;;
@@ -103,7 +113,15 @@ headphone)
 	echo "routed to the headphone jack (external amplifiers off)"
 	;;
 auto)
-	# 插了耳机就走耳机（耳机线同时是 FM 天线），否则走外放
+	# 插了耳机就走耳机（耳机线同时是 FM 天线），否则走外放。
+	# 例外：开了"3.5 mm 天线模式"时插头当纯天线（没有耳机单元），
+	# 必须保持外放功放使能，否则插上天线就完全没有声音。
+	if antenna_on; then
+		playback_route
+		if spk_allowed; then cset 'Speaker Override' 1; else cset 'Speaker Override' 0; fi
+		echo "routed to the internal speakers (antenna mode: plug treated as antenna)"
+		exit 0
+	fi
 	jack=$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null |
 		sed -n 's/^ *: values=//p')
 	cset 'Speaker Override' 0
@@ -113,6 +131,10 @@ auto)
 	else
 		echo "routed to the internal speakers (no headphones)"
 	fi
+	;;
+antenna)
+	if antenna_on; then echo "天线模式：开（插 3.5mm 插头时仍走外放）"; else echo "天线模式：关（插头按耳机处理）"; fi
+	exec "$0" auto
 	;;
 test)
 	playback_route
@@ -128,5 +150,5 @@ record)
 	timeout $((secs + 3)) arecord -D hw:0,3 -f S16_LE -r 48000 -c 2 -d "$secs" "$out" && \
 		echo "recorded ${secs}s to $out"
 	;;
-*) echo "usage: gemini-audio {status|speaker|headphone|auto|test|record [FILE] [SEC]}" >&2; exit 2 ;;
+*) echo "usage: gemini-audio {status|speaker|headphone|auto|antenna|test|record [FILE] [SEC]}" >&2; exit 2 ;;
 esac

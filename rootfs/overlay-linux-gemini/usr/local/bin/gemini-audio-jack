@@ -1,0 +1,28 @@
+#!/bin/sh
+# 监听 ALSA 控制事件，插拔 3.5mm 插头后重新按配置应用音频路由。
+#
+# 为什么需要它：内核在插头插入时会把外放功放关掉（"插耳机就别外放"），
+# 而"3.5mm 天线模式"（/etc/gemini/antenna-mode=1）要求插头插着也继续走外放。
+# 开机由 gemini-audio-session.service 应用一次，中途插上就没有人再管了，
+# 所以这里盯着事件流：一有 Headphone Jack / Speaker Switch / Speaker Override
+# / Headset Mic Jack 变化就重新跑一次 `gemini-audio auto`（它自己会判断天线模式）。
+#
+# 事件源用 alsactl monitor：事件驱动，不轮询、几乎不吃 CPU。
+# 不做节流：我们自己的 cset 只有在"值真的变了"时才产生事件，
+# 所以 apply -> 事件 -> 再 apply 的第二次已经全是同值写入、不再产生事件，
+# 循环自然终止（插一次插头最多 2-3 轮）。早先按时间节流的版本会把
+# "插头插入"那次事件吞掉且不补做，等于没生效。
+set -u
+
+AUDIO=/usr/local/bin/gemini-audio
+
+# 启动时先按当前状态对齐一次（开机顺序里可能比 session 服务更早/更晚）
+"$AUDIO" auto >/dev/null 2>&1
+
+alsactl monitor 2>/dev/null | while read -r line; do
+	case "$line" in
+	*"Headphone Jack"*|*"Speaker Switch"*|*"Speaker Override"*|*"Headset Mic Jack"*)
+		"$AUDIO" auto >/dev/null 2>&1
+		;;
+	esac
+done
