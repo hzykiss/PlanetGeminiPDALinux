@@ -1,0 +1,389 @@
+#!/bin/bash
+# gemini-tfcard — Gemini（MT6797）外置 microSD（/dev/mmcblk1）的挂载与格式化
+#
+# 为什么需要它：这张卡默认不挂载（KDE 里要自己点，udisks 的挂载点还是
+# /run/media/<用户>/<UUID> 这种随机路径）。本工具给一个固定挂载点 + 开机/插卡
+# 自动挂载 + 一键格式化，配置在 /etc/gemini/tfcard.conf。
+#
+# 用法：
+#   gemini-tfcard status                     看状态（配置 / 卡 / 文件系统 / 挂载点）
+#   gemini-tfcard enable | disable           开/关自动挂载
+#   gemini-tfcard path [目录]                查看或设置挂载点（目录不存在会自动建）
+#   gemini-tfcard mount | umount             立即挂载/卸载
+#   gemini-tfcard automount                  插卡/开机时用（按 AUTO 判断，幂等）
+#   gemini-tfcard lazy-umount                拔卡时用（惰性卸载，不会卡住）
+#   gemini-tfcard format <exfat|vfat|ext4|ntfs> [--yes]
+#                                            格式化整张卡（重建分区表 + 单个分区），
+#                                            进度以 "百分比\n说明" 形式喂给 whiptail --gauge
+#   gemini-tfcard fslist                     列出本机可用的格式类型
+#
+# 注意：
+#  - 挂载点是固定目录，创建后交给桌面用户（gemini）所有，直接就能读写。
+#  - vfat/exfat 用 uid/gid 挂载选项让普通用户可写；ext4/ntfs 挂好后 chown 根目录。
+#  - 只认内置卡槽 /dev/mmcblk1：内部的 mmcblk0*（eMMC）和 USB 读卡器上的卡
+#    （/dev/sd*、插拔随时可取走的那种）一律不碰——那种卡请用右下角设备弹窗手动挂载，
+#    这样不会和 udisks/Plasma 的"可移动设备"流程打架。
+set -u
+
+CONF=/etc/gemini/tfcard.conf
+LOG=/var/log/gemini-tfcard.log
+DEFAULT_PATH=/home/tfCard
+DEFAULT_DEV=/dev/mmcblk1
+OWNER=gemini
+LABEL=TFCARD
+
+say() { echo "$*" >&2; }
+out() { echo "$*"; }
+logit() { echo "$(date '+%F %T') $*" >>"$LOG" 2>/dev/null; say "$*"; }
+
+conf_get() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1; }
+
+conf_set() {  # conf_set KEY VALUE
+	local k=$1 v=$2
+	[ -f "$CONF" ] || printf '# Gemini microSD 挂载配置（gemini-config「TF 卡挂载」写这里）\nAUTO=1\nPATH=%s\nDEV=%s\n' \
+		"$DEFAULT_PATH" "$DEFAULT_DEV" >"$CONF"
+	if grep -q "^$k=" "$CONF" 2>/dev/null; then
+		sed -i "s|^$k=.*|$k=$v|" "$CONF"
+	else
+		echo "$k=$v" >>"$CONF"
+	fi
+}
+
+AUTO=$(conf_get AUTO); AUTO=${AUTO:-1}
+MP=$(conf_get PATH); MP=${MP:-$DEFAULT_PATH}
+DEV=$(conf_get DEV); DEV=${DEV:-$DEFAULT_DEV}
+
+require_root() { [ "$(id -u)" = 0 ] || { say "需要 root（用 sudo gemini-tfcard …）"; exit 1; }; }
+
+# 格式化过程会和 udev 触发的 automount 抢：sfdisk 建好分区那一刻 udev 就 add 了，
+# automount 会立刻把（还带着旧超级块的）分区挂到固定路径，然后 mkfs 就往活挂载上写。
+# 所以对外入口先抢 /run/gemini-tfcard.lock，抢不到就说明有人在操作这张卡。
+LOCK=/run/gemini-tfcard.lock
+# take_lock [秒]：默认不等待（插卡/开机的 automount 撞上就直接跳过，
+# 免得在格式化中途插一脚）；手动命令用 take_lock 20，容忍短时间的临时占用。
+take_lock() {
+	local w=${1:-0}
+	exec 9>"$LOCK" || return 1
+	if [ "$w" = 0 ]; then
+		flock -n 9 || { say "另一个 gemini-tfcard 正在处理这张卡，跳过"; return 1; }
+	else
+		flock -w "$w" 9 || { say "另一个 gemini-tfcard 正在处理这张卡（等了 ${w}s），请稍后再试"; return 1; }
+	fi
+}
+
+card_present() { [ -b "$DEV" ]; }
+
+dev_size() { blockdev --getsize64 "$DEV" 2>/dev/null || echo 0; }
+
+human() {  # 字节 → 可读
+	awk -v b="${1:-0}" 'BEGIN{ split("B KB MB GB TB",u," "); i=1; while (b>=1024 && i<5) {b/=1024; i++}; printf "%.1f %s", b, u[i] }'
+}
+
+# 找出该挂的分区：优先第一个有文件系统的分区，其次整盘（超级软盘格式）
+pick_src() {
+	local p t
+	for p in "$DEV"p*; do
+		[ -b "$p" ] || continue
+		t=$(blkid -o value -s TYPE "$p" 2>/dev/null)
+		[ -n "$t" ] && { echo "$p"; return 0; }
+	done
+	t=$(blkid -o value -s TYPE "$DEV" 2>/dev/null)
+	[ -n "$t" ] && { echo "$DEV"; return 0; }
+	return 1
+}
+
+cur_mount() { findmnt -n -o TARGET --source "$1" 2>/dev/null | head -1; }
+
+any_mount() { findmnt -n -o TARGET --source "$1" 2>/dev/null | wc -l; }
+
+do_mount() {
+	local src fstype cur opts uid gid
+	card_present || { say "没有检测到卡（$DEV）"; return 1; }
+	src=$(pick_src) || { say "卡上没有可识别的文件系统（可以先格式化）"; return 1; }
+	fstype=$(blkid -o value -s TYPE "$src" 2>/dev/null)
+	mkdir -p "$MP" || { say "建不了挂载点 $MP"; return 1; }
+	uid=$(id -u "$OWNER" 2>/dev/null || echo 1001)
+	gid=$(id -g "$OWNER" 2>/dev/null || echo 1001)
+
+	cur=$(cur_mount "$src")
+	if [ -n "$cur" ]; then
+		curtype=$(findmnt -n -o FSTYPE --source "$src" 2>/dev/null | head -1)
+		if [ "$cur" = "$MP" ] && [ "$curtype" = "$fstype" ]; then
+			logit "已经在 $MP 挂着（$fstype），无需重复挂载"
+			return 0
+		fi
+		logit "先卸载已有的挂载 $cur（$curtype → 期望 $fstype）"
+		umount "$cur" || umount -l "$cur" || { say "卸载 $cur 失败"; return 1; }
+	fi
+
+	# 挂载选项：vfat/exfat 靠 uid/gid 让普通用户可写。
+	# iocharset=utf8 需要内核带 CONFIG_NLS_UTF8；老内核没有时退回默认（iso8859-1），
+	# 否则 vfat 直接挂在 "IO charset utf8 not found" 上（2026-11-10 实测）。
+	local opts_list=() o i ok=1 used=""
+	case "$fstype" in
+	vfat)
+		opts_list=("uid=$uid,gid=$gid,umask=0002,iocharset=utf8" "uid=$uid,gid=$gid,umask=0002")
+		;;
+	exfat)
+		# exfat 驱动内部就是 UTF-8，iocharset 只是兼容写法，不存在时也没关系
+		opts_list=("uid=$uid,gid=$gid,umask=0002,iocharset=utf8" "uid=$uid,gid=$gid,umask=0002")
+		;;
+	*) opts_list=("") ;;
+	esac
+
+	# 刚格式化完马上挂，内核有时还用着旧的分区几何（vfat 会报"坏超级块"），
+	# 重读分区表 + 重试几次就正常；真正的类型错会一直失败。
+	blockdev --rereadpt "$DEV" 2>/dev/null   # 只做一次：每次都会触发 udev 事件
+	for o in "${opts_list[@]}"; do
+		for i in 1 2 3; do
+			if [ -n "$o" ]; then
+				mount -o "$o" "$src" "$MP" && { ok=0; used=$o; break; }
+			else
+				mount "$src" "$MP" && { ok=0; used=""; break; }
+			fi
+			[ "$i" = 3 ] || sleep 0.7
+		done
+		[ "$ok" = 0 ] && break
+	done
+	[ "$ok" = 0 ] || { say "挂载 $src 到 $MP 失败"; return 1; }
+	case "$used" in
+	*iocharset*) ;;
+	*) [ "$fstype" = vfat ] && say "提示：内核没带 UTF-8 NLS，FAT 上的中文文件名可能乱码（建议用 exFAT，或内核开 CONFIG_NLS_UTF8）" ;;
+	esac
+
+	case "$fstype" in
+	vfat | exfat) ;;
+	*)  # ext4 / ntfs3：没有 uid 挂载选项，挂好后把根目录交给桌面用户
+		chown "$OWNER" "$MP" 2>/dev/null
+		chmod 775 "$MP" 2>/dev/null
+		;;
+	esac
+	logit "已挂载 $src（$fstype）→ $MP"
+}
+
+do_umount() {
+	local t
+	t=$(cur_mount "$(pick_src 2>/dev/null || echo "$DEV")")
+	[ -n "$t" ] || { say "没有挂着"; return 0; }
+	umount "$t" || { say "卸载 $t 失败（有程序在用？）"; return 1; }
+	logit "已卸载 $t"
+}
+
+do_status() {
+	local src fstype mnt used
+	out "自动挂载 : $([ "$AUTO" = 0 ] && echo 关 || echo 开)"
+	out "挂载路径 : $MP"
+	out "设备     : $DEV"
+	out "配置文件 : $CONF"
+	out "范围     : 仅内置卡槽（mmcblk1）；USB 读卡器上的卡请用右下角弹窗手动挂载"
+	if ! card_present; then
+		out "卡       : 未插入"
+		return 0
+	fi
+	out "容量     : $(human "$(dev_size)")"
+	src=$(pick_src) || { out "文件系统 : 无（未格式化？）"; return 0; }
+	fstype=$(blkid -o value -s TYPE "$src" 2>/dev/null)
+	out "分区     : $src"
+	out "文件系统 : $fstype"
+	mnt=$(cur_mount "$src")
+	if [ -n "$mnt" ]; then
+		used=$(df -h "$mnt" 2>/dev/null | awk 'NR==2{print $3" / "$2" ("$5")"}')
+		out "挂载     : 已挂载于 $mnt"
+		out "已用     : $used"
+	else
+		out "挂载     : 未挂载"
+	fi
+}
+
+# ---------------------------------------------------------------- 格式化 ----
+prog() { printf '%s\n%s\n' "$1" "$2"; }   # whiptail --gauge 的 "百分比 + 说明"
+
+fs_available() {
+	case "$1" in
+	exfat) command -v mkfs.exfat >/dev/null 2>&1 ;;
+	vfat) command -v mkfs.vfat >/dev/null 2>&1 ;;
+	ext4) command -v mke2fs >/dev/null 2>&1 ;;
+	ntfs) command -v mkntfs >/dev/null 2>&1 ;;
+	*) return 1 ;;
+	esac
+}
+
+do_fslist() {
+	local f name note
+	for f in exfat vfat ext4 ntfs; do
+		case "$f" in
+		exfat) name="exFAT"; note="大文件 / 跨平台（推荐）" ;;
+		vfat) name="FAT32"; note="兼容性最好，单文件 ≤4 GB" ;;
+		ext4) name="ext4"; note="Linux 原生，权限完整" ;;
+		ntfs) name="NTFS"; note="Windows 兼容" ;;
+		esac
+		if fs_available "$f"; then
+			out "$f $name $note"
+		else
+			out "$f $name 不可用（缺工具）"
+		fi
+	done
+}
+
+mkfs_cmd() {  # mkfs_cmd <fs> <part>
+	case "$1" in
+	exfat) echo "mkfs.exfat -L $LABEL $2" ;;
+	vfat) echo "mkfs.vfat -F 32 -n $LABEL $2" ;;
+	ext4) echo "mke2fs -q -t ext4 -F -L $LABEL $2" ;;
+	ntfs) echo "mkntfs -Q -F -L $LABEL $2" ;;
+	esac
+}
+
+wait_part() {  # 等分区节点出现（udev 重建分区表后）
+	local i p
+	for i in $(seq 1 50); do
+		for p in "$DEV"p*; do
+			[ -b "$p" ] && { echo "$p"; return 0; }
+		done
+		sleep 0.2
+	done
+	return 1
+}
+
+do_format() {
+	local fs=${1:-} yes=${2:-} part size est pid wb pct last
+	require_root
+	case "$fs" in
+	exfat | vfat | ext4 | ntfs) ;;
+	*) say "用法：gemini-tfcard format <exfat|vfat|ext4|ntfs> [--yes]"; return 1 ;;
+	esac
+	fs_available "$fs" || { say "$fs 的格式化工具没装（mkfs.$fs / mkntfs）"; return 1; }
+
+	# 只允许外置卡：/dev/mmcblk1 或它的分区
+	case "$DEV" in
+	*/mmcblk1 | */mmcblk1p*) ;;
+	*) say "拒绝操作 $DEV：这不是外置 microSD（只处理 mmcblk1）"; return 1 ;;
+	esac
+	card_present || { say "没有检测到卡（$DEV）"; return 1; }
+
+	if [ "$yes" != "--yes" ]; then
+		if [ ! -t 0 ]; then
+			say "非交互模式下请加 --yes"
+			return 1
+		fi
+		printf '把 %s（%s）整张卡格式化？所有数据都会丢失。[yes/NO] ' "$DEV" "$(human "$(dev_size)")"
+		read -r a
+		[ "$a" = yes ] || { say "已取消"; return 1; }
+	fi
+
+	logit "开始格式化 $DEV → $fs"
+	prog 3 "卸载 $DEV 上的挂载 …"
+	local m
+	for m in $(findmnt -n -o TARGET --source "$DEV" 2>/dev/null; for p in "$DEV"p*; do [ -b "$p" ] && findmnt -n -o TARGET --source "$p" 2>/dev/null; done); do
+		umount "$m" 2>/dev/null && say "  已卸载 $m"
+	done
+	# udisks 可能自动挂上，先让 udev 别再插手这一瞬间
+	udevadm settle 2>/dev/null
+
+	# 关键安全检查：还有挂载就绝不动分区表/文件系统
+	still=$( { findmnt -n -o TARGET --source "$DEV" 2>/dev/null
+		for p in "$DEV"p*; do [ -b "$p" ] && findmnt -n -o TARGET --source "$p" 2>/dev/null; done; } | head -1)
+	if [ -n "$still" ]; then
+		prog 100 "还有挂载点 $still，已中止（先卸载再格式化）"
+		say "中止：$still 仍挂载着"
+		return 1
+	fi
+
+	prog 8 "清理旧分区表 …"
+	wipefs -a "$DEV" >/dev/null 2>&1
+
+	prog 14 "创建 GPT 分区表 + 单个分区 …"
+	printf 'label: gpt\n,,\n' | sfdisk --quiet --wipe always "$DEV" >/dev/null 2>&1 || {
+		prog 100 "创建分区失败"
+		return 1
+	}
+	udevadm settle 2>/dev/null
+
+	prog 22 "等待分区节点 …"
+	part=$(wait_part) || { prog 100 "分区节点没出现"; return 1; }
+	say "  分区：$part"
+
+	size=$(blockdev --getsize64 "$part" 2>/dev/null || echo 0)
+	est=$((size / 5 * 6 + 1))          # mkfs 大概写 1.2× 分区大小（估）
+	prog 30 "格式化 $part 为 $fs …"
+
+	# mkfs 本身没有进度，用子进程的 write_bytes 估：30% → 95%
+	local cmd
+	cmd=$(mkfs_cmd "$fs" "$part")
+	$cmd >/tmp/gemini-tfcard-mkfs.log 2>&1 &
+	pid=$!
+	last=30
+	while kill -0 "$pid" 2>/dev/null; do
+		wb=$(awk '/^write_bytes/{print $2}' "/proc/$pid/io" 2>/dev/null)
+		[ -n "${wb:-}" ] || wb=0
+		pct=$((30 + wb * 65 / est))
+		[ "$pct" -gt 95 ] && pct=95
+		if [ "$pct" -gt "$last" ]; then
+			last=$pct
+			prog "$pct" "写入 $fs 元数据 …（已写 $(human "$wb")）"
+		fi
+		sleep 0.3
+	done
+	wait "$pid"
+	local rc=$?
+	if [ "$rc" != 0 ]; then
+		prog 100 "格式化失败（rc=$rc），日志 /tmp/gemini-mkfs.log"
+		say "  失败输出：$(tail -3 /tmp/gemini-mkfs.log 2>/dev/null | tr '\n' ' ')"
+		return 1
+	fi
+
+	prog 97 "同步到卡 …"
+	sync
+	udevadm settle 2>/dev/null
+	blockdev --rereadpt "$DEV" 2>/dev/null
+	sleep 0.4
+	prog 99 "$(blkid -o value -s TYPE "$part" 2>/dev/null) 已就绪"
+	logit "格式化完成：$part = $fs"
+
+	if [ "$AUTO" = 1 ]; then
+		prog 99 "按配置自动挂载到 $MP …"
+		do_mount || true
+	fi
+	prog 100 "完成"
+}
+
+# ------------------------------------------------------------------ 入口 ----
+case "${1:-status}" in
+status) do_status ;;
+enable) require_root; conf_set AUTO 1; logit "自动挂载：开" ;;
+disable) require_root; conf_set AUTO 0; logit "自动挂载：关" ;;
+path)
+	if [ -z "${2:-}" ]; then
+		out "$MP"
+		exit 0
+	fi
+	require_root
+	newp=$2
+	case "$newp" in /*) ;; *) say "要绝对路径"; exit 1 ;; esac
+	mkdir -p "$newp" || { say "建不了 $newp"; exit 1; }
+	# 刻意不 chown：没挂载时这个目录是 root:root 755，普通用户写不进去，
+	# 免得以为存到卡上了其实落在 eMMC 里（挂载后由 uid 选项/挂载后 chown 打开权限）。
+	conf_set PATH "$newp"
+	logit "挂载点改为 $newp"
+	;;
+mount) require_root; take_lock 20 || exit 1; do_mount ;;
+umount) require_root; take_lock 20 || exit 1; do_umount ;;
+automount)
+	[ "$AUTO" = 1 ] || exit 0
+	card_present || exit 0
+	# 拿不到锁说明正在格式化/别的实例在处理，直接退出（不要在格式化中途插一脚）
+	take_lock || exit 0
+	do_mount
+	;;
+lazy-umount)
+	local_t=$(cur_mount "$(pick_src 2>/dev/null || echo "$DEV")")
+	[ -n "$local_t" ] && umount -l "$local_t" 2>/dev/null && logit "卡已拔出，惰性卸载 $local_t"
+	exit 0
+	;;
+format) shift; require_root; take_lock 20 || exit 1; do_format "${1:-}" "${2:-}" ;;
+fslist) do_fslist ;;
+*)
+	sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+	exit 1
+	;;
+esac

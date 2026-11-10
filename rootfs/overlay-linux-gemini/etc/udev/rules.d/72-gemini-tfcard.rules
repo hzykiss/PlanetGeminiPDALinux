@@ -1,0 +1,6 @@
+# 外置 microSD（mmcblk1，外置卡槽）插拔 → 触发 Gemini 的固定挂载点挂载/卸载。
+# 具体是否挂载由 /etc/gemini/tfcard.conf 的 AUTO 决定（AUTO=0 时 automount 直接退出）。
+# 注意：内部 eMMC 的分区是 mmcblk0*，这里刻意不匹配。
+SUBSYSTEM=="block", KERNEL=="mmcblk1", ACTION=="add", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gemini-tfcard-mount.service"
+SUBSYSTEM=="block", KERNEL=="mmcblk1p*", ACTION=="add", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gemini-tfcard-mount.service"
+SUBSYSTEM=="block", KERNEL=="mmcblk1p*", ACTION=="remove", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gemini-tfcard-umount.service"

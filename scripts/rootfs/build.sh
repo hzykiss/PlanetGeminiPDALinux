@@ -157,7 +157,7 @@ pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	wpa_supplicant iw iproute2 wireless-regdb dialog libnewt \
 	bluez bluez-utils alsa-utils \
 	ffmpeg \
-	exfatprogs ntfs-3g \
+	exfatprogs dosfstools ntfs-3g ntfsprogs \
 	python3 python-gobject python-cairo audit
 
 if [ "${DESKTOP}" != none ]; then
@@ -216,7 +216,7 @@ fi
 # 注意必须在 else 分支的 fi **之后**——放在 else 里面就跟着全量分支一起被跳过。
 if [ "${REUSE}" = 1 ]; then
 	pacman_install "复用基线补齐（reuse 跳过 pacman 阶段）" \
-		python-cairo ffmpeg audit
+		python-cairo ffmpeg audit dosfstools ntfsprogs
 fi
 
 beat_stop

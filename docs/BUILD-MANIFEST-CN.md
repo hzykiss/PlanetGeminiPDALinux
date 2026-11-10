@@ -304,6 +304,8 @@ cfg etc/sysctl.d/60-gemini-zram.conf
 cfg etc/environment.d/60-gemini-malloc.conf
 cfg etc/environment.d/50-gemini-codecs.conf
 cfg etc/gemini/sd-speed.conf
+cfg etc/gemini/tfcard.conf
+cfg etc/udev/rules.d/72-gemini-tfcard.rules
 cfg etc/gemini/suspend.conf
 cfg etc/gemini/battery-profile
 cfg etc/gemini/completion-hide
@@ -337,6 +339,7 @@ cmd gemini-health
 cmd gemini-image-patches
 cmd gemini-fm-tray
 cmd gemini-sd-speed
+cmd gemini-tfcard
 cmd gemini-suspend
 cmd gemini-mem-tune
 cmd gemini-info
@@ -375,6 +378,8 @@ unit gemini-remote-exec@.service
 unit gemini-boot-boost.service
 unit gemini-sd-speed.service
 unit gemini-sd-speed.timer
+unit gemini-tfcard-mount.service
+unit gemini-tfcard-umount.service
 unit gemini-suspend-guard.service
 unit gemini-mem-tune.service
 unit gemini-mem-tune.timer

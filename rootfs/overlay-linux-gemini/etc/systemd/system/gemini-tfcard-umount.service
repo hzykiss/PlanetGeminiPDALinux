@@ -1,0 +1,10 @@
+[Unit]
+Description=Gemini: 外置 microSD 拔出后惰性卸载固定路径
+Documentation=file:/usr/local/bin/gemini-tfcard
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-tfcard lazy-umount
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30

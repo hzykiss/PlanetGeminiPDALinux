@@ -105,9 +105,37 @@ apply_mode() {  # apply_mode <mode>：改内核上限并重扫卡
 		return 0
 	fi
 	APPLY_CHANGED=1
-	set_param "$1" || return 1
-	rebind || return 1
-	return 0
+	# 改档位要重新初始化卡（unbind/bind），挂着的文件系统会变成死挂载（读目录 EIO），
+	# 所以先把卡上的挂载全卸掉，重扫完再挂回去；卸不掉就不动（安全优先）。
+	# 用与 gemini-tfcard 相同的锁，避免 udev 在我们操作中途又把卡挂上。
+	local mnts m rc=0
+	mnts=$( { findmnt -n -o TARGET --source "$DEV" 2>/dev/null
+		for p in "$DEV"p*; do [ -b "$p" ] && findmnt -n -o TARGET --source "$p" 2>/dev/null; done; } | sort -u)
+	exec 8>/run/gemini-tfcard.lock
+	if [ -n "$mnts" ]; then
+		if ! flock -w 15 8; then
+			say "另一进程正在处理这张卡（等了 15s），稍后再试"
+			APPLY_CHANGED=0
+			return 1
+		fi
+		for m in $mnts; do
+			umount "$m" || { err "卸载 $m 失败（有程序在用？），不改档位"; APPLY_CHANGED=0; return 1; }
+			say "已暂时卸载 $m（改档位需要重新初始化卡）"
+		done
+	fi
+	set_param "$1" || rc=1
+	[ "$rc" = 0 ] && { rebind || rc=1; }
+	if [ -n "$mnts" ]; then
+		exec 8>&-   # 先放锁：gemini-tfcard 会用同一把锁，不放会自己等自己
+		if [ "$rc" = 0 ] && [ -x /usr/local/bin/gemini-tfcard ]; then
+			if /usr/local/bin/gemini-tfcard mount >/dev/null 2>&1; then
+				say "已重新挂到 $(echo "$mnts" | head -1)"
+			else
+				say "改档完成，但重新挂载失败（手动跑一次 gemini-tfcard mount）"
+			fi
+		fi
+	fi
+	return "$rc"
 }
 
 measure() {  # measure [MB] -> "MB/s 错误数"

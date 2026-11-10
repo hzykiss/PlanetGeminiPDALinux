@@ -760,6 +760,132 @@ do_sdspeed_menu() {
 		"当前档位：$(sd_speed_status)（$(sd_speed_theory "$cur")）\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡:|上次结论' | sed 's/^/  /')\n\n（结果会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
 		18 78 || true
 }
+# --- TF 卡（外置 microSD）挂载 ------------------------------------------------
+TFCARD=/usr/local/bin/gemini-tfcard
+
+tfcard_brief() {
+	local a p m
+	a=$(sed -n 's/^AUTO=//p' /etc/gemini/tfcard.conf 2>/dev/null | tail -1)
+	p=$(sed -n 's/^PATH=//p' /etc/gemini/tfcard.conf 2>/dev/null | tail -1)
+	m=$(findmnt -n -o TARGET --source /dev/mmcblk1 2>/dev/null | head -1)
+	[ -n "$m" ] || for d in /dev/mmcblk1p*; do
+		[ -b "$d" ] && m=$(findmnt -n -o TARGET --source "$d" 2>/dev/null | head -1) && [ -n "$m" ] && break
+	done
+	[ "${a:-1}" = 0 ] && a="关" || a="开"
+	[ -n "$m" ] && echo "已挂 $m" || echo "未挂"
+}
+
+do_tfcard_menu() {
+	local cur_path cur_auto mnt choice fs
+	while :; do
+		cur_path=$(sed -n 's/^PATH=//p' /etc/gemini/tfcard.conf 2>/dev/null | tail -1)
+		[ -n "$cur_path" ] || cur_path=/home/tfCard
+		cur_auto=$(sed -n 's/^AUTO=//p' /etc/gemini/tfcard.conf 2>/dev/null | tail -1)
+		[ -n "$cur_auto" ] || cur_auto=1
+		printf -v auto_desc '%s' "$([ "$cur_auto" = 0 ] && echo "关（插卡/开机不自动挂）" || echo "开（插卡/开机自动挂）")"
+		mnt=$(ssh_placeholder 2>/dev/null; findmnt -n -o TARGET --source /dev/mmcblk1 2>/dev/null | head -1)
+		if [ -z "$mnt" ]; then
+			for d in /dev/mmcblk1p*; do
+				[ -b "$d" ] || continue
+				mnt=$(findmnt -n -o TARGET --source "$d" 2>/dev/null | head -1)
+				[ -n "$mnt" ] && break
+			done
+		fi
+		choice=$($TUI --title "TF 卡挂载" --menu \
+			"内置卡槽的 microSD（/dev/mmcblk1）挂载设置\n\
+当前状态：$([ -n "$mnt" ] && echo "已挂载于 $mnt" || echo "未挂载")\n\
+（只处理内置卡槽；USB 读卡器上的卡请用右下角设备弹窗手动挂载）" \
+			"$HEIGHT" "$WIDTH" 10 \
+			"1" "自动挂载：$auto_desc" \
+			"2" "挂载路径：$cur_path" \
+			"3" "立即挂载 / 卸载" \
+			"4" "格式化（exFAT / FAT32 / ext4 / NTFS）" \
+			"5" "查看状态" 3>&1 1>&2 2>&3) || return 0
+		case "${choice:-}" in
+		1)
+			is_root || die "需要 root"
+			if [ "$cur_auto" = 0 ]; then
+				$TFCARD enable && OkBox "自动挂载" "已开启：以后插入卡和开机都会自动挂到 $cur_path。"
+			else
+				$TFCARD disable && OkBox "自动挂载" "已关闭：插卡/开机不再自动挂载，需要手动挂。"
+			fi
+			;;
+		2)
+			is_root || die "需要 root"
+			local newp
+			newp=$($TUI --title "挂载路径" --inputbox \
+				"挂载到哪个目录？（不存在会自动创建，目录交给用户 gemini）\n\n" \
+				10 70 "$cur_path" 3>&1 1>&2 2>&3) || continue
+			[ -n "${newp:-}" ] || continue
+			case "$newp" in /*) ;; *) OkBox "挂载路径" "要用绝对路径，例如 /home/tfCard"; continue ;; esac
+			if $TFCARD path "$newp"; then
+				OkBox "挂载路径" "已改成 $newp。\n\n如果卡正挂载在旧路径，点「立即挂载 / 卸载」重新挂一次。"
+			else
+				OkBox "挂载路径" "设置失败，看 /var/log/gemini-tfcard.log"
+			fi
+			;;
+		3)
+			is_root || die "需要 root"
+			if [ -n "$mnt" ]; then
+				if $TFCARD umount; then
+					OkBox "TF 卡" "已卸载 $mnt"
+				else
+					OkBox "TF 卡" "卸载失败（有程序在用？）"
+				fi
+			else
+				if $TFCARD mount; then
+					OkBox "TF 卡" "已挂载\n\n$(/usr/local/bin/gemini-tfcard status 2>/dev/null | tail -3)"
+				else
+					OkBox "TF 卡" "挂载失败：$(/usr/local/bin/gemini-tfcard status 2>/dev/null | grep -E '文件系统|未插入' | tr '\n' ' ')"
+				fi
+			fi
+			;;
+		4)
+			is_root || die "需要 root"
+			# 只有装了对应工具的类型才让选，避免选完才报错
+			local fits=() f
+			for f in exfat vfat ext4 ntfs; do
+				grep -q "^$f " <($TFCARD fslist 2>/dev/null) || continue
+				case "$f" in
+				exfat) fits+=("exfat" "exFAT   大文件/跨平台（推荐）") ;;
+				vfat) fits+=("vfat" "FAT32   兼容性最好，单文件 ≤4 GB") ;;
+				ext4) fits+=("ext4" "ext4    Linux 原生，权限完整") ;;
+				ntfs) fits+=("ntfs" "NTFS    Windows 兼容") ;;
+				esac
+			done
+			[ "${#fits[@]}" -gt 0 ] || { OkBox "格式化" "本机没有任何 mkfs 工具。"; continue; }
+			fs=$($TUI --title "选择文件系统" --menu \
+				"格式化会重建分区表，卡上数据全部丢失。\n\n当前卡：$(/usr/local/bin/gemini-tfcard status 2>/dev/null | grep -E '容量|分区' | tr '\n' ' ')" \
+				"$HEIGHT" "$WIDTH" 8 "${fits[@]}" 3>&1 1>&2 2>&3) || continue
+			[ -n "${fs:-}" ] || continue
+			$TUI --title "确认格式化" --yesno \
+				"确认把 TF 卡整张格式化成 $(sd_fs_name "$fs")？\n\n\n设备：/dev/mmcblk1（$(/usr/local/bin/gemini-tfcard status 2>/dev/null | sed -n 's/^容量     : //p')）\n标签：TFCARD\n\n⚠ 卡上所有数据都会丢失，且无法恢复。" \
+				16 74 3>&1 1>&2 2>&3 || continue
+			if $TFCARD format "$fs" --yes | $TUI --title "格式化 $(sd_fs_name "$fs")" --gauge \
+				"准备中 …" 12 74 0; then
+				OkBox "格式化完成" "卡已格式化为 $(sd_fs_name "$fs")。\n\n$(/usr/local/bin/gemini-tfcard status 2>/dev/null | tail -4)"
+			else
+				OkBox "格式化失败" "看 /var/log/gemini-tfcard.log 和 /tmp/gemini-tfcard-mkfs.log"
+			fi
+			;;
+		5)
+			OkBox "TF 卡状态" "$(/usr/local/bin/gemini-tfcard status 2>/dev/null)"
+			;;
+		*) return 0 ;;
+		esac
+	done
+}
+
+sd_fs_name() {
+	case "$1" in
+	exfat) echo exFAT ;;
+	vfat) echo FAT32 ;;
+	ext4) echo ext4 ;;
+	ntfs) echo NTFS ;;
+	*) echo "$1" ;;
+	esac
+}
+
 do_menu() {
 	while :; do
 		title="Gemini PDA 设置 SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel) CPU$(MARK cpu) GPU$(MARK gpu)"
@@ -774,6 +900,7 @@ do_menu() {
 			"6" "编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
 			"7" "合盖省电   背光/GPU/大核/关 WiFi/停蓝牙/锁键盘/真休眠$(MARK lidpower)"
 			"8" "SD 卡速度   当前 $(sd_speed_status)（自动/HS50/SDR50/SDR104）"
+			"9" "TF 卡挂载   当前 $(tfcard_brief)（自动挂载/挂载路径/格式化）"
 		)
 		ITEMS+=("5" "恢复默认")
 		ITEMS+=("0" "<完成>")
@@ -786,6 +913,7 @@ do_menu() {
 		2) GROUP_IDS="als accel a72 cpu gpu spk bat37 touchpad gnss"; do_group "硬件开关" ;;
 		7) GROUP_IDS="lidpower lidsuspend lidgpu lidwifi lidbt lidcpuoff lidkbd"; do_group "合盖省电" ;;
 		8) do_sdspeed_menu ;;
+		9) do_tfcard_menu ;;
 		3) do_status ;;
 		4) do_info ;;
 		5) do_reset ;;

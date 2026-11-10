@@ -1530,3 +1530,49 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   开机时间实测无变化：1.69 s kernel + 11.2 s userspace = 12.9 s。
 - `gemini-sd-speed` 的档位（A 上实测）：`sdr104` → 96 MHz SDR104（A 的慢卡 11.1 MB/s）、
   `hs50` → 48 MHz high speed（6.1 MB/s）、`auto` → 有缓存且一致时直接跳过（无中断）。
+
+## 30. ✅ TF 卡（内置卡槽 microSD）挂载工具：自动挂载 / 挂载路径 / 格式化
+
+设备 A 实测（2026-11-10 晚）。**只管内置卡槽 `/dev/mmcblk1`**；USB 读卡器插进来的卡
+（`/dev/sd*`）一律不碰，那种请用右下角设备弹窗手动挂载。
+
+**入口**：`sudo gemini-config` → 主菜单 **9 TF 卡挂载**（子菜单）或命令 `gemini-tfcard`。
+
+| 功能 | 做法 |
+| --- | --- |
+| 自动挂载 | `/etc/gemini/tfcard.conf` 的 `AUTO=1`；udev 规则 `etc/udev/rules.d/72-gemini-tfcard.rules`（mmcblk1/p* 的 add/remove）拉起 `gemini-tfcard-mount.service`（开机也在 `multi-user.target.wants` 里），挂载点固定 |
+| 挂载路径 | `PATH=`（默认 `/home/tfCard`），目录不存在自动建；**刻意不交给用户所有**（root:root 755），这样"没挂载时往里写"会直接报权限不足，而不是悄悄写到 eMMC |
+| 格式化 | 选 exFAT / FAT32 / ext4 / NTFS（按 `mkfs.exfat` / `mkfs.vfat` / `mke2fs` / `mkntfs` 是否存在过滤），确认框 + `whiptail --gauge` 进度（卸载→wipefs→GPT 单分区→mkfs，mkfs 阶段用子进程 `write_bytes` 估算百分比），完成后自动按配置挂载 |
+
+- 权限：vfat/exfat 用 `uid=1001,gid=1001,umask=0002` 挂载，普通用户直接可写；
+  ext4/ntfs3 挂好后 `chown gemini` 根目录。
+- 分区统一重建成 **GPT + 单个分区**（标签 `TFCARD`）。
+- 依赖（都已进镜像构建）：`exfatprogs`（mkfs.exfat）、`dosfstools`（mkfs.vfat）、
+  `ntfsprogs`（mkntfs；`ntfs-3g` 只管挂载，不含 mkntfs）、`e2fsprogs`；
+  挂载由内核自带 `exfat` / `vfat` / `ntfs3` 完成。
+
+### 踩到的四个坑（都已修）
+
+1. **`iocharset=utf8` 需要内核 `CONFIG_NLS_UTF8`**：原配置只有 `NLS_ISO8859_1`+`CODEPAGE_437`，
+   vfat 挂载直接失败（`FAT-fs: IO charset utf8 not found`，mount 报"坏超级块"）。
+   已在 `patches/config/gemini-arch-linux-gemini.fragment` 打开 `CONFIG_NLS_UTF8=y`；
+   工具里仍保留回退（无该 NLS 时退回默认 charset 并提示中文名可能乱码）。
+2. **格式化会和 udev 触发的自动挂载抢**：sfdisk 建好分区那一刻 udev 就 add 了，
+   automount 会把还带着旧超级块的分区挂到固定路径，mkfs 就往活挂载上写（实测出现
+   "挂载是 exfat、blkid 是 ntfs"的错乱）。现在两边共用 `flock /run/gemini-tfcard.lock`：
+   automount 拿不到锁直接跳过，手动命令等 20 s；`do_format` 还会在 wipefs 前**再确认一次
+   没有挂载**，有就中止。
+3. **改 SD 速度档位会让挂载变"死挂载"**：`gemini-sd-speed` 的 unbind/bind 重新初始化卡之后，
+   原来挂着的 exFAT 读目录直接 EIO。现在它改档位前先把卡上的挂载卸掉、重扫完再调
+   `gemini-tfcard mount` 挂回去（注意要先放锁再调，否则自己等自己）。
+4. **刚 mkfs 完立刻 mount 可能报"坏超级块"**（内核还用着旧分区几何）：先 `blockdev --rereadpt`
+   再重试，且 `--rereadpt` 只在循环外做一次（每次都会拉一堆 udev 事件反过来抢锁）。
+5. 已知限制：**58 GB 的卡上 FAT32 写目录会报 `Directory bread(block …) failed`**
+   （Linux `mkfs.vfat` 对这么大分区的 FAT 布局 + 这张卡），exFAT/ext4 正常。
+   大卡一律建议 exFAT。
+
+### 顺带的好消息：A 的卡现在能稳定跑 SDR104
+
+同一张 SDU1 卡，2026-11-10 早上测 SDR104 只有 3-11 MB/s 且 55 条 `msdc_track_cmd_data` 告警；
+现在的内核上 4×256 MiB（不同偏移，共 1 GiB）压测稳定 **37 MB/s、0 告警**，`auto` 因此
+选 sdr104（HS50 是 20 MB/s）。结论缓存在 `/var/lib/gemini/sd-speed.result`，换卡才重测。

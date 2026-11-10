@@ -1,0 +1,16 @@
+[Unit]
+Description=Gemini: 按配置把外置 microSD 挂到固定路径
+Documentation=file:/usr/local/bin/gemini-tfcard
+After=local-fs.target systemd-udev-settle.service
+ConditionPathExists=/etc/gemini/tfcard.conf
+
+[Service]
+Type=oneshot
+# AUTO=0 时脚本自己就退出；没有卡也立即返回，不占开机时间
+ExecStart=/usr/local/bin/gemini-tfcard automount
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

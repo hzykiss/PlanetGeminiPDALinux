@@ -159,3 +159,9 @@ CONFIG_VIDEO_HI556=m
 # 内核开了 AUDIT 之后 audit_open() 就能成功，不再需要跑 auditd 守护进程。
 CONFIG_AUDIT=y
 CONFIG_AUDITSYSCALL=y
+
+# FAT32（vfat）挂载要处理中文文件名，就必须有 UTF-8 NLS。
+# 2026-11-10 实测：配置里只有 NLS_ISO8859_1 + CODEPAGE_437，于是
+#   mount -o iocharset=utf8 → "FAT-fs: IO charset utf8 not found" 挂不上；
+# 打开后 vfat 可以正常显示/写入中文名（exFAT 驱动自带 UTF-8，不受影响）。
+CONFIG_NLS_UTF8=y
