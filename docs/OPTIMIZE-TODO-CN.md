@@ -1522,5 +1522,11 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   → 再切回 hs50，因此这一次会有 2 条 debugfs 噪音；结论写进
   `/var/lib/gemini/sd-speed.result` 后，**以后每次启动都是 0 条**（第二次启动实测
   `journalctl -b -p err` 为空、启动 13.1 s、只有 1 条 probe 期的 `SD speed mode` 日志）。
+- 开机开销（A 实测）：`gemini-sd-speed.timer` 是 `OnBootSec=40s`，服务在 multi-user.target
+  （13.1 s）之后约 27 s 才跑，**不在开机关键链上**；有缓存结论时整个服务 0.35 s 结束
+  （`ExecMainStart/ExitTimestampMonotonic` 43.228→43.577 s，CPU 0.36 s），既不改档也不测速、
+  不碰卡。只有"刷完机第一次"或"换了新卡"才会实测：A（6 MB/s 的慢卡）约 40 s 后台 I/O，
+  快卡约 5 s，且单位带 `Nice=10` + `IOSchedulingClass=idle`，不跟桌面抢。
+  开机时间实测无变化：1.69 s kernel + 11.2 s userspace = 12.9 s。
 - `gemini-sd-speed` 的档位（A 上实测）：`sdr104` → 96 MHz SDR104（A 的慢卡 11.1 MB/s）、
   `hs50` → 48 MHz high speed（6.1 MB/s）、`auto` → 有缓存且一致时直接跳过（无中断）。

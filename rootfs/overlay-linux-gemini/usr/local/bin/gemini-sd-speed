@@ -101,8 +101,10 @@ apply_mode() {  # apply_mode <mode>：改内核上限并重扫卡
 	esac
 	if same_mode "$1"; then
 		say "已经是 $1，跳过重新初始化"
+		APPLY_CHANGED=0
 		return 0
 	fi
+	APPLY_CHANGED=1
 	set_param "$1" || return 1
 	rebind || return 1
 	return 0
@@ -178,8 +180,18 @@ do_apply() {  # 开机/切换用：按配置落实
 		say "自动模式 → $mode"
 	fi
 	apply_mode "$mode" || return 1
-	# 	auto 之外的档位也要测一下，让人看到实际效果（失败不算错）
+	# 	auto 之外的档位也要给出实际速度，让人看到效果（失败不算错）。
+	# 	但如果这次根本没改动档位，就别再读 128 MiB 了——慢卡上那是 20 秒的 I/O，
+	# 	每次开机白烧一遍不值得，直接报上次缓存的结论。
 	if [ "$mode" != auto ]; then
+		if [ "${APPLY_CHANGED:-1}" = 0 ]; then
+			local cs
+			cs=$(sed -n 's/^SPEED=//p' "$RESULT" 2>/dev/null | tail -1)
+			if [ -n "$cs" ]; then
+				say "$mode：${cs} MB/s（未改动档位，用上次的结论；要重测请跑 test）"
+				return 0
+			fi
+		fi
 		read -r speed errs rc <<<"$(measure 128)"
 		say "$mode：${speed} MB/s（msdc 告警 ${errs}，dd rc=${rc}）"
 	fi
