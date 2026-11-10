@@ -1564,6 +1564,15 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
    （Linux `mkfs.vfat` 对这么大分区的 FAT 布局 + 这张卡），exFAT/ext4 正常。
    大卡一律建议 exFAT。
 
+### 第五个坑：卡上没有文件系统时会把整机拖成 degraded（2026-11-10 晚修）
+
+`gemini-tfcard-mount.service` 由 udev 在插卡/开机时拉起。如果卡上只有分区表、没有可识别的
+超级块（新卡、被别的系统格式化过，设备 B 的 EC1S5 就是），`do_mount` 必然失败 → 服务 `failed`
+→ `systemctl is-system-running` 变成 **degraded**（B 刷完机第一次启动就撞上了）。
+现在 `automount` 先 `pick_src` 探一下：探不到就记一行「卡上没有可识别的文件系统，跳过自动挂载」
+并 **exit 0**；真的挂载失败也只记日志不失败（手动 `gemini-tfcard mount` 仍如实报错）。
+实测 B 由 degraded 恢复成 running / 0 failed，A 的 exfat 卡照旧自动挂上。
+
 ### 顺带的好消息：A 的卡现在能稳定跑 SDR104
 
 同一张 SDU1 卡，2026-11-10 早上测 SDR104 只有 3-11 MB/s 且 55 条 `msdc_track_cmd_data` 告警；
