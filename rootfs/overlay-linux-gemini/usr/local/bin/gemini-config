@@ -696,11 +696,23 @@ do_finish() {
 sd_speed_label() {
 	case "$1" in
 	auto) echo "自动" ;;
-	hs50) echo "HS50（50 MHz/3.3 V）" ;;
-	sdr104) echo "SDR104（UHS-I 96 MHz）" ;;
-	sdr50) echo "SDR50（UHS-I ≤100 MHz）" ;;
+	hs50) echo "HS50（50 MHz/3.3 V，理论 25 MB/s）" ;;
+	sdr50) echo "SDR50（UHS-I ≤100 MHz，理论 50 MB/s）" ;;
+	sdr104) echo "SDR104（UHS-I 96 MHz，理论 104 MB/s）" ;;
 	dt) echo "按设备树" ;;
 	*) echo "${1:-自动}" ;;
+	esac
+}
+
+# 4 bit 总线，理论带宽 = 时钟 × 4 ÷ 8（菜单里只写协议标称值）。
+sd_speed_theory() {
+	case "$1" in
+	hs50) echo "理论 25 MB/s" ;;
+	sdr50) echo "理论 50 MB/s" ;;
+	sdr104) echo "理论 104 MB/s" ;;
+	auto) echo "按卡实测决定" ;;
+	dt) echo "按设备树（等同 SDR104）" ;;
+	*) echo "未知" ;;
 	esac
 }
 
@@ -722,18 +734,22 @@ do_sdspeed_menu() {
 	cur=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)
 	[ -n "$cur" ] || cur=auto
 	curdesc=$(sd_speed_label "$cur")
-	choice=$($TUI --title "SD 卡速度（当前：$curdesc）" --menu \
-		"选择 microSD 的速度档位（卡槽 11240000.mmc）\n\n自动模式会先试 SDR104，遇到 CRC 告警或掉速就退回 HS50，结论按卡的身份记在 /var/lib/gemini/sd-speed.result。" \
-		"$HEIGHT" "$WIDTH" 12 \
-		"auto" "自动  先试 SDR104，不稳自动退 HS50" \
-		"hs50" "HS50  50 MHz / 3.3 V，最稳（约 20 MB/s）" \
-		"sdr104" "SDR104  UHS-I 96 MHz（快卡 37-41 MB/s）" \
-		"sdr50" "SDR50  UHS-I ≤100 MHz（折中）" 3>&1 1>&2 2>&3) || return 0
+	# 菜单按速度由低到高排列（HS50 → SDR50 → SDR104），自动模式放在最前面；
+	# 每项都带上协议理论最大速度，方便选的时候对比。
+	choice=$($TUI --title "SD 卡速度（当前：$curdesc）" --default-item "$cur" --menu \
+		"microSD 速度档位（卡槽 11240000.mmc，4 bit 总线）\n\
+理论最大 = 时钟 × 4 ÷ 8（4 bit 总线）。\n\
+下面按速度由低到高排列，自动模式会实测后挑最快且稳定的那一档。" \
+		"$HEIGHT" "$WIDTH" 8 \
+		"auto"   "自动   按卡实测挑最快稳定档（默认，推荐）" \
+		"hs50"   "HS50   50 MHz / 3.3 V   理论 25 MB/s   最稳" \
+		"sdr50"  "SDR50  ≤100 MHz / 1.8 V  理论 50 MB/s   折中" \
+		"sdr104" "SDR104 96 MHz / 1.8 V   理论 104 MB/s" 3>&1 1>&2 2>&3) || return 0
 	[ -n "${choice:-}" ] || return 0
 	if [ "$choice" != "$cur" ]; then
 		$TUI --title "确认" --yesno \
-			"把 microSD 速度档位改成「$(sd_speed_label "$choice")」？\n\n切换会重新初始化卡，卡上正在读写的文件会中断。" \
-			11 74 3>&1 1>&2 2>&3 || return 0
+			"把 microSD 速度档位改成「$(sd_speed_label "$choice")」？\n\n$(sd_speed_theory "$choice")。\n\n切换会重新初始化卡，卡上正在读写的文件会中断。" \
+			12 76 3>&1 1>&2 2>&3 || return 0
 		is_root || die "需要 root"
 		if ! /usr/local/bin/gemini-sd-speed "$choice"; then
 			$TUI --title "失败" --msgbox "切换失败，看 /usr/local/bin/gemini-sd-speed status 的输出。" 10 70 || true
@@ -741,10 +757,9 @@ do_sdspeed_menu() {
 		fi
 	fi
 	$TUI --title "SD 卡速度" --msgbox \
-		"当前档位：$(sd_speed_status)\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡:|上次结论' | sed 's/^/  /')\n\n（结果会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
+		"当前档位：$(sd_speed_status)（$(sd_speed_theory "$cur")）\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡:|上次结论' | sed 's/^/  /')\n\n（结果会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
 		18 78 || true
 }
-
 do_menu() {
 	while :; do
 		title="Gemini PDA 设置 SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel) CPU$(MARK cpu) GPU$(MARK gpu)"
