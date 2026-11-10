@@ -717,6 +717,13 @@ sd_speed_label() {
 }
 
 # 4 bit 总线，理论带宽 = 时钟 × 4 ÷ 8（菜单里只写协议标称值）。
+# 当前"实际生效"的档位（读内核参数，比配置文件里的 MODE 可靠）
+sd_speed_effective() {
+	local e
+	e=$(cat /sys/module/mtk_sd/parameters/sd_speed_mode 2>/dev/null)
+	[ -n "$e" ] || e=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)
+	echo "${e:-auto}"
+}
 sd_speed_theory() {
 	case "$1" in
 	hs50) echo "理论 25 MB/s" ;;
@@ -742,39 +749,50 @@ sd_speed_status() {
 }
 
 do_sdspeed_menu() {
-	local cur eff curdesc choice mk
+	local cur eff curdesc choice mode
 	cur=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)
 	[ -n "$cur" ] || cur=auto
-	# 当前"实际生效"的档位看内核参数，配置写的可能还没生效
-	eff=$(cat /sys/module/mtk_sd/parameters/sd_speed_mode 2>/dev/null)
-	[ -n "$eff" ] || eff=$cur
+	eff=$(sd_speed_effective)
 	curdesc=$(sd_speed_label "$eff")
-	# 和「系统服务」菜单一致：开头用中括号框住，[*] = 当前生效，[ ] = 其它
-	mk() { [ "$1" = "$eff" ] && printf '[*] %s' "$2" || printf '[ ] %s' "$2"; }
-	choice=$($TUI --title "SD 卡速度（当前生效：$curdesc）" --default-item "$eff" --menu \
+	# 和「系统服务」菜单同一风格：[*] = 当前生效、[ ] = 其它。
+	# 标签列直接放「标记 + 档位名」（菜单本来就会显示标签列，这样不再重复显示
+	# auto/hs50/sdr50/sdr104 这些键名），说明列只放频率/电压/理论速度。
+	local t_auto t_hs50 t_sdr50 t_sdr104
+	if [ "$eff" = auto ]; then t_auto="[*] 自动"; else t_auto="[ ] 自动"; fi
+	if [ "$eff" = hs50 ]; then t_hs50="[*] HS50"; else t_hs50="[ ] HS50"; fi
+	if [ "$eff" = sdr50 ]; then t_sdr50="[*] SDR50"; else t_sdr50="[ ] SDR50"; fi
+	if [ "$eff" = sdr104 ]; then t_sdr104="[*] SDR104"; else t_sdr104="[ ] SDR104"; fi
+	local sel
+	sel="t_$eff"
+	choice=$($TUI --title "SD 卡速度（当前生效：$curdesc）" --default-item "${!sel}" --menu \
 		"microSD 速度档位（卡槽 11240000.mmc，4 bit 总线）\n\
 理论最大 = 时钟 × 4 ÷ 8。[*] 是当前生效的档位。\n\
 自动模式会实测后挑最快且稳定的那一档。" \
 		"$HEIGHT" "$WIDTH" 8 \
-		"auto"   "$(mk auto '自动     按卡实测挑最快稳定档')" \
-		"hs50"   "$(mk hs50 'HS50     50 MHz / 3.3 V   理论 25 MB/s')" \
-		"sdr50"  "$(mk sdr50 'SDR50    ≤100 MHz / 1.8 V  理论 50 MB/s')" \
-		"sdr104" "$(mk sdr104 'SDR104   96 MHz / 1.8 V   理论 104 MB/s')" 3>&1 1>&2 2>&3) || return 0
+		"$t_auto"   "按卡实测挑最快稳定档" \
+		"$t_hs50"   "50 MHz / 3.3 V   理论 25 MB/s" \
+		"$t_sdr50"  "≤100 MHz / 1.8 V  理论 50 MB/s" \
+		"$t_sdr104" "96 MHz / 1.8 V   理论 104 MB/s" 3>&1 1>&2 2>&3) || return 0
 	[ -n "${choice:-}" ] || return 0
-	if [ "$choice" != "$cur" ]; then
+	case "$choice" in
+	*自动*) mode=auto ;;
+	*HS50*) mode=hs50 ;;
+	*SDR50*) mode=sdr50 ;;
+	*SDR104*) mode=sdr104 ;;
+	*) return 0 ;;
+	esac
+	if [ "$mode" != "$cur" ]; then
 		$TUI --title "确认" --yesno \
-			"把 microSD 速度档位改成「$(sd_speed_label "$choice")」？\n\n$(sd_speed_theory "$choice")。\n\n切换会重新初始化卡，卡上正在读写的文件会中断。" \
+			"把 microSD 速度档位改成「$(sd_speed_label "$mode")」？\n\n$(sd_speed_theory "$mode")。\n\n切换会重新初始化卡，卡上正在读写的文件会中断。" \
 			12 76 3>&1 1>&2 2>&3 || return 0
 		is_root || die "需要 root"
-		if ! /usr/local/bin/gemini-sd-speed "$choice"; then
+		if ! /usr/local/bin/gemini-sd-speed "$mode"; then
 			$TUI --title "失败" --msgbox "切换失败，看 /usr/local/bin/gemini-sd-speed status 的输出。" 10 70 || true
 			return 0
 		fi
-		eff=$(cat /sys/module/mtk_sd/parameters/sd_speed_mode 2>/dev/null)
-		[ -n "$eff" ] || eff=$choice
 	fi
 	$TUI --title "SD 卡速度" --msgbox \
-		"当前生效：$(sd_speed_label "$eff")（$(sd_speed_theory "$eff")）\n配置文件：MODE=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡|上次结论' | sed 's/^/  /')\n\n（设置会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
+		"当前生效：$(sd_speed_label "$(sd_speed_effective)")（$(sd_speed_theory "$(sd_speed_effective)")）\n配置文件：MODE=$(sed -n 's/^MODE=//p' /etc/gemini/sd-speed.conf 2>/dev/null | tail -1)\n\n$(/usr/local/bin/gemini-sd-speed status 2>/dev/null | grep -E '时序|卡|上次结论' | sed 's/^/  /')\n\n（设置会一直保持，开机由 gemini-sd-speed.service 自动应用）" \
 		18 78 || true
 }
 # --- TF 卡（外置 microSD）挂载 ------------------------------------------------
@@ -906,36 +924,48 @@ sd_fs_name() {
 do_menu() {
 	while :; do
 		title="Gemini PDA 设置 SSH$(MARK ssh) BT$(MARK bt) TIME$(MARK time) ALS$(MARK als) ACC$(MARK accel) CPU$(MARK cpu) GPU$(MARK gpu)"
-		# 菜单项用数组拼：**「恢复默认」永远固定在倒数第二个**（最后一项是 <完成>），
-		# 以后新增条目只要往 ITEMS 里 append（编号取没被占用的），不要再手写整张表，
-		# 否则又会出现"新增功能后恢复默认跑到中间"的问题（2026-11-09 用户要求）。
-		local ITEMS=(
-			"1" "系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒"
-			"2" "硬件开关   传感器 / 大核 / CPU / GPU / 插耳机也能外放 / 3.5mm 天线"
-			"3" "当前状态   列出全部开关与重启提示"
-			"4" "系统信息   内核 / 电池 / 网络"
-			"6" "编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
-			"7" "合盖省电   背光/GPU/大核/关 WiFi/停蓝牙/锁键盘/真休眠$(MARK lidpower)"
-			"8" "SD 卡速度   当前 $(sd_speed_status)（自动/HS50/SDR50/SDR104）"
-			"9" "TF 卡挂载   当前 $(tfcard_brief)（自动挂载/挂载路径/格式化）"
+		# 功能项只写"说明"，编号一律按显示顺序自动生成（1..N）。
+		# 「恢复默认」永远排在最后一个功能项之后（因此是倒数第二），<完成> 固定 0。
+		# 以后新增功能只要往 NAMES/ACT 里各加一行，编号会自动顺延，不用手改数字
+		# （2026-11-10 用户要求：不要出现"恢复默认是第 5 项却排在最后"这种编号）。
+		local -a NAMES ACT
+		NAMES=(
+			"系统服务   SSH / 蓝牙 / WiFi / 校时 / 音频唤醒"
+			"硬件开关   传感器 / 大核 / CPU / GPU / 插耳机也能外放 / 3.5mm 天线"
+			"当前状态   列出全部开关与重启提示"
+			"系统信息   内核 / 电池 / 网络"
+			"编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
+			"合盖省电   背光/GPU/大核/关 WiFi/停蓝牙/锁键盘/真休眠$(MARK lidpower)"
+			"SD 卡速度   当前 $(sd_speed_label "$(sd_speed_effective)")"
+			"TF 卡挂载   当前 $(tfcard_brief)（自动挂载/挂载路径/格式化）"
 		)
-		ITEMS+=("5" "恢复默认")
+		ACT=(services hardware status info jobs lid sdspeed tfcard)
+		local ITEMS=() i n
+		n=${#NAMES[@]}
+		for ((i = 0; i < n; i++)); do
+			ITEMS+=("$((i + 1))" "${NAMES[$i]}")
+		done
+		ITEMS+=("$((n + 1))" "恢复默认")
 		ITEMS+=("0" "<完成>")
 		choice=$($TUI --title "$title" --menu \
 			"选择项目（标题栏显示当前开关状态，[ ] 关 / [*] 开）" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" \
 			"${ITEMS[@]}" 3>&1 1>&2 2>&3) || do_finish
 		case "${choice:-}" in
-		1) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
-		2) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss"; do_group "硬件开关" ;;
-		7) GROUP_IDS="lidpower lidsuspend lidgpu lidwifi lidbt lidcpuoff lidkbd"; do_group "合盖省电" ;;
-		8) do_sdspeed_menu ;;
-		9) do_tfcard_menu ;;
-		3) do_status ;;
-		4) do_info ;;
-		5) do_reset ;;
-		6) do_jobs_menu ;;
-		0|"") do_finish ;;
+		0|"") do_finish; continue ;;
+		$((n + 1))) do_reset; continue ;;
+		esac
+		idx=$(( ${choice:-0} - 1 ))
+		[ "$idx" -ge 0 ] && [ "$idx" -lt "$n" ] || continue
+		case "${ACT[$idx]}" in
+		services) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
+		hardware) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss"; do_group "硬件开关" ;;
+		lid) GROUP_IDS="lidpower lidsuspend lidgpu lidwifi lidbt lidcpuoff lidkbd"; do_group "合盖省电" ;;
+		sdspeed) do_sdspeed_menu ;;
+		tfcard) do_tfcard_menu ;;
+		status) do_status ;;
+		info) do_info ;;
+		jobs) do_jobs_menu ;;
 		esac
 	done
 }
