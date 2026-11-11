@@ -77,7 +77,13 @@ for c in /sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service \
          /sys/fs/cgroup/user.slice/user-1001.slice; do
 	[ -w "$c/memory.reclaim" ] && CG="$c" && break
 done
-[ -z "$CG" ] && { log "找不到可用的 memory.reclaim（cgroup2 没挂？）"; exit 1; }
+# 找不到就跳过一次、不算失败：桌面会话没在跑（省电充电、SIGTERM 关会话、
+# 刚开机 user@1001.service 还没建）时本来就没有东西可回收；
+# 之前 exit 1 会把整机标成 degraded（2026-11-11 充电时踩到）。
+if [ -z "$CG" ]; then
+	log "跳过：没有用户会话 cgroup（cgroup2 没挂 / user@1001.service 未启动）"
+	exit 0
+fi
 
 ROUND=0
 FREED=0
