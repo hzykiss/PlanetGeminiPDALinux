@@ -748,3 +748,54 @@ paper/console 这类竖向排版加上原来三行频道按钮会超出 820 px �
 `body_h // 40` 分桶，高度一变就重算（`_body_h` / `_win_w` 记录下来给比例用）。按钮高度也进档位
 （紧凑档 `button.fn` 40→34 px），省出纵向空间。
 
+---
+
+## 当前进度（2026-11-11 18:2x，任务被主动暂停，待续）
+
+> 这段是给"下次接着做"用的：状态、截图位置、设备上还没还原的临时设置，全在这里。
+
+### 代码状态（已提交并推送）
+
+| commit | 内容 |
+| --- | --- |
+| `7d9b7c3` | 第五轮：顶栏改 Box+弹簧、门限/增益一行一条、右列收窄、LCD 按"文字顶端"重排、频谱左刻度栏、列表滚动条 |
+| `676c7d7` | 第五轮补：列表滚动条常显并做成 6 px 细条、行高 56→46、LCD 数字 108k、信息条"噪底 -99｜当前 -71 dBm" |
+| `c9d0f16` | 第六轮：`apply_responsive` 从"三档固定值"改成按比例（LCD 30% 高 / S 表 22% / 列表 20% / 频谱 34% / 右列宽 23.5%），`on_size_allocate` 按 `body_h//40` 分桶，右列底部留 26 px 让左列更长 |
+| `7f1529a` | 右列宽度不再被 7 个频道按钮顶到 554 px（按钮改自然宽度） |
+| `f1371f7` | 频道按钮拆两行（◀◀/▶▶/微调−/微调+ ；存台/别名/删除），右列宽度改 27%（280–430），默认 1600 宽时 **左列 561 / 右列 430** |
+
+### 已交付的截图（本机，供用户点评）
+
+`~/Pictures/FM-界面/FM-定稿-1600x820.png`、`FM-定稿-1400x760.png`、`FM-定稿-1200x700.png`
+（设备 A、皮肤 hud、天线未插；spectacle `--activewindow` 截图后按 `-crop <W>x<H>+65+79` 裁掉窗口阴影）
+
+实测分配（设备 A）：
+- 1600x820：左列 561x701、右列 430x701（右列底部还留 26 px）→ 左列更宽更长 ✓
+- 1400x760：左列 452x690、右列 430x690 ✓
+- 1200x700：左列 378x665、右列 378x665 → **宽度打平**（右列最小宽度 ~378，来自门限行/列表头），
+  要"任何尺寸左列都更宽"还得继续压右列的最小宽度（例如窄窗时把门限行改两行、或隐藏 S 表）
+
+### 还没做的（下次从这里接）
+
+1. 1200 宽时左右等宽的问题（见上）。
+2. 频谱上「门限 -92」标注仍压在曲线上，需要再挪（现在画在 `sy-18`）。
+3. 设备 A 没有天线，只有 4 个台，列表看起来空；插上耳机/天线后重扫更像成品。
+4. 逐皮肤再看一遍（这轮只重点看 hud/neon；paper/console/tiles 只验证了不报错）。
+5. 全部满意后再 `ROOTFS_REUSE=1 ROOTFS_REUSE_FORCE=1 make rootfs-kde` + 刷 A/B。
+
+### 设备 A 上现在还留着的临时改动（下次必须还原！）
+
+因为 A 的电池掉到 0%（详见 AGENTS.md「开机 30 秒就重启 = 电池没电」），为了充电做了这些：
+
+| 临时状态 | 还原命令 |
+| --- | --- |
+| 背光 0（`/sys/class/backlight/backlight/brightness`） | `echo 1023 > /sys/class/backlight/backlight/brightness` |
+| 桌面没跑（`getty@tty1` 当前 **disabled + inactive**） | `systemctl enable --now getty@tty1` |
+| WiFi 曾关过（现在是 enabled，脚本里用 `nmcli radio wifi off`） | `nmcli radio wifi on` |
+| 蓝牙被 rfkill 挡住（省电） | `rfkill unblock bluetooth` |
+| CPU 被设成 eco / GPU 设成 stock | `/usr/local/bin/gemini-cpufreq full`、`/usr/local/bin/gemini-gpu-freq boost` |
+| `gemini-sd-speed.timer` 被 stop | `systemctl start gemini-sd-speed.timer` |
+
+充电进展：背光关掉后从 ~130 mA 涨到 **~510 mA**，18:20 时 22% / 3.82 V。
+**开机前先把背光和桌面还原**，否则会看到"黑屏没反应"。
+
