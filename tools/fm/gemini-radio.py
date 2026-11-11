@@ -363,6 +363,10 @@ togglebutton.fn:checked label {
     border-color: %(btn_on)s; }
 button.tiny { min-height: 30px; font-size: 13px; padding: 0 4px; }
 button.tiny:checked, button.tiny:checked label { min-height: 30px; }
+scrollbar { background-color: transparent; border: none; }
+scrollbar slider { background-color: %(scrollbar)s; min-width: 6px;
+                   min-height: 24px; border-radius: 3px; border: none; }
+scrollbar slider:hover { background-color: %(ink)s; }
 entry { background-color: %(entry)s; color: %(ink)s; border: 1px solid %(border)s;
         border-radius: %(br)dpx; font-family: %(fam)s; font-size: 18px; min-height: 38px;
         caret-color: %(ink)s; }
@@ -404,7 +408,8 @@ popover, popover.background, popover > box {
 """ % dict(p, card=card_bg, fam=fam, r=r, br=min(r, 6), border=border,
             btnfill=btn_fill, btnline=btn_line, btntext=btn_text,
             bw=2 if sk["panel_style"] == "outline" else 1,
-            listfill=list_fill, listline=list_line)
+            listfill=list_fill, listline=list_line,
+            scrollbar=rgba("line", 0.85))
 
 
 # ---------------------------------------------------------------- 背景（皮肤）
@@ -861,7 +866,7 @@ class LCD(Gtk.DrawingArea):
         text(cr, "CH %d/%d" % (idx, n), W - x0, y0, 20 * k, ink, anchor="right")
 
         f = a.radio.freq / 1000.0
-        num_size = min(120 * k, (W - 60 * k) / 3.6)
+        num_size = min(108 * k, (W - 60 * k) / 3.6)
         num_top = y0 + 26 * k
         num_w = 0.0
         # 调台时数字短促"滑入"并闪一下（220 ms）
@@ -889,14 +894,14 @@ class LCD(Gtk.DrawingArea):
         text(cr, "MHz", W / 2 + num_w / 2 + 10 * k, num_top + num_size - 26 * k,
              24 * k, dim, anchor="left")
 
-        rule_y = num_top + num_size + 8 * k
+        rule_y = num_top + num_size + 14 * k
         cr.set_source_rgba(*ink, 0.55)
         cr.set_line_width(max(1.5, 2 * k))
         cr.move_to(x0, rule_y)
         cr.line_to(W - x0, rule_y)
         cr.stroke()
 
-        info_y = rule_y + 10 * k
+        info_y = rule_y + 14 * k
         ps = clean(a.radio.ps) or ""
         if not ps:                       # 没有 RDS 台名时用用户起的别名
             i = a.station_index()
@@ -1496,7 +1501,7 @@ class InfoStrip(Gtk.DrawingArea):
         try:
             floor = min(a.spectrum.values()) if a.spectrum else 0
             if floor:
-                snr = "噪底 %.0f / 当前 %.0f dBm" % (
+                snr = "噪底 %.0f｜当前 %.0f dBm" % (
                     sig_dbm(floor), sig_dbm(a.signal))
         except (TypeError, ValueError):
             pass
@@ -1508,8 +1513,8 @@ class InfoStrip(Gtk.DrawingArea):
         text(cr, ps, 16, y, 20, ink, weight=2)
         text(cr, "PTY", 210, y - 13, 10, dim, weight=1)
         text(cr, pty, 210, y, 16, ink, weight=1)
-        text(cr, "PI", 296, y - 13, 10, dim, weight=1)
-        text(cr, pi, 296, y, 16, ink, weight=1)
+        text(cr, "PI", 286, y - 13, 10, dim, weight=1)
+        text(cr, pi, 286, y, 16, ink, weight=1)
         right = rec or snr
         if right:
             text(cr, right, W - 16, y + 2, 13, (1.0, 0.17, 0.84) if rec else dim,
@@ -2131,6 +2136,7 @@ class App(Gtk.Window):
         sw = Gtk.ScrolledWindow()
         self.list_scroller = sw
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_overlay_scrolling(False)      # 行数多的时候滚动条要看得见
         sw.set_shadow_type(Gtk.ShadowType.NONE)
         sw.set_min_content_height(110)
         # 三列网格（频率 / 别名 / 信号）的表头
@@ -2205,7 +2211,7 @@ class App(Gtk.Window):
             row = Gtk.ListBoxRow()
             row.freq = st["freq"]
             hb = Gtk.Grid(column_spacing=10)
-            hb.set_border_width(5)
+            hb.set_border_width(3)
             fl = Gtk.Label(label=mhz(st["freq"]))
             fl.get_style_context().add_class("stfreq")
             fl.set_xalign(0)

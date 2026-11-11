@@ -717,5 +717,13 @@ paper/console 这类竖向排版加上原来三行频道按钮会超出 820 px �
 | 信息条 RT 行被裁 | 信息条 76 px 塞不下两行 | 改 84 px，PS/PTY/PI 与"噪底/当前"同一行，RT 与标签同行 |
 | paper/console 里数字和 MHz 分家、列表按钮又被拉宽 | plain 模式固定写死 `W*0.46` 放 MHz；按钮 `homogeneous=True` | plain 模式用实测数字宽度贴 MHz；频道操作按钮改固定 74 px、不均分 |
 
+追加细节（同一轮）：
+- 频道列表滚动条原来用 overlay 风格（悬停才显形），台一多第 6 行就被按钮挡住 → 改常显，
+  并在 CSS 里把它做成 6 px 细条（默认的白色粗条很扎眼）：`scrollbar slider { min-width: 6px;
+  border-radius: 3px; background-color: <line>; }`；
+- 列表行内边距 5→3、别名输入框 26 px，行高从 56 降到 ~46，一屏能多看两行；
+- LCD 数字 120k→108k，数字与分隔线之间留 14k 呼吸，SIG 段条不再压着数字底边；
+- 信息条的"噪底/当前"改成 `噪底 -99｜当前 -71 dBm`，不再和 PI 值连在一起。
+
 实测（设备 A/B，1600x820，neon）：顶栏 54 px、body 698 完全落在 730 的可视区内（不需要滚动），
 门限/增益数值可见，列表与按钮齐全；11 套皮肤连续切换 0 异常（hud/paper/tiles/glass/console 截图均正常）。
