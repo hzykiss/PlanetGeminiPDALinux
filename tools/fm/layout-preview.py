@@ -17,7 +17,7 @@ GTK 布局里才看得准。这个脚本把 `Radio` 换成一个返回固定数�
     DISPLAY=:99 tools/fm/layout-preview.py /tmp/fm.png 1200 700 neon
     DISPLAY=:99 tools/fm/layout-preview.py /tmp/fm.png 900 600 neon
 
-参数：<输出 png> [宽 高] [皮肤 key]
+参数：<输出 png> [宽 高] [皮肤 key] [右列宽度占比]
 皮肤 key 见 gemini-radio-skins.py（hud / neon / synth / terminal / paper / glass /
 wire / tiles / receiver / magazine / sdr）。皮肤只写进 `$HOME/.config/gemini-radio/theme.json`，
 所以建议把 HOME 指到临时目录，别踩到自己真实配置：
@@ -30,15 +30,14 @@ import importlib.util
 import json
 import os
 import random
-import subprocess
 import sys
-import time
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.environ.get("FM_SRC", os.path.join(HERE, "gemini-radio.py"))
@@ -92,6 +91,8 @@ out = args[0] if args else "/tmp/fm-layout.png"
 w = int(args[1]) if len(args) > 1 else 1600
 h = int(args[2]) if len(args) > 2 else 820
 skin = args[3] if len(args) > 3 else None
+if len(args) > 4:                       # 试不同右列宽度（classic 布局的左列因此不同）
+    radio.RCOL_FRAC = float(args[4])
 
 if skin:
     path = os.path.expanduser("~/.config/gemini-radio/theme.json")
@@ -135,7 +136,8 @@ app.queue_draws()
 
 
 def dump():
-    print("窗口 %dx%d 皮肤 %s" % (w, h, skin or "(theme.json)"))
+    print("窗口 %dx%d 皮肤 %s 右列 %.0f%%" %
+          (w, h, skin or "(theme.json)", radio.RCOL_FRAC * 100))
     for name in ("lcd", "spectrum_view", "info", "meter", "stationlist", "actbox"):
         wid = getattr(app, name, None)
         if wid is None:
@@ -150,14 +152,19 @@ def dump():
 
 
 def shot():
-    time.sleep(0.8)
-    subprocess.run(["import", "-display", os.environ.get("DISPLAY", ":0"),
-                    "-window", "root", out], check=False)
-    print("wrote", out)
+    """离屏渲染窗口本身（不用抓屏幕：Xvfb 的根窗口是 32 位 ARGB，截图会全黑）。"""
+    ww, wh = app.get_size()
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, ww, wh)
+    cr = cairo.Context(surface)
+    app.draw(cr)                      # 连子控件一起画
+    surface.write_to_png(out)
+    print("wrote %s（%dx%d）" % (out, ww, wh))
     Gtk.main_quit()
     return False
 
 
+root = Gdk.get_default_root_window()
+
 GLib.timeout_add(900, dump)
-GLib.timeout_add(1200, shot)
+GLib.timeout_add(900, shot)
 Gtk.main()

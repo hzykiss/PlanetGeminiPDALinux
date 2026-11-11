@@ -819,14 +819,20 @@ paper/console 这类竖向排版加上原来三行频道按钮会超出 820 px �
 
 ```
 body (竖直)
-├─ top  (水平)  ── lcd（横向拉伸）| rtop（固定 ~30% 窗口宽）
-│                  大屏频率        ├─ meter  信号表
-│                                 └─ gainbox 门限/增益/缩放 + 按门限重筛
-└─ main (水平)  ── lmid（横向拉伸）| stationlist（固定 ~21% 窗口宽）
-                   ├─ spectrum_view（吃掉余高）
-                   └─ low (水平) ── info（拉伸）| actbox（固定 ~26% 宽）
-                                    RDS 信息条     ◀◀ ▶▶ 微调− 微调+ / 存台 别名 删除
+├─ top  (水平)  ── lcd（横向拉伸、竖着填满本行）| rtop（固定 RCOL_FRAC 宽）
+│                  大屏频率                      ├─ meter   信号表
+│                                                └─ gainbox 门限/增益/缩放 + 按门限重筛
+└─ main (水平)  ── lmid（横向拉伸）              | rbot（同样固定 RCOL_FRAC 宽）
+                   ├─ spectrum_view（吃掉余高）   ├─ stationlist（吃掉余高）
+                   └─ info（RDS 信息条，满宽）    └─ actbox（钉在最右下角）
+                                                    ◀◀ ▶▶ 微调− 微调+ / 存台 别名 删除
 ```
+
+- 右列两行**共用同一个宽度** `RCOL_FRAC`（模块级常量，0.21 → 1600 宽时 336 px），
+  所以左边的大屏频率和频谱**必然等长**（2026-11-11 用户要求）；想更宽的频谱就调小、
+  想更宽的信号表/列表/按钮就调大（0.25 / 0.30 都试过，按钮随之变宽变好按）。
+- 调台/存台按钮钉在频道列表正下方 = **窗口最右下角**，原来那块空位不再浪费；
+  底部左边只剩 RDS 信息条，横跨整个左列（够宽，噪底/当前 dBm 又能显示了）。
 
 - 上行行高由 `rtop` 的自然高（信号表 + 门限 + 重筛 ≈ 315 px）决定，**大屏频率竖着填满**
   这一行（`lcd.set_size_request(-1, 180)` 只给下限，`vexpand`/`fill` 让 GTK 拉满），
@@ -840,16 +846,15 @@ body (竖直)
 
 | 模块 | 位置 / 尺寸 |
 | --- | --- |
-| lcd | 16,16 **1086x315** |
-| rtop（信号表+门限） | 1114,16 **470x315** |
-| spectrum | 16,341 **1220x251** |
-| stationlist | 1248,341 **336x373**（到底部 714） |
-| info（RDS） | 16,602 **792x112** |
-| actbox（按钮） | 820,602（竖直居中，416x76） |
+| lcd | 16,16 **1220x315** |
+| rtop（信号表+门限） | 1248,16 **336x315** |
+| spectrum | 16,341 **1220x253** |
+| info（RDS） | 16,604 **1220x112**（满宽） |
+| stationlist | 1248,341 **336x293** |
+| actbox（按钮） | 1248,644 **336x72**（最右下角） |
 
-1200x700 / 1000x620 / 900x560 / 820x520 都跟着缩：右列宽 `max(300,min(470,w*0.30))`、
-列表 `max(280,min(430,w*0.21))`、按钮列 `max(276,min(420,w*0.26))`；
-`mid` 档保留 RDS 条（`classic` 只在小到 `small` 才藏，因为按钮列和它同一行，藏了会留空）。
+1200x700 / 1000x620 / 900x560 都跟着缩（右列 = `int(w*RCOL_FRAC)`，左列吃掉剩下的）。
+`mid` 档保留 RDS 条，只有 `small` 档才藏它（只藏 S 表，信息条和按钮都留着）。
 
 ### 真正的坑：`hexpand` 会沿父链传播，把整列变成"可拉伸"
 
@@ -886,13 +891,18 @@ def fix_width(widget, px):
 ### 怎么在没有调谐器的开发机上看排版
 
 新加的工具 `tools/fm/layout-preview.py`（不入镜像，只给开发用）：把 `Radio` 换成假对象，
-用真 `App` 在 Xvfb 里离屏渲染，抓图 + 打印每个模块的分配区域。
+用真 `App` 在 Xvfb 里跑起来，然后 **`app.draw(cairo.Context)` 离屏画到 PNG**（连子控件一起画），
+并打印每个模块的分配区域。
+⚠️ 不要用 `import -window root` / `Gdk.pixbuf_get_from_window(root)` 截图：Xvfb 给根窗口的是
+32 位 ARGB visual，导出的像素 alpha 全是 0，看起来就是"整张纯黑"（2026-11-11 卡了半小时）。
+`app.draw()` 走窗口自己的视觉，稳定。
 
 ```sh
 sudo pacman -S --needed python-cairo xorg-server-xvfb      # 一次性
 Xvfb :99 -screen 0 1920x1080x24 &
-HOME=/tmp/fmhome DISPLAY=:99 tools/fm/layout-preview.py /tmp/fm.png 1600 820 neon
-HOME=/tmp/fmhome DISPLAY=:99 tools/fm/layout-preview.py /tmp/fm.png 1000 620 neon
+HOME=/tmp/fmhome xvfb-run -a -s "-screen 0 1920x1080x24" \
+    tools/fm/layout-preview.py /tmp/fm.png 1600 820 hud 0.21
+# 第 5 个参数是右列宽度占比（RCOL_FRAC），试 0.25 / 0.30 看"更宽列表 vs 更宽频谱"
 ```
 
 设备侧验证（A，真实 GTK + 真实字体）：`scp` 到 `/usr/local/bin/gemini-radio` →

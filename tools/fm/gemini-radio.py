@@ -249,7 +249,12 @@ BAND = "FM %.1f – %.1f MHz" % (FMIN / 1000.0, FMAX / 1000.0)
 SPEC_STYLES = (("line", "曲线"), ("bars", "柱状"))
 FINE = 10            # 微调步进：10 kHz = 0.01 MHz（驱动的最小可信步长）
 SETTLE = 0.13        # 搜台每一步的驻留时间（秒）
-SCAN_THR_MIN = 14000  # 信号下限（65535 满格），低于它的频点一律不算可用台
+SCAN_THR_MIN = 14000  # 信号下限（65535 满格），低于它的频点都不算可用台
+
+# classic 布局右侧那一列的宽度（占窗口宽度的比例）。上行（信号表+门限）和下行
+# （频道列表）共用它，所以左边的大屏频率和频谱右边缘必然对齐、等长。
+# 0.21 在 1600 宽下是 336 px（左列 1236）；想更宽的频谱就调小、想更宽的列表就调大。
+RCOL_FRAC = 0.21
 
 # 驱动 radio-mt6797 的 g_tuner 把 dBm 线性映射到 0..65535：
 #   signal = clamp(dbm + 111, 0, 60) * 65535 / 60
@@ -1798,9 +1803,9 @@ class App(Gtk.Window):
         else:                                    # classic
             # 两行两列，整幅宽度都用上（用户 2026-11-11 指定的排布）：
             #   上行：[ 大屏频率 | 信号表 + 门限/增益/缩放 ]
-            #   下行：[ 频谱（吃掉余高）+ 底部[ RDS 信息条 | 调台/存台按钮 ] | 频道列表 ]
-            # 左上的大屏和右上的信号列高度对齐，频道列表一直拉到底部，
-            # 所以不会再出现"中间空一条、右边空一片"。
+            #   下行：[ 频谱 + RDS 信息条 | 频道列表 + 调台/存台按钮 ]
+            # 右侧两行共用同一个宽度（RCOL_FRAC），所以大屏和频谱必然等长；
+            # 按钮摆在频道列表正下方 = 窗口最右下角，那块空位不再浪费。
             self.lcd.mode = "panel"
             self.body.set_orientation(Gtk.Orientation.VERTICAL)
             self.body.set_spacing(10)
@@ -1813,21 +1818,22 @@ class App(Gtk.Window):
             self.right_top = rtop
             rtop.pack_start(self.meter, False, False, 0)       # 信号表在上
             rtop.pack_start(self.gainbox, False, False, 0)     # 门限/增益/缩放 + 重筛
-            fix_width(rtop, 470)
+            fix_width(rtop, 336)          # 初始值，真实宽度由 apply_responsive 给
             top.pack_start(self.lcd, True, True, 0)
             top.pack_end(rtop, False, False, 0)
 
             lmid = self._box("lmid", orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            low = self._box("low", orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            low.pack_start(self.info, True, True, 0)           # RDS 信息条在左下
-            fix_width(self.actbox, 400)
-            self.actbox.set_valign(Gtk.Align.CENTER)
-            low.pack_end(self.actbox, False, False, 0)         # 调台/存台按钮在它右边
             lmid.pack_start(self.spectrum_view, True, True, 0)
-            lmid.pack_start(low, False, False, 0)
-
+            lmid.pack_start(self.info, False, False, 0)        # RDS 信息条在左下
             main.pack_start(lmid, True, True, 0)
+
+            rbot = self._box("rbot", orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.right_bot = rbot
             self.stationlist.set_size_request(-1, -1)
+            rbot.pack_start(self.stationlist, True, True, 0)   # 列表吃掉余高
+            rbot.pack_start(self.actbox, False, False, 0)      # 按钮钉在最右下角
+            fix_width(rbot, 336)
+            main.pack_end(rbot, False, False, 0)
             fix_width(self.stationlist, 336)
             main.pack_end(self.stationlist, False, False, 0)
 
@@ -1900,7 +1906,7 @@ class App(Gtk.Window):
         if hasattr(self, "info"):
             if layout == "classic":
                 self.info.set_size_request(-1, max(78, min(130, int(h * 0.16))))
-                # classic 里信息条和按钮同处底部一条，缩窗口时留着它（只藏 S 表）
+                # classic 里信息条独占底部一条，缩窗口时也别藏（只藏 S 表）
                 self.info.set_visible(not tiny)
             else:
                 self.info.set_size_request(-1, 64 if compact else 84)
@@ -1918,11 +1924,13 @@ class App(Gtk.Window):
             if sw is not None:
                 sw.set_min_content_height(max(70, min(210, int(h * 0.20))))
             if layout == "classic":
-                # 频道列表比上面的信号列窄一截（目标图：信号列 478 / 列表 323）
-                self.stationlist.set_size_request(max(280, min(430, int(w * 0.21))), -1)
-        if hasattr(self, "right_top"):
-            self.right_top.set_size_request(max(300, min(470, int(w * 0.30))), -1)
-        if hasattr(self, "actbox"):
+                # 信号列和频道列表（+按钮）共用同一个宽度，大屏与频谱才会等长
+                rw = int(w * RCOL_FRAC)
+                if hasattr(self, "right_top"):
+                    self.right_top.set_size_request(rw, -1)
+                if hasattr(self, "right_bot"):
+                    self.right_bot.set_size_request(rw, -1)
+        if hasattr(self, "actbox") and layout != "classic":
             self.actbox.set_size_request(max(276, min(420, int(w * 0.26))), -1)
         self._apply_extra_css(mode)
 
