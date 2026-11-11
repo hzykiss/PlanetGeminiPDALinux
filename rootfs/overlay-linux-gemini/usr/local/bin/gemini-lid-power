@@ -51,6 +51,8 @@ set -u
 
 BL_DIR=/sys/class/backlight
 STATE=/run/gemini-lid-power.state
+# 合盖前亮度的持久化副本（/run 重启会清，这条是长期兜底）
+LASTBRIGHT=/var/lib/gemini/lid-brightness
 CONF=/etc/gemini/lid-power.conf
 RESTORE_UNIT=gemini-lid-restore
 LOG_TAG=gemini-lid-power
@@ -75,7 +77,13 @@ DEEP_STATE=/run/gemini-lid-power.deep
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 
-log() { logger -t "$LOG_TAG" -- "$*" 2>/dev/null || true; echo "$*" >&2; }
+log() {
+	logger -t gemini-lid-power -- "$*" 2>/dev/null || true
+	# 跑在 systemd 单元里时 stderr 也会进 journald，再 echo 就会每行出现两次
+	# （journal 里成对出现、PID 不同就是这么来的），所以只在交互终端里回显。
+	[ -t 2 ] && echo "$*" >&2
+	return 0
+}
 
 bl_dir() {
 	local d
@@ -155,13 +163,19 @@ kbd_unlock_later() {
 	case "${LID_KB_GRACE:-0}" in
 	''|0|0.0|0.00) kbd_unlock; return 0 ;;
 	esac
-	# 后台等，别把开盖（点亮度、恢复频率）卡住；期间若又合上盖就放弃
-	(
-		sleep "${LID_KB_GRACE}" 2>/dev/null || sleep 1
-		[ -f "$STATE" ] && exit 0            # 又合上了（STATE 是"合盖中"标记）
-		/usr/local/bin/gemini-lid-power bindkbd
-	) >/dev/null 2>&1 &
-	log "开盖：键盘 ${LID_KB_GRACE}s 后再解锁（避开掰盖子和首次扫描的幽灵键）"
+	# 延迟解锁必须用一个**独立单元**：do_opened 可能跑在 gemini-lid-power closed 那个
+	# 临时单元里（休眠循环最后一轮就是这么调的），主进程一退出 systemd 就把整个 cgroup
+	# 干掉，`( sleep …; bindkbd ) &` 这种后台子进程会被静默杀掉 → 键盘一直不回来
+	# （2026-11-12 实测：日志有"1.2s 后再解锁"却没有"已解锁"，键盘全程死着）。
+	if systemd-run --on-active="${LID_KB_GRACE}s" --timer-property=AccuracySec=10ms \
+			--unit=gemini-lid-kbd-unlock --collect \
+			/usr/local/bin/gemini-lid-power bindkbd >/dev/null 2>&1; then
+		log "开盖：键盘 ${LID_KB_GRACE}s 后再解锁（避开掰盖子和首次扫描的幽灵键）"
+		return 0
+	fi
+	# 起不了独立单元时宁可立刻解锁，也不能把键盘留在死状态
+	kbd_unlock
+	log "开盖：无法 arm 延迟解锁单元，已立刻解锁键盘"
 }
 
 # ---- 深省电：GPU 停低频档 / 大核压底或下线 / 可选关无线 -------------------
@@ -264,6 +278,17 @@ deep_off() {
 	rm -f "$DEEP_STATE"
 }
 
+# 盖子的**当前真实状态**（不是事件）。救生定时器到点前必须问它一句，
+# 否则"合着的盖子被点亮"= 背光全开 + SoC 全速，用户实测过合盖后莫名发热。
+lid_state() {
+	local st
+	if [ -x /usr/local/bin/gemini-lid-state ]; then
+		st=$(/usr/local/bin/gemini-lid-state -q 2>/dev/null)
+		[ -n "$st" ] && { echo "$st"; return 0; }
+	fi
+	echo unknown
+}
+
 arm_restore() {
 	local secs=$1
 	cancel_restore
@@ -272,7 +297,7 @@ arm_restore() {
 	# 60 秒的救生索实测会拖到 ~120 秒才触发（第一次测试就踩了）。
 	if systemd-run --on-active="${secs}s" --timer-property=AccuracySec=1s \
 			--unit="$RESTORE_UNIT" --collect \
-			/usr/local/bin/gemini-lid-power opened >/dev/null 2>&1; then
+			/usr/local/bin/gemini-lid-power restore >/dev/null 2>&1; then
 		log "已 arm 恢复定时器：${secs}s 后自动点亮"
 	else
 		log "警告：无法 arm 恢复定时器（systemd-run 失败）"
@@ -298,10 +323,14 @@ do_closed() {
 	# 第一件事就锁键盘：合上盖子的动作本身就会压到按键，而下面点亮 0、深省电
 	# （nmcli/systemctl 各要几百毫秒）要跑 1-3 秒，这段窗口以前是全开的。
 	kbd_lock
+	mkdir -p /var/lib/gemini 2>/dev/null || true
 
 	local b
 	if b=$(cur_bright); then
 		printf '%s\n' "$b" > "$STATE"
+		# 长期兜底：/run 会随重启清空，STATE 也可能被 do_opened 消费掉；
+		# 开盖时若"没有记录 + 当前亮度是 0"，就靠这份回到合盖前的亮度（避免黑屏）。
+		[ "$b" -gt 0 ] 2>/dev/null && printf '%s\n' "$b" > "$LASTBRIGHT"
 		if set_bright 0; then
 			log "合盖：亮度 $b → 0"
 		else
@@ -314,15 +343,64 @@ do_closed() {
 	# 全都没有意义，只保留"背光 0 + 锁键盘"（合着的盖子会压住按键，醒来那一瞬间
 	# 可能往聚焦窗口灌字符）。休眠失败才退回下面的深省电，免得合着盖还全速跑。
 	if [ "${LID_SUSPEND:-0}" = 1 ] && [ -x /usr/local/bin/gemini-suspend ]; then
-		kbd_lock
-		# 先点亮恢复路径，再回报成功——保证任何情况下都有回退
-		arm_restore "$max_dark"
-		log "合盖：进入 s2idle（最长 ${max_dark}s 由 RTC 叫醒）"
-		if /usr/local/bin/gemini-suspend enter "$max_dark"; then
+		# 救生定时器必须比 RTC 晚：两者取同一个 max_dark 时，RTC 一醒它就同时到点，
+		# 于是"盖还合着"却被 opened 强行点亮、把合盖状态清掉（2026-11-12 实测踩到）。
+		# 休眠期间的安全网是 RTC + 硬件看门狗 + gemini-suspend 的醒后兜底，
+		# 这里只是"醒后要是没人管、别一直黑着"的第二道（且到点还会再确认盖子状态）。
+		local iv=$max_dark round=0 awake0 awake1 deadline st
+		# 救生定时器只按"第一次合盖"算一个**绝对截止**，循环里不再往后推 ——
+		# 每轮都重 arm 会让这个保险永远不到点（2026-11-12 就这样把设备睡死了）。
+		deadline=$(( $(cut -d. -f1 /proc/uptime) + max_dark + 120 ))
+		while :; do
+			round=$((round + 1))
+			if [ "$round" -gt 96 ]; then
+				log "合盖：休眠循环已 ${round} 轮，停止（避免无限睡下去）"
+				break
+			fi
+			_now=$(cut -d. -f1 /proc/uptime)
+			if [ "$_now" -lt "$deadline" ]; then
+				arm_restore "$((deadline - _now))"
+			else
+				log "合盖：已过兜底截止，转为深省电兜底"
+				break
+			fi
+			log "合盖：进入 s2idle（最长 ${iv}s 由 RTC 叫醒，第 ${round} 轮）"
+			awake0=$(cut -d. -f1 /proc/uptime)
+			# 第二轮起不再动 mtu3（每 15 分钟解绑/绑定 USB 会把 RNDIS 反复拆掉），
+			# 也不再打醒后自检那一串日志。
+			if [ "$round" -gt 1 ]; then
+				GEMINI_SUSPEND_KEEP_MTU3=1 GEMINI_SUSPEND_QUIET=1 \
+					/usr/local/bin/gemini-suspend enter "$iv"
+			else
+				/usr/local/bin/gemini-suspend enter "$iv"
+			fi
+			if [ $? -ne 0 ]; then
+				log "合盖：s2idle 失败，退回深省电"
+				break
+			fi
 			log "合盖：已从 s2idle 返回"
-			return 0
-		fi
-		log "合盖：s2idle 失败，退回深省电"
+			# 醒后两只耳朵都要听：
+			#  ① 事件路径已经把它 opened 了（STATE 没了）；
+			#  ② **真实盖子已经打开**（SW_LID=open）而事件丢了 —— 这种情况必须
+			#     自己恢复，否则会一直睡下去（2026-11-12 实测把设备睡到叫不醒）。
+			st=$(lid_state)
+			if [ ! -f "$STATE" ] || [ "$st" = open ]; then
+				log "合盖：盖已开（状态文件 $([ -f "$STATE" ] && echo 在 || echo 无)，SW_LID=$st）→ 结束休眠循环"
+				do_opened
+				return 0
+			fi
+			awake1=$(cut -d. -f1 /proc/uptime)
+			if [ $((awake1 - awake0)) -lt 5 ]; then
+				# 一醒就马上又被叫醒 = 有活跃唤醒源，退避免得把电耗光
+				iv=$((iv * 2))
+				[ "$iv" -gt 3600 ] && iv=3600
+				log "合盖：唤醒过频（醒来仅 $((awake1 - awake0))s），RTC 间隔退避到 ${iv}s"
+			else
+				iv=$max_dark
+			fi
+			sleep 2
+			[ -f "$STATE" ] || { log "合盖：盖已开，结束休眠循环"; do_opened; return 0; }
+		done
 	fi
 	# 顺序很重要：先 deep_on（可能把 cpu8/9 下线），再 cpu_mode eco。
 	# 反过来时 eco 会去写即将消失的 policy8 的 scaling_max_freq，内核报
@@ -333,17 +411,47 @@ do_closed() {
 	arm_restore "$max_dark"
 }
 
+# 救生定时器到点：**只在盖子真的开着时**才点亮。
+# 合着就什么都不做（继续黑屏；休眠模式下由 do_closed 的循环继续睡），并把定时器
+# 再续一段——这条路径的存在意义是"盖子开了但事件丢了"，不是"定时开屏"。
+do_restore() {
+	local st
+	st=$(lid_state)
+	case "$st" in
+	open)
+		log "兜底定时器：盖子确实开着（事件可能丢了）→ 恢复"
+		do_opened
+		;;
+	closed)
+		log "兜底定时器：盖子仍合着 → 不点亮（避免合盖发热），续 600s 再查"
+		arm_restore 600
+		;;
+	*)
+		log "兜底定时器：读不到盖子状态（$st）→ 保守恢复，免得一直黑着"
+		do_opened
+		;;
+	esac
+}
+
 do_opened() {
 	local b=0
 	if [ -f "$STATE" ]; then
 		b=$(cat "$STATE" 2>/dev/null || echo 0)
 		rm -f "$STATE"
 	fi
+	local cur=0
+	cur=$(cur_bright 2>/dev/null || echo 0)
 	if [ "$b" -gt 0 ] 2>/dev/null; then
 		set_bright "$b" && log "开盖：亮度恢复为 $b"
+	elif [ "${cur:-0}" -eq 0 ] 2>/dev/null; then
+		# 没有记录 + 屏幕是黑的：绝不能"保持不动"（那样盖子开了也一直黑着，
+		# 2026-11-12 实际踩到）。用上次合盖前的亮度，再退一步用 60%。
+		local fb=0
+		[ -r "$LASTBRIGHT" ] && fb=$(cat "$LASTBRIGHT" 2>/dev/null || echo 0)
+		[ "${fb:-0}" -gt 0 ] 2>/dev/null || fb=$(( $(cat "$(bl_dir)/max_brightness" 2>/dev/null || echo 1023) * 6 / 10 ))
+		set_bright "$fb" && log "开盖：没有记录但屏幕是黑的，用兜底亮度 $fb"
 	else
-		# 没有记录就不要瞎猜（曾经把亮度直接拉到最大 1023）；只恢复频率。
-		log "开盖：没有记录的亮度，保持当前亮度不动"
+		log "开盖：没有记录的亮度，保持当前亮度不动（$cur）"
 	fi
 	# 先把键盘安排上（1.2 s 计时从"开盖"开始算），再去做 deep_off ——
 	# 那里的 nmcli 重连会阻塞 3-6 s，放前面会让键盘整整晚 8 秒才回来（实测）。
@@ -361,7 +469,15 @@ do_opened() {
 case "${1:-status}" in
 closed)  shift; do_closed "$@" ;;
 opened)  do_opened ;;
-bindkbd) kbd_unlock ;;          # 内部用：延迟解锁键盘的那一步
+restore) do_restore ;;        # 内部用：救生定时器到点（先确认盖子真的开着）
+bindkbd)
+	# 内部用：延迟解锁键盘的那一步（延迟期间盖子又合上就保持锁定）
+	if [ -f "$STATE" ]; then
+		log "延迟解锁：盖又合上了，保持锁定"
+	else
+		kbd_unlock
+	fi
+	;;
 test)
 	secs=${2:-120}
 	log "测试模式：合盖 ${secs}s 后自动恢复"

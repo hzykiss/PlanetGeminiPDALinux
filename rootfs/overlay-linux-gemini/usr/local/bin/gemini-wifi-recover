@@ -82,8 +82,16 @@ wait_netdev() { # <秒> —— 等 netdev 出现
 
 nm_on() {
 	command -v nmcli >/dev/null 2>&1 || return 0
-	# radio on 只影响 NM 自己的开关；网卡不存在时它会报 "not available"，正常
+	# 只有射频真的关着才开。原来是"无脑 nmcli radio wifi on"——射频本来就开着时，
+	# NM 仍会把它当成用户操作处理（journal: op="radio-control" wireless-enabled:on），
+	# 紧接着就是一条 deactivating(user-requested)，把刚连上的链路又踢一遍，
+	# 表现为"醒来连上→断开→再连"（2026-11-12 用户实测）。
+	[ "$(nmcli radio wifi 2>/dev/null)" = disabled ] || return 0
 	nmcli radio wifi on >/dev/null 2>&1 || true
+}
+
+nm_state() {
+	nmcli -t -f GENERAL.STATE device show "$1" 2>/dev/null | sed 's/.*(//; s/)//'
 }
 
 nm_connect() { # <iface> —— 等 NM 自己连，连不上就催一次
@@ -94,6 +102,11 @@ nm_connect() { # <iface> —— 等 NM 自己连，连不上就催一次
 		st=$(nmcli -t -f GENERAL.STATE device show "$iface" 2>/dev/null)
 		case "$st" in
 		*"(connected)"*) log "wifi 已连上：$iface"; return 0 ;;
+		esac
+		# NM 自己正在连（resume 后自动重连需要几秒到几十秒）就别插手：
+		# 这时候再 `nmcli device connect` 会把它的激活过程打断，反而多一次断开重连。
+		case "$st" in
+		*"(connecting"*|*"(configuring"*) sleep 1; i=$((i + 1)); continue ;;
 		esac
 		[ "$i" -eq 4 ] && nmcli device connect "$iface" >/dev/null 2>&1
 		[ "$i" -eq 12 ] && {

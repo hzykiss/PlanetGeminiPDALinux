@@ -27,6 +27,7 @@
 | `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。**默认是关的**：镜像不建 enable 链接、`krdpserverrc` 里 `Autostart=false`，要远程桌面得显式 `sudo gemini-rdp on`；开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
 | `gemini-rdp-certgen` | 给 krdp 生成自签 TLS 证书（`~/.local/share/krdpserver/krdp.{crt,key}`，幂等）。krdpserver **自己不会生成**，缺证书会直接退出；由用户单元的 `ExecStartPre=-` 和 `gemini-rdp on` 调用 |
 | `gemini-lid-power` | 合盖省电本体：`closed`（记住亮度→写 0→`gemini-cpufreq eco`）、`opened`（恢复→`full`）、`status`、`test [秒]`、`toggle`。每次合盖都会 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器，到点无条件点亮；无记录亮度时不乱改亮度 |
+| `gemini-lid-state` | 打印盖子**当前真实状态**（`open`/`closed`/`unknown`，`EVIOCGSW` 读 `SW_LID`，不等事件）：`gemini-lid-state [-q]`。给 `gemini-lid-power` 的救生定时器和休眠循环做判据（合着的盖子绝不能被点亮）；测试可用 `GEMINI_LID_STATE_FAKE=closed\|open` 伪造 |
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
@@ -364,6 +365,7 @@ cmd gemini-time-sync
 cmd gemini-touchpad-check
 cmd gemini-rdp
 cmd gemini-lid-power
+cmd gemini-lid-state
 cmd gemini-lid-watch
 cmd gemini-rdp-certgen
 cmd gemini-swapfile

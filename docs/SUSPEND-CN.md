@@ -199,3 +199,98 @@ regcache 同步和扫描并发会读回 OUT 寄存器内容，就是 AGENTS 里"
 `gemini-lid-power status` 现在会多打两行：`锁键盘: 开（开盖后 1.2s 解锁）`、
 `唤醒救网: 开`。嫌开盖后 1.2 秒打不了字就把 `LID_KB_GRACE` 调小（0 = 立刻解锁），
 嫌字符还是漏就调大到 2。
+
+## 真休眠与合盖省电的优先级（2026-11-12 在 B 上实测）
+
+`/etc/gemini/lid-power.conf` 的 `LID_SUSPEND=1` 时，**真休眠优先**，合盖只做三件事：
+
+1. `kbd_lock`（第一件事，盖子压键不会漏字符）；
+2. 背光 0；
+3. `gemini-suspend enter <MAX_DARK_SEC>`（arm RTC → 解绑 mtu3 → `echo freeze > /sys/power/state`）。
+
+`deep_on`（GPU 钉 238 MHz / cpu8-9 下线 / 断 WiFi / 停蓝牙）**整段跳过** —— SoC 都停了，
+这些动作纯属多余，醒来还得再恢复一遍。**只有休眠没跑起来才退回深省电**（例如
+`gemini-suspend` 不存在/被移走、RTC arm 失败、`LID_SUSPEND=0`）。
+
+实测（B，`MAX_DARK_SEC=120`，直接调 `gemini-lid-power closed`）：
+
+| 阶段 | 结果 |
+| --- | --- |
+| 合盖 | 亮度 0、键盘 unbind、日志 `进入 s2idle（最长 120s 由 RTC 叫醒，醒后 120+120s 兜底点亮）`；GPU `238/900`、CPU `0-9`、radio enabled、bt active —— **深省电一项都没执行** |
+| 休眠中 | WiFi 掉线（芯片挂起），RTC 到点自动醒，`从 s2idle 返回 rc=0`，`PM: suspend exit` |
+| 醒后（盖仍合着） | 亮度仍 0、键盘仍锁、`/run/gemini-lid-power.state` 在；GPU/CPU/radio/蓝牙仍是休眠前的值 |
+| 开盖 | 1.28 s 后键盘回来、亮度 1023，`gemini-wifi-recover` 确认 `wifi 已连上：wlan0` |
+| 冲突兜底 | 把 `gemini-suspend` 临时改名（模拟休眠不可用）→ 合盖立刻走深省电：GPU `238/238`、CPU `0-7`、WiFi 断开、蓝牙 inactive；开盖全部恢复 |
+
+### 两个踩过的坑
+
+- **救生定时器不能和 RTC 用同一个时长**：两者都是 `MAX_DARK_SEC` 时，RTC 一醒
+  `gemini-lid-restore.timer` 同时到点 → 盖还合着就被 `opened` 强行点亮、把合盖状态清掉
+  （实测 01:13:00 合盖、01:15:31 RTC 醒、同一毫秒 `开盖：亮度恢复为 1023`）。现在休眠分支
+  把它 arm 成 `MAX_DARK_SEC + 120`，醒后还有 2 分钟缓冲；休眠期间真正的保险是
+  RTC + 硬件看门狗（31 s nowayout）+ `gemini-suspend` 的醒后兜底。
+- **journal 里每行出现两次**：`log()` 既 `logger -t …` 又 `echo` 到 stderr，跑在 systemd
+  单元里时 stderr 也进 journald，于是同一条日志有两条、PID 不同（脚本自己的 + logger 的）。
+  现在只在 `[ -t 2 ]`（交互终端）时回显。
+
+### 现状（B）
+
+`LID_SUSPEND=1`、`MAX_DARK_SEC=900`：合盖 → s2idle（15 分钟 RTC 兜底）；A 仍是 `LID_SUSPEND=0`
+（纯合盖省电）。切换：`sudo gemini-config` → 「7 合盖省电」→ 合盖真休眠，
+或 `gemini-config nonint do_lidsuspend 0|1`（0 = 开）。
+
+## 休眠循环与"醒来连上又断"的收尾（2026-11-12 深夜，B 上实测通过）
+
+### 休眠循环（盖还合着就继续睡）
+
+`LID_SUSPEND=1` 时合盖不是睡一觉就完：RTC 每 `MAX_DARK_SEC`（默认 900 s = 15 分钟）把
+SoC 叫醒一次，**醒来后如果盖子还合着就再睡**，否则它会一直全速跑着（10 核 + GPU boost +
+WiFi 重连），盖子捂着散热差 —— 这正是用户报告的"合盖一阵子后机器自己发热，像是退出了休眠"。
+
+循环里的几条规矩（都是踩坑换来的）：
+
+- 醒后先读 `gemini-lid-state`（`SW_LID` 当前值）：**盖子真开着就直接 `do_opened` 并退出循环**。
+  只看"状态文件在不在"是不够的 —— 事件丢了的时候状态文件还在，设备会一直睡下去，
+  2026-11-12 就这样把 B 睡到 WiFi/USB 全不通、只能长按电源重启。
+- 救生定时器按**第一次合盖**算一个绝对截止（`合盖时刻 + MAX_DARK_SEC + 120`），
+  循环里只重 arm 相对这个截止的剩余时间，**绝不往后推**。原来每轮 `arm_restore iv+120`
+  会把保险永远顶到未来，等于没有保险。
+- 醒来只用了 <5 s 就又睡（说明有活跃唤醒源）时，RTC 间隔翻倍退避，上限 3600 s。
+- 循环最多 96 轮；超过或过了截止就退回深省电（`deep_on`），日志会写清楚原因。
+- 第二轮起用 `GEMINI_SUSPEND_KEEP_MTU3=1 GEMINI_SUSPEND_QUIET=1` 调 `gemini-suspend`：
+  不再每 15 分钟解绑/绑定一次 mtu3（会把 RNDIS 反复拆掉），也不打那一串醒后自检。
+
+实测（假 `gemini-suspend` 秒返回 + `GEMINI_LID_STATE_FAKE=closed`，纯逻辑测试）：
+轮次 1→38、RTC 间隔 20→40→…→3600、救生定时器倒计时 133→130→…（绝对截止不漂移）；
+到截止瞬间定时器触发 `restore`，它读到真实盖子 = open → `do_opened` 恢复并让循环退出。
+
+### 开盖不亮 → 亮度兜底
+
+`do_opened` 在没有"合盖前亮度记录"时原先是**什么都不做**（防止把亮度瞎拉到 1023），
+但状态文件可能已被消费/被重启清掉，结果"盖子开了、亮度 0、无记录" → 一直黑屏（实测）。
+现在：合盖时把亮度另存一份到 `/var/lib/gemini/lid-brightness`（`/run` 会随重启清空，
+这份不会）；开盖时若"无记录且当前亮度是 0"，就用它恢复，再退一步用 `max_brightness*60%`。
+
+### 延迟解锁键盘必须用独立单元
+
+`kbd_unlock_later` 原来是 `( sleep 1.2; bindkbd ) &`。当 `do_opened` 跑在
+`gemini-lid-power closed` 那个临时单元里（休眠循环最后一轮就是），主进程一退出
+systemd 就把整个 cgroup 杀掉 → 那 1.2 s 的延时进程静默消失，**键盘一直不回来**
+（日志有"1.2s 后再解锁"却没有"已解锁"，实测）。现在改用
+`systemd-run --on-active=1.2s --unit=gemini-lid-kbd-unlock --collect … bindkbd`，
+起不了单元时宁可**立刻**解锁，也不把键盘留在死状态；`bindkbd` 里还会再查一次
+"盖又合上了吗"，合上就保持锁定。
+
+### "醒来 WiFi 连上→断→再连"的真凶
+
+三件事叠在一起，前两件已经去掉：
+
+1. `nmcli radio wifi on`（`nm_on`）**无脑调用**：射频本来就开着时 NM 仍当成用户操作
+   （`op="radio-control" wireless-enabled:on`），紧接着 `deactivating(user-requested)`
+   把刚连上的链路踢掉。现在只在 `nmcli radio wifi` 确实是 `disabled` 时才开。
+2. `gemini-wifi-bestap`（每 5 分钟巡检）在 NM 正 `connecting/configuring` 时插一脚
+   `device disconnect` + `connection up`。现在 NM 状态是 `connected/connecting/configuring`
+   时直接退出；`gemini-wifi-recover` 的 `nm_connect` 同样在 `connecting/configuring` 时只等不催。
+3. **剩下的那次断开是驱动自己的**：s2idle resume 时 `wiphy_suspend/resume` 会掉关联
+   （`CTRL-EVENT-DISCONNECTED … reason=3 locally_generated=1`），用户态改不了。
+   实测现在是一次断开 + 一次重连（约 11 s），日志里不再有 `radio-control` 和 bestap 的插队。

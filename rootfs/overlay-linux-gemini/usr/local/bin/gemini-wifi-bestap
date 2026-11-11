@@ -24,6 +24,14 @@ log() { logger -t gemini-bestap "$*"; echo "$*"; }
 
 [ -d "/sys/class/net/$IF" ] || { log "$IF missing"; exit 0; }
 
+# NM 正在连接/已激活时**绝对不要**插手：resume 后 NM 会自己重连，这里再来一次
+# `device disconnect` + `connection up` 会让用户看到"连上→断→连"（2026-11-12 实测）。
+# 本脚本是 5 分钟一次的巡检，等到下一次它自然就稳定了。
+nmst=$(nmcli -t -f GENERAL.STATE device show "$IF" 2>/dev/null | sed 's/.*(//; s/)//')
+case "${nmst:-}" in
+connected|connecting*|configuring) exit 0 ;;
+esac
+
 active_bssid() { iw dev "$IF" link 2>/dev/null | awk '/Connected to/{print $3}'; }
 active_rssi()  { iw dev "$IF" link 2>/dev/null | awk '/signal:/{print int($2)}'; }
 active_ssid()  { iw dev "$IF" link 2>/dev/null | awk '/SSID:/{print $2}'; }

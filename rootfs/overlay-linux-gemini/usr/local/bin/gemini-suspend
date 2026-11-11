@@ -158,7 +158,9 @@ do_enter() {
 		log "RTC 唤醒已设：+${secs}s"
 	fi
 	sync
-	mtu3_off
+	# 合盖休眠循环里每轮都解绑/绑定一次 mtu3 会把 RNDIS 反复拆掉，
+	# 由调用方用 GEMINI_SUSPEND_KEEP_MTU3=1 跳过（第一轮仍会解绑）。
+	[ "${GEMINI_SUSPEND_KEEP_MTU3:-0}" = 1 ] || mtu3_off
 	bail_arm "$BAIL_SEC"
 	state_begin "$secs"
 	echo 1 >/sys/power/pm_print_times 2>/dev/null || true
@@ -169,14 +171,15 @@ do_enter() {
 	log "从 s2idle 返回 rc=$rc（uptime=$t）"
 	rtc_clear
 	bail_cancel
-	mtu3_on
+	[ "${GEMINI_SUSPEND_KEEP_MTU3:-0}" = 1 ] || mtu3_on
 	# 醒后把可能被摘掉的 wlan0 救回来（合着盖被 RTC 叫醒时也要能 ssh 进来）。
 	# 非阻塞：网卡在就只确认连接，不在才重载驱动，最坏要几十秒。
 	if [ -x /usr/local/bin/gemini-wifi-recover ]; then
 		( /usr/local/bin/gemini-wifi-recover -q >/dev/null 2>&1 & )
 	fi
 	if [ $rc -eq 0 ]; then state_ok; else state_died; fi
-	do_verify
+	# 休眠循环里每轮自检都会写十条日志，用 GEMINI_SUSPEND_QUIET=1 跳过
+	[ "${GEMINI_SUSPEND_QUIET:-0}" = 1 ] || do_verify
 	return $rc
 }
 
