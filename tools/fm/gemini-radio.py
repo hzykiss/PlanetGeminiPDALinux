@@ -1862,7 +1862,7 @@ class App(Gtk.Window):
                 sw.set_min_content_height(max(70, min(210, int(h * 0.20))))
         if hasattr(self, "right_col"):
             # 右列宽度按窗口比例给（左列因此始终比右列宽），但别窄到挤坏门限行
-            self.right_col.set_size_request(max(300, min(430, int(w * 0.28))), -1)
+            self.right_col.set_size_request(max(280, min(430, int(w * 0.27))), -1)
         if hasattr(self, "right_pad"):
             self.right_pad.set_size_request(-1, 12 if compact else 26)
         self._apply_extra_css(mode)
@@ -2203,26 +2203,31 @@ class App(Gtk.Window):
 
         # 频道操作按钮：一整行 tiny 按钮（早先分三行 'fn' 按钮，占掉 ~120 px，
         # 在 paper/console 这类竖向排版的皮肤里会把最后一行挤出屏幕）。
-        acts = Gtk.Box(spacing=6)
-        acts.set_homogeneous(False)
+        # 两行按钮（上一台/下一台/微调 一行，存台/别名/删除 一行）：
+        # 一行 7 个会把右列最小宽度顶到 554 px，窗口一窄右列就反超左列。
+        acts_r1 = Gtk.Box(spacing=6)
+        acts_r2 = Gtk.Box(spacing=6)
 
-        def act(label, tip, cb):
+        def act(row, label, tip, cb):
             b = Gtk.Button(label=label)
             b.get_style_context().add_class("tiny")
             b.set_tooltip_text(tip)
-            b.set_size_request(-1, 30)      # 不要固定宽度：7 个按钮会把右列最小宽度顶到 554
+            b.set_size_request(-1, 30)
             b.connect("clicked", lambda *_: cb())
-            acts.pack_start(b, False, False, 0)
+            row.pack_start(b, True, True, 0)
             return b
 
-        act("◀◀", "上一台（只跳信号高于门限的）", lambda: self.jump(-1))
-        act("▶▶", "下一台（只跳信号高于门限的）", lambda: self.jump(+1))
-        act("微调−", "减 10 kHz", lambda: self.fine(-1))
-        act("微调+", "加 10 kHz", lambda: self.fine(+1))
-        act("存台", "把当前频率存进列表", self.store_current)
-        act("别名", "给选中的频道起名（也可双击）", self.rename_selected)
-        act("删除", "删除选中的频道", self.delete_selected)
-        box.pack_start(acts, False, False, 0)
+        act(acts_r1, "◀◀", "上一台（只跳信号高于门限的）", lambda: self.jump(-1))
+        act(acts_r1, "▶▶", "下一台（只跳信号高于门限的）", lambda: self.jump(+1))
+        act(acts_r1, "微调−", "减 10 kHz", lambda: self.fine(-1))
+        act(acts_r1, "微调+", "加 10 kHz", lambda: self.fine(+1))
+        act(acts_r2, "存台", "把当前频率存进列表", self.store_current)
+        act(acts_r2, "别名", "给选中的频道起名（也可双击）", self.rename_selected)
+        act(acts_r2, "删除", "删除选中的频道", self.delete_selected)
+        acts_r1.set_homogeneous(True)
+        acts_r2.set_homogeneous(True)
+        box.pack_start(acts_r1, False, False, 0)
+        box.pack_start(acts_r2, False, False, 0)
 
         self._list_freq = None
         self.refresh_station_list()
