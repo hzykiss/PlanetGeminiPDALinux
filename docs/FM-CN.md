@@ -799,3 +799,105 @@ paper/console 这类竖向排版加上原来三行频道按钮会超出 820 px �
 充电进展：背光关掉后从 ~130 mA 涨到 **~510 mA**，18:20 时 22% / 3.82 V。
 **开机前先把背光和桌面还原**，否则会看到"黑屏没反应"。
 
+
+## 界面第五轮：classic 布局按手绘图重排，整幅宽度用满（2026-11-11 晚）
+
+用户截图指出两个问题：`classic` 布局里**左列和右列之间空了一条 300 px**、
+**右列右边还空着一片 300 px**（窗口 1600 宽，内容只占 1280）。手绘的目标图
+（`~/Pictures/FM-界面/IMG_20261111_190036.png` 的红框）把每个模块该待的位置都标出来了：
+
+| 区域 | 目标（手绘框，窗口坐标） |
+| --- | --- |
+| 大屏频率 | 左上，横向一直延伸到 ~979 |
+| 信号表 + 门限/增益/缩放 | 右上，1012 起、比下面的列更宽 |
+| 频谱 | 左侧第二行，一直延伸到 ~1137（比大屏还宽） |
+| 频道列表 | 右侧，从信号表下面一直拉到窗口底部 |
+| RDS 信息条 | 左下（~714 宽） |
+| 调台/存台按钮 | 频谱正下方、RDS 右边（~725–1135），不再塞在频道列表底下 |
+
+### 现在 `classic` 的结构
+
+```
+body (竖直)
+├─ top  (水平)  ── lcd（横向拉伸）| rtop（固定 ~30% 窗口宽）
+│                  大屏频率        ├─ meter  信号表
+│                                 └─ gainbox 门限/增益/缩放 + 按门限重筛
+└─ main (水平)  ── lmid（横向拉伸）| stationlist（固定 ~21% 窗口宽）
+                   ├─ spectrum_view（吃掉余高）
+                   └─ low (水平) ── info（拉伸）| actbox（固定 ~26% 宽）
+                                    RDS 信息条     ◀◀ ▶▶ 微调− 微调+ / 存台 别名 删除
+```
+
+- 上行行高由 `rtop` 的自然高（信号表 + 门限 + 重筛 ≈ 315 px）决定，**大屏频率竖着填满**
+  这一行（`lcd.set_size_request(-1, 180)` 只给下限，`vexpand`/`fill` 让 GTK 拉满），
+  所以左边不会比右边矮一截。
+- 频道列表 `pack_end(main)` 且 `vexpand`，从信号表下面一直拉到底，右边不再空。
+- 频道操作按钮从 `build_stationlist()` 里拿出来了，成为独立容器 `self.actbox`；
+  `classic` 摆到底部中间，`tiles`/`paper`/`console` 各自摆在列表旁边/下面。
+- `right_pad`（原来为了"右列比左列短 26 px"故意垫的空白条）删掉了——它就是右列下方那块空白。
+
+实测分配（1600x820，`tools/fm/layout-preview.py` 打印）：
+
+| 模块 | 位置 / 尺寸 |
+| --- | --- |
+| lcd | 16,16 **1086x315** |
+| rtop（信号表+门限） | 1114,16 **470x315** |
+| spectrum | 16,341 **1220x251** |
+| stationlist | 1248,341 **336x373**（到底部 714） |
+| info（RDS） | 16,602 **792x112** |
+| actbox（按钮） | 820,602（竖直居中，416x76） |
+
+1200x700 / 1000x620 / 900x560 / 820x520 都跟着缩：右列宽 `max(300,min(470,w*0.30))`、
+列表 `max(280,min(430,w*0.21))`、按钮列 `max(276,min(420,w*0.26))`；
+`mid` 档保留 RDS 条（`classic` 只在小到 `small` 才藏，因为按钮列和它同一行，藏了会留空）。
+
+### 真正的坑：`hexpand` 会沿父链传播，把整列变成"可拉伸"
+
+表面上看是"左列没 expand"，实际是**右列抢走了多余宽度**：`build_stationlist()` 里的
+别名 `Gtk.Entry` 是 `set_hexpand(True)`，`gtk_widget_compute_expand()` 会把它 OR 到
+父链上 → 右列被 GtkBox 当成可拉伸子控件 → 多余宽度给它、左列缩回自然宽度（LCD/频谱都是
+`Gtk.DrawingArea`，自然宽为 0，于是左列只剩 ~561 px），中间就裂开一条缝。
+
+修法是新加的 `fix_width()`：
+
+```python
+def fix_width(widget, px):
+    widget.set_size_request(px, -1)
+    widget.set_hexpand_set(True)     # 关键：让本控件的 hexpand 说了算，忽略子控件的
+    widget.set_hexpand(False)
+```
+
+只用 `set_size_request(px, -1)` 不够（最小宽度有了，可拉伸属性还在），
+只 `set_hexpand(False)` 也不够（子控件的 True 仍然会被 OR 上来）。
+最小复现：一个 `Gtk.Box` 里放 `[空 Box(expand) | Box(430) 内含 ListBox→Grid→hexpand Entry]`，
+窗口 1568 宽时左列只有 561、右列停在 873；给右列加 `set_hexpand_set(True)` 后立刻变成 1122/1154。
+
+### 顺手调的三处
+
+- `LCD`（panel 模式）的缩放基准从 `k = H/300` 改成 `k = H/225`：这一行现在跟信号列同高
+  （~315），内容（`20k + 26k + 数字 + 14k + 14k + 26k`，数字 = `108k`）刚好铺满，
+  数字从 ~70 px 长到 ~150 px，底部不再积一块空白；RDS 文本行改成按剩余高度判断
+  （`H - (info_y + 26k) > 18k`）而不是硬阈值 `H > 190k`。
+- `InfoStrip` 竖直居中（`y = H/2 - 14`，原来固定 22），底部这条从 84 长到 112 px 也不会顶在上边；
+  宽度 < 620 px 时 PTY/PI 列按比例前移、并让位掉右上角的"噪底/当前 dBm"（录音提示优先）。
+- 频谱、列表、按钮列都还在 `apply_responsive()` 里按窗口比例重算，所以四套布局 + 三档响应式
+  一起过了一遍（11 套皮肤连续切换 0 异常）。
+
+### 怎么在没有调谐器的开发机上看排版
+
+新加的工具 `tools/fm/layout-preview.py`（不入镜像，只给开发用）：把 `Radio` 换成假对象，
+用真 `App` 在 Xvfb 里离屏渲染，抓图 + 打印每个模块的分配区域。
+
+```sh
+sudo pacman -S --needed python-cairo xorg-server-xvfb      # 一次性
+Xvfb :99 -screen 0 1920x1080x24 &
+HOME=/tmp/fmhome DISPLAY=:99 tools/fm/layout-preview.py /tmp/fm.png 1600 820 neon
+HOME=/tmp/fmhome DISPLAY=:99 tools/fm/layout-preview.py /tmp/fm.png 1000 620 neon
+```
+
+设备侧验证（A，真实 GTK + 真实字体）：`scp` 到 `/usr/local/bin/gemini-radio` →
+`systemctl start getty@tty1` → `runuser -u gemini -- env XDG_RUNTIME_DIR=/run/user/1001
+WAYLAND_DISPLAY=wayland-1 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus
+setsid nohup /usr/local/bin/gemini-radio --no-audio &` →
+`spectacle --fullscreen --background --nonotify --output /tmp/fm-shot.png`。
+实测截图与主机渲染一致（无中间/右侧空框，按钮在频谱正下方、RDS 在它左边）。

@@ -280,6 +280,7 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 | `usr/share/gemini/powermenu.qml` | 上面那个菜单的界面（`关��/重启/注销/取消`，支持触屏 + 方向键/回车/Esc） |
 | `tools/fm/fmtools/{fm,fmscan}.c` + `tools/fm/gemini-fm-audio.c` | FM 工具：构建时用镜像里的 gcc 编成 `/usr/local/bin/{fm,fmscan,gemini-fm-audio}`（fmtools 是上游 GPL-2+ 原样 vendored；音频桥是本仓库代码） |
 | `tools/fm/gemini-radio-skins.py` | 皮肤定义（界面显示与功能分离：11 套皮肤 + 分区颜色/透明度 + 背景模式），构建时装到 `/usr/local/bin/gemini-radio-skins.py` |
+| `tools/fm/layout-preview.py` | **开发机用**（不入镜像）：假调谐器 + Xvfb 离屏渲染 `gemini-radio` 的排版，抓图并打印每个模块的分配区域；调界面用 |
 | `tools/fm/gemini-radio.py` + `tools/fm/gemini-radio.desktop` | FM 图形界面（python3 + GTK3，装成 `/usr/local/bin/gemini-radio` 与 `/usr/share/applications/gemini-radio.desktop`；启动时自动拉起 gemini-fm-audio） |
 
 ## 8. 机器可读清单

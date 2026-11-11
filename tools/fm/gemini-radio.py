@@ -784,8 +784,11 @@ class LCD(Gtk.DrawingArea):
         a = self.app
         W = self.get_allocated_width()
         H = self.get_allocated_height()
-        k = H / 300.0                      # 面板高度按比例缩放（不同窗口高度都能看）
         mode = getattr(self, "mode", "panel")
+        # 面板高度按比例缩放（不同窗口高度都能看）。classic 布局里这块屏幕跟右边
+        # 的信号列同高，通常 280–320 px；按"内容刚好铺满"的比例取 k，
+        # 数字才会跟着变大、底部也不会积一条空白。
+        k = H / (225.0 if mode == "panel" else 300.0)
         pal = a.skin()["pal"]
         if mode == "panel":
             bg = a.lcd_rgb()
@@ -928,7 +931,7 @@ class LCD(Gtk.DrawingArea):
              16 * k, dim, anchor="right", weight=1)
 
         rt = clean(a.radio.rt)
-        if rt and H > 190 * k:
+        if rt and H - (info_y + 26 * k) > 18 * k:
             text(cr, rt[:60], x0, info_y + 26 * k, 15 * k, dim, weight=1)
 
         hint = a.hint or ""
@@ -1508,14 +1511,19 @@ class InfoStrip(Gtk.DrawingArea):
         rec = "● 录音中 %s" % os.path.basename(getattr(a, "rec_path", "")) \
             if a.rec_proc is not None else ""
 
-        y = 22
+        y = max(22, int(H / 2) - 14)      # 信息条矮时靠上、高时竖直居中
+        # 窄窗口（底部这条被按钮挤到 ~400 px）时 PTY/PI 列往后收，右上角的
+        # "噪底/当前" 让位给录音提示（录音提示比噪底重要）。
+        narrow = W < 620
+        x_pty = 210 if not narrow else min(210, int(W * 0.38))
+        x_pi = 286 if not narrow else min(286, int(W * 0.55))
         text(cr, "PS", 16, y - 13, 10, dim, weight=1)
         text(cr, ps, 16, y, 20, ink, weight=2)
-        text(cr, "PTY", 210, y - 13, 10, dim, weight=1)
-        text(cr, pty, 210, y, 16, ink, weight=1)
-        text(cr, "PI", 286, y - 13, 10, dim, weight=1)
-        text(cr, pi, 286, y, 16, ink, weight=1)
-        right = rec or snr
+        text(cr, "PTY", x_pty, y - 13, 10, dim, weight=1)
+        text(cr, pty, x_pty, y, 16, ink, weight=1)
+        text(cr, "PI", x_pi, y - 13, 10, dim, weight=1)
+        text(cr, pi, x_pi, y, 16, ink, weight=1)
+        right = rec or ("" if narrow else snr)
         if right:
             text(cr, right, W - 16, y + 2, 13, (1.0, 0.17, 0.84) if rec else dim,
                  weight=1, anchor="right")
@@ -1731,14 +1739,30 @@ class App(Gtk.Window):
             b.set_spacing(16)
             b.set_border_width(16)
 
+        def fix_width(widget, px):
+            """把一列钉死成固定宽度（不参与横向拉伸）。
+
+            必须 set_hexpand_set(True)：频道列表里的别名输入框是 hexpand 的，
+            hexpand 会沿父链传播（gtk_widget_compute_expand），GtkBox 于是认为整列
+            "可拉伸"并吃掉多出来的宽度 —— 表现就是左侧面板缩回自然宽度、窗口中间
+            留下一大片空框（2026-11-11 那个 bug）。
+            """
+            widget.set_size_request(px, -1)
+            widget.set_hexpand_set(True)
+            widget.set_hexpand(False)
+
         if layout == "tiles":
             self.lcd.mode = "plain"
             self.body.set_orientation(Gtk.Orientation.VERTICAL)
             self.body.pack_start(self.tileboard, False, False, 0)
             mid = self._box("mid", spacing=16)
             mid.pack_start(self.spectrum_view, True, True, 0)
-            mid.pack_start(self.stationlist, False, False, 0)
-            self.stationlist.set_size_request(460, -1)
+            rstack = self._box("rstack", orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            rstack.pack_start(self.stationlist, True, True, 0)
+            rstack.pack_start(self.actbox, False, False, 0)
+            fix_width(rstack, 460)
+            self.stationlist.set_size_request(-1, -1)
+            mid.pack_start(rstack, False, False, 0)
             self.body.pack_start(mid, True, True, 0)
             self.lcd.hide()
 
@@ -1752,6 +1776,8 @@ class App(Gtk.Window):
             low = self._box("low", spacing=16)
             self.stationlist.set_size_request(-1, 150)
             low.pack_start(self.stationlist, True, True, 0)
+            fix_width(self.actbox, 300)
+            low.pack_end(self.actbox, False, False, 0)
             self.body.pack_start(low, True, True, 0)
 
         elif layout == "console":
@@ -1762,32 +1788,48 @@ class App(Gtk.Window):
             self.body.pack_start(self.lcd, False, False, 0)
             self.spectrum_view.set_size_request(-1, 200)
             self.body.pack_start(self.spectrum_view, True, True, 0)
+            lowc = self._box("lowc", spacing=10)
             self.stationlist.set_size_request(-1, 190)
-            self.body.pack_start(self.stationlist, True, True, 0)
+            lowc.pack_start(self.stationlist, True, True, 0)
+            fix_width(self.actbox, 260)
+            lowc.pack_end(self.actbox, False, False, 0)
+            self.body.pack_start(lowc, True, True, 0)
 
         else:                                    # classic
-            # 左列：屏幕 + 频谱（吃掉全部余高）+ 信息条
-            # 右列：信号表 + 门限/增益 + 频道列表（窄一点，别让空框占满整屏）
+            # 两行两列，整幅宽度都用上（用户 2026-11-11 指定的排布）：
+            #   上行：[ 大屏频率 | 信号表 + 门限/增益/缩放 ]
+            #   下行：[ 频谱（吃掉余高）+ 底部[ RDS 信息条 | 调台/存台按钮 ] | 频道列表 ]
+            # 左上的大屏和右上的信号列高度对齐，频道列表一直拉到底部，
+            # 所以不会再出现"中间空一条、右边空一片"。
             self.lcd.mode = "panel"
-            self.lcd.set_size_request(-1, 220)
-            left = self._box("left", orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            right = self._box("right", orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            right.set_size_request(420, -1)
-            self.right_col = right
-            self.body.pack_start(left, True, True, 0)
-            self.body.pack_end(right, False, False, 0)
-            left.pack_start(self.lcd, False, False, 0)
-            self.spectrum_view.set_size_request(-1, 230)
-            left.pack_start(self.spectrum_view, True, True, 0)
-            self.info.set_size_request(-1, 84)
-            left.pack_start(self.info, False, False, 0)
-            # 底部的空白条：右列因此比左列短一截（用户要求"左列面板长于右列"）
-            self.right_pad = Gtk.Box()
-            self.right_pad.set_size_request(-1, 26)
-            right.pack_start(self.meter, False, False, 0)      # 信号表在上
-            right.pack_start(self.gainbox, False, False, 0)     # 门限/增益/缩放
-            right.pack_start(self.stationlist, True, True, 0)    # 频道列表吃掉余高
-            right.pack_end(self.right_pad, False, False, 0)     # 底部空白：右列比左列短
+            self.body.set_orientation(Gtk.Orientation.VERTICAL)
+            self.body.set_spacing(10)
+            top = self._box("top", orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            main = self._box("main", orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            self.body.pack_start(top, False, True, 0)
+            self.body.pack_start(main, True, True, 0)
+
+            rtop = self._box("rtop", orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.right_top = rtop
+            rtop.pack_start(self.meter, False, False, 0)       # 信号表在上
+            rtop.pack_start(self.gainbox, False, False, 0)     # 门限/增益/缩放 + 重筛
+            fix_width(rtop, 470)
+            top.pack_start(self.lcd, True, True, 0)
+            top.pack_end(rtop, False, False, 0)
+
+            lmid = self._box("lmid", orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            low = self._box("low", orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            low.pack_start(self.info, True, True, 0)           # RDS 信息条在左下
+            fix_width(self.actbox, 400)
+            self.actbox.set_valign(Gtk.Align.CENTER)
+            low.pack_end(self.actbox, False, False, 0)         # 调台/存台按钮在它右边
+            lmid.pack_start(self.spectrum_view, True, True, 0)
+            lmid.pack_start(low, False, False, 0)
+
+            main.pack_start(lmid, True, True, 0)
+            self.stationlist.set_size_request(-1, -1)
+            fix_width(self.stationlist, 336)
+            main.pack_end(self.stationlist, False, False, 0)
 
         self.body.set_size_request(-1, -1)
         self.body.show_all()
@@ -1830,9 +1872,10 @@ class App(Gtk.Window):
         """所有面板都跟着窗口缩放（用户要求：不能只有左边的面板会变）。
 
         竖向按内容区高度取比例，横向按窗口宽度取比例：
-          左列 LCD ~30% 高、频谱吃掉剩余（左列最长）
-          右列 S 表 ~22% 高、门限/增益固定、频道列表吃掉剩余，底部再留 26 px，
-          所以右列总是比左列短一截。
+          classic：上行 = 大屏 | 信号表+门限（行高由右边那段决定，大屏跟着拉到同高）
+                   下行 = 频谱 + [RDS | 按钮] | 频道列表（拉到底部）
+                    信号表 ~21% 高、RDS 信息条 ~16% 高，频谱吃掉剩下全部。
+          其它布局还是老规矩：左列 LCD ~30% 高、频谱吃掉剩余。
         """
         compact = mode != "wide"
         tiny = mode == "small"
@@ -1841,7 +1884,13 @@ class App(Gtk.Window):
         layout = self.skin()["layout"]
         frac = 0.34 if layout == "paper" else (0.28 if layout == "console" else 0.30)
         if hasattr(self, "lcd"):
-            self.lcd.set_size_request(-1, max(140, min(300, int(h * frac))))
+            if layout == "classic":
+                # 只给下限：真实高度由同一行右边的「信号表 + 门限」自然高决定，
+                # 大屏再竖着填满整行（否则底部会积一块空白）。
+                self.lcd.set_size_request(-1, 150 if compact else 180)
+            else:
+                self.lcd.set_size_request(-1, max(140, min(300, int(h * frac))))
+            self.lcd.set_hexpand(True)
         if hasattr(self, "spectrum_view"):
             base = {"paper": 150, "console": 200, "tiles": 300}.get(layout, 300)
             full = max(110, min(base, int(h * 0.34)))
@@ -1849,10 +1898,18 @@ class App(Gtk.Window):
         if hasattr(self, "zoom_row"):
             self.zoom_row.set_visible(not compact)
         if hasattr(self, "info"):
-            self.info.set_size_request(-1, 64 if compact else 84)
-            self.info.set_visible(not compact)
+            if layout == "classic":
+                self.info.set_size_request(-1, max(78, min(130, int(h * 0.16))))
+                # classic 里信息条和按钮同处底部一条，缩窗口时留着它（只藏 S 表）
+                self.info.set_visible(not tiny)
+            else:
+                self.info.set_size_request(-1, 64 if compact else 84)
+                self.info.set_visible(not compact)
         if hasattr(self, "meter"):
-            self.meter.set_size_request(-1, max(110, min(210, int(h * 0.22))))
+            if layout == "classic":
+                self.meter.set_size_request(-1, max(120, min(190, int(h * 0.21))))
+            else:
+                self.meter.set_size_request(-1, max(110, min(210, int(h * 0.22))))
             self.meter.set_visible(not tiny)
         if hasattr(self, "tileboard"):
             self.tileboard.set_size_request(-1, max(150, min(280, int(h * 0.34))))
@@ -1860,11 +1917,13 @@ class App(Gtk.Window):
             sw = getattr(self, "list_scroller", None)
             if sw is not None:
                 sw.set_min_content_height(max(70, min(210, int(h * 0.20))))
-        if hasattr(self, "right_col"):
-            # 右列宽度按窗口比例给（左列因此始终比右列宽），但别窄到挤坏门限行
-            self.right_col.set_size_request(max(280, min(430, int(w * 0.27))), -1)
-        if hasattr(self, "right_pad"):
-            self.right_pad.set_size_request(-1, 12 if compact else 26)
+            if layout == "classic":
+                # 频道列表比上面的信号列窄一截（目标图：信号列 478 / 列表 323）
+                self.stationlist.set_size_request(max(280, min(430, int(w * 0.21))), -1)
+        if hasattr(self, "right_top"):
+            self.right_top.set_size_request(max(300, min(470, int(w * 0.30))), -1)
+        if hasattr(self, "actbox"):
+            self.actbox.set_size_request(max(276, min(420, int(w * 0.26))), -1)
         self._apply_extra_css(mode)
 
     def _apply_extra_css(self, mode):
@@ -2226,8 +2285,11 @@ class App(Gtk.Window):
         act(acts_r2, "删除", "删除选中的频道", self.delete_selected)
         acts_r1.set_homogeneous(True)
         acts_r2.set_homogeneous(True)
-        box.pack_start(acts_r1, False, False, 0)
-        box.pack_start(acts_r2, False, False, 0)
+        # 按钮不再跟在列表后面：classic 布局把它们摆到频谱下方、RDS 信息条右侧
+        # （用户 2026-11-11 的排版），其它布局自己决定放哪。
+        self.actbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.actbox.pack_start(acts_r1, False, False, 0)
+        self.actbox.pack_start(acts_r2, False, False, 0)
 
         self._list_freq = None
         self.refresh_station_list()
