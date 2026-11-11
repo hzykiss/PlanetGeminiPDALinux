@@ -1772,7 +1772,7 @@ class App(Gtk.Window):
             self.lcd.set_size_request(-1, 220)
             left = self._box("left", orientation=Gtk.Orientation.VERTICAL, spacing=10)
             right = self._box("right", orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            right.set_size_request(372, -1)
+            right.set_size_request(420, -1)
             self.right_col = right
             self.body.pack_start(left, True, True, 0)
             self.body.pack_end(right, False, False, 0)
@@ -1861,8 +1861,8 @@ class App(Gtk.Window):
             if sw is not None:
                 sw.set_min_content_height(max(70, min(210, int(h * 0.20))))
         if hasattr(self, "right_col"):
-            self.right_col.set_size_request(
-                max(270, min(400, int(w * 0.235))), -1)
+            # 右列宽度按窗口比例给（左列因此始终比右列宽），但别窄到挤坏门限行
+            self.right_col.set_size_request(max(300, min(430, int(w * 0.28))), -1)
         if hasattr(self, "right_pad"):
             self.right_pad.set_size_request(-1, 12 if compact else 26)
         self._apply_extra_css(mode)
@@ -2210,7 +2210,7 @@ class App(Gtk.Window):
             b = Gtk.Button(label=label)
             b.get_style_context().add_class("tiny")
             b.set_tooltip_text(tip)
-            b.set_size_request(74, 30)
+            b.set_size_request(-1, 30)      # 不要固定宽度：7 个按钮会把右列最小宽度顶到 554
             b.connect("clicked", lambda *_: cb())
             acts.pack_start(b, False, False, 0)
             return b
@@ -2255,12 +2255,13 @@ class App(Gtk.Window):
             fl = Gtk.Label(label=mhz(st["freq"]))
             fl.get_style_context().add_class("stfreq")
             fl.set_xalign(0)
-            fl.set_size_request(96, -1)
+            fl.set_size_request(84, -1)
             hb.attach(fl, 0, 0, 1, 1)
             ent = Gtk.Entry()
             ent.set_text(st.get("name", "") or "")
             ent.set_placeholder_text("别名")
-            ent.set_width_chars(7)
+            ent.set_width_chars(5)
+            ent.set_max_width_chars(14)
             ent.set_hexpand(True)
             ent.get_style_context().add_class("stalias")
             ent.set_tooltip_text("直接在这里输入别名，回车或点别处即保存")
@@ -2269,7 +2270,7 @@ class App(Gtk.Window):
             hb.attach(ent, 1, 0, 1, 1)
             sl = Gtk.Label(label="%d%%" % int(st.get("signal", 0) * 100 / 65535))
             sl.get_style_context().add_class("tag")
-            sl.set_size_request(56, -1)
+            sl.set_size_request(48, -1)
             sl.set_xalign(1)
             hb.attach(sl, 2, 0, 1, 1)
             if abs(st["freq"] - cur) < 40:
