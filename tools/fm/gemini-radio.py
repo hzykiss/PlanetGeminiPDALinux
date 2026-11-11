@@ -332,7 +332,7 @@ def build_css(sk, areas=None):
     btn_text = ((areas.get("button") or {}).get("color", p["btn_ink"]))
     btn_fill = rgba("button", 0.12) if sk["panel_style"] == "outline" else p["btn"]
     list_line = rgba("list", 0.55)
-    list_fill = rgba("list", 0.10) if sk["panel_style"] == "outline" else (
+    list_fill = rgba("list", 0.05) if sk["panel_style"] == "outline" else (
         p["panel"] if sk["panel"] else p["window"])
     fam = ("MesloLGS NF, monospace" if sk["mono"]
            else "Noto Sans CJK SC, Sans")
@@ -861,6 +861,9 @@ class LCD(Gtk.DrawingArea):
         text(cr, "CH %d/%d" % (idx, n), W - x0, y0, 20 * k, ink, anchor="right")
 
         f = a.radio.freq / 1000.0
+        num_size = min(120 * k, (W - 60 * k) / 3.6)
+        num_top = y0 + 26 * k
+        num_w = 0.0
         # 调台时数字短促"滑入"并闪一下（220 ms）
         pr = getattr(a, "freq_anim", 0.0)
         num_ink = (hex_rgb(a.area("freq")["color"])
@@ -870,55 +873,70 @@ class LCD(Gtk.DrawingArea):
             slide = (1.0 - pr) * 46 * k
             num_ink = tuple(min(1.0, c + (1.0 - c) * pr) for c in ink)
             cr.set_source_rgba(1.0, 0.17, 0.84, 0.30 * pr)
-            text(cr, "%.2f" % f, W / 2 + slide * 1.8, y0 + 34 * k,
-                 min(132 * k, (W - 60 * k) / 3.6), (1.0, 0.17, 0.84), anchor="center")
+            text(cr, "%.2f" % f, W / 2 + slide * 1.8, num_top,
+                 num_size, (1.0, 0.17, 0.84), anchor="center")
             cr.set_source_rgba(num_ink[0], num_ink[1], num_ink[2], 0.22)
-            text(cr, "%.2f" % f, W / 2 + slide + 2, y0 + 34 * k,
-                 min(132 * k, (W - 60 * k) / 3.6),
-                 num_ink, anchor="center")
+            text(cr, "%.2f" % f, W / 2 + slide + 2, num_top,
+                 num_size, num_ink, anchor="center")
             cr.set_source_rgb(*num_ink)
-            text(cr, "%.2f" % f, W / 2 + slide, y0 + 34 * k,
-                 min(132 * k, (W - 60 * k) / 3.6),
-                 num_ink, anchor="center")
+            num_w = text(cr, "%.2f" % f, W / 2 + slide, num_top,
+                         num_size, num_ink, anchor="center")
         else:
             cr.set_source_rgb(*num_ink)
-            text(cr, "%.2f" % f, W / 2, y0 + 34 * k,
-                 min(132 * k, (W - 60 * k) / 3.6),
-                 num_ink, anchor="center")
-        text(cr, "MHz", W / 2 + 92 * k, y0 + 118 * k, 30 * k, ink, anchor="center")
+            num_w = text(cr, "%.2f" % f, W / 2, num_top,
+                         num_size, num_ink, anchor="center")
+        # MHz 单位紧跟在数字右侧（按实测宽度定位，窄窗口也不会压到数字上）
+        text(cr, "MHz", W / 2 + num_w / 2 + 10 * k, num_top + num_size - 26 * k,
+             24 * k, dim, anchor="left")
 
-        cr.set_source_rgba(*ink, 0.75)
-        cr.set_line_width(max(2, 3 * k))
-        cr.move_to(x0, y0 + 190 * k)
-        cr.line_to(W - x0, y0 + 190 * k)
+        rule_y = num_top + num_size + 8 * k
+        cr.set_source_rgba(*ink, 0.55)
+        cr.set_line_width(max(1.5, 2 * k))
+        cr.move_to(x0, rule_y)
+        cr.line_to(W - x0, rule_y)
         cr.stroke()
 
-        ps = clean(a.radio.ps) or (a.station_name() or "")
-        text(cr, ps or "----", x0, y0 + 202 * k, 40 * k, ink)
+        info_y = rule_y + 10 * k
+        ps = clean(a.radio.ps) or ""
+        if not ps:                       # 没有 RDS 台名时用用户起的别名
+            i = a.station_index()
+            if i >= 0:
+                ps = (a.stations[i].get("name") or "").strip()
+        if ps:
+            text(cr, ps, x0, info_y, 26 * k, ink, anchor="left")
+        else:
+            text(cr, "无 RDS 台名", x0, info_y, 22 * k, dim, anchor="left")
+
+        # 右侧：SIG 段条 + 百分比（与台名同一行，不再挤在面板中间）
+        segs, seg_h, seg_w = 12, 9 * k, 10 * k
+        bar_w = segs * seg_w
+        sig_w = 66 * k
+        bx = W - x0 - sig_w - bar_w - 6 * k
+        by = info_y + 4 * k
+        lit = int(round(segs * min(1.0, a.signal / 65535.0)))
+        for i in range(segs):
+            on = i < lit
+            cr.set_source_rgba(*(ink if on else dim), 0.95 if on else 0.26)
+            rounded(cr, bx + i * seg_w, by, seg_w - 3 * k, seg_h, 1.5)
+            cr.fill()
+        text(cr, "SIG %d%%" % int(100 * a.signal / 65535.0), W - x0, info_y,
+             16 * k, dim, anchor="right", weight=1)
+
         rt = clean(a.radio.rt)
-        if rt:
-            text(cr, rt[:56], x0, y0 + 246 * k, 19 * k, dim, weight=1)
+        if rt and H > 190 * k:
+            text(cr, rt[:60], x0, info_y + 26 * k, 15 * k, dim, weight=1)
 
         hint = a.hint or ""
         if a.scanning:
             pct = int(100 * a.scan_pos[0] / max(1, a.scan_pos[1]))
             text(cr, "扫描中 %d%%  %.1fMHz" % (pct, a.scan_pos[2] / 1000.0),
-                 W - x0, y0 + 246 * k, 19 * k, ink, anchor="right")
+                 W - x0, info_y + 26 * k, 16 * k, ink, anchor="right")
             cr.set_source_rgb(*ink)
-            rounded(cr, x0, H - 34 * k, (W - 2 * x0) * pct / 100.0, 10 * k, 5 * k)
+            rounded(cr, x0, H - 26 * k, (W - 2 * x0) * pct / 100.0, 9 * k, 4.5 * k)
             cr.fill()
         elif hint:
-            text(cr, hint[:46], W - x0, y0 + 246 * k, 18 * k, dim, anchor="right", weight=1)
-        sx, sy = x0 + 210 * k, y0 + 176 * k
-        segs, seg_w, seg_h = 12, 16 * k, 12 * k
-        lit = int(round(segs * min(1.0, a.signal / 65535.0)))
-        for i in range(segs):
-            on = i < lit
-            cr.set_source_rgba(*(ink if on else dim), 0.95 if on else 0.35)
-            rounded(cr, sx + i * seg_w, sy, seg_w - 4 * k, seg_h, 1.5)
-            cr.fill()
-        text(cr, "SIG %d%%" % int(100 * a.signal / 65535.0), sx, y0 + 206 * k,
-             20 * k, dim, weight=1)
+            text(cr, hint[:40], W - x0, info_y + 26 * k, 15 * k, dim,
+                 anchor="right", weight=1)
 
 
     # ---- 无面板的排版（纸感 / 杂志 / 磁贴）：只有大字和细线 ----
@@ -930,18 +948,24 @@ class LCD(Gtk.DrawingArea):
         text(cr, "FM", 4, 6 * k, 13, dim, weight=1)
         text(cr, "%s · 立体声" % (clean(a.radio.ps) or "——"), W - 4, 6 * k, 13, dim,
              anchor="right")
-        y = H * 0.30
+        ps = clean(a.radio.ps) or ""
+        if ps:
+            text(cr, ps, 4, H * 0.16, 26 * k, dim, weight=1)
+        y = H * 0.34
+        num = "%.2f" % (a.radio.freq / 1000.0)
+        nw = 0.0
         if st["freq"] == "outline":
-            self._outline_freq(cr, "%.2f" % (a.radio.freq / 1000.0), 0, y, big, acc)
+            self._outline_freq(cr, num, 0, y, big, acc)
+            nw = len(num) * big * 0.6
         else:
-            text(cr, "%.2f" % (a.radio.freq / 1000.0), 0, y, big, ink, weight=2)
-        tw = text(cr, "", 0, 0, big, ink)   # 占位
-        text(cr, "MHz", W * 0.46, y + big * 0.62, big * 0.18, acc, weight=1)
-        text(cr, clean(a.radio.rt)[:52] or (a.station_name() or ""), 4, H - 16 * k,
-             18 * k, dim)
+            nw = text(cr, num, 0, y, big, ink, weight=2)
+        text(cr, "MHz", nw + 10 * k, y + big - 22 * k, 22 * k, acc, weight=1)
+        rt = clean(a.radio.rt)[:52]
+        if rt:
+            text(cr, rt, 4, H - 18 * k, 16 * k, dim)
         text(cr, "SIG %d%%  ·  %.0f dBm" % (int(100 * a.signal / 65535.0),
                                             sig_dbm(a.signal)),
-             W - 4, H - 16 * k, 15 * k, dim, anchor="right")
+             W - 4, H - 18 * k, 14 * k, dim, anchor="right")
 
     # ---- 终端风：一行行等宽文字 ----
     def _draw_bare(self, cr, W, H, pal, k):
@@ -1239,6 +1263,8 @@ class Spectrum(Gtk.DrawingArea):
             cr.fill()
             frame_panel(cr, W, H, 8, inkc, 0.85, gap=5.0, wide=1.4)
 
+        # 左侧刻度栏：给刻度文字留出 44 px，绘图区从 pad 开始
+        gutter = pad - 8
         # 网格与刻度：窗口越窄刻度越细
         span = hi - lo
         if span > 12000:
@@ -1258,8 +1284,9 @@ class Spectrum(Gtk.DrawingArea):
                 cr.set_source_rgba(g[0], g[1], g[2], 0.30)
                 cr.move_to(x, top)
                 cr.line_to(x, bot)
-                if tick >= 200 or (f % 500) == 0:
-                    text(cr, "%.1f" % (f / 1000.0), x, bot + 4, 12,
+                px_per_tick = (W - 2 * pad) * tick / max(1, span)
+                if (tick >= 200 or (f % 500) == 0) and px_per_tick >= 52:
+                    text(cr, "%.1f" % (f / 1000.0), x, bot + 5, 12,
                          a.pal_hex("dim"), weight=1, anchor="center")
             f += tick
 
@@ -1335,8 +1362,8 @@ class Spectrum(Gtk.DrawingArea):
             cr.line_to(W - pad, sy)
             cr.stroke()
         cr.set_dash([])
-        text(cr, "门限 %.0f" % sq, W - pad - 4, sy - 8, 12, neon, weight=1, anchor="right")
-        text(cr, "窗口 %d kHz · 拖动平移 / 滚轮缩放 / 双击复位" % (hi - lo),
+        text(cr, "门限 %.0f" % sq, W - pad - 4, sy - 18, 12, neon, weight=1, anchor="right")
+        text(cr, "窗口 %d kHz" % (hi - lo),
              W - pad - 4, top + 12, 12, a.pal_hex("dim"), weight=1, anchor="right")
 
         # 可用频道的小旗标
@@ -1371,12 +1398,14 @@ class Spectrum(Gtk.DrawingArea):
             cr.close_path()
             cr.fill()
 
-        # 左侧单位与范围
-        text(cr, "MHz", 8, top - 2, 13, a.pal_hex("dim"), weight=1)
-        text(cr, "%.1f–%.1f" % (lo / 1000.0, hi / 1000.0), 8, bot - 14, 12,
-             a.pal_hex("dim"), weight=1)
-        text(cr, "-51", 8, top + 12, 11, a.pal_hex("dim"), weight=1)
-        text(cr, "%.0f" % a.display_floor(), 8, bot - 30, 11, a.pal_hex("dim"), weight=1)
+        # 左侧刻度栏（右对齐，保证和绘图区不重叠）
+        gx = gutter - 6
+        text(cr, "dBm", gx, top + 10, 11, a.pal_hex("dim"), weight=1, anchor="right")
+        text(cr, "-51", gx, top + 26, 11, a.pal_hex("dim"), weight=1, anchor="right")
+        text(cr, "%.0f" % a.display_floor(), gx, bot - 4, 11,
+             a.pal_hex("dim"), weight=1, anchor="right")
+        text(cr, "%.1f–%.1f" % (lo / 1000.0, hi / 1000.0), gx, bot + 20, 11,
+             a.pal_hex("dim"), weight=1, anchor="right")
         if not pts:
             text(cr, "还没有频谱数据，点“扫描存台”", W / 2, (top + bot) / 2 - 8, 16,
                  a.pal_hex("dim"), weight=1, anchor="center")
@@ -1436,7 +1465,7 @@ class InfoStrip(Gtk.DrawingArea):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.set_size_request(-1, 92)
+        self.set_size_request(-1, 84)
         self.connect("draw", self.on_draw)
 
     def on_draw(self, _w, cr):
@@ -1467,26 +1496,27 @@ class InfoStrip(Gtk.DrawingArea):
         try:
             floor = min(a.spectrum.values()) if a.spectrum else 0
             if floor:
-                snr = "  噪声底 %.0f dBm / 当前 %.0f dBm" % (
+                snr = "噪底 %.0f / 当前 %.0f dBm" % (
                     sig_dbm(floor), sig_dbm(a.signal))
         except (TypeError, ValueError):
             pass
         rec = "● 录音中 %s" % os.path.basename(getattr(a, "rec_path", "")) \
             if a.rec_proc is not None else ""
 
-        y = 26
-        text(cr, "PS", 16, y - 14, 11, dim, weight=1)
-        text(cr, ps, 16, y, 22, ink, weight=2)
-        text(cr, "PTY", 210, y - 14, 11, dim, weight=1)
-        text(cr, pty, 210, y, 18, ink, weight=1)
-        text(cr, "PI", 360, y - 14, 11, dim, weight=1)
-        text(cr, pi, 360, y, 18, ink, weight=1)
-        text(cr, snr, 470, y, 14, dim, weight=1)
-        if rec:
-            text(cr, rec, W - 16, y, 15, (1.0, 0.17, 0.84), weight=1, anchor="right")
+        y = 22
+        text(cr, "PS", 16, y - 13, 10, dim, weight=1)
+        text(cr, ps, 16, y, 20, ink, weight=2)
+        text(cr, "PTY", 210, y - 13, 10, dim, weight=1)
+        text(cr, pty, 210, y, 16, ink, weight=1)
+        text(cr, "PI", 296, y - 13, 10, dim, weight=1)
+        text(cr, pi, 296, y, 16, ink, weight=1)
+        right = rec or snr
+        if right:
+            text(cr, right, W - 16, y + 2, 13, (1.0, 0.17, 0.84) if rec else dim,
+                 weight=1, anchor="right")
 
-        text(cr, "RT", 16, y + 30, 11, dim, weight=1)
-        text(cr, rt[:64], 16, y + 50, 17, ink, weight=1)
+        text(cr, "RT", 16, y + 28, 10, dim, weight=1)
+        text(cr, rt[:70], 44, y + 26, 15, ink, weight=1)
 
 
 # ---------------------------------------------------------------- 主窗口
@@ -1538,13 +1568,11 @@ class App(Gtk.Window):
         # 顶栏固定不随皮肤变：设置/单声道/暂停/扫描/录音/输出/音量 永远在这里，
         # 这样任何皮肤（那怕是超高的 paper/console）都不会把按钮挤出屏幕。
         # 顶栏用 FlowBox：窗口变窄时按钮自动换行，不会被裁掉/盖住
-        self.topbar = Gtk.FlowBox()
-        self.topbar.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.topbar.set_homogeneous(False)
-        self.topbar.set_row_spacing(6)
-        self.topbar.set_column_spacing(8)
+        # 顶栏用普通 Box（GtkFlowBox 会把子项均匀撑满整行，按钮被拉成大方块）；
+        # 窗口太窄时整条顶栏可以横向滚动，保证任何按钮都够得到。
+        self.topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.topbar.set_valign(Gtk.Align.START)
-        self.topbar.set_border_width(10)
+        self.topbar.set_border_width(8)
         self.body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         self.body.set_border_width(16)
         # body 套一层 ScrolledWindow：窗口缩到比内容还小时自动出滚动条，
@@ -1561,7 +1589,12 @@ class App(Gtk.Window):
         root.set_vexpand(True)
         root.set_halign(Gtk.Align.FILL)
         root.set_valign(Gtk.Align.FILL)
-        root.pack_start(self.topbar, False, False, 0)
+        self.topscroll = Gtk.ScrolledWindow()
+        self.topscroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self.topscroll.set_overlay_scrolling(False)
+        self.topscroll.set_shadow_type(Gtk.ShadowType.NONE)
+        self.topscroll.add(self.topbar)
+        root.pack_start(self.topscroll, False, False, 0)
         self.bodyscroll.add(self.body)
         root.pack_start(self.bodyscroll, True, True, 0)
         overlay.add_overlay(root)
@@ -1639,10 +1672,20 @@ class App(Gtk.Window):
 
         # 顶栏：功能按钮 + 音量（固定显示，皮肤只影响下面的 body）
         for w in (self.mono_btn, self.pause_btn, self.scan_btn, self.sweep_btn,
-                  self.rec_btn, self.out_btn, self.settings_btn):
-            self.topbar.add(w)
-        self.topbar.add(self.entry_box)
-        self.topbar.add(self.volrow)
+                  self.rec_btn, self.out_btn):
+            w.set_size_request(104, 38)
+            w.set_valign(Gtk.Align.CENTER)
+            self.topbar.pack_start(w, False, False, 0)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        self.topbar.pack_start(spacer, True, False, 0)
+        self.entry_box.set_valign(Gtk.Align.CENTER)
+        self.topbar.pack_start(self.entry_box, False, False, 0)
+        self.volrow.set_valign(Gtk.Align.CENTER)
+        self.topbar.pack_start(self.volrow, False, False, 0)
+        self.settings_btn.set_size_request(104, 38)
+        self.settings_btn.set_valign(Gtk.Align.CENTER)
+        self.topbar.pack_start(self.settings_btn, False, False, 0)
 
     def _clear(self, box):
         for ch in box.get_children():
@@ -1696,7 +1739,7 @@ class App(Gtk.Window):
 
         elif layout == "paper":
             self.lcd.mode = "plain"
-            self.lcd.set_size_request(-1, 220)
+            self.lcd.set_size_request(-1, 210)
             self.body.set_orientation(Gtk.Orientation.VERTICAL)
             self.body.pack_start(self.lcd, False, False, 0)
             self.spectrum_view.set_size_request(-1, 150)
@@ -1718,22 +1761,24 @@ class App(Gtk.Window):
             self.body.pack_start(self.stationlist, True, True, 0)
 
         else:                                    # classic
+            # 左列：屏幕 + 频谱（吃掉全部余高）+ 信息条
+            # 右列：信号表 + 门限/增益 + 频道列表（窄一点，别让空框占满整屏）
             self.lcd.mode = "panel"
-            self.lcd.set_size_request(-1, 240)
-            left = self._box("left", orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            right = self._box("right", orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            right.set_size_request(440, -1)
+            self.lcd.set_size_request(-1, 220)
+            left = self._box("left", orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            right = self._box("right", orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            right.set_size_request(372, -1)
             self.right_col = right
             self.body.pack_start(left, True, True, 0)
             self.body.pack_end(right, False, False, 0)
             left.pack_start(self.lcd, False, False, 0)
-            spec_row = self._box("spec_row", spacing=10)
-            self.spectrum_view.set_size_request(-1, 300)
-            spec_row.pack_start(self.spectrum_view, True, True, 0)
-            spec_row.pack_start(self.gainbox, False, False, 0)
-            left.pack_start(spec_row, False, False, 0)
-            left.pack_start(self.info, True, True, 0)
+            self.spectrum_view.set_size_request(-1, 230)
+            left.pack_start(self.spectrum_view, True, True, 0)
+            self.info.set_size_request(-1, 84)
+            left.pack_start(self.info, False, False, 0)
+            self.meter.set_size_request(-1, 148)
             right.pack_start(self.meter, False, False, 0)
+            right.pack_start(self.gainbox, False, False, 0)
             right.pack_start(self.stationlist, True, True, 0)
 
         self.body.set_size_request(-1, -1)
@@ -2010,72 +2055,64 @@ class App(Gtk.Window):
         self.queue_draws()
 
     def build_gainbox(self):
-        """频谱右侧的紧凑控制框：门限、增益、缩放、重筛。"""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.set_size_request(146, -1)
-        box.set_valign(Gtk.Align.FILL)
+        """门限 / 增益 / 缩放 + 重筛：每行一条，紧凑不占高度。"""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_valign(Gtk.Align.START)
 
-        def knobrow(title, tooltip, on_minus, on_plus):
-            head = Gtk.Box(spacing=6)
+        def row(title, tooltip, val_class, on_minus, on_plus, extra=None):
+            r = Gtk.Box(spacing=8)
             lbl = Gtk.Label(label=title)
             lbl.get_style_context().add_class("tag")
             lbl.set_xalign(0)
             lbl.set_tooltip_text(tooltip)
+            lbl.set_size_request(52, -1)
+            r.pack_start(lbl, False, False, 0)
             val = Gtk.Label(label="")
-            val.get_style_context().add_class("gval")
-            head.pack_start(lbl, False, False, 0)
-            head.pack_end(val, False, False, 0)
-            box.pack_start(head, False, False, 0)
-            ctl = Gtk.Box(spacing=4)
-            ctl.set_homogeneous(True)
+            val.get_style_context().add_class(val_class)
+            val.set_xalign(0)
+            r.pack_start(val, True, True, 0)
             for text, cb in (("−", on_minus), ("+", on_plus)):
                 b = Gtk.Button(label=text)
                 b.get_style_context().add_class("tiny")
-                b.set_size_request(56, 32)
+                b.set_size_request(38, 30)
                 b.connect("clicked", lambda _b, f=cb: f())
-                ctl.pack_start(b, True, True, 0)
-            box.pack_start(ctl, False, False, 0)
+                r.pack_start(b, False, False, 0)
+            if extra is not None:
+                r.pack_start(extra, False, False, 0)
+            box.pack_start(r, False, False, 0)
             return val
 
-        self.sq_label = knobrow("门限", "低于门限的信号不算台：滤掉干扰/弱信号",
-                                lambda: self.set_squelch(self.squelch_db() - 2),
-                                lambda: self.set_squelch(self.squelch_db() + 2))
-        self.gn_label = knobrow("增益", "调大 = 显示更弱的信号；调小 = 只看强台",
-                                lambda: self.set_gain(self.theme.get("gain", 24.0) - 4),
-                                lambda: self.set_gain(self.theme.get("gain", 24.0) + 4))
+        self.sq_label = row("门限", "低于门限的信号不算台：滤掉干扰/弱信号", "gval",
+                            lambda: self.set_squelch(self.squelch_db() - 2),
+                            lambda: self.set_squelch(self.squelch_db() + 2))
+        self.gn_label = row("增益", "调大 = 显示更弱的信号；调小 = 只看强台", "gval",
+                            lambda: self.set_gain(self.theme.get("gain", 24.0) - 4),
+                            lambda: self.set_gain(self.theme.get("gain", 24.0) + 4))
 
-        zlbl = Gtk.Label(label="缩放")
-        zlbl.get_style_context().add_class("tag")
-        zlbl.set_xalign(0)
-        box.pack_start(zlbl, False, False, 0)
-        zrow = Gtk.Box(spacing=4)
-        zrow.set_homogeneous(True)
-        for text, cb in (("−", lambda: self.zoom_step(1.6)),
-                         ("+", lambda: self.zoom_step(1 / 1.6)),
-                         ("全段", lambda: (self.zoom_reset(), self.sync_zoom_scale()))):
-            b = Gtk.Button(label=text)
-            b.get_style_context().add_class("tiny")
-            b.set_size_request(44, 32)
-            b.connect("clicked", lambda _b, f=cb: f())
-            zrow.pack_start(b, True, True, 0)
-        box.pack_start(zrow, False, False, 0)
-        self.zoom_row = zrow          # 紧凑模式下隐藏它，给频谱腾高度
+        full = Gtk.Button(label="全段")
+        full.get_style_context().add_class("tiny")
+        full.set_size_request(52, 30)
+        full.set_tooltip_text("频谱缩放回到整段 87.5–108.0 MHz")
+        full.connect("clicked", lambda *_: (self.zoom_reset(), self.sync_zoom_scale()))
+        self.zoom_row = row("缩放", "频谱横向缩放（滚轮/双击图上也能缩放）", "tag",
+                            lambda: self.zoom_step(1.6),
+                            lambda: self.zoom_step(1 / 1.6), extra=full)
 
         rescan = Gtk.Button(label="按门限重筛")
         rescan.get_style_context().add_class("tiny")
-        rescan.set_size_request(-1, 32)
+        rescan.set_size_request(-1, 30)
         rescan.set_tooltip_text("用当前门限把已存的频道重新过滤一遍")
         rescan.connect("clicked", lambda *_: self.refilter_stations())
         box.pack_start(rescan, False, False, 0)
-
-        self.sync_gainbox()
+        self.sync_gainbox()          # 首次显示就要有数字（原来只有改动时才刷新）
         return box
 
     def sync_gainbox(self):
         if not hasattr(self, "sq_label"):
             return
-        self.sq_label.set_markup("<b>%.0f</b>" % self.squelch_db())
-        self.gn_label.set_markup("<b>%.0f</b>" % float(self.theme.get("gain", 24.0)))
+        self.sq_label.set_markup("<b>%.0f</b> <small>dBm</small>" % self.squelch_db())
+        self.gn_label.set_markup("<b>%.0f</b> <small>dB</small>"
+                                 % float(self.theme.get("gain", 24.0)))
         self.spectrum_view.queue_draw()
 
     # ------------------------------------------------------------ 频道列表
@@ -2121,14 +2158,15 @@ class App(Gtk.Window):
         # 频道操作按钮：一整行 tiny 按钮（早先分三行 'fn' 按钮，占掉 ~120 px，
         # 在 paper/console 这类竖向排版的皮肤里会把最后一行挤出屏幕）。
         acts = Gtk.Box(spacing=6)
-        acts.set_homogeneous(True)
+        acts.set_homogeneous(False)
 
         def act(label, tip, cb):
             b = Gtk.Button(label=label)
             b.get_style_context().add_class("tiny")
             b.set_tooltip_text(tip)
+            b.set_size_request(74, 30)
             b.connect("clicked", lambda *_: cb())
-            acts.pack_start(b, True, True, 0)
+            acts.pack_start(b, False, False, 0)
             return b
 
         act("◀◀", "上一台（只跳信号高于门限的）", lambda: self.jump(-1))
