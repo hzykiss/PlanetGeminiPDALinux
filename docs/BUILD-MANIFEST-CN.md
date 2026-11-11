@@ -20,7 +20,7 @@
 | `gemini-info` / `gemini-health` / `gemini-audit` / `gemini-battery` | 状态/体检 |
 | `gemini-cpufreq` / `gemini-gpu-freq` / `gemini-a72-online` / `gemini-dvfsp-late-probe` / `gemini-fg-log` | 频率、A72 上电、电池采样 |
 | `gemini-output-rotate` / `gemini-display-scale` / `gemini-display-daemon` / `gemini-kde-rotation` / `gemini-brightness` / `gemini-scale-guard` / `gemini-screenshot` | 显示与截图 |
-| `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-bt` / `gemini-usb-gateway` | 网络 |
+| `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-wifi-recover` / `gemini-bt` / `gemini-usb-gateway` | 网络（`gemini-wifi-recover`：唤醒/开盖后把被 CONSYS 摘掉的 wlan0 逐级救回来，`--status` 只看现状，配置 `/etc/gemini/wifi-recover.conf`） |
 | `gemini-wifi-mac` | 钉死 WiFi 站地址（固件每次开机给随机 MAC → DHCP 每次发新 IP），由 `gemini-wifi-mac.service` 在 `gemini-wifi.service` 之前执行 |
 | `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
@@ -216,7 +216,8 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `/etc/gemini/lid-power.conf` | `MAX_DARK_SEC=900`（救生定时器秒数）、`ECO=1`；不是 gemini-* 单元的一部分，故只在此登记 |
+| `/etc/gemini/lid-power.conf` | `MAX_DARK_SEC=900`（救生定时器秒数）、`ECO=1`、`LID_KB_LOCK/LID_KB_GRACE`（开盖后 1.2 s 才解锁键盘，避开掰盖子的幽灵键）、`LID_WIFI_RECOVER=1`（开盖调 wifi-recover）；不是 gemini-* 单元的一部分，故只在此登记 |
+| `/etc/gemini/wifi-recover.conf` | `WAIT=8`（网卡缺失先等几秒）、`CONNECT_WAIT=40`（等 NM 自己连） |
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
 
 `gemini-lid-power.service` 是普通 systemd 单元（已在上面 `unit` 块里登记），
@@ -311,6 +312,7 @@ cfg etc/gemini/suspend.conf
 cfg etc/gemini/battery-profile
 cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
+cfg etc/gemini/wifi-recover.conf
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audio-jack
@@ -368,6 +370,7 @@ cmd gemini-swapfile
 cmd gemini-usb-gateway
 cmd gemini-wifi-bestap
 cmd gemini-wifi-power
+cmd gemini-wifi-recover
 cmd gemini-wifi-start
 cmd gemini-wifi-mac
 unit cpufreq-dt-order.timer

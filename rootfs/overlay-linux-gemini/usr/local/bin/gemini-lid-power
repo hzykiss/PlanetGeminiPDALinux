@@ -31,6 +31,12 @@
 #   LID_SUSPEND=0       1 = 合盖做完上面这些后真的进 s2idle（调 gemini-suspend）。
 #                       默认 0：先在电池下实测续航再打开。异常中断时开机由
 #                       gemini-suspend-guard 自动把它改回 0（防反复挂死）。
+#   LID_KB_GRACE=1.2    开盖后**等这么久再解锁键盘**（秒，0 = 立刻解锁）。掰开盖子
+#                       的那一下、以及驱动刚 bind 的头几次扫描都会带来"幽灵按键"，
+#                       实测会在聚焦窗口里冒出一串字符（2026-11-11 用户报的）。
+#   LID_WIFI_RECOVER=1  开盖后调 gemini-wifi-recover 把可能消失的 wlan0 救回来。
+#                       s2idle 返回后个别情况下 CONSYS 恢复不过来，netdev 被摘掉，
+#                       NM 里连 Wi-Fi 设备都没有（2026-11-11 用户报的）。
 #   LID_KB_LOCK=1       合盖时把内置键盘的驱动 unbind（开盖再 bind）——合盖后机身会
 #                       压住键盘，实测会不停往当前窗口灌字符（2026-11-09 用户报的）。
 #                       只动 keyboard-matrix（AW9523 矩阵键盘），电源键（mtk-pmic-keys）
@@ -57,6 +63,8 @@ LID_CPU_PARK=cap
 LID_WIFI=0
 LID_BT=0
 LID_KB_LOCK=1
+LID_KB_GRACE=1.2
+LID_WIFI_RECOVER=1
 LID_SUSPEND=0
 GPU_DEV=/sys/class/devfreq/13040000.gpu
 # 老版本只有一个 LID_RADIO 总开关，保留兼容
@@ -132,6 +140,24 @@ kbd_unlock() {
 		# bind 失败时留着标记，让 status / 下次开盖继续重试
 		log "警告：解锁键盘失败（bind $KBD_DEV）——可用 gemini-lid-power opened 重试"
 	fi
+}
+
+# 开盖时不要立刻解锁：盖子掰开的过程中压着的按键、以及驱动刚 bind 时的头几次
+# 扫描（aw9523 的 i2c regcache 同步与扫描并发会读回 OUT 寄存器内容，见 AGENTS 里
+# "幽灵键"那条）都会变成真按键，灌进当前聚焦的输入框。等 KBD_GRACE 秒再 bind，
+# 这期间键盘根本不存在，事件无处可去。
+kbd_unlock_later() {
+	kbd_locked || return 0
+	case "${LID_KB_GRACE:-0}" in
+	''|0|0.0|0.00) kbd_unlock; return 0 ;;
+	esac
+	# 后台等，别把开盖（点亮度、恢复频率）卡住；期间若又合上盖就放弃
+	(
+		sleep "${LID_KB_GRACE}" 2>/dev/null || sleep 1
+		[ -f "$STATE" ] && exit 0            # 又合上了（STATE 是"合盖中"标记）
+		/usr/local/bin/gemini-lid-power bindkbd
+	) >/dev/null 2>&1 &
+	log "开盖：键盘 ${LID_KB_GRACE}s 后再解锁（避开掰盖子和首次扫描的幽灵键）"
 }
 
 # ---- 深省电：GPU 停低频档 / 大核压底或下线 / 可选关无线 -------------------
@@ -243,6 +269,10 @@ do_closed() {
 		return 0
 	fi
 
+	# 第一件事就锁键盘：合上盖子的动作本身就会压到按键，而下面点亮 0、深省电
+	# （nmcli/systemctl 各要几百毫秒）要跑 1-3 秒，这段窗口以前是全开的。
+	kbd_lock
+
 	local b
 	if b=$(cur_bright); then
 		printf '%s\n' "$b" > "$STATE"
@@ -290,14 +320,20 @@ do_opened() {
 		log "开盖：没有记录的亮度，保持当前亮度不动"
 	fi
 	deep_off
-	kbd_unlock
+	kbd_unlock_later
 	cpu_mode full
 	cancel_restore
+	# 唤醒/开盖后 wlan0 偶尔整个消失（CONSYS 没恢复，netdev 被摘掉），
+	# 交给 gemini-wifi-recover 处理：网卡在就只确认连接，不在就重载驱动。
+	if [ "${LID_WIFI_RECOVER:-1}" = 1 ] && [ -x /usr/local/bin/gemini-wifi-recover ]; then
+		( /usr/local/bin/gemini-wifi-recover -q >/dev/null 2>&1 & )
+	fi
 }
 
 case "${1:-status}" in
 closed)  shift; do_closed "$@" ;;
 opened)  do_opened ;;
+bindkbd) kbd_unlock ;;          # 内部用：延迟解锁键盘的那一步
 test)
 	secs=${2:-120}
 	log "测试模式：合盖 ${secs}s 后自动恢复"
@@ -318,6 +354,8 @@ status)
 	echo "最长黑屏 : ${MAX_DARK_SEC}s（$CONF）"
 	echo "深省电   : $([ "$LID_DEEP" = 1 ] && echo "开 (GPU=$LID_GPU_PARK 大核=$LID_CPU_PARK 关WiFi=$LID_WIFI 关蓝牙=$LID_BT)" || echo 关)"
 	echo "真休眠   : $([ "${LID_SUSPEND:-0}" = 1 ] && echo "开（合盖进 s2idle）" || echo 关)"
+	echo "锁键盘   : $([ "$LID_KB_LOCK" = 1 ] && echo "开（开盖后 ${LID_KB_GRACE}s 解锁）" || echo 关)"
+	echo "唤醒救网 : $([ "${LID_WIFI_RECOVER:-1}" = 1 ] && echo 开 || echo 关)"
 	if [ -f "$DEEP_STATE" ]; then
 		echo "深省电状态: $(tr '\n' ' ' < "$DEEP_STATE")"
 	fi

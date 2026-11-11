@@ -170,6 +170,11 @@ do_enter() {
 	rtc_clear
 	bail_cancel
 	mtu3_on
+	# 醒后把可能被摘掉的 wlan0 救回来（合着盖被 RTC 叫醒时也要能 ssh 进来）。
+	# 非阻塞：网卡在就只确认连接，不在才重载驱动，最坏要几十秒。
+	if [ -x /usr/local/bin/gemini-wifi-recover ]; then
+		( /usr/local/bin/gemini-wifi-recover -q >/dev/null 2>&1 & )
+	fi
 	if [ $rc -eq 0 ]; then state_ok; else state_died; fi
 	do_verify
 	return $rc

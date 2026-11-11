@@ -110,3 +110,58 @@ bluetoothctl show | head -3          # 蓝牙适配器还在（合盖时没关�
 为什么真休眠时要跳过 GPU/大核/无线电：s2idle 把 SoC 整个停下来了，这些动作纯属多余，
 而且关了 WiFi 就再也远程连不回来了。深省电**没有删除**——没有休眠时它仍是唯一的省电手段，
 并且带着 15 分钟救生定时器（黑屏不动会自动点亮）和键盘锁。
+
+## 合盖休眠后 Wi-Fi 网卡消失 / 开盖冒出一串字符（2026-11-11 用户报，已修）
+
+### 1. 网卡消失：不是"没连上"，是 netdev 被摘掉了
+
+判定方法（下次直接照抄）：
+
+```bash
+ip -br link | grep -E "wlan|rax"          # 没有 wlan0
+cat /sys/bus/platform/devices/180f0000.wifi/net/*   # 空
+nmcli device status                        # 连 Wi-Fi 设备都不列
+journalctl -k -b | grep -iE "consys|mt6797-wifi|HIF|terminal TX"
+```
+
+`nmcli radio wifi on` 救不回来，因为它只管 NM 自己的开关，不会重建内核设备。
+
+机理：WiFi/BT/GNSS/FM 共用 CONSYS（mt6797-consys 模块）。s2idle 返回时 CONSYS
+偶尔恢复不过来，`mt6797-wifi` 连续 HIF 报错后走 `radio_fence()` 把 netdev 注销；
+平台设备（`180f0000.wifi`）还在但不会自动 re-probe，于是整场都没有网卡。
+以前开盖路径只做"亮度/频率/键盘"，没有任何人管 WiFi（`deep_off` 里的
+`nmcli radio wifi on` 只对"深省电把 radio 关了"有效，对 netdev 消失无效）。
+
+修法：新脚本 `/usr/local/bin/gemini-wifi-recover`，逐级升级：
+
+1. `WAIT=8` 秒内等驱动自愈（多数情况是 40-60 s 内自己回来）；
+2. 不行就 `modprobe -r mt6797-wifi` + 重跑 `gemini-wifi-start`（重下固件、等 netdev）；
+3. 再不行才连 CONSYS 一起 reload（最后手段，蓝牙会跟着重启，随后自动 `gemini-bt ensure`）；
+4. 网卡回来了但没连上 → `nmcli radio wifi on`，`CONNECT_WAIT=40` 秒后主动 `device connect`。
+
+调用点：`gemini-lid-power opened`（开盖，`LID_WIFI_RECOVER=1`）和
+`gemini-suspend do_enter` 醒后（合着盖被 RTC 叫醒也要能 ssh 进来）；两边都可能触发，
+脚本里用 `flock /run/gemini-wifi-recover.lock` 串行化，且网卡在时只做一次连接确认（几乎不耗时）。
+只读诊断：`gemini-wifi-recover --status`；配置 `/etc/gemini/wifi-recover.conf`。
+
+### 2. 开盖冒字符：两个窗口，一个是"合盖时没锁键盘"，一个是"解锁太早"
+
+回看 `gemini-lid-power` 原来的顺序：`do_closed` 里 `kbd_lock` 排在**最后**——
+先写背光 0，再跑 `deep_on`（`nmcli radio wifi off`、`systemctl stop bluetooth`，
+各几百毫秒），最后才 unbind 键盘。合上盖子的那 1-3 秒里键盘是活的，盖子压住的
+按键就进了当前聚焦的输入框（FM 的"直接输入 MHz"、终端、KRunner……）。
+开盖时又立刻 `bind`，掰盖子的动作 + 驱动刚 probe 的头几次扫描（aw9523 的
+regcache 同步和扫描并发会读回 OUT 寄存器内容，就是 AGENTS 里"幽灵键"那条）
+继续往里灌。
+
+改成两件事：
+
+- `do_closed` **第一件事**就 `kbd_lock`（在写背光之前）；
+- 开盖改成 `kbd_unlock_later`：`LID_KB_GRACE`（默认 **1.2 s**）之后才 bind，
+  这期间键盘设备根本不存在，事件无处可去；后台任务会先检查
+  `/run/gemini-lid-power.state`（合盖标记），期间又合上就放弃解锁。
+  内部命令 `gemini-lid-power bindkbd` 就是"延迟到点后 bind"那一步。
+
+`gemini-lid-power status` 现在会多打两行：`锁键盘: 开（开盖后 1.2s 解锁）`、
+`唤醒救网: 开`。嫌开盖后 1.2 秒打不了字就把 `LID_KB_GRACE` 调小（0 = 立刻解锁），
+嫌字符还是漏就调大到 2。
