@@ -12,7 +12,8 @@
 > **2.4 GHz + 5 GHz WiFi**、经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；
 > 桌面已跑到 **KDE Plasma（中文 + fcitx5）/ Kali XFCE / niri / Hyprland / XFCE /
 > NextKDE（Quickshell shell，主机交叉编译预装）**，
-> 2160×1080 横屏、RDP 与截图可用；**缺 cpuidle/suspend**（故已屏蔽系统睡眠）、BLE 配对连接、
+> 2160×1080 横屏、RDP 与截图可用；**休眠已可用（s2idle，合盖真休眠可选）**，仍缺 cpuidle 深睡、
+> BLE 配对连接、
 > 蜂窝基带/GPS/摄像头。**整块键盘（含 Esc 与 Fn 层）已全部实测通过**。
 >
 > 两套可刷镜像：`make arch-x25-spflash`（Arch，KDE 桌面）、`make kali-image`（Kali
@@ -256,13 +257,15 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | 缺口 | 影响 | 状态 |
 | --- | --- | --- |
 | **cpuidle** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有更深的省电态 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md` |
-| **suspend/resume** | 合盖不睡眠；`systemctl suspend` 会被 cleanly 拒绝 | 已将 `sleep/suspend/hibernate/hybrid-sleep.target` **mask**，避免"睡死" |
+| ~~suspend/resume~~ | ✅ **s2idle 可用**（2026-11-09 打通，2026-11-12 补齐合盖循环）：`echo freeze` 进出正常，RTC 唤醒、硬件看门狗、醒后兜底三道保险；合盖可选"真休眠"（默认只做合盖省电） | 见 `docs/SUSPEND-CN.md`。vendor 的 `mem` 深睡仍会挂死；`systemctl suspend` 目标仍 mask，统一走 `gemini-suspend` |
 | ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
 | ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，现测 5 GHz **46 / 29 Mbit/s**（RX/TX）、2.4 GHz **47 / 26** | 硬件原始上限 433 Mbit/s（VHT80），但驱动只到 HT40 且固件每帧一次中断（≈4000 帧/s，空口只用到 1/3）→ 现实上限 ~45–50 Mbit/s，发端 A-MPDU 会让 TCP 崩，未启用；见 `docs/WIFI-RATE-CN.md` §8 |
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
-| **GNSS / FM / 摄像头** | 无定位、无 FM、无拍照 | 无驱动 |
+| ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；九个频点（90.9–91.2、103.8–104.2 MHz）驱动拒绝 |
+| ~~摄像头~~ | ✅ **前摄可抓帧**（2026-11-08）：Hi-556 + mt6797-seninf，`/dev/video2` 2592×1944 Bayer | 未去马赛克（灰度），后摄无模块 |
+| **GNSS** | ⚠️ DSP 已跑起来（`gemini-gnssd` 灌镜像、每秒出测量帧），**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md` |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
 | ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
@@ -316,7 +319,9 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
   nvdata、protect1/2、GPT；
 - 模式只用 `Download Only`，不要 `Format All + Download` / `Firmware Upgrade`；
 - 首次操作前务必按 [docs/FLASHING.md](docs/FLASHING.md) 做备份；
-- `suspend` 未实现，镜像已 mask 睡眠入口；`cpuidle` 未实现时设备空闲更热更耗电；
+- 休眠是 **s2idle**（`gemini-suspend`），睡眠入口仍 mask，合盖由 `gemini-lid-power` 负责；
+  唤醒后 USB 网卡（usb0）会自动恢复（重新探测 fusb301），WiFi 需 10–40 s 重连；
+- `cpuidle` 未实现时设备空闲更热更耗电；
 - 蓝牙「上电」（`gemini-bt power on`）会跑厂商初始化序列，历史上曾卡死过一次；
   现在驱动默认不自动上电（BlueZ `AutoEnable=false`），出问题只需断电重启。
 

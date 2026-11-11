@@ -294,3 +294,57 @@ systemd 就把整个 cgroup 杀掉 → 那 1.2 s 的延时进程静默消失，*
 3. **剩下的那次断开是驱动自己的**：s2idle resume 时 `wiphy_suspend/resume` 会掉关联
    （`CTRL-EVENT-DISCONNECTED … reason=3 locally_generated=1`），用户态改不了。
    实测现在是一次断开 + 一次重连（约 11 s），日志里不再有 `radio-control` 和 bestap 的插队。
+
+## 唤醒后 USB 网卡（usb0）不回来 = fusb301 不再上报角色（2026-11-12 定案）
+
+**现象**：合盖真休眠 → 开盖醒来后 `usb0` 消失 / 只剩 link-local / 主机 `lsusb` 里看不到
+`0525:a4a2`（RNDIS gadget）；`cat /sys/class/udc/11271000.usb/state` 是 `not attached`；
+插拔线也不一定救回来。
+
+**根因**（两层）：
+
+1. 睡之前必须解绑 `mtu3`（否则 `ip sleep failed -EBUSY`），醒来 `mtu3_on` 重新绑定。
+   重新绑定会**重新注册一个 usb role switch**，并先 `usb_udc_vbus_handler(&mtu->g, false)`，
+   也就是"先当成没插"。
+2. 告诉它"插着"的是左口的 **fusb301**（Type-C CC 控制器，i2c `1-0025`），它通过同一个
+   role switch 报 `USB_ROLE_DEVICE`——但**只在状态变化时上报**，此时它的缓存已经是
+   device，于是永不重报 → `mtu3->vbus_active` 一直为 0 → gadget 不拉 D+ →
+   `udc = not attached` → `usb0` 不出现，主机什么都看不到。
+
+**验证方式**（不需要重启）：手工弹一次 fusb301
+
+```bash
+echo 1-0025 > /sys/bus/i2c/drivers/fusb301/unbind; sleep 1
+echo 1-0025 > /sys/bus/i2c/drivers/fusb301/bind
+# 立刻：udc = configured、内核打印 "gadget (super-speed) pullup D+"、
+#       主机 lsusb 出现 0525:a4a2 Netchip RNDIS
+```
+
+**修法**（`gemini-suspend`）：
+
+- `do_enter` 醒来后依次：`mtu3_on`（绑回控制器）→ **`fusb301_bounce`**（unbind/bind
+  一次，让它重新探测并重报角色）→ **`usb0_readdr`**（把 `usb0` 的地址补回来；
+  usb0 的 10.15.x 地址本来是 **initramfs** 按 eMMC 序列号给的，休眠一轮就丢了，
+  没有它 `usb0` 有接口却 ping 不通）。
+- 地址映射与 `initramfs/init` 一致：A(`0x22da8f3a`)=`10.15.19.82/24`、B(`0x5b3ff93b`)=`10.15.20.83/24`。
+- 配置（`/etc/gemini/suspend.conf`）：`SUSPEND_BOUNCE_FUSB301=1`（关掉=0 不建议）、
+  `SUSPEND_FUSB301_DEV=1-0025`。
+
+**实测（B，2026-11-12 02:4x，RTC 60 s）**：
+
+```
+已解绑 mtu3 → 进入 s2idle → 从 s2idle 返回 rc=0 → 已重新绑定 mtu3
+已重新探测 fusb301（重报 Type-C 角色，USB 网卡随之恢复）
+usb0 已补回地址 10.15.20.83/24（serial=0x5b3ff93b）
+唤醒后: udc=configured  usb0=10.15.20.83/24  亮度=1023  键盘=1
+主机: 10.15.20.83 ping 通 ✓   lsusb: 0525:a4a2 Netchip RNDIS ✓
+```
+
+另外两条相关事实：
+
+- 醒来后 **WiFi 必然掉一次**重连（驱动在 s2idle resume 时 `wiphy_suspend/resume`，
+  `CTRL-EVENT-DISCONNECTED reason=3 locally_generated=1`），用户态改不了；
+  已经把 `nm_on`（不再无脑 `nmcli radio wifi on`）和 `gemini-wifi-bestap`
+  （NM 正在 connecting 时不再插队）改成不添乱，实测一次断开 + ~11 s 重连。
+- 若 fusb301 自己的轮询卡住，journal 会刷 `fusb301 1-0025: failed to poll Type-C status: -95`
+  （`dev_warn_ratelimited`），同样靠上面那次 bounce 恢复。
