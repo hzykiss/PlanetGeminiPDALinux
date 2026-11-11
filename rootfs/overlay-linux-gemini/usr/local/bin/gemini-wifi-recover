@@ -10,6 +10,14 @@
 # s2idle 返回时偶尔恢复不过来，驱动连续 HIF 报错后走 radio_fence，把 netdev
 # 摘掉；平台设备留下但不会自动 re-probe，所以整场都没有网卡。
 #
+# ⚠️ 关键实测（2026-11-11，设备 B）：如果内核日志里出现
+#      failed to start verified WLAN firmware: -71 / -108
+#      failed terminal CONSYS/STP bring-up: -EALREADY
+#    那就已经进了 radio_fence —— 驱动把 CONSYS/STP 判死，**软件救不回来**
+#    （重载 mt6797-wifi 没用；连 mt6797-consys 一起重载后 STP 报 -EALREADY，
+#    仍然没有 netdev），只有重启。所以本脚本不做无意义的反复重载，检测到
+#    fence 就直接给出结论；想让它自动重启就设 RECOVER_REBOOT=1。
+#
 # 这个脚本按"越来越重"的顺序试：
 #   1) 先等几秒（多数情况是驱动还在自愈，40-60 s 内会自己回来）
 #   2) 没有就 `modprobe -r mt6797-wifi` + 重新 gemini-wifi-start（重下固件）
@@ -28,14 +36,26 @@ set -u
 CONF=/etc/gemini/wifi-recover.conf
 WAIT=8
 CONNECT_WAIT=40
+RECOVER_REBOOT=0        # 1 = 判定成 radio_fence（软件救不回）时自动重启
 QUIET=0
 TAG=gemini-wifi-recover
 
 [ -r "$CONF" ] && . "$CONF"
 
-log() { [ "$QUIET" = 1 ] || logger -t "$TAG" -- "$*" 2>/dev/null; [ "$QUIET" = 1 ] || echo "$*" >&2; }
+# 注意：-q 只压掉 stdout/stderr，**journald 一定要写** —— 开盖时 do_opened 就是带 -q 调的，
+# 第一版连日志一起吞了，事后完全查不到救网卡到底做了哪几步（2026-11-11 踩到）。
+log() {
+	logger -t "$TAG" -- "$*" 2>/dev/null || true
+	[ "$QUIET" = 1 ] || echo "$*" >&2
+}
 
 PDEV=/sys/bus/platform/devices/180f0000.wifi
+
+fenced() {
+	# CONSYS/STP 被判死的特征日志（最近一次开机）
+	journalctl -k -b --no-pager -o cat 2>/dev/null | tail -400 | \
+		grep -qE "failed terminal CONSYS/STP bring-up|failed to start verified WLAN firmware: -(71|108)|failed WLAN initialization"
+}
 
 netdev() {
 	local c
@@ -50,7 +70,7 @@ netdev() {
 	return 1
 }
 
-wait_netdev() { # <秒>
+wait_netdev() { # <秒> —— 等 netdev 出现
 	local n=$1
 	while [ "$n" -gt 0 ]; do
 		netdev >/dev/null 2>&1 && return 0
@@ -146,7 +166,11 @@ fi
 
 # 第 3 步：连 CONSYS 一起 reload（WiFi/BT/GNSS 共用的射频块，蓝牙会跟着重启）
 log "警告：只重载 WiFi 无效，连 CONSYS 一起 reload"
-for m in mt6797-wifi mt6797_wifi mt6797-consys mt6797_consys; do
+# mt6797_consys 被 4 个模块引用（hci_mt6797 / radio_mt6797 / gnss_mtk_consys /
+# mt6797_btif_pio_platform），不先摘掉它们就永远 "Module is in use"。
+systemctl stop bluetooth gemini-gnss 2>/dev/null || true
+for m in mt6797-wifi mt6797_wifi btmtk hci_mt6797 gnss_mtk_consys radio_mt6797 \
+         mt6797-btif-pio-platform mt6797-consys mt6797_consys; do
 	modprobe -r "$m" 2>/dev/null || true
 done
 sleep 1
@@ -169,5 +193,17 @@ if wait_netdev 15; then
 	exit $?
 fi
 
-log "✗ 三层都失败：网卡仍然没有（建议重启；也可以看 dmesg 里的 mt6797-wifi/consys 报错）"
+if fenced; then
+	log "✗ 判定为 radio_fence（CONSYS/STP 被判死，日志有 -71/-108 或 EALREADY）："
+	log "   软件救不回来，需要重启。可以设 RECOVER_REBOOT=1 让它自动重启。"
+	if [ "${RECOVER_REBOOT:-0}" = 1 ]; then
+		log "RECOVER_REBOOT=1：30 秒后重启（gemini-wifi-recover 自动恢复）"
+		systemd-run --on-active=30 --unit=gemini-wifi-recover-reboot \
+			--timer-property=AccuracySec=1s /usr/bin/systemctl reboot >/dev/null 2>&1 \
+			|| ( sleep 30; /usr/bin/systemctl reboot ) &
+		exit 2
+	fi
+	exit 2
+fi
+log "✗ 网卡仍然没有（不是已知的 fence 特征，建议重启并留意 dmesg 里的 mt6797 报错）"
 exit 1

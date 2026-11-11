@@ -132,11 +132,35 @@ journalctl -k -b | grep -iE "consys|mt6797-wifi|HIF|terminal TX"
 以前开盖路径只做"亮度/频率/键盘"，没有任何人管 WiFi（`deep_off` 里的
 `nmcli radio wifi on` 只对"深省电把 radio 关了"有效，对 netdev 消失无效）。
 
-修法：新脚本 `/usr/local/bin/gemini-wifi-recover`，逐级升级：
+**真凶（2026-11-12 在 B 上挖到底）**：合盖省电里原来用的是
+`nmcli radio wifi off`（= rfkill block）。开盖 `nmcli radio wifi on` 时驱动要**重新下载
+WLAN 固件**，这一步会偶发失败：
+
+```
+mt6797-wifi 180f0000.wifi: failed to start verified WLAN firmware: -71 (EPROTO)
+mt6797-wifi 180f0000.wifi: error -ESHUTDOWN: failed WLAN initialization
+mt6797-consys 18070000.consys: error -EALREADY: failed terminal CONSYS/STP bring-up
+```
+
+驱动随即 `radio_fence()`：CONSYS/STP 被判死，netdev 摘掉（`/sys/class/net` 只剩 `lo usb0`）。
+实测**软件不可恢复**：`modprobe -r mt6797-wifi` 重装只得到 `-71/-108`；把
+`mt6797-consys` 也一起卸载重装（它被 `hci_mt6797`/`radio_mt6797`/`gnss_mtk_consys`/
+`mt6797_btif_pio_platform` 四个模块占着，先 `systemctl stop bluetooth gemini-gnss` 再逐个
+`modprobe -r` 才卸得掉）之后，STP 直接报 `-EALREADY`，仍然没有 netdev。**只有重启能救。**
+
+所以真正的修法是"别关射频"：合盖改成 `nmcli device disconnect wlan0`
+（芯片进低功耗、固件和关联状态都还在，开盖 `nmcli --wait 3 device connect wlan0` 立刻回来，
+不需要重下固件）。日志现在会打
+`深省电：WiFi 已断开（wlan0，射频保持初始化，避免重下固件）` /
+`开盖：WiFi 已发起重连（wlan0）`。只有 disconnect 不可用时才退回 `radio off`，并明确标注风险。
+
+兜底：`/usr/local/bin/gemini-wifi-recover`，逐级升级：
 
 1. `WAIT=8` 秒内等驱动自愈（多数情况是 40-60 s 内自己回来）；
 2. 不行就 `modprobe -r mt6797-wifi` + 重跑 `gemini-wifi-start`（重下固件、等 netdev）；
-3. 再不行才连 CONSYS 一起 reload（最后手段，蓝牙会跟着重启，随后自动 `gemini-bt ensure`）；
+3. 再不行才连 CONSYS 一起 reload（最后手段，蓝牙会跟着重启，随后自动 `gemini-bt ensure`）。
+   **先查 fence 特征**（`-71`/`-108`/`EALREADY`）：命中就直接判定"需要重启"、跳过无用重载，
+   以免白白断掉蓝牙；`RECOVER_REBOOT=1` 可让它 30 s 后自动重启；
 4. 网卡回来了但没连上 → `nmcli radio wifi on`，`CONNECT_WAIT=40` 秒后主动 `device connect`。
 
 调用点：`gemini-lid-power opened`（开盖，`LID_WIFI_RECOVER=1`）和
@@ -156,11 +180,21 @@ regcache 同步和扫描并发会读回 OUT 寄存器内容，就是 AGENTS 里"
 
 改成两件事：
 
-- `do_closed` **第一件事**就 `kbd_lock`（在写背光之前）；
+- `do_closed` **第一件事**就 `kbd_lock`（在写背光之前；`kbd_lock` 现在幂等，
+  重复调用不会再报 "unbind 返回错误"）；
 - 开盖改成 `kbd_unlock_later`：`LID_KB_GRACE`（默认 **1.2 s**）之后才 bind，
   这期间键盘设备根本不存在，事件无处可去；后台任务会先检查
   `/run/gemini-lid-power.state`（合盖标记），期间又合上就放弃解锁。
   内部命令 `gemini-lid-power bindkbd` 就是"延迟到点后 bind"那一步。
+
+实测（B，`tools/lid/lidsim.py` 模拟）：合盖 `亮度 1023→0`、键盘立刻消失、`wlan0` **保持存在**
+（`nmcli` 状态 `disconnected`）、radio 仍 enabled；开盖 1.26 s 后键盘回来、
+`wifi 已连上：wlan0`，全程 netdev 没有消失。
+⚠️ `lidsim.py` 的用法：模拟"开盖"要跑 `lidsim.py opened`（它先发相反值再发目标值）；
+只跑 `closed` 然后让 sim 退出**不会**产生"开盖"事件（内核只是销毁 uinput 设备，
+真 lid 还在，watcher 不会触发 `opened`）——测开盖直接 `gemini-lid-power opened` 更准。
+另外 `kbd_unlock_later` 必须排在 `deep_off` 之前：`deep_off` 里的 `nmcli connect`
+会阻塞 3-6 s，放前面会让键盘晚 8 秒才回来（踩过）。
 
 `gemini-lid-power status` 现在会多打两行：`锁键盘: 开（开盖后 1.2s 解锁）`、
 `唤醒救网: 开`。嫌开盖后 1.2 秒打不了字就把 `LID_KB_GRACE` 调小（0 = 立刻解锁），
