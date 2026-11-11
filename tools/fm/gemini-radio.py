@@ -1781,10 +1781,13 @@ class App(Gtk.Window):
             left.pack_start(self.spectrum_view, True, True, 0)
             self.info.set_size_request(-1, 84)
             left.pack_start(self.info, False, False, 0)
-            self.meter.set_size_request(-1, 148)
-            right.pack_start(self.meter, False, False, 0)
-            right.pack_start(self.gainbox, False, False, 0)
-            right.pack_start(self.stationlist, True, True, 0)
+            # 底部的空白条：右列因此比左列短一截（用户要求"左列面板长于右列"）
+            self.right_pad = Gtk.Box()
+            self.right_pad.set_size_request(-1, 26)
+            right.pack_start(self.meter, False, False, 0)      # 信号表在上
+            right.pack_start(self.gainbox, False, False, 0)     # 门限/增益/缩放
+            right.pack_start(self.stationlist, True, True, 0)    # 频道列表吃掉余高
+            right.pack_end(self.right_pad, False, False, 0)     # 底部空白：右列比左列短
 
         self.body.set_size_request(-1, -1)
         self.body.show_all()
@@ -1807,34 +1810,71 @@ class App(Gtk.Window):
             mode = "mid"
         if alloc.width < 900 or alloc.height < 560:
             mode = "small"
-        if mode == self._size_mode:
+        # 内容区高度 = 窗口高 - 顶栏（顶栏高度随换行变化，直接量）
+        top = self.topscroll.get_allocated_height() if hasattr(self, "topscroll") else 56
+        body_h = max(200, alloc.height - top - 26)
+        self._win_w = alloc.width
+        # 面板尺寸全部按高度比例算，所以高度变了也要重算（只比档位不够）
+        bucket = body_h // 40
+        if mode == self._size_mode and bucket == getattr(self, "_size_bucket", -1):
             return
-        self._size_mode = mode
+        self._size_mode, self._size_bucket, self._body_h = mode, bucket, body_h
         self.apply_responsive(mode)
 
+    def body_height(self):
+        """内容区可用高度（窗口高 - 顶栏 - 边距），未知时按默认窗口估一个。"""
+        h = getattr(self, "_body_h", 0)
+        return h if h > 200 else 698
+
     def apply_responsive(self, mode):
+        """所有面板都跟着窗口缩放（用户要求：不能只有左边的面板会变）。
+
+        竖向按内容区高度取比例，横向按窗口宽度取比例：
+          左列 LCD ~30% 高、频谱吃掉剩余（左列最长）
+          右列 S 表 ~22% 高、门限/增益固定、频道列表吃掉剩余，底部再留 26 px，
+          所以右列总是比左列短一截。
+        """
         compact = mode != "wide"
         tiny = mode == "small"
+        h = self.body_height()
+        w = getattr(self, "_win_w", 1600)
+        layout = self.skin()["layout"]
+        frac = 0.34 if layout == "paper" else (0.28 if layout == "console" else 0.30)
         if hasattr(self, "lcd"):
-            self.lcd.set_size_request(-1, 150 if tiny else (200 if compact else 240))
+            self.lcd.set_size_request(-1, max(140, min(300, int(h * frac))))
         if hasattr(self, "spectrum_view"):
-            cur = self.skin()["layout"]
-            base = {"paper": 150, "console": 200, "tiles": 300}.get(cur, 300)
-            self.spectrum_view.set_size_request(-1, max(110, base // 2) if compact else base)
+            base = {"paper": 150, "console": 200, "tiles": 300}.get(layout, 300)
+            full = max(110, min(base, int(h * 0.34)))
+            self.spectrum_view.set_size_request(-1, max(110, full // 2) if compact else full)
         if hasattr(self, "zoom_row"):
             self.zoom_row.set_visible(not compact)
         if hasattr(self, "info"):
+            self.info.set_size_request(-1, 64 if compact else 84)
             self.info.set_visible(not compact)
         if hasattr(self, "meter"):
+            self.meter.set_size_request(-1, max(110, min(210, int(h * 0.22))))
             self.meter.set_visible(not tiny)
         if hasattr(self, "tileboard"):
-            self.tileboard.set_size_request(-1, 180 if compact else 250)
+            self.tileboard.set_size_request(-1, max(150, min(280, int(h * 0.34))))
         if hasattr(self, "stationlist"):
             sw = getattr(self, "list_scroller", None)
             if sw is not None:
-                sw.set_min_content_height(60 if tiny else (90 if compact else 110))
+                sw.set_min_content_height(max(70, min(210, int(h * 0.20))))
         if hasattr(self, "right_col"):
-            self.right_col.set_size_request(320 if compact else 440, -1)
+            self.right_col.set_size_request(
+                max(270, min(400, int(w * 0.235))), -1)
+        if hasattr(self, "right_pad"):
+            self.right_pad.set_size_request(-1, 12 if compact else 26)
+        self._apply_extra_css(mode)
+
+    def _apply_extra_css(self, mode):
+        """档位影响的 CSS（紧凑时按钮更矮，省出纵向空间）。"""
+        p = Gtk.CssProvider()
+        css = ("button.fn { min-height: %dpx; padding: 0 12px; }"
+               % (40 if mode == "wide" else 34))
+        p.load_from_data(css.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
 
     # ------------------------------------------------------------ 键盘快捷键
     def on_key(self, _w, ev):
