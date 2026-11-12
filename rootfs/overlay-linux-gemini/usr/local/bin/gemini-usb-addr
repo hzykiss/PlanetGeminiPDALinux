@@ -1,0 +1,67 @@
+#!/bin/bash
+# gemini-usb-addr —— 保证 RNDIS 网卡 usb0 始终带着该有的 IPv4。
+#
+# 为什么需要：usb0 的地址**只在 initramfs 里**按 eMMC 序列号配一次
+# （A 0x22da8f3a → 10.15.19.82/24，B 0x5b3ff93b → 10.15.20.83/24）。
+# 运行期只要 USB 重新枚举（拔插线、s2idle 后 fusb301 重探测、mtu3 重新绑定），
+# 网卡会被内核重建，地址就没了 —— 于是主机能 ping 不到，ssh 也进不去，
+# 看起来像"设备死了"，其实只是没有 IP（2026-11-12 就为此白等了两小时）。
+# NetworkManager 不管 usb0（99-gemini.conf 里把它设成 unmanaged），所以必须自己补。
+#
+# 由 gemini-usb-addr.timer 每 20 s 调一次，幂等、几乎不花钱。
+set -u
+IFACE=${USB_IFACE:-usb0}
+SERIAL_FILE=/sys/block/mmcblk0/device/serial
+
+log() { command -v logger >/dev/null 2>&1 && logger -t gemini-usb-addr -- "$*"; [ -t 2 ] && echo "$*" >&2; }
+
+addr_for_serial() {
+	local s
+	s=$(cat "$SERIAL_FILE" 2>/dev/null || echo "")
+	case "$s" in
+	0x5b3ff93b) echo "10.15.20.83/24" ;;
+	*)          echo "10.15.19.82/24" ;;
+	esac
+}
+
+status() {
+	if [ ! -e "/sys/class/net/$IFACE" ]; then
+		echo "usb0: 不存在（gadget 未枚举）"
+		return 1
+	fi
+	local a
+	a=$(ip -4 -br addr show dev "$IFACE" 2>/dev/null | awk '{print $3}')
+	if [ -n "$a" ]; then
+		echo "usb0: $a ✓"
+		return 0
+	fi
+	echo "usb0: 无 IPv4（应为 $(addr_for_serial)）"
+	return 1
+}
+
+apply() {
+	[ -e "/sys/class/net/$IFACE" ] || return 0        # gadget 没枚举，什么都不做
+	# 注意 `ip -br` 的输出里没有 "inet" 字样（只有 "usb0 UP 10.15.19.82/24"），
+	# 早先写成 grep 'inet ' 的版本永远匹配不到，于是每 20 s 重复 replace 一次地址。
+	ip -4 -br addr show dev "$IFACE" 2>/dev/null \
+		| grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/' && return 0
+	local want
+	want=$(addr_for_serial)
+	ip link set "$IFACE" up 2>/dev/null
+	if ip addr replace "$want" dev "$IFACE" 2>/dev/null; then
+		log "已补回地址 $want（serial=$(cat "$SERIAL_FILE" 2>/dev/null)）"
+	else
+		log "补地址 $want 失败"
+		return 1
+	fi
+	# 顺手把默认路由补回来（主机侧 10.15.x.1 在的时候才有意义）
+	if command -v gemini-usb-gateway >/dev/null 2>&1; then
+		ip route show default | grep -q . || gemini-usb-gateway >/dev/null 2>&1
+	fi
+}
+
+case "${1:-apply}" in
+apply)  apply ;;
+status) status ;;
+*)      echo "用法: gemini-usb-addr {apply|status}"; exit 2 ;;
+esac

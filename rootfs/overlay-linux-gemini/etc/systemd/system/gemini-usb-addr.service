@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep the RNDIS usb0 interface addressed (survives USB re-enumeration)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-usb-addr apply
+# 失败不影响开机（比如压根没插 USB 线）
+SuccessExitStatus=0 1

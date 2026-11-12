@@ -103,6 +103,21 @@ set_bright() {
 	[ "$1" -le "$max" ] || set -- "$max"
 	printf '%s\n' "$1" > "$d/brightness" 2>/dev/null || return 1
 	printf '%s\n' "$1" > "$d/brightness" 2>/dev/null || true
+	# 读回确认：s2idle 刚醒的那一瞬间，面板偶尔会吞掉一次写入（读回 0 = 屏幕全黑，
+	# 用户看到的就是"开盖黑屏、再关再开才好"）。最多补写 3 次。
+	# 注意判据是"读回 == 想要的值" —— 写 0（合盖关背光）同样是成功，
+	# 第一版写成"读回 > 0 才算成功"，于是每次合盖都报
+	# "写 0 失败（背光不可写），保留亮度"（2026-11-12 实测踩到）。
+	local want=$1 i=0 got=0
+	while [ "$i" -lt 3 ]; do
+		got=$(cat "$d/brightness" 2>/dev/null || echo "$want")
+		[ "${got:-x}" = "$want" ] && return 0
+		i=$((i + 1))
+		sleep 0.15
+		printf '%s\n' "$want" > "$d/brightness" 2>/dev/null || true
+	done
+	log "警告：写背光 $want 但读回 ${got:-?}（面板没接受）"
+	return 1
 }
 
 cpu_mode() {
@@ -372,12 +387,26 @@ do_closed() {
 		# 所以每轮醒后等 wlan0 真的拿到地址再睡；等不到就停止休眠循环、保持黑屏待机
 		# （不点亮、也不关射频），把网卡留给下一次开盖。
 		wifi_wait_back() {
-			local lim=${LID_SUSPEND_WIFI_WAIT:-120} i=0
+			local lim=${LID_SUSPEND_WIFI_WAIT:-120} i=0 dev= prof= kicked=0
 			[ "$lim" -le 0 ] && return 0
 			while [ "$i" -lt "$lim" ]; do
 				if ip -4 -br addr show 2>/dev/null | grep -qE '^wlan[0-9]+ +(UP|UNKNOWN) +[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
 					[ "$i" -gt 0 ] && log "合盖：WiFi 已自愈恢复（等了 ${i}s），继续休眠"
 					return 0
+				fi
+				# 网卡已经回来了但还没地址：立刻催 NM 连一次，别等它下一轮扫描
+				# （实测能省 3-10 s：唤醒后 NM 常常先做一次完整扫描才开始关联）。
+				dev=$(ls -d /sys/class/net/wlan* 2>/dev/null | head -1 | sed 's|.*/||')
+				if [ "$kicked" = 0 ] && [ -n "$dev" ]; then
+					kicked=1
+					prof=$(nmcli -g GENERAL.CONNECTION dev show "$dev" 2>/dev/null | head -1)
+					if [ -n "$prof" ] && [ "$prof" != "--" ]; then
+						log "合盖：网卡 ${dev} 已回，催 NM 重连（${prof}）"
+						( nmcli --wait 0 con up id "$prof" >/dev/null 2>&1 & )
+					else
+						log "合盖：网卡 ${dev} 已回，催 NM device connect"
+						( nmcli --wait 0 device connect "$dev" >/dev/null 2>&1 & )
+					fi
 				fi
 				sleep 1
 				i=$((i + 1))
@@ -544,6 +573,22 @@ do_opened() {
 	deep_off
 	cpu_mode full
 	cancel_restore
+	# 二次确认：2 s 之后再看一眼背光（有的面板在 resume 后几百毫秒才把写入吃掉，
+	# 表现正是"开盖黑屏"。只要盖子还开着，黑了就补写一次）。
+	local keep=${b:-0}
+	[ "${keep:-0}" -gt 0 ] 2>/dev/null || keep=$(cur_bright 2>/dev/null || echo 0)
+	(
+		sleep 2
+		local c=0 fb2=0
+		c=$(cur_bright 2>/dev/null || echo 0)
+		if [ "${c:-0}" -eq 0 ] && [ "$(lid_state)" != closed ]; then
+			fb2=${keep:-0}
+			[ "${fb2:-0}" -gt 0 ] 2>/dev/null || fb2=$(cat "$LASTBRIGHT" 2>/dev/null || echo 0)
+			[ "${fb2:-0}" -gt 0 ] 2>/dev/null || fb2=$(( $(cat "$(bl_dir)/max_brightness" 2>/dev/null || echo 1023) * 6 / 10 ))
+			set_bright "$fb2"
+			log "开盖：2s 后背光还是 0，已补写 $fb2"
+		fi
+	) >/dev/null 2>&1 &
 	# 唤醒/开盖后 wlan0 偶尔整个消失（CONSYS 没恢复，netdev 被摘掉），
 	# 交给 gemini-wifi-recover 处理：网卡在就只确认连接，不在就重载驱动。
 	if [ "${LID_WIFI_RECOVER:-1}" = 1 ] && [ -x /usr/local/bin/gemini-wifi-recover ]; then

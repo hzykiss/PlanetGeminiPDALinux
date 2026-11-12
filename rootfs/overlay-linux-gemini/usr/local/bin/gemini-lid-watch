@@ -134,6 +134,14 @@ def main():
             try:
                 fds[dev] = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
                 log("监听 " + dev)
+                # 刚打开（或重新打开）时用 EVIOCGSW 同步一次状态：
+                # 之前 last 不清，事件丢了以后会一直认为状态没变（漏恢复）。
+                if last is None:
+                    cur = [lid_closed_now(d) for d in lid_devices()]
+                    cur = [c for c in cur if c is not None]
+                    if cur:
+                        last = "closed" if all(cur) else "opened"
+                        log("同步开关状态: %s" % last)
             except OSError as exc:
                 log("打开 %s 失败: %s" % (dev, exc))
 
@@ -145,6 +153,19 @@ def main():
             ready, _, _ = select.select(list(fds.values()), [], [], 5)
         except OSError:
             ready = []
+
+        if not ready:
+            # 事件兜底：5 s 没事件就自己读一次真实开关状态。SW_LID 的事件偶尔会丢
+            # （驱动重探、evdev 缓存、suspend 期间），丢了就再也收不到下一次转换，
+            # 用户看到的就是"开盖黑屏，只有再关再开一次才好"。这里主动纠正。
+            states = [lid_closed_now(d) for d in fds]  # 用 dev 路径读，简单起见重开一次
+            states = [s for s in states if s is not None]
+            if states:
+                now = "closed" if all(states) else ("opened" if not any(states) else None)
+                if now and now != last:
+                    log("事件疑似丢失：实际状态 %s（上次 %s）→ 主动纠正" % (now, last))
+                    last = now
+                    call(now)
 
         for fd in ready:
             try:

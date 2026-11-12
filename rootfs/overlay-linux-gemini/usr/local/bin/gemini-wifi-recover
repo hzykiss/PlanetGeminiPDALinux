@@ -144,6 +144,15 @@ fi
 
 if n=$(netdev); then
 	[ "$QUIET" = 1 ] || log "网卡存在（$n），只确认连接状态"
+	# 网卡在、但**没有地址** = 刚醒过来、驱动的 HIF 已经死了但还没被发现。
+	# 这里主动戳一次扫描/发送：驱动会在几百毫秒内发现报错并开始固件自愈，
+	# 而不是等 NM 下一轮扫描（实测差 80 s：12:33 醒来，12:34:25 才被
+	# mt6797_radio_scan_work 发现）。有地址时不做，免得白扫。
+	if ! ip -4 addr show dev "$n" 2>/dev/null | grep -q 'inet '; then
+		log "网卡 $n 没有地址，主动触发一次扫描（让驱动尽快开始自愈）"
+		nmcli device wifi rescan ifname "$n" >/dev/null 2>&1 || \
+			iw dev "$n" scan >/dev/null 2>&1 || true
+	fi
 	nm_on
 	nm_connect "$n"
 	exit $?
