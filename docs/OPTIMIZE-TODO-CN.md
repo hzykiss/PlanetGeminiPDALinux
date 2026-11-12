@@ -137,7 +137,7 @@ mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕�
 | `/etc/gemini/lid-power.conf` | `MAX_DARK_SEC=900`（救生定时器秒数）、`ECO=1` |
 | `gemini-lid-power.service` | 守护进程（`Restart=always`，`multi-user.target.wants` 已 enable） |
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore`（三条），免得 logind 去 suspend 已被 mask 的 target |
-| `gemini-config` 开关 `lidpower` | 硬件开关组「合盖省电」，默认开；`nonint do_lidpower 0|1`、`get_lidpower` |
+| ~~`gemini-config` 开关 `lidpower`~~ | 2026-11-12 已删除：只是 enable/disable 守护进程，直接 `systemctl disable --now gemini-lid-power` |
 
 **安全网（无人值守也要能恢复）**
 

@@ -21,7 +21,7 @@
 set -u
 
 CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
-FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant lidpower"
+FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant"
 # the touchpad (relative mouse) mode needs TouchpadEmulator + its unit; that pair
 # is only installed in the Kali image, so do not offer a switch that cannot work
 [ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
@@ -70,7 +70,7 @@ default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
 	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37) echo 0 ;;
 	ant) echo 1 ;;
-	lidpower|lidkbd|lidsuspend) echo 0 ;;
+	lidkbd|lidsuspend) echo 0 ;;
 	*)                               echo 1 ;;
 	esac
 }
@@ -138,7 +138,6 @@ feat_name() {
 	ant)        echo "3.5mm 天线模式（插上仍用外放）" ;;
 	touchpad)   echo "触摸板模式（触摸屏当相对指针）" ;;
 	gnss)       echo "GPS 接收机 (CONSYS/BORA DSP)" ;;
-	lidpower)   echo "合盖处理（总开关）" ;;
 	lidsuspend) echo "合盖时真休眠（s2idle）" ;;
 	bat37)      echo "副厂 3.7V 电池 (4.2 V 满充)" ;;
 	lidkbd)     echo "合盖时锁住内置键盘" ;;
@@ -164,7 +163,6 @@ feat_short() {
 	ant)        echo "3.5mm 天线模式" ;;
 	touchpad)   echo "触摸板模式" ;;
 	gnss)       echo "GPS 接收机" ;;
-	lidpower)   echo "合盖处理" ;;
 	bat37)      echo "副厂 3.7V 电池" ;;
 	lidkbd)     echo "合盖锁键盘" ;;
 	lidsuspend) echo "合盖真休眠" ;;
@@ -192,7 +190,6 @@ feat_desc() {
 	bat37)      echo "替换电池是 3.7 V 电芯（4.2 V 满充；原厂是 3.85 V / 4.352 V）" ;;
 	lidkbd)     echo "开（默认）=合盖时把内置键盘的驱动 unbind，开盖再 bind。机身合上会压住按键，实测会不停往当前窗口灌字符（2026-11-09）；只动 keyboard-matrix，电源键（mtk-pmic-keys）不受影响，合盖时仍能长按电源关机" ;;
 	lidsuspend) echo "开（默认）=合盖做完锁键盘/背光 0 之后真的进 s2idle（SoC 停机）。合盖省电那套"降 GPU/下线大核/断 WiFi/停蓝牙"已在 2026-11-12 删除——真休眠比它们省得多，且断 WiFi 会偶发丢网卡。关=只做黑屏待机（背光 0 + 锁键盘）。自带四层挂死自恢复：RTC 唤醒、31 秒硬件看门狗、醒后 240 秒兜底重启、开机守卫（发现上次异常退出会自动把这个开关关掉）。测试：gemini-suspend test 30" ;;
-	lidpower)   echo "开（默认）=接管合盖事件：锁键盘 + 背光 0（+ 默认进 s2idle），开盖恢复亮度/键盘/WiFi；每次合盖都会 arm 一个 /etc/gemini/lid-power.conf 里 MAX_DARK_SEC（默认 900 秒）的救生定时器，到点先确认盖子真的开着才点亮。手工恢复：gemini-lid-power opened" ;;
 	*)          echo "" ;;
 	esac
 }
@@ -263,7 +260,6 @@ get_wifi() {
 }
 get_wifips()     { [ "$(iw dev wlan0 get power_save 2>/dev/null | sed -n 's/.*: //p')" = on ]; }
 get_time()       { systemctl is-enabled --quiet gemini-time-sync.timer 2>/dev/null; }
-get_lidpower()   { systemctl is-enabled --quiet gemini-lid-power.service 2>/dev/null; }
 # 电池档位的真相在 /etc/gemini/battery-profile 里（gemini-battery-profile 自己写）
 get_bat37()      { [ "$(head -1 /etc/gemini/battery-profile 2>/dev/null)" = aftermarket37 ]; }
 get_als()        { sensor_online sensortek,stk3310; }
@@ -372,15 +368,6 @@ do_bat37() {
 		/usr/local/bin/gemini-battery-profile aftermarket37
 	else
 		/usr/local/bin/gemini-battery-profile stock
-	fi
-}
-do_lidpower() {
-	if [ "$1" = 0 ]; then
-		systemctl enable --now gemini-lid-power.service >/dev/null 2>&1
-	else
-		# 关掉前先把亮度恢复，否则可能停在黑屏
-		gemini-lid-power opened >/dev/null 2>&1 || true
-		systemctl disable --now gemini-lid-power.service >/dev/null 2>&1
 	fi
 }
 # --- 合盖省电的子开关：真实配置在 /etc/gemini/lid-power.conf ---------------
@@ -543,10 +530,11 @@ do_group() { # <title>
 			set -- "$@" "$f" "$(rpad "$(feat_name "$f")" $(( itemw - 4 )))" "$st"
 		done
 		grp_help="空格 = 开/关    回车 = 应用改动    Esc = 返回"
-		# 合盖组：说明一下现在只剩三件事（深省电 2026-11-12 已删）
+		# 合盖组：没有总开关（守护进程由镜像默认启用），只有两个开关
 		[ "$gt_title" = "合盖" ] && \
 			grp_help="$grp_help
-※ 合盖 = 锁键盘 + 背光 0 + 真休眠；GPU/WiFi/蓝牙一律不动"
+※ 合盖固定做 锁键盘 + 背光 0（真休眠开着时再进 s2idle）；GPU/WiFi/蓝牙不动
+※ 想彻底停掉合盖处理：systemctl disable --now gemini-lid-power"
 		choice=$($TUI --title "$gt_title" --separate-output --checklist \
 			"$grp_help" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" "$@" 3>&1 1>&2 2>&3) || return 0
@@ -916,7 +904,7 @@ do_menu() {
 			"当前状态   列出全部开关与重启提示"
 			"系统信息   内核 / 电池 / 网络"
 			"编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
-			"合盖处理   背光/锁键盘/真休眠（s2idle）$(MARK lidpower)"
+			"合盖设置   合盖真休眠 / 合盖锁键盘"
 			"SD 卡速度   当前 $(sd_speed_label "$(sd_speed_effective)")"
 			"TF 卡挂载   当前 $(tfcard_brief)（自动挂载/挂载路径/格式化）"
 		)
@@ -941,7 +929,7 @@ do_menu() {
 		case "${ACT[$idx]}" in
 		services) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
 		hardware) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss"; do_group "硬件开关" ;;
-		lid) GROUP_IDS="lidpower lidsuspend lidkbd"; do_group "合盖" ;;
+		lid) GROUP_IDS="lidsuspend lidkbd"; do_group "合盖" ;;
 		sdspeed) do_sdspeed_menu ;;
 		tfcard) do_tfcard_menu ;;
 		status) do_status ;;

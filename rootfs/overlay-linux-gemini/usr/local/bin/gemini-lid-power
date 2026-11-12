@@ -42,8 +42,9 @@
 #                       s2idle 返回后个别情况下 CONSYS 恢复不过来，netdev 被摘掉，
 #                       NM 里连 Wi-Fi 设备都没有（2026-11-11 用户报的）。
 #
-# 开关：`sudo gemini-config nonint do_lidpower 0|1`（0 = 开），或
-#       `systemctl enable|disable --now gemini-lid-power`。
+# 停用整套合盖处理：`systemctl disable --now gemini-lid-power`（或 touch
+# /etc/gemini/no-lid-power 让单元的条件检查跳过）。合盖要不要真休眠、要不要锁键盘
+# 在 `sudo gemini-config` → 「6 合盖设置」里，或 `nonint do_lidsuspend/do_lidkbd`。
 
 set -u
 

@@ -223,7 +223,7 @@
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
 
 `gemini-lid-power.service` 是普通 systemd 单元（已在上面 `unit` 块里登记），
-它的状态由 `gemini-config` 的「合盖」开关（`lidpower`，默认开）控制；同一组里只剩 `lidsuspend`（真休眠，默认开）和 `lidkbd`（锁键盘，默认开）。
+它由 `gemini-lid-power.service` 常驻接管（镜像里默认启用，没有总开关了；要停就 `systemctl disable --now gemini-lid-power`）。`gemini-config` →「6 合盖设置」里只有 `lidsuspend`（真休眠，默认开）和 `lidkbd`（锁键盘，默认开）。
 
 ### 7a-2. 存储 / 媒体 / 远程桌面（构建期直接带上）
 

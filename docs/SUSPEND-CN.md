@@ -101,8 +101,10 @@ bluetoothctl show | head -3          # 蓝牙适配器还在（合盖时没关�
 
 所以 2026-11-12 从 `gemini-lid-power` 里删掉了 `deep_on/deep_off/cpu_mode/min_opp` 和
 `ECO / LID_DEEP / LID_GPU_PARK / LID_CPU_PARK / LID_WIFI / LID_BT / LID_RADIO /
-LID_WIFI_DISCONNECT` 这些键，`gemini-config` 的「7 合盖」组也只剩三项：
-`lidpower`（总开关）/ `lidsuspend`（真休眠，默认开）/ `lidkbd`（合盖锁键盘）。
+LID_WIFI_DISCONNECT` 这些键，`gemini-config` 的「6 合盖设置」组也只剩两项：
+`lidsuspend`（真休眠，默认开）/ `lidkbd`（合盖锁键盘，默认开）——
+原来的 `lidpower` 总开关也删了（它只是 `systemctl enable|disable gemini-lid-power`，
+直接停服务更清楚）。
 
 现在的逻辑只有一条：
 
@@ -497,3 +499,32 @@ runtime HIF fault -75 from mt6797_wifi_hif_irq_thread → WLAN firmware powered 
 
 实测（A，4 轮循环）：WiFi 全程保持 `192.168.88.137/24`、**HIF fault 增量 0**、
 开盖 2 s 内亮度+键盘全恢复。
+
+## 「兜底重启」定时器必须比 RTC 晚（2026-11-12 下午实测踩到，已修）
+
+`gemini-suspend` 在睡之前 arm 一个 `gemini-suspend-bail` 定时器（原来是固定
+`SUSPEND_BAIL_SEC=240` 秒），醒来后立刻 `bail_cancel`。问题在于 **systemd 定时器在
+s2idle 期间根本不会跑，一醒就补触发**：合盖默认 `MAX_DARK_SEC=900`，RTC 要 900 秒才叫醒，
+而兜底定时器 240 秒就到期了 → 每次 RTC 醒来它**先**触发 `systemctl reboot`，
+`bail_cancel` 根本来不及执行。
+
+A 机实测（`gemini-lid-power closed --max-dark 600`）：
+
+```
+16:30:50  进入 s2idle（RTC 600s，兜底 240s）
+16:41:09  zram0: detected capacity change from 3775488 to 0
+16:41:10  systemd-shutdown[1]: Received SIGTERM from PID 1 (systemd-shutdow)   ← 兜底定时器
+16:41:26  重新开机；gemini-suspend-guard 判为异常退出 → 自动关掉 lidsuspend
+```
+
+修法：arm 的时候用 **RTC 间隔 + BAIL_SEC**（即兜底只在"该醒却没醒/醒了没跑完"之后才动手），
+日志也改成 `兜底 300s=RTC+240s` 便于核对。修后实测（`gemini-suspend test 60`）：
+`进入 s2idle（RTC 60s，兜底 300s=RTC+240s）` → 60 秒正常醒来 → `fusb301` 重探测 +
+`usb0` 补地址 → 无残留 bail 单元。
+
+> 这大概也是「长时间合盖后开盖异常/黑屏」的一个真实成因：设备其实是在 RTC 醒来那一刻
+> 被兜底定时器重启了（黑屏=正在重启），而不是显示没恢复。
+
+顺带确认了开机守卫真的有用：这次异常退出后 `gemini-suspend-guard` 把
+`/etc/gemini/lid-power.conf` 的 `LID_SUSPEND` 和 `/etc/gemini-config/state.conf` 的
+`lidsuspend` 都改成了"关"，所以没有变成反复休眠/复位的死循环。

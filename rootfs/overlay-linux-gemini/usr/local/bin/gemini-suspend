@@ -31,7 +31,10 @@
 #   SUSPEND_UNBIND_MTU3=1   睡之前解绑 USB3 控制器（mtu3）——USB 线插着、对面主机
 #                           不睡时它的 IP 进不了 sleep，s2idle 会被 -EBUSY 拒掉；
 #                           醒来自动 bind 回来（注意：RNDIS 网卡要重启才彻底恢复）
-#   SUSPEND_BAIL_SEC=240    软件兜底重启的秒数（0=不排）
+#   SUSPEND_BAIL_SEC=240    软件兜底重启的宽限秒数：实际 arm 的是
+#                           "RTC 间隔 + 这个值"（0=不排）。必须大于 0 且**不能**比 RTC
+#                           间隔短 —— 定时器在 s2idle 期间不跑、一醒就补触发，
+#                           比 RTC 短就会每次醒来直接 reboot（2026-11-12 A 实测踩到）。
 #   SUSPEND_LID_WAKE=1      提示项：开盖能否唤醒取决于 DT 里 gpio-keys 的 wakeup
 #                           （实测 enabled），这里只记录，不参与逻辑
 
@@ -244,7 +247,12 @@ do_enter() {
 	fi
 	# 固件下载中睡觉 = 直接把 WLAN 弄成 fence，见 wifi_settle() 的注释。
 	wifi_settle
-	bail_arm "$BAIL_SEC"
+	# 兜底定时器必须比 RTC 叫醒晚！它是在**睡之前** arm 的，systemd 定时器在 s2idle
+	# 期间不跑、一醒就补触发，所以一旦 RTC 间隔 > BAIL_SEC（默认 240 s，而合盖默认
+	# 900 s），每次醒来都会先被它 reboot 掉 —— 2026-11-12 在 A 上实测：
+	# 合盖睡 600 s，醒来 16:41:10 直接 "systemd-shutdown: Received SIGTERM from PID 1"，
+	# bail_cancel 根本来不及跑。所以这里按"RTC + 宽限"arm。
+	local bail=$((secs + BAIL_SEC))
 	state_begin "$secs"
 	echo 1 >/sys/power/pm_print_times 2>/dev/null || true
 	local rc=1 t tries=${FREEZE_TRIES:-5} i=0
@@ -254,7 +262,7 @@ do_enter() {
 	# 现在等 2 s 让事件消化掉再试，最多 $tries 次。
 	while [ "$i" -lt "$tries" ]; do
 		i=$((i + 1))
-		log "进入 s2idle（RTC ${secs}s，兜底 ${BAIL_SEC}s，uptime=$(cut -d' ' -f1 /proc/uptime)，第 ${i}/${tries} 次）"
+		log "进入 s2idle（RTC ${secs}s，兜底 ${bail}s=RTC+${BAIL_SEC}s，uptime=$(cut -d' ' -f1 /proc/uptime)，第 ${i}/${tries} 次）"
 		echo freeze >/sys/power/state
 		rc=$?
 		[ "$rc" -eq 0 ] && break

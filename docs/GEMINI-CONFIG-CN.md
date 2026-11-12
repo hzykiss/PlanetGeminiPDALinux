@@ -59,22 +59,26 @@ grep ^MAKEFLAGS /etc/makepkg.conf    # 落地结果
 / `ninja -j8` 时命令行优先；`ninja` 本身没有"并发数"环境变量（`NINJAFLAGS` 实测无效），
 它只认 `-j`，通过 `cmake --build` 驱动时由 `CMAKE_BUILD_PARALLEL_LEVEL` 转交。
 
-### lidpower：合盖省电（默认开）
+### 合盖处理没有总开关了（2026-11-12）
 
-合盖时把背光写成 0、CPU 切到 `gemini-cpufreq eco`；开盖恢复原亮度与全频段。
-之所以自己做而不是用 PowerDevil/logind：这块板 mtk-drm 的 DSI 不响应 DPMS（关屏无效、
-背光不灭），而 logind 的 `HandleLidSwitch` 只能选内建动作、sleep target 又已 mask。
+以前有一个 `lidpower` 总开关，作用只是 `systemctl enable|disable --now gemini-lid-power`
+——也就是"要不要接管合盖事件"。它既不能单独关掉背光、也不能单独关掉休眠，
+真要停就直接停服务，所以**从 `gemini-config` 里删掉了**（镜像里该单元默认启用）：
 
 ```bash
-gemini-config nonint do_lidpower 0    # 开（默认）
-gemini-config nonint do_lidpower 1    # 关（会先把亮度恢复再停服务）
-gemini-config nonint get_lidpower     # 查询
+systemctl disable --now gemini-lid-power   # 彻底不接管合盖（键盘不锁、背光不关、不休眠）
+systemctl enable  --now gemini-lid-power   # 恢复（默认）
+touch /etc/gemini/no-lid-power             # 另一种停用方式：单元的条件检查会跳过
 ```
 
-实现：`gemini-lid-watch`（python，读 `SW_LID`，板上是 `gpio-keys`）→
-`gemini-lid-power closed|opened`。安全网见 `/etc/gemini/lid-power.conf` 的
-`MAX_DARK_SEC`（默认 900 秒）：每次合盖都会 arm 一个 systemd 定时器，到点无条件点亮，
-人不在家也不会卡在黑屏；任何时候 `sudo gemini-lid-power opened` 都能救回来。
+为什么还要接管：这块板 mtk-drm 的 DSI 不响应 DPMS（关屏无效、背光不灭），
+而 logind 的 `HandleLidSwitch` 只能选内建动作、sleep target 又已 mask。
+
+现在合盖固定做 锁键盘 + 背光 0（真休眠开着时再进 s2idle），三个可调项在
+`gemini-config` →「6 合盖设置」或 `nonint do_lidsuspend / do_lidkbd 0|1`。
+安全网见 `/etc/gemini/lid-power.conf` 的 `MAX_DARK_SEC`（默认 900 秒）：每次合盖都会
+arm 一个 systemd 定时器，到点先确认盖子真开着才点亮；任何时候
+`sudo gemini-lid-power opened` 都能救回来。
 自动接管的 logind 行为：`/etc/systemd/logind.conf.d/50-gemini-lid.conf` 把
 `HandleLidSwitch*` 设成 `ignore`。
 
@@ -304,11 +308,12 @@ scripts/60-rootfs-inner.sh            # +libnewt（whiptail）
 
 | 开关 id | 名称 | 默认 | 合盖时做什么 |
 |---|---|---|---|
-| `lidpower` | 合盖处理（总开关） | 开 | 接管合盖事件：锁键盘 + 背光 0 +（默认）s2idle；arm 救生定时器 |
 | `lidsuspend` | 合盖时真休眠 | 开 | 进 s2idle（`gemini-suspend enter`）；关 = 只黑屏待机，什么都不关 |
 | `lidkbd` | 合盖时锁住内置键盘 | 开 | unbind `keyboard-matrix`，开盖延迟 `LID_KB_GRACE`（1.2 s）再 bind |
 
-- 三个值写在 `/etc/gemini/lid-power.conf`（`LID_SUSPEND` / `LID_KB_LOCK`），
+- **没有总开关**：合盖处理由 `gemini-lid-power.service` 常驻接管（默认启用），
+  要停就 `systemctl disable --now gemini-lid-power`。
+- 两个值写在 `/etc/gemini/lid-power.conf`（`LID_SUSPEND` / `LID_KB_LOCK`），
   `gemini-config` 只是**写这个文件**的界面；`state.conf` 里存同样的 0/1 供开机
   `gemini-config-apply` 重放（`0` = 开）。
 - 合盖期间**不再动 WiFi / 蓝牙 / GPU / 大核**：链路留着，远程还能进来。
