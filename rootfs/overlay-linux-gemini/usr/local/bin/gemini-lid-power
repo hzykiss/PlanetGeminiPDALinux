@@ -34,6 +34,10 @@
 #   LID_KB_GRACE=1.2    开盖后**等这么久再解锁键盘**（秒，0 = 立刻解锁）。掰开盖子
 #                       的那一下、以及驱动刚 bind 的头几次扫描都会带来"幽灵按键"，
 #                       实测会在聚焦窗口里冒出一串字符（2026-11-11 用户报的）。
+#   LID_WIFI_DISCONNECT=0  合盖时是否断开 WiFi。默认 0（不断）：这台机器的 WLAN
+#                       驱动每次拆链都可能 HIF fault → 重下固件，偶发 -108 丢网卡
+#                       （802.11 省电模式驱动不支持：`iw set power_save on` → -95）。
+#                       留着链路远程还能进来，耗电差别只有几毫瓦。
 #   LID_WIFI_RECOVER=1  开盖后调 gemini-wifi-recover 把可能消失的 wlan0 救回来。
 #                       s2idle 返回后个别情况下 CONSYS 恢复不过来，netdev 被摘掉，
 #                       NM 里连 Wi-Fi 设备都没有（2026-11-11 用户报的）。
@@ -67,6 +71,7 @@ LID_BT=0
 LID_KB_LOCK=1
 LID_KB_GRACE=1.2
 LID_WIFI_RECOVER=1
+LID_WIFI_DISCONNECT=0   # 1 = 合盖时断开 WiFi（老行为；本机驱动拆链会触发固件重启，不推荐）
 LID_SUSPEND=0
 GPU_DEV=/sys/class/devfreq/13040000.gpu
 # 老版本只有一个 LID_RADIO 总开关，保留兼容
@@ -251,13 +256,24 @@ deep_on() {
 			# 绝不退回 `nmcli radio wifi off`：那是 rfkill block，开盖再 on 时
 			# 驱动要重新下载 WLAN 固件，实测会 -71/-108 失败并 radio_fence，
 			# wlan0 整场消失（2026-11-12 就是这样丢的网卡）。断开失败就干脆不动。
+			# 连"断开连接"本身在这台机器上也不安全：2026-11-12 A 机实测，一次
+			# `nmcli device disconnect` 就让驱动走进
+			#   runtime HIF fault -75 from mt6797_wifi_hif_irq_thread → 重下固件
+			# （8 分钟内累计 8 次 HIF fault），而重下固件偶尔 -108 直接把网卡弄丢。
+			# 驱动的 802.11 省电也不支持（`iw set power_save on` → -95 EOPNOTSUPP）。
+			# 所以合盖**默认什么都不做**：链路留着，远程还能进来，代价只有几毫瓦。
+			# 想恢复"合盖就断网"的老行为：LID_WIFI_DISCONNECT=1。
 			if [ -z "${wif:-}" ]; then
 				log "深省电：没有 wlan 网卡（可能已被 fence），跳过 WiFi 处理"
-			elif nmcli device disconnect "$wif" >/dev/null 2>&1; then
-				echo "wifi=disconnected if=$wif" >> "$DEEP_STATE"
-				log "深省电：WiFi 已断开（$wif，射频保持初始化，避免重下固件）"
+			elif [ "${LID_WIFI_DISCONNECT:-0}" = 1 ]; then
+				if nmcli device disconnect "$wif" >/dev/null 2>&1; then
+					echo "wifi=disconnected if=$wif" >> "$DEEP_STATE"
+					log "深省电：WiFi 已断开（$wif，射频保持初始化，避免重下固件）"
+				else
+					log "深省电：断开 $wif 失败，保持连接不动（不碰射频，避免丢网卡）"
+				fi
 			else
-				log "深省电：断开 $wif 失败，保持连接不动（不碰射频，避免丢网卡）"
+				log "深省电：WiFi 保持连接（$wif；拆链会触发驱动重下固件、偶发丢网卡）"
 			fi
 		fi
 	fi
@@ -561,6 +577,14 @@ do_opened() {
 	else
 		log "开盖：没有记录的亮度，保持当前亮度不动（$cur）"
 	fi
+	# 保险：把 DRM 连接的 DPMS 也拉回 On。resume 后极少数情况下 KWin 会认为输出是
+	# off，于是不再提交帧 —— 表现和"背光被吃掉"一模一样（都是黑屏）。mtk-drm 本来
+	# 就不响应 DPMS 关（合盖关屏靠背光），所以这里写 On 没有任何副作用。
+	for _d in /sys/class/drm/card*-*/dpms; do
+		[ -w "$_d" ] || continue
+		[ "$(cat "$_d" 2>/dev/null)" = On ] && continue
+		printf 'On\n' > "$_d" 2>/dev/null && log "开盖：DRM DPMS 拉回 On（${_d#/sys/class/drm/}）"
+	done
 	# 万一休眠循环被强行终止（systemd stop / 脚本被杀），mtu3 会留在解绑状态，
 	# 表现是"USB 网卡彻底不见了"。这里补一次恢复，无副作用（有 UDC 就什么都不做）。
 	if [ -x /usr/local/bin/gemini-suspend ] && [ ! -e /sys/class/udc/11271000.usb ]; then

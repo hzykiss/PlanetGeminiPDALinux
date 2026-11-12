@@ -475,3 +475,22 @@ gemini-usb-addr[5629]: 已补回地址 10.15.19.82/24（serial=0x22da8f3a）
 ```
 
 （`ip -br` 输出里没有 `inet` 字样，判断要匹配 `a.b.c.d/`，否则每 20 s 重复 replace。）
+
+## 合盖时不再断 WiFi（2026-11-12 下午，A 上实测 4/4）
+
+原来合盖省电会 `nmcli device disconnect wlan0`（为了省电）。A 机实测这条也不安全：
+
+```
+runtime HIF fault -75 from mt6797_wifi_hif_irq_thread → WLAN firmware powered off and stopped
+```
+
+一次拆链就触发驱动重下固件（8 分钟里累计 8 次 HIF fault），而重下固件偶尔会
+`-108 ESHUTDOWN` 直接把网卡弄丢（只能冷启动）。驱动的 802.11 省电模式也不支持
+（`iw dev wlan0 set power_save on` → `-95 EOPNOTSUPP`），所以没有"温和的省电"选项。
+
+现在默认**合盖什么都不做**（`LID_WIFI=1` 仍然表示"管 WiFi"，但动作变成"保持连接"）：
+链路留着，芯片自己进 PS，耗电差别只有几毫瓦，好处是合盖期间远程还能进来。
+想恢复老行为：`LID_WIFI_DISCONNECT=1`（`/etc/gemini/lid-power.conf`）。
+
+实测（A，4 轮循环）：WiFi 全程保持 `192.168.88.137/24`、**HIF fault 增量 0**、
+开盖 2 s 内亮度+键盘全恢复。
