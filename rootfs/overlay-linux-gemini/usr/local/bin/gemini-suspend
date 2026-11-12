@@ -319,6 +319,17 @@ do_guard() {
 			printf '\n# 上次休眠异常退出后由 gemini-suspend-guard 追加\nLID_SUSPEND=0\n' >>"$LID_CONF"
 			log "$LID_CONF 里原来没有 LID_SUSPEND，已补一条 0（关）"
 		fi
+		# 还要改 state.conf：开机 gemini-config-apply 会按它重写 lid-power.conf，
+		# 只改 lid-power.conf 的话下一次开机休眠又被打开 = 反复挂死/复位的死循环。
+		local gc=/etc/gemini-config/state.conf
+		if [ -f "$gc" ]; then
+			if grep -qE '^[[:space:]]*lidsuspend=' "$gc"; then
+				sed -i 's/^[[:space:]]*lidsuspend=.*/lidsuspend=1/' "$gc"
+			else
+				printf '\nlidsuspend=1\n' >>"$gc"
+			fi
+			log "为安全起见已把 $gc 的 lidsuspend 改成 1（关），开机 apply 不会再打开合盖休眠"
+		fi
 		logger -t gemini-suspend -- "上次休眠异常退出，已记录并关闭合盖休眠"
 	else
 		log "开机检查：上次休眠结果 ${prev%% *}"

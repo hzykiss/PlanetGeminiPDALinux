@@ -122,6 +122,10 @@
 
 ## 4. ✅ 合盖省电（自研 lid 守护 + 救生定时器，2026-11-06 22:2x 完成）
 
+> **现状（2026-11-12）**：这一项里的"深省电"（GPU 钉 238 / 大核下线 / 关 WiFi / 停蓝牙 /
+> `gemini-cpufreq eco`）已经**从代码里删除**，合盖只剩 锁键盘 + 背光 0 + 真休眠(s2idle)。
+> 本节的开关表与实测数字仅作历史记录。
+
 mtk-drm 的 DSI 不响应 DPMS，`LidAction=0` 原本意味着**合盖后屏幕常亮 + CPU 全速**。
 现在改成自研：`gemini-lid-watch`（python 读 `SW_LID`）→ `gemini-lid-power closed/opened`
 → 合盖 背光 0 + `gemini-cpufreq eco`，开盖恢复原亮度 + `full`。

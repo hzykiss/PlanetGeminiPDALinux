@@ -36,14 +36,14 @@ WiFi / DRM / 键盘 / 音频 / eMMC / 摄像头 / FM / GNSS 全部存活。
    192.168.88.137；期间内核刷了 30 多条 `mt6797-wifi: terminal TX queue …`（驱动自愈）。
    要更快得做 ixoo 的 wifi 断连/重连补丁（0628–0638 那批），未移植。
 
-## 合盖集成（默认关）
+## 合盖集成（2026-11-12 起默认开）
 
-`/etc/gemini/lid-power.conf` 里 `LID_SUSPEND=1` 才启用：合盖 → 背光 0 → 深省电
-（GPU/大核/键盘）→ `gemini-suspend enter <MAX_DARK_SEC>`；开盖由 `gpio-keys`（SW_LID，
-`wakeup=enabled`）唤醒，然后走原来的恢复流程。
+`/etc/gemini/lid-power.conf` 里 `LID_SUSPEND=1`（默认）时：合盖 → 锁键盘 → 背光 0 →
+`gemini-suspend enter <MAX_DARK_SEC>`；开盖由 `gpio-keys`（SW_LID，`wakeup=enabled`）唤醒，
+然后走恢复流程（亮度 / 键盘 1.2 s 延迟解锁 / WiFi 自愈）。
 
-启用时会有两个自动保护：
-- 合盖**不再关 WiFi/蓝牙**（`LID_WIFI/LID_BT` 被强制忽略）——否则合盖后就彻底联系不上；
+自动保护：
+- 合盖**不动 WiFi/蓝牙/GPU/大核**（这些"深省电"动作 2026-11-12 已从代码里删掉）；
 - 上次休眠异常退出后，开机守卫会把 `LID_SUSPEND` 改回 0。
 
 端到端实测（2026-11-09，`gemini-lid-power test 40`）：亮度 1023→0、GPU 钉 238 MHz、
@@ -93,23 +93,26 @@ bluetoothctl show | head -3          # 蓝牙适配器还在（合盖时没关�
 - RNDIS（usb0）在用过「解绑 mtu3」这条路径后**要重启才恢复**，只影响 USB 线备用通道。
 - 充电器插着时 mtu3 会拒绝休眠，靠 `SUSPEND_UNBIND_MTU3=1` 绕过；拔线时同样走这条路（无害）。
 
-## 与「合盖省电」的关系（2026-11-09 晚定稿）
+## 「合盖省电」（深省电）已整套删除（2026-11-12）
 
-`gemini-config` 的「合盖省电」组里新增 **合盖真休眠**（`nonint do_lidsuspend 0|1`，
-写 `/etc/gemini/lid-power.conf` 的 `LID_SUSPEND`，默认**关**）。
+真休眠能用了以后，"合盖时把 GPU 钉 238 MHz / 把 A72 下线 / 断 WiFi / 停蓝牙"这套
+**深省电就没有存在意义**了：s2idle 把 SoC 整个停掉，比它们省得多，而且醒来还要再恢复一遍；
+更糟的是断 WiFi 的拆链动作会让驱动重下固件、偶发 `-108` 把网卡弄丢（只能冷启动）。
 
-两者不是二选一，而是**真休眠优先**：
+所以 2026-11-12 从 `gemini-lid-power` 里删掉了 `deep_on/deep_off/cpu_mode/min_opp` 和
+`ECO / LID_DEEP / LID_GPU_PARK / LID_CPU_PARK / LID_WIFI / LID_BT / LID_RADIO /
+LID_WIFI_DISCONNECT` 这些键，`gemini-config` 的「7 合盖」组也只剩三项：
+`lidpower`（总开关）/ `lidsuspend`（真休眠，默认开）/ `lidkbd`（合盖锁键盘）。
+
+现在的逻辑只有一条：
 
 ```
-合盖 → 背光 0 → 关真休眠？
-        ├─ 开 → 锁键盘 → arm 救生定时器 → s2idle（RTC 叫醒）
-        │         └─ 休眠失败 → 退回下面的深省电
-        └─ 关 → 深省电（GPU 钉 238 MHz / 大核下线或限频 / 可选关 WiFi·蓝牙）+ eco + 锁键盘
+合盖 → 锁键盘 → 背光 0 →（默认）s2idle 循环（RTC 叫醒、等 WiFi 自愈、绝对截止兜底）
+        └─ 真休眠关闭 / 睡不住 / 等待超时 → 黑屏待机（什么都不关，等开盖或救生定时器）
 ```
 
-为什么真休眠时要跳过 GPU/大核/无线电：s2idle 把 SoC 整个停下来了，这些动作纯属多余，
-而且关了 WiFi 就再也远程连不回来了。深省电**没有删除**——没有休眠时它仍是唯一的省电手段，
-并且带着 15 分钟救生定时器（黑屏不动会自动点亮）和键盘锁。
+> 下面各节里出现的 `deep_on` / `退回深省电` / `LID_WIFI` / `LID_GPU_PARK` 等，
+> 都是 2026-11-12 之前的历史记录，代码已经没有了。
 
 ## 合盖休眠后 Wi-Fi 网卡消失 / 开盖冒出一串字符（2026-11-11 用户报，已修）
 
@@ -488,9 +491,9 @@ runtime HIF fault -75 from mt6797_wifi_hif_irq_thread → WLAN firmware powered 
 `-108 ESHUTDOWN` 直接把网卡弄丢（只能冷启动）。驱动的 802.11 省电模式也不支持
 （`iw dev wlan0 set power_save on` → `-95 EOPNOTSUPP`），所以没有"温和的省电"选项。
 
-现在默认**合盖什么都不做**（`LID_WIFI=1` 仍然表示"管 WiFi"，但动作变成"保持连接"）：
-链路留着，芯片自己进 PS，耗电差别只有几毫瓦，好处是合盖期间远程还能进来。
-想恢复老行为：`LID_WIFI_DISCONNECT=1`（`/etc/gemini/lid-power.conf`）。
+结论：合盖时**什么都不做**（链路留着，芯片自己进 PS，耗电差别只有几毫瓦，
+好处是合盖期间远程还能进来）。这条已经是代码里唯一的行为，`LID_WIFI*` 那套键后来
+连同整个深省电一起删除了（见上一节）。
 
 实测（A，4 轮循环）：WiFi 全程保持 `192.168.88.137/24`、**HIF fault 增量 0**、
 开盖 2 s 内亮度+键盘全恢复。

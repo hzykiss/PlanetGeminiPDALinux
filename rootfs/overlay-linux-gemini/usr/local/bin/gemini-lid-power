@@ -1,16 +1,21 @@
 #!/bin/bash
-# gemini-lid-power —— 合盖省电（Gemini PDA；mtk-drm 面板不响应 DPMS，只能动背光/频率）
+# gemini-lid-power —— 合盖处理（Gemini PDA；mtk-drm 面板不响应 DPMS，只能动背光）
 #
-# 为什么自己写：PowerDevil 的 LidAction 和 logind 的 HandleLidSwitch 都只能选内建动作
-# （挂起/关屏/关机…），而这台机器的 DPMS 关屏无效、sleep target 又被 mask，合盖等于
-# 什么都不省。这里合盖 = 背光 0 + CPU 走 emcpufreq 的 eco 档，开盖 = 原样恢复。
+# 合盖 = 锁键盘 + 背光 0 +（默认）真休眠 s2idle；开盖 = 恢复亮度/键盘/WiFi。
+# PowerDevil 的 LidAction 和 logind 的 HandleLidSwitch 只能选内建动作（挂起/关屏/
+# 关机…），而这台机器的 DPMS 关屏无效、sleep target 又被 mask，所以自己接管。
+#
+# 2026-11-12 起**深省电那套已经删掉**：真休眠（s2idle）能用了，SoC 整个停下来以后
+# "合盖时把 GPU 钉 238 MHz / 把 A72 下线 / 断 WiFi / 停蓝牙"全是多余动作，而且
+# 断 WiFi 的拆链动作本身会触发驱动重下固件、偶发 -108 把网卡弄丢（只能冷启动）。
+# 现在合盖只剩三件事：锁键盘、背光 0、进 s2idle（失败就保持黑屏待机，什么都不关）。
 #
 # 安全网（重要：机器可能无人值守）
 #   * 每次合盖都会 arm 一个 systemd 定时器 gemini-lid-restore（默认 1 小时，
-#     /etc/gemini/lid-power.conf 的 MAX_DARK_SEC 可改）——到点无条件把亮度恢复，
-#     万一传感器卡住/守护进程崩了，屏幕不会永远是黑的。
+#     /etc/gemini/lid-power.conf 的 MAX_DARK_SEC 可改）——到点先问盖子真实状态：
+#     真开着才点亮，合着就续 600 s 再查。
 #   * 开盖（或手工 `opened`）会取消这个定时器。
-#   * 守护进程收到 SIGTERM/退出时会恢复亮度。
+#   * 守护进程收到 SIGTERM/退出时会把亮度恢复。
 #   * 开机时守护进程读一次 SW_LID：明明开着盖却有 state 文件（上次没恢复成功）→ 立刻恢复。
 #   * 任何时候 root 只要 `gemini-lid-power opened` 就能救回来。
 #
@@ -21,32 +26,21 @@
 #   gemini-lid-power status                  # 当前状态
 #   gemini-lid-power toggle                  # 反转当前状态
 #
-# 合盖时除了背光 0 + eco，还会做三件"深省电"（见 /etc/gemini/lid-power.conf）：
-#   LID_DEEP=1          总开关
-#   LID_GPU_PARK=1      GPU 钉在最低 OPP（238 MHz）——空闲时 simple_ondemand 会停在
-#                       442.5 MHz，纯烧电；开盖按进入前的 min/max/governor 原样还原
-#   LID_CPU_PARK=cap    大核（policy8）压到最低 OPP；=offline 则把 cpu8/9 直接下线
-#                       （更省，但 A72 集群的掉电/上电在 mainline 没验证过，默认 cap）
-#   LID_RADIO=0         1 = 合盖时关掉 WiFi + 蓝牙（最大续航，但合盖后就远程连不上了）
-#   LID_SUSPEND=0       1 = 合盖做完上面这些后真的进 s2idle（调 gemini-suspend）。
-#                       默认 0：先在电池下实测续航再打开。异常中断时开机由
-#                       gemini-suspend-guard 自动把它改回 0（防反复挂死）。
-#   LID_KB_GRACE=1.2    开盖后**等这么久再解锁键盘**（秒，0 = 立刻解锁）。掰开盖子
-#                       的那一下、以及驱动刚 bind 的头几次扫描都会带来"幽灵按键"，
-#                       实测会在聚焦窗口里冒出一串字符（2026-11-11 用户报的）。
-#   LID_WIFI_DISCONNECT=0  合盖时是否断开 WiFi。默认 0（不断）：这台机器的 WLAN
-#                       驱动每次拆链都可能 HIF fault → 重下固件，偶发 -108 丢网卡
-#                       （802.11 省电模式驱动不支持：`iw set power_save on` → -95）。
-#                       留着链路远程还能进来，耗电差别只有几毫瓦。
-#   LID_WIFI_RECOVER=1  开盖后调 gemini-wifi-recover 把可能消失的 wlan0 救回来。
-#                       s2idle 返回后个别情况下 CONSYS 恢复不过来，netdev 被摘掉，
-#                       NM 里连 Wi-Fi 设备都没有（2026-11-11 用户报的）。
+# 配置（/etc/gemini/lid-power.conf，由 gemini-config-apply 按 state.conf 重写）：
+#   MAX_DARK_SEC=3600   救生定时器：最多黑屏多久（秒）
+#   LID_SUSPEND=1       合盖时真的进 s2idle（调 gemini-suspend），默认开。
+#                       关掉（0）就只做"锁键盘 + 背光 0"的黑屏待机。
+#                       异常中断时开机由 gemini-suspend-guard 自动把它改回 0（防反复挂死）。
 #   LID_KB_LOCK=1       合盖时把内置键盘的驱动 unbind（开盖再 bind）——合盖后机身会
 #                       压住键盘，实测会不停往当前窗口灌字符（2026-11-09 用户报的）。
 #                       只动 keyboard-matrix（AW9523 矩阵键盘），电源键（mtk-pmic-keys）
 #                       不受影响，所以合盖时仍能长按电源关机/开机。
-# 没有真 suspend：这台机器没有 cpuidle、SPM 没移植，`echo mem > /sys/power/state`
-# 会把机器挂死（vendor PSCI 的 0x0010000 直接卡在 BL31）。所以上面只是"把能关的关掉"。
+#   LID_KB_GRACE=1.2    开盖后**等这么久再解锁键盘**（秒，0 = 立刻解锁）。掰开盖子
+#                       的那一下、以及驱动刚 bind 的头几次扫描都会带来"幽灵按键"，
+#                       实测会在聚焦窗口里冒出一串字符（2026-11-11 用户报的）。
+#   LID_WIFI_RECOVER=1  开盖后调 gemini-wifi-recover 把可能消失的 wlan0 救回来。
+#                       s2idle 返回后个别情况下 CONSYS 恢复不过来，netdev 被摘掉，
+#                       NM 里连 Wi-Fi 设备都没有（2026-11-11 用户报的）。
 #
 # 开关：`sudo gemini-config nonint do_lidpower 0|1`（0 = 开），或
 #       `systemctl enable|disable --now gemini-lid-power`。
@@ -62,23 +56,11 @@ RESTORE_UNIT=gemini-lid-restore
 LOG_TAG=gemini-lid-power
 
 MAX_DARK_SEC=3600
-ECO=1
-LID_DEEP=1
-LID_GPU_PARK=1
-LID_CPU_PARK=cap
-LID_WIFI=0
-LID_BT=0
 LID_KB_LOCK=1
 LID_KB_GRACE=1.2
 LID_WIFI_RECOVER=1
-LID_WIFI_DISCONNECT=0   # 1 = 合盖时断开 WiFi（老行为；本机驱动拆链会触发固件重启，不推荐）
-LID_SUSPEND=0
-GPU_DEV=/sys/class/devfreq/13040000.gpu
-# 老版本只有一个 LID_RADIO 总开关，保留兼容
-[ "${LID_RADIO:-0}" = 1 ] && LID_WIFI=1 && LID_BT=1
-LID_WIFI=${LID_WIFI:-0}
-LID_BT=${LID_BT:-0}
-DEEP_STATE=/run/gemini-lid-power.deep
+# 真休眠是默认行为：SoC 停下比任何"深省电"都省，而且深省电那套已经从本脚本删除。
+LID_SUSPEND=1
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 
@@ -123,20 +105,6 @@ set_bright() {
 	done
 	log "警告：写背光 $want 但读回 ${got:-?}（面板没接受）"
 	return 1
-}
-
-cpu_mode() {
-	[ "$ECO" = 1 ] || return 0
-	command -v gemini-cpufreq >/dev/null 2>&1 || return 0
-	gemini-cpufreq "$1" >/dev/null 2>&1 || log "gemini-cpufreq $1 失败"
-}
-
-# 最小 OPP：cpufreq/devfreq 的 available_frequencies 首字符是空格（实测
-# " 338000 676000 ..."），用 tr+sort 时第一行会是空串、`sort -n` 把它当 0 排最前，
-# 于是 lo 变成空 —— 这就是第一版深省电对 policy8 静默不生效的原因。用 awk 数数。
-min_opp() { # <频率列表文件>
-	awk '{for (i = 1; i <= NF; i++) { v = $i + 0; if (v > 0 && (min == "" || v < min)) min = v }}
-	     END { if (min != "") print min }' "$1" 2>/dev/null
 }
 
 # ---- 合盖锁键盘：机身压住按键会一直输入文本，只能把驱动摘掉 -------------
@@ -204,121 +172,6 @@ kbd_unlock_later() {
 	# 起不了独立单元时宁可立刻解锁，也不能把键盘留在死状态
 	kbd_unlock
 	log "开盖：无法 arm 延迟解锁单元，已立刻解锁键盘"
-}
-
-# ---- 深省电：GPU 停低频档 / 大核压底或下线 / 可选关无线 -------------------
-deep_on() {
-	[ "$LID_DEEP" = 1 ] || return 0
-	: > "$DEEP_STATE"
-	# GPU：记住进入前的状态，然后钉在最低 OPP
-	if [ "$LID_GPU_PARK" = 1 ] && [ -w "$GPU_DEV/max_freq" ]; then
-		printf 'gpu_min=%s\ngpu_max=%s\ngpu_gov=%s\n' \
-			"$(cat "$GPU_DEV/min_freq" 2>/dev/null)" \
-			"$(cat "$GPU_DEV/max_freq" 2>/dev/null)" \
-			"$(cat "$GPU_DEV/governor" 2>/dev/null)" >> "$DEEP_STATE"
-		lo=$(min_opp "$GPU_DEV/available_frequencies")
-		if [ -n "${lo:-}" ]; then
-			echo "$lo" > "$GPU_DEV/max_freq" 2>/dev/null
-			echo "$lo" > "$GPU_DEV/min_freq" 2>/dev/null
-			log "深省电：GPU 钉在 $lo Hz"
-		fi
-	fi
-	# 大核
-	if [ "${LID_CPU_PARK:-cap}" = offline ]; then
-		for c in 9 8; do
-			[ -w "/sys/devices/system/cpu/cpu$c/online" ] || continue
-			if echo 0 > "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null; then
-				echo "cpu$c=offline" >> "$DEEP_STATE"
-				log "深省电：cpu$c 已下线"
-			fi
-		done
-	else
-		p=/sys/devices/system/cpu/cpufreq/policy8
-		if [ -w "$p/scaling_max_freq" ]; then
-			lo=$(min_opp "$p/scaling_available_frequencies")
-			if [ -n "${lo:-}" ]; then
-				echo "$lo" > "$p/scaling_max_freq" 2>/dev/null
-				echo "$lo" > "$p/scaling_min_freq" 2>/dev/null || true
-				log "深省电：A72 压到 $lo kHz"
-			fi
-		fi
-	fi
-	# 无线（默认都不动，否则合盖后就没法远程进去了）
-	if [ "$LID_WIFI" = 1 ]; then
-		if command -v nmcli >/dev/null 2>&1; then
-			# 只"断开连接"、绝不"关射频"：`nmcli radio wifi off` 是 rfkill block，
-			# 开盖再 on 时驱动要重新走一遍 WLAN 固件下载，实测会偶发
-			#   failed to start verified WLAN firmware: -71 (EPROTO) / -108 (ESHUTDOWN)
-			# → 驱动 radio_fence() 把 netdev 摘掉 → wlan0 整场消失，连 CONSYS 重载
-			#   也救不回来（"failed terminal CONSYS/STP bring-up: -EALREADY"），只能重启。
-			# 断开连接能省掉绝大部分耗电（芯片进低功耗但固件/关联状态还在，不用重下）。
-			wif=$(ls /sys/class/net 2>/dev/null | grep -m1 -E '^(wlan|rax)' || true)
-			# 绝不退回 `nmcli radio wifi off`：那是 rfkill block，开盖再 on 时
-			# 驱动要重新下载 WLAN 固件，实测会 -71/-108 失败并 radio_fence，
-			# wlan0 整场消失（2026-11-12 就是这样丢的网卡）。断开失败就干脆不动。
-			# 连"断开连接"本身在这台机器上也不安全：2026-11-12 A 机实测，一次
-			# `nmcli device disconnect` 就让驱动走进
-			#   runtime HIF fault -75 from mt6797_wifi_hif_irq_thread → 重下固件
-			# （8 分钟内累计 8 次 HIF fault），而重下固件偶尔 -108 直接把网卡弄丢。
-			# 驱动的 802.11 省电也不支持（`iw set power_save on` → -95 EOPNOTSUPP）。
-			# 所以合盖**默认什么都不做**：链路留着，远程还能进来，代价只有几毫瓦。
-			# 想恢复"合盖就断网"的老行为：LID_WIFI_DISCONNECT=1。
-			if [ -z "${wif:-}" ]; then
-				log "深省电：没有 wlan 网卡（可能已被 fence），跳过 WiFi 处理"
-			elif [ "${LID_WIFI_DISCONNECT:-0}" = 1 ]; then
-				if nmcli device disconnect "$wif" >/dev/null 2>&1; then
-					echo "wifi=disconnected if=$wif" >> "$DEEP_STATE"
-					log "深省电：WiFi 已断开（$wif，射频保持初始化，避免重下固件）"
-				else
-					log "深省电：断开 $wif 失败，保持连接不动（不碰射频，避免丢网卡）"
-				fi
-			else
-				log "深省电：WiFi 保持连接（$wif；拆链会触发驱动重下固件、偶发丢网卡）"
-			fi
-		fi
-	fi
-	if [ "$LID_BT" = 1 ] && systemctl is-active --quiet bluetooth 2>/dev/null; then
-		systemctl stop bluetooth >/dev/null 2>&1 && echo "bt=stopped" >> "$DEEP_STATE" \
-			&& log "深省电：蓝牙已停"
-	fi
-}
-
-deep_off() {
-	[ -f "$DEEP_STATE" ] || return 0
-	local min max gov
-	min=$(sed -n 's/^gpu_min=//p' "$DEEP_STATE" | tail -1)
-	max=$(sed -n 's/^gpu_max=//p' "$DEEP_STATE" | tail -1)
-	gov=$(sed -n 's/^gpu_gov=//p' "$DEEP_STATE" | tail -1)
-	if [ -n "${min:-}" ] && [ -w "$GPU_DEV/min_freq" ]; then
-		[ -n "${max:-}" ] && echo "$max" > "$GPU_DEV/max_freq" 2>/dev/null
-		echo "$min" > "$GPU_DEV/min_freq" 2>/dev/null
-		[ -n "${gov:-}" ] && echo "$gov" > "$GPU_DEV/governor" 2>/dev/null
-		log "开盖：GPU 恢复 min=${min} max=${max:-?} gov=${gov:-?}"
-	fi
-	if grep -q '^cpu[89]=offline' "$DEEP_STATE" 2>/dev/null; then
-		for c in 8 9; do
-			[ -w "/sys/devices/system/cpu/cpu$c/online" ] || continue
-			echo 1 > "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null || log "警告：cpu$c 上电失败"
-		done
-		log "开盖：大核已重新上线"
-	fi
-	if grep -q '^wifi=disconnected' "$DEEP_STATE" 2>/dev/null; then
-		ifc=$(sed -n 's/^wifi=disconnected if=//p' "$DEEP_STATE" | tail -1)
-		if command -v nmcli >/dev/null 2>&1; then
-			# disconnect 之后 NM 不会自动重连（autoconnect 只在设备重新可用时生效），
-			# 所以显式 connect 一次；网卡若已消失就交给 gemini-wifi-recover。
-			# --wait 3：NM 关联+DHCP 正常要 4-6 s，这里不等它（后面 gemini-wifi-recover
-			# 会确认连接），否则开盖后蓝牙/频率恢复都被拖住。
-			[ -n "${ifc:-}" ] && nmcli --wait 3 device connect "$ifc" >/dev/null 2>&1 \
-				&& log "开盖：WiFi 已发起重连（$ifc）"
-		fi
-	elif grep -q '^wifi=off' "$DEEP_STATE" 2>/dev/null; then
-		command -v nmcli >/dev/null 2>&1 && nmcli radio wifi on >/dev/null 2>&1 && log "开盖：WiFi 已开"
-	fi
-	if grep -q '^bt=stopped' "$DEEP_STATE" 2>/dev/null; then
-		systemctl start bluetooth >/dev/null 2>&1 && log "开盖：蓝牙已启"
-	fi
-	rm -f "$DEEP_STATE"
 }
 
 # 盖子的**当前真实状态**（不是事件）。救生定时器到点前必须问它一句，
@@ -508,8 +361,8 @@ do_closed() {
 				log "合盖：唤醒过频（醒来仅 $((awake1 - awake0))s，连续 ${churn} 次），RTC 间隔退避到 ${iv}s"
 				if [ "$churn" -ge 8 ]; then
 					# 连续 8 轮"刚睡就醒"说明这个环境根本睡不住，再硬睡只会耗电，
-					# 才退回深省电（唯一允许降级的情形）。
-					log "合盖：连续 ${churn} 轮睡不住，退回深省电"
+					# 才停止休眠循环、保持黑屏待机（不点亮，也不关任何硬件）。
+					log "合盖：连续 ${churn} 轮睡不住，停止休眠循环，保持黑屏待机"
 					mtu3_ensure
 					break
 				fi
@@ -526,12 +379,8 @@ do_closed() {
 			[ -f "$STATE" ] || { log "合盖：盖已开，结束休眠循环"; mtu3_ensure; do_opened; return 0; }
 		done
 	fi
-	# 顺序很重要：先 deep_on（可能把 cpu8/9 下线），再 cpu_mode eco。
-	# 反过来时 eco 会去写即将消失的 policy8 的 scaling_max_freq，内核报
-	# "cpufreq: __target_index: Failed to change cpu frequency: -16"（实测 2026-11-09）。
-	deep_on
-	cpu_mode eco
-	kbd_lock
+	# 非真休眠（或休眠失败退出）时就是"黑屏待机"：背光已 0、键盘已锁，
+	# GPU/CPU/无线电一律不动（深省电那套 2026-11-12 已删，理由见文件头）。
 	arm_restore "$max_dark"
 }
 
@@ -591,11 +440,7 @@ do_opened() {
 		/usr/local/bin/gemini-suspend mtu3 on >/dev/null 2>&1 \
 			&& log "开盖：USB 控制器未绑定，已补做恢复"
 	fi
-	# 先把键盘安排上（1.2 s 计时从"开盖"开始算），再去做 deep_off ——
-	# 那里的 nmcli 重连会阻塞 3-6 s，放前面会让键盘整整晚 8 秒才回来（实测）。
 	kbd_unlock_later
-	deep_off
-	cpu_mode full
 	cancel_restore
 	# 二次确认：2 s 之后再看一眼背光（有的面板在 resume 后几百毫秒才把写入吃掉，
 	# 表现正是"开盖黑屏"。只要盖子还开着，黑了就补写一次）。
@@ -647,18 +492,13 @@ status)
 	else
 		echo "合盖状态 : 未合盖"
 	fi
-	echo "恢复定时 : $(systemctl is-active "${RESTORE_UNIT}.timer" 2>/dev/null || echo inactive)"
-	echo "守护进程 : $(systemctl is-active gemini-lid-power.service 2>/dev/null || echo inactive)"
+	# systemctl is-active 会打印 inactive 但退出码非 0，别再加 `|| echo inactive`（会打两遍）
+	echo "恢复定时 : $(systemctl is-active "${RESTORE_UNIT}.timer" 2>/dev/null)"
+	echo "守护进程 : $(systemctl is-active gemini-lid-power.service 2>/dev/null)"
 	echo "最长黑屏 : ${MAX_DARK_SEC}s（$CONF）"
-	echo "深省电   : $([ "$LID_DEEP" = 1 ] && echo "开 (GPU=$LID_GPU_PARK 大核=$LID_CPU_PARK 关WiFi=$LID_WIFI 关蓝牙=$LID_BT)" || echo 关)"
-	echo "真休眠   : $([ "${LID_SUSPEND:-0}" = 1 ] && echo "开（合盖进 s2idle）" || echo 关)"
+	echo "真休眠   : $([ "${LID_SUSPEND:-0}" = 1 ] && echo "开（合盖进 s2idle）" || echo "关（合盖只黑屏待机）")"
 	echo "锁键盘   : $([ "$LID_KB_LOCK" = 1 ] && echo "开（开盖后 ${LID_KB_GRACE}s 解锁）" || echo 关)"
 	echo "唤醒救网 : $([ "${LID_WIFI_RECOVER:-1}" = 1 ] && echo 开 || echo 关)"
-	if [ -f "$DEEP_STATE" ]; then
-		echo "深省电状态: $(tr '\n' ' ' < "$DEEP_STATE")"
-	fi
-	echo "GPU      : $(cat "$GPU_DEV/cur_freq" 2>/dev/null) / max=$(cat "$GPU_DEV/max_freq" 2>/dev/null)"
-	echo "CPU      : $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
 	;;
-*) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*) awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "$0"; exit 2 ;;
 esac

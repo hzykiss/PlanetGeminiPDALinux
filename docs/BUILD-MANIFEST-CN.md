@@ -27,7 +27,7 @@
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
 | `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。**默认是关的**：镜像不建 enable 链接、`krdpserverrc` 里 `Autostart=false`，要远程桌面得显式 `sudo gemini-rdp on`；开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
 | `gemini-rdp-certgen` | 给 krdp 生成自签 TLS 证书（`~/.local/share/krdpserver/krdp.{crt,key}`，幂等）。krdpserver **自己不会生成**，缺证书会直接退出；由用户单元的 `ExecStartPre=-` 和 `gemini-rdp on` 调用 |
-| `gemini-lid-power` | 合盖省电本体：`closed`（记住亮度→写 0→`gemini-cpufreq eco`）、`opened`（恢复→`full`）、`status`、`test [秒]`、`toggle`。每次合盖都会 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器，到点无条件点亮；无记录亮度时不乱改亮度 |
+| `gemini-lid-power` | 合盖处理本体：`closed`（锁键盘→记住亮度→写 0→默认进 s2idle 循环）、`opened`（恢复亮度/键盘/WiFi）、`restore`（救生定时器，先确认盖子真开着）、`status`、`test [秒]`、`toggle`。每次合盖 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器；无记录亮度时用持久化的上次亮度兜底。**深省电（ECO/GPU/大核/WiFi/蓝牙）2026-11-12 已删除** |
 | `gemini-lid-state` | 打印盖子**当前真实状态**（`open`/`closed`/`unknown`，`EVIOCGSW` 读 `SW_LID`，不等事件）：`gemini-lid-state [-q]`。给 `gemini-lid-power` 的救生定时器和休眠循环做判据（合着的盖子绝不能被点亮）；测试可用 `GEMINI_LID_STATE_FAKE=closed\|open` 伪造 |
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
@@ -223,7 +223,7 @@
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
 
 `gemini-lid-power.service` 是普通 systemd 单元（已在上面 `unit` 块里登记），
-它的状态由 `gemini-config` 的「合盖省电」开关（`lidpower`，默认开）控制。
+它的状态由 `gemini-config` 的「合盖」开关（`lidpower`，默认开）控制；同一组里只剩 `lidsuspend`（真休眠，默认开）和 `lidkbd`（锁键盘，默认开）。
 
 ### 7a-2. 存储 / 媒体 / 远程桌面（构建期直接带上）
 

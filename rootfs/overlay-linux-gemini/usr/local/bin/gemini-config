@@ -30,9 +30,10 @@ FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant lidpo
 # 电池型号：原厂是 3.85 V 电芯（满充 4.352 V），很多替换电池是 3.7 V 电芯（4.2 V）。
 # 只有在镜像里带了 gemini-battery-profile 时才提供，否则切了也没东西可切。
 [ -x /usr/local/bin/gemini-battery-profile ] && FEATURES="$FEATURES bat37"
-# 合盖省电的子项：合盖时关/降什么（具体值写在 /etc/gemini/lid-power.conf）
-[ -x /usr/local/bin/gemini-lid-power ] &&
-	FEATURES="$FEATURES lidgpu lidwifi lidbt lidcpuoff lidkbd lidsuspend"
+# 合盖的子项（具体值写在 /etc/gemini/lid-power.conf）。2026-11-12 起"深省电"
+# （合盖降 GPU/下线大核/断 WiFi/停蓝牙）整套删除——真休眠能用了，SoC 停下来以后
+# 那些动作全是多余的，而且断 WiFi 的拆链本身会偶发把网卡弄丢（只能冷启动）。
+[ -x /usr/local/bin/gemini-lid-power ] && FEATURES="$FEATURES lidkbd lidsuspend"
 
 # Wi-Fi power save is driver dependent: mt6797-wifi rejects it with
 # "Operation not supported", so do not offer a switch that can never work.
@@ -69,7 +70,7 @@ default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
 	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37) echo 0 ;;
 	ant) echo 1 ;;
-	lidpower|lidgpu|lidwifi|lidbt|lidcpuoff|lidkbd) echo 0 ;;
+	lidpower|lidkbd|lidsuspend) echo 0 ;;
 	*)                               echo 1 ;;
 	esac
 }
@@ -137,13 +138,9 @@ feat_name() {
 	ant)        echo "3.5mm 天线模式（插上仍用外放）" ;;
 	touchpad)   echo "触摸板模式（触摸屏当相对指针）" ;;
 	gnss)       echo "GPS 接收机 (CONSYS/BORA DSP)" ;;
-	lidpower)   echo "合盖省电（总开关）" ;;
+	lidpower)   echo "合盖处理（总开关）" ;;
 	lidsuspend) echo "合盖时真休眠（s2idle）" ;;
 	bat37)      echo "副厂 3.7V 电池 (4.2 V 满充)" ;;
-	lidgpu)     echo "合盖时 GPU 降到最低档" ;;
-	lidwifi)    echo "合盖时关 WiFi" ;;
-	lidbt)      echo "合盖时停蓝牙" ;;
-	lidcpuoff)  echo "合盖时把 A72 大核下线" ;;
 	lidkbd)     echo "合盖时锁住内置键盘" ;;
 	*)          echo "$1" ;;
 	esac
@@ -167,12 +164,8 @@ feat_short() {
 	ant)        echo "3.5mm 天线模式" ;;
 	touchpad)   echo "触摸板模式" ;;
 	gnss)       echo "GPS 接收机" ;;
-	lidpower)   echo "合盖省电" ;;
+	lidpower)   echo "合盖处理" ;;
 	bat37)      echo "副厂 3.7V 电池" ;;
-	lidgpu)     echo "合盖降 GPU" ;;
-	lidwifi)    echo "合盖关 WiFi" ;;
-	lidbt)      echo "合盖停蓝牙" ;;
-	lidcpuoff)  echo "合盖下线大核" ;;
 	lidkbd)     echo "合盖锁键盘" ;;
 	lidsuspend) echo "合盖真休眠" ;;
 	*)          echo "$1" ;;
@@ -197,13 +190,9 @@ feat_desc() {
 	touchpad)   echo "开（默认）=相对模式（像触摸板：单指滑动移光标、单指轻点=左键、按住拖动=拖拽、双指轻点=右键）；关=绝对模式（点哪指哪）" ;;
 	gnss)       echo "开=开机把厂商 DSP 镜像灌进 CONSYS 的 BORA 核（44 个分片逐片确认）+ 每秒喂帧，接收机开始出测量值（功耗约 +30 mW，和 WiFi/蓝牙共用 CONSYS）；关=完全不碰 GPS 功能。默认关。需要先配好镜像：sudo gemini-gnss provision <你的厂商 libmnl.so>。托盘里也有一个同名图标可随时开关" ;;
 	bat37)      echo "替换电池是 3.7 V 电芯（4.2 V 满充；原厂是 3.85 V / 4.352 V）" ;;
-	lidgpu)     echo "开（默认）=合盖时把 GPU 钉在最低档 238 MHz（空闲时 simple_ondemand 会停在 442.5 MHz，纯烧电），开盖按进入前的 min/max/调速器原样还原。只影响合盖期间" ;;
-	lidwifi)    echo "开（默认）=合盖时 nmcli radio wifi off，开盖（或 15 分钟救生定时器）自动开回来。⚠️ 合盖后 ssh / RDP 会断，要合盖后仍能远程就把这项关掉" ;;
-	lidbt)      echo "开（默认）=合盖时停掉 bluetooth.service，开盖自动启回来；蓝牙键鼠要重连 1-2 秒" ;;
-	lidcpuoff)  echo "开（默认）=合盖时把 cpu8/9（A72）直接下线，开盖重新上电（实测在线核 0-9 正常恢复）；关=只把 policy8 压到最低 OPP 338 MHz" ;;
 	lidkbd)     echo "开（默认）=合盖时把内置键盘的驱动 unbind，开盖再 bind。机身合上会压住按键，实测会不停往当前窗口灌字符（2026-11-09）；只动 keyboard-matrix，电源键（mtk-pmic-keys）不受影响，合盖时仍能长按电源关机" ;;
-	lidsuspend) echo "开=合盖做完背光/锁键盘之后真的进 s2idle（SoC 停机，比深省电省得多）；关（默认）=只做深省电。自带四层挂死自恢复：RTC 唤醒、31 秒硬件看门狗、醒后 240 秒兜底重启、开机守卫（发现上次异常退出会自动把这个开关关掉）。测试：gemini-suspend test 30" ;;
-	lidpower)   echo "开（默认）=合盖时背光归零、CPU 压到 eco 档，开盖恢复原亮度与全频段；每次合盖都会 arm 一个 /etc/gemini/lid-power.conf 里 MAX_DARK_SEC（默认 900 秒）的救生定时器，到点无条件点亮，防止无人值守时卡在黑屏。手工恢复：gemini-lid-power opened" ;;
+	lidsuspend) echo "开（默认）=合盖做完锁键盘/背光 0 之后真的进 s2idle（SoC 停机）。合盖省电那套"降 GPU/下线大核/断 WiFi/停蓝牙"已在 2026-11-12 删除——真休眠比它们省得多，且断 WiFi 会偶发丢网卡。关=只做黑屏待机（背光 0 + 锁键盘）。自带四层挂死自恢复：RTC 唤醒、31 秒硬件看门狗、醒后 240 秒兜底重启、开机守卫（发现上次异常退出会自动把这个开关关掉）。测试：gemini-suspend test 30" ;;
+	lidpower)   echo "开（默认）=接管合盖事件：锁键盘 + 背光 0（+ 默认进 s2idle），开盖恢复亮度/键盘/WiFi；每次合盖都会 arm 一个 /etc/gemini/lid-power.conf 里 MAX_DARK_SEC（默认 900 秒）的救生定时器，到点先确认盖子真的开着才点亮。手工恢复：gemini-lid-power opened" ;;
 	*)          echo "" ;;
 	esac
 }
@@ -408,16 +397,8 @@ lid_set() { # <KEY> <value>
 		printf '%s=%s\n' "$1" "$2" >> "$LID_CONF"
 	fi
 }
-get_lidgpu()  { [ "$(lid_var LID_GPU_PARK 1)" = 1 ]; }
-get_lidwifi() { [ "$(lid_var LID_WIFI 0)" = 1 ]; }
-get_lidbt()   { [ "$(lid_var LID_BT 0)" = 1 ]; }
-get_lidcpuoff() { [ "$(lid_var LID_CPU_PARK cap)" = offline ]; }
 get_lidkbd()  { [ "$(lid_var LID_KB_LOCK 1)" = 1 ]; }
 get_lidsuspend() { [ "$(lid_var LID_SUSPEND 0)" = 1 ]; }
-do_lidgpu()   { lid_set LID_GPU_PARK "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
-do_lidwifi()  { lid_set LID_WIFI "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
-do_lidbt()    { lid_set LID_BT "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
-do_lidcpuoff() { lid_set LID_CPU_PARK "$([ "${1:-}" = 0 ] && echo offline || echo cap)"; }
 do_lidkbd()   { lid_set LID_KB_LOCK "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
 do_lidsuspend() { lid_set LID_SUSPEND "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
 
@@ -561,11 +542,11 @@ do_group() { # <title>
 			if "get_$f" >/dev/null 2>&1; then st=ON; else st=OFF; fi
 			set -- "$@" "$f" "$(rpad "$(feat_name "$f")" $(( itemw - 4 )))" "$st"
 		done
-		# 合盖省电这组有一句额外说明：真休眠开着时后面几项都不生效
 		grp_help="空格 = 开/关    回车 = 应用改动    Esc = 返回"
-		[ "$gt_title" = "合盖省电" ] && \
+		# 合盖组：说明一下现在只剩三件事（深省电 2026-11-12 已删）
+		[ "$gt_title" = "合盖" ] && \
 			grp_help="$grp_help
-※ 真休眠开着时，GPU/大核/关 WiFi/停蓝牙 都不做（SoC 已经停了，它们只在休眠失败时当回退）"
+※ 合盖 = 锁键盘 + 背光 0 + 真休眠；GPU/WiFi/蓝牙一律不动"
 		choice=$($TUI --title "$gt_title" --separate-output --checklist \
 			"$grp_help" \
 			"$HEIGHT" "$WIDTH" "$LISTHEIGHT" "$@" 3>&1 1>&2 2>&3) || return 0
@@ -935,7 +916,7 @@ do_menu() {
 			"当前状态   列出全部开关与重启提示"
 			"系统信息   内核 / 电池 / 网络"
 			"编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
-			"合盖省电   背光/GPU/大核/关 WiFi/停蓝牙/锁键盘/真休眠$(MARK lidpower)"
+			"合盖处理   背光/锁键盘/真休眠（s2idle）$(MARK lidpower)"
 			"SD 卡速度   当前 $(sd_speed_label "$(sd_speed_effective)")"
 			"TF 卡挂载   当前 $(tfcard_brief)（自动挂载/挂载路径/格式化）"
 		)
@@ -960,7 +941,7 @@ do_menu() {
 		case "${ACT[$idx]}" in
 		services) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
 		hardware) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss"; do_group "硬件开关" ;;
-		lid) GROUP_IDS="lidpower lidsuspend lidgpu lidwifi lidbt lidcpuoff lidkbd"; do_group "合盖省电" ;;
+		lid) GROUP_IDS="lidpower lidsuspend lidkbd"; do_group "合盖" ;;
 		sdspeed) do_sdspeed_menu ;;
 		tfcard) do_tfcard_menu ;;
 		status) do_status ;;
