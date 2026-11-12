@@ -76,7 +76,7 @@ touch /etc/gemini/no-lid-power             # 另一种停用方式：单元的�
 
 现在合盖固定做 锁键盘 + 背光 0（真休眠开着时再进 s2idle），三个可调项在
 `gemini-config` →「6 合盖设置」或 `nonint do_lidsuspend / do_lidkbd 0|1`。
-安全网见 `/etc/gemini/lid-power.conf` 的 `MAX_DARK_SEC`（默认 900 秒）：每次合盖都会
+安全网见 `/etc/gemini/lid-power.conf` 的 `MAX_DARK_SEC`（默认 300 秒）：每次合盖都会
 arm 一个 systemd 定时器，到点先确认盖子真开着才点亮；任何时候
 `sudo gemini-lid-power opened` 都能救回来。
 自动接管的 logind 行为：`/etc/systemd/logind.conf.d/50-gemini-lid.conf` 把
@@ -317,7 +317,7 @@ scripts/60-rootfs-inner.sh            # +libnewt（whiptail）
   `gemini-config` 只是**写这个文件**的界面；`state.conf` 里存同样的 0/1 供开机
   `gemini-config-apply` 重放（`0` = 开）。
 - 合盖期间**不再动 WiFi / 蓝牙 / GPU / 大核**：链路留着，远程还能进来。
-- 救生定时器 `MAX_DARK_SEC`（默认 900 s）到点会先问盖子真实状态，真开着才点亮。
+- 救生定时器 `MAX_DARK_SEC`（默认 300 s，同时是真休眠的 RTC 叫醒间隔）到点会先问盖子真实状态，真开着才点亮。
 - 手工恢复任何时候都可以：`sudo gemini-lid-power opened`；状态：`gemini-lid-power status`。
 - 实测（A 机，`gemini-lid-power test 40` + 4 轮循环）：合盖 → 背光 0、键盘 unbind、
   WiFi 全程保持 `192.168.88.137/24`、HIF fault 增量 0；开盖 → 背光恢复、键盘 1.2 s 后解锁。

@@ -240,7 +240,7 @@ regcache 同步和扫描并发会读回 OUT 寄存器内容，就是 AGENTS 里"
 
 ### 现状（B）
 
-`LID_SUSPEND=1`、`MAX_DARK_SEC=900`：合盖 → s2idle（15 分钟 RTC 兜底）；A 仍是 `LID_SUSPEND=0`
+`LID_SUSPEND=1`、`MAX_DARK_SEC=300`：合盖 → s2idle（5 分钟一轮 RTC 叫醒）；A 仍是 `LID_SUSPEND=0`
 （纯合盖省电）。切换：`sudo gemini-config` → 「7 合盖省电」→ 合盖真休眠，
 或 `gemini-config nonint do_lidsuspend 0|1`（0 = 开）。
 
@@ -248,7 +248,7 @@ regcache 同步和扫描并发会读回 OUT 寄存器内容，就是 AGENTS 里"
 
 ### 休眠循环（盖还合着就继续睡）
 
-`LID_SUSPEND=1` 时合盖不是睡一觉就完：RTC 每 `MAX_DARK_SEC`（默认 900 s = 15 分钟）把
+`LID_SUSPEND=1` 时合盖不是睡一觉就完：RTC 每 `MAX_DARK_SEC`（2026-11-12 起默认 300 s = 5 分钟）把
 SoC 叫醒一次，**醒来后如果盖子还合着就再睡**，否则它会一直全速跑着（10 核 + GPU boost +
 WiFi 重连），盖子捂着散热差 —— 这正是用户报告的"合盖一阵子后机器自己发热，像是退出了休眠"。
 
@@ -504,7 +504,7 @@ runtime HIF fault -75 from mt6797_wifi_hif_irq_thread → WLAN firmware powered 
 
 `gemini-suspend` 在睡之前 arm 一个 `gemini-suspend-bail` 定时器（原来是固定
 `SUSPEND_BAIL_SEC=240` 秒），醒来后立刻 `bail_cancel`。问题在于 **systemd 定时器在
-s2idle 期间根本不会跑，一醒就补触发**：合盖默认 `MAX_DARK_SEC=900`，RTC 要 900 秒才叫醒，
+s2idle 期间根本不会跑，一醒就补触发**：合盖默认 `MAX_DARK_SEC` 曾经是 900 s，RTC 要 900 秒才叫醒，
 而兜底定时器 240 秒就到期了 → 每次 RTC 醒来它**先**触发 `systemctl reboot`，
 `bail_cancel` 根本来不及执行。
 
@@ -528,3 +528,50 @@ A 机实测（`gemini-lid-power closed --max-dark 600`）：
 顺带确认了开机守卫真的有用：这次异常退出后 `gemini-suspend-guard` 把
 `/etc/gemini/lid-power.conf` 的 `LID_SUSPEND` 和 `/etc/gemini-config/state.conf` 的
 `lidsuspend` 都改成了"关"，所以没有变成反复休眠/复位的死循环。
+
+## 每次 resume 都是一次赌运气：RTC 间隔改成翻倍 + fence 自动重启（2026-11-12 晚）
+
+修完兜底定时器后又踩到另一半问题：**每醒来一次，WLAN 芯片就出一次 HIF fault，驱动要重下
+固件，而重下偶尔失败**。A 机实测一次失败：
+
+```
+18:55:47  runtime HIF fault -110 from mt6797_radio_scan_work
+18:55:47  WLAN firmware ready (WCIR 0x300279)
+18:55:47  WLAN restart 4 failed: -110
+18:55:58  failed to start verified WLAN firmware: -108
+18:55:58  error -ESHUTDOWN: failed WLAN initialization      ← 终局，只能重启
+```
+
+也就是"合盖睡一晚"这种场景里，醒来次数越多，把网卡睡丢的概率越大（实测单次 resume
+大约 1/4 概率踩到；连睡 12 次/小时基本必踩）。两条对策：
+
+### 一、醒来次数越少越好：RTC 间隔每轮翻倍
+
+```python
+iv = max_dark                 # 第一轮 300 s
+下一轮 iv = min(iv*2, LID_SUSPEND_MAX_IV)   # 300 → 600 → 1200 → 1800（封顶半小时）
+```
+
+**开盖不靠这个间隔**：`SW_LID` 是硬件唤醒源，掰开盖子的瞬间就把 SoC 叫醒，
+所以翻倍不会让"开盖后多久亮"变慢，只影响"事件彻底丢了多久才自己发现"。
+`LID_SUSPEND_MAX_IV`（默认 1800）可调。
+
+实测（A，`closed --max-dark 30`，FAKE=closed）：
+
+```
+第 1 轮：RTC 30s，兜底 270s     → 醒后 WiFi 自愈等了 4s
+第 2 轮：RTC 60s，兜底 300s     → 醒后 WiFi 自愈等了 4s
+第 3 轮：RTC 120s，兜底 360s    → 兜底定时器发现盖子真的开着 → do_opened → 结束循环
+结果：uptime 连续（78→344s，boot_id 不变）、重启 0 次、fence 标记 0、wlan0 仍在
+```
+
+### 二、万一还是 fence 了：自动重启（`RECOVER_REBOOT=1`）
+
+`gemini-wifi-recover` 判定成 radio_fence 时原本只打印"需要重启"。无人值守的板子
+没 WiFi 就等于失联，所以默认改成 **30 秒后自动重启**（`/etc/gemini/wifi-recover.conf`
+的 `RECOVER_REBOOT=1`，设 0 则只记日志）。重启后 wlan0 一定恢复。
+
+### 三、`MAX_DARK_SEC` 从 900 s 降到 300 s
+
+它同时是"救生定时器到点多晚才发现盖子开着"和第一轮的 RTC 间隔。900 s 意味着事件丢了
+要黑 15 分钟；300 s 只黑 5 分钟，代价是多几次 resume（由上一条的翻倍机制摊平）。

@@ -27,7 +27,7 @@
 #   gemini-lid-power toggle                  # 反转当前状态
 #
 # 配置（/etc/gemini/lid-power.conf，由 gemini-config-apply 按 state.conf 重写）：
-#   MAX_DARK_SEC=3600   救生定时器：最多黑屏多久（秒）
+#   MAX_DARK_SEC=300    救生定时器：最多黑屏多久（秒），也是真休眠时 RTC 叫醒间隔
 #   LID_SUSPEND=1       合盖时真的进 s2idle（调 gemini-suspend），默认开。
 #                       关掉（0）就只做"锁键盘 + 背光 0"的黑屏待机。
 #                       异常中断时开机由 gemini-suspend-guard 自动把它改回 0（防反复挂死）。
@@ -35,6 +35,9 @@
 #                       压住键盘，实测会不停往当前窗口灌字符（2026-11-09 用户报的）。
 #                       只动 keyboard-matrix（AW9523 矩阵键盘），电源键（mtk-pmic-keys）
 #                       不受影响，所以合盖时仍能长按电源关机/开机。
+#   LID_SUSPEND_MAX_IV=1800  RTC 叫醒间隔的上限（秒）。合盖期间每轮醒一次就把
+#                       间隔翻倍（300→600→1200→1800…），醒来次数越少越好：每次
+#                       resume 都会让 WLAN 驱动重下固件，偶发失败就把网卡 fence。
 #   LID_KB_GRACE=1.2    开盖后**等这么久再解锁键盘**（秒，0 = 立刻解锁）。掰开盖子
 #                       的那一下、以及驱动刚 bind 的头几次扫描都会带来"幽灵按键"，
 #                       实测会在聚焦窗口里冒出一串字符（2026-11-11 用户报的）。
@@ -56,7 +59,7 @@ CONF=/etc/gemini/lid-power.conf
 RESTORE_UNIT=gemini-lid-restore
 LOG_TAG=gemini-lid-power
 
-MAX_DARK_SEC=3600
+MAX_DARK_SEC=300
 LID_KB_LOCK=1
 LID_KB_GRACE=1.2
 LID_WIFI_RECOVER=1
@@ -368,8 +371,17 @@ do_closed() {
 					break
 				fi
 			else
-				iv=$max_dark
 				churn=0
+				# 每次 resume 都会让 WLAN 芯片出一次 HIF fault，驱动要重下固件才能
+				# 自愈，偶尔（实测约 1/4 概率）重下失败 → -108 直接把网卡 fence
+				# （只能冷启动）。所以合盖越久，醒来次数就应该越少：这里让 RTC 间隔
+				# 每轮翻倍，封顶 LID_SUSPEND_MAX_IV（默认 1800 s = 半小时）。
+				# 开盖本身有 SW_LID 硬件唤醒，不依赖这个间隔，所以翻倍不会让
+				# "开盖后多久亮"变慢；它只影响"事件丢了多久后自己发现"。
+				local cap=${LID_SUSPEND_MAX_IV:-1800}
+				iv=$((iv * 2))
+				[ "$iv" -gt "$cap" ] && iv=$cap
+				[ "$iv" -lt "$max_dark" ] && iv=$max_dark
 			fi
 			# 等 WiFi 自愈完再睡（原因见 wifi_wait_back 的注释）。
 			if ! wifi_wait_back; then
