@@ -348,3 +348,77 @@ usb0 已补回地址 10.15.20.83/24（serial=0x5b3ff93b）
   （NM 正在 connecting 时不再插队）改成不添乱，实测一次断开 + ~11 s 重连。
 - 若 fusb301 自己的轮询卡住，journal 会刷 `fusb301 1-0025: failed to poll Type-C status: -95`
   （`dev_warn_ratelimited`），同样靠上面那次 bounce 恢复。
+
+## 多轮休眠的三个硬约束（2026-11-12 下午，B 上实测定案）
+
+开了「合盖真休眠」后是**一直睡到开盖**（RTC 每 `MAX_DARK_SEC` 叫醒一次，醒几秒再睡），
+不是只睡一轮。这带来三个必须遵守的约束，全部已落进脚本。
+
+### 一、每轮冻之前必须解绑 mtu3，否则根本睡不了
+
+```
+mtu3 11271000.usb: ip sleep failed!!!
+mtu3 11271000.usb: PM: dpm_run_callback(): platform_pm_suspend returns -16
+mtu3 11271000.usb: PM: failed to suspend async: error -16
+PM: Some devices failed to suspend, or early wake event detected
+```
+
+插着 USB 线时 USB3 控制器拒绝休眠，`echo freeze` 直接 -EBUSY，整个 s2idle 失败。
+所以 `gemini-suspend enter` 每轮都做「解绑 mtu3 → 冻 → 绑回 + fusb301 重探测 + usb0 补地址」
+（约 1.5 s）。**也曾试过整段合盖保持解绑（HOLD）**：省了每轮的 USB 折腾，但合盖期间
+`usb0` 彻底不存在，一旦 WiFi 出问题就两条远程通道全断（2026-11-12 13:0x 就这样把设备
+锁死，只能长按电源）。现在改成每轮都恢复 USB —— **每个醒着的窗口都有一条 ssh 通道**。
+
+### 二、救生定时器必须按绝对时间推进，否则永远不到点
+
+`arm_restore` 内部先 `cancel` 再 arm，所以循环里只要每轮写死 `arm_restore 600`，
+检查点就每轮往后推 600 s，**永远不会触发**（上面那次锁死的第二个原因）。
+现在的写法：
+
+```bash
+_now=$(cut -d. -f1 /proc/uptime)
+if [ "$_now" -ge "$deadline" ]; then deadline=$((_now + 600)); fi
+arm_restore "$((deadline - _now))"     # 只 arm 剩余时间
+```
+
+`deadline` 第一次 = 合盖时刻 + `max_dark` + 120。到点后 `do_restore` 会**读真实 SW_LID**：
+盖子开着才点亮、合着就续 600 s 再查（`gemini-lid-state`，EVIOCGSW）。
+
+### 三、每轮醒后要等 WiFi 自愈完再睡，否则会把网卡"睡丢"
+
+每次 resume 后 WLAN 都会报一次 `runtime HIF fault -110`，驱动自己重下固件自愈，
+实测需要 **5~90 s**。这时如果马上又睡下去，等于把固件下载/扫描打断：
+
+```
+mt6797-wifi: failed to start verified WLAN firmware: -108
+mt6797-wifi: error -ESHUTDOWN: failed WLAN initialization
+mt6797-wifi: probe with driver mt6797-wifi failed with error -108   ← 网卡彻底没了
+```
+
+这个 `-108` 是终局：`radio off` 后重下固件、`modprobe -r/无论哪种重载`、乃至把
+**WiFi 平台驱动 unbind/bind**（`/sys/bus/platform/drivers/mt6797-wifi/{unbind,bind}`）
+都会停在 `-108 ESHUTDOWN`，**只能冷启动恢复**（2026-11-12 13:21 实测：unbind 干净、
+bind 立刻 -108）。所以：
+
+- 合盖循环里每轮醒后 `wifi_wait_back` 等 `wlan0` 真的拿到 IPv4（≤ `LID_SUSPEND_WIFI_WAIT`，
+  默认 120 s）再进入下一轮；等不到就**停止休眠循环**、保持黑屏待机（不点亮、不关射频）；
+- 睡之前 `gemini-suspend` 还会 `wifi_settle` 等固件下完（≤ `WIFI_WAIT`，默认 30 s）；
+- **永远不要为了省电去 unbind WiFi 驱动**（那是单程票）。
+
+### 实测（B，2026-11-12 13:24，RTC 60 s、`MAX_DARK_SEC=60`）
+
+```
+13:24:14 合盖：进入 s2idle（第 1 轮）→ 13:25:14 返回 rc=0（尝试 1 次）
+13:25:25 合盖：WiFi 已自愈恢复（等了 9s），继续休眠
+13:25:27 合盖：进入 s2idle（第 2 轮）→ 13:26:28 返回 rc=0
+13:26:35 合盖：WiFi 已自愈恢复（等了 5s），继续休眠
+13:26:37 合盖：进入 s2idle（第 3 轮）→ 13:27:37 返回 rc=0
+13:27:37 兜底定时器：盖子确实开着（事件可能丢了）→ 恢复   ← 绝对截止 180 s 准时
+13:27:39 合盖：盖已开 → 结束休眠循环
+统计: 深省电降级=0  EBUSY=0  固件错误(-108/-ESHUTDOWN)=0
+唤醒后: wlan0=192.168.88.184/24  udc=configured  亮度=1023  键盘=1
+```
+
+另外 `echo freeze` 也可能因为**挂起的唤醒事件**（USB 重枚举、蓝牙 `wake event 0x0`）
+返回 -EBUSY，所以里面有 `FREEZE_TRIES=5` × 2 s 的重试；连续失败才退回深省电
+（真休眠不可用时不硬睡），并且失败前会再读一次 SW_LID，盖子若已开就直接走开盖恢复。

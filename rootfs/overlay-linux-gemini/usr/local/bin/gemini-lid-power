@@ -173,6 +173,14 @@ kbd_unlock_later() {
 		log "开盖：键盘 ${LID_KB_GRACE}s 后再解锁（避开掰盖子和首次扫描的幽灵键）"
 		return 0
 	fi
+	# 单元名固定：上一次 opened 的 1.2 s 还没到、或它处于 failed 状态时
+	# systemd-run 会直接失败。这时**不要立刻解锁**（会失去防幽灵键的作用），
+	# 只要那个单元还在跑/排队，就交给它。
+	if systemctl is-active --quiet gemini-lid-kbd-unlock.timer 2>/dev/null \
+	   || systemctl is-active --quiet gemini-lid-kbd-unlock.service 2>/dev/null; then
+		log "开盖：延迟解锁单元已在排队，沿用"
+		return 0
+	fi
 	# 起不了独立单元时宁可立刻解锁，也不能把键盘留在死状态
 	kbd_unlock
 	log "开盖：无法 arm 延迟解锁单元，已立刻解锁键盘"
@@ -225,12 +233,16 @@ deep_on() {
 			#   也救不回来（"failed terminal CONSYS/STP bring-up: -EALREADY"），只能重启。
 			# 断开连接能省掉绝大部分耗电（芯片进低功耗但固件/关联状态还在，不用重下）。
 			wif=$(ls /sys/class/net 2>/dev/null | grep -m1 -E '^(wlan|rax)' || true)
-			if [ -n "${wif:-}" ] && nmcli device disconnect "$wif" >/dev/null 2>&1; then
+			# 绝不退回 `nmcli radio wifi off`：那是 rfkill block，开盖再 on 时
+			# 驱动要重新下载 WLAN 固件，实测会 -71/-108 失败并 radio_fence，
+			# wlan0 整场消失（2026-11-12 就是这样丢的网卡）。断开失败就干脆不动。
+			if [ -z "${wif:-}" ]; then
+				log "深省电：没有 wlan 网卡（可能已被 fence），跳过 WiFi 处理"
+			elif nmcli device disconnect "$wif" >/dev/null 2>&1; then
 				echo "wifi=disconnected if=$wif" >> "$DEEP_STATE"
 				log "深省电：WiFi 已断开（$wif，射频保持初始化，避免重下固件）"
-			elif nmcli radio wifi off >/dev/null 2>&1; then
-				echo "wifi=off" >> "$DEEP_STATE"
-				log "深省电：WiFi 已关（radio off，注意这条路径有丢网卡的风险）"
+			else
+				log "深省电：断开 $wif 失败，保持连接不动（不碰射频，避免丢网卡）"
 			fi
 		fi
 	fi
@@ -347,35 +359,75 @@ do_closed() {
 		# 于是"盖还合着"却被 opened 强行点亮、把合盖状态清掉（2026-11-12 实测踩到）。
 		# 休眠期间的安全网是 RTC + 硬件看门狗 + gemini-suspend 的醒后兜底，
 		# 这里只是"醒后要是没人管、别一直黑着"的第二道（且到点还会再确认盖子状态）。
-		local iv=$max_dark round=0 awake0 awake1 deadline st
+		local iv=$max_dark round=0 awake0 awake1 deadline st churn=0
+		# USB3 控制器必须**每轮**先解绑再冻：插着 USB 线时 mtu3 的 platform_pm_suspend
+		# 返回 -16(EBUSY)，整个 s2idle 直接失败（2026-11-12 实测 "mtu3: ip sleep
+		# failed!!!" → platform_pm_suspend returns -16）。所以每轮都由 gemini-suspend
+		# 自己做 "解绑→冻→绑定 + fusb301 重探测 + usb0 补地址"（约 1.5 s），
+		# 好处是**每个醒着的窗口都有一条 USB 通道**，WiFi 万一又丢也能远程进去。
+		# 曾经试过整段合盖保持解绑（HOLD），结果 WiFi 一出问题就彻底失联，别再用。
+		# 每次 resume 都会让 WLAN 芯片出一次 HIF fault（-110），驱动内部要重下固件
+		# 才能自愈（实测 60-120 s）。要是这时又睡下去，等于把固件下载打断 ——
+		# 那正是 -108 ESHUTDOWN → 网卡被 fence（只有冷启动能救）的成因（2026-11-12 复现）。
+		# 所以每轮醒后等 wlan0 真的拿到地址再睡；等不到就停止休眠循环、保持黑屏待机
+		# （不点亮、也不关射频），把网卡留给下一次开盖。
+		wifi_wait_back() {
+			local lim=${LID_SUSPEND_WIFI_WAIT:-120} i=0
+			[ "$lim" -le 0 ] && return 0
+			while [ "$i" -lt "$lim" ]; do
+				if ip -4 -br addr show 2>/dev/null | grep -qE '^wlan[0-9]+ +(UP|UNKNOWN) +[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
+					[ "$i" -gt 0 ] && log "合盖：WiFi 已自愈恢复（等了 ${i}s），继续休眠"
+					return 0
+				fi
+				sleep 1
+				i=$((i + 1))
+			done
+			return 1
+		}
+		mtu3_ensure() {
+			[ -e /sys/class/udc/11271000.usb ] && return 0
+			[ -x /usr/local/bin/gemini-suspend ] || return 0
+			/usr/local/bin/gemini-suspend mtu3 on >/dev/null 2>&1
+		}
 		# 救生定时器只按"第一次合盖"算一个**绝对截止**，循环里不再往后推 ——
 		# 每轮都重 arm 会让这个保险永远不到点（2026-11-12 就这样把设备睡死了）。
 		deadline=$(( $(cut -d. -f1 /proc/uptime) + max_dark + 120 ))
+		# 用户要求：开了"合盖真休眠"就**一直真休眠**，不许在 max_dark 之后偷偷降级
+		# 成深省电（那会把射频关掉、蓝牙停掉，开盖再开射频时驱动要重下固件，
+		# 实测 2026-11-12 因此把 wlan0 彻底弄丢：-108 ESHUTDOWN → radio fence）。
+		# 所以截止时间只决定救生网的检查节奏，到点后每 600 s 复查一次（do_restore
+		# 只在盖子真的开着时才点亮），循环本身继续睡到盖子打开为止。
 		while :; do
 			round=$((round + 1))
-			if [ "$round" -gt 96 ]; then
-				log "合盖：休眠循环已 ${round} 轮，停止（避免无限睡下去）"
-				break
-			fi
 			_now=$(cut -d. -f1 /proc/uptime)
-			if [ "$_now" -lt "$deadline" ]; then
-				arm_restore "$((deadline - _now))"
-			else
-				log "合盖：已过兜底截止，转为深省电兜底"
-				break
+			if [ "$_now" -ge "$deadline" ]; then
+				# 到点后每 600 s 复查一次，但**照样按绝对时间推进**：
+				# 以前这里无条件 arm_restore 600，而 arm_restore 会先 cancel 掉旧的，
+				# 于是每轮都把检查点往后推 600 s、救生网永远不到点 —— 2026-11-12
+				# 就这样把设备睡到叫不醒（USB 也断着，只能长按电源）。
+				deadline=$((_now + 600))
 			fi
+			arm_restore "$((deadline - _now))"
 			log "合盖：进入 s2idle（最长 ${iv}s 由 RTC 叫醒，第 ${round} 轮）"
 			awake0=$(cut -d. -f1 /proc/uptime)
-			# 第二轮起不再动 mtu3（每 15 分钟解绑/绑定 USB 会把 RNDIS 反复拆掉），
-			# 也不再打醒后自检那一串日志。
+			# mtu3 的解绑/绑定由 gemini-suspend 自己做（每轮都做，见上面的说明）；
+			# 第二轮起不再打醒后自检那一串日志。
 			if [ "$round" -gt 1 ]; then
-				GEMINI_SUSPEND_KEEP_MTU3=1 GEMINI_SUSPEND_QUIET=1 \
-					/usr/local/bin/gemini-suspend enter "$iv"
+				GEMINI_SUSPEND_QUIET=1 /usr/local/bin/gemini-suspend enter "$iv"
 			else
 				/usr/local/bin/gemini-suspend enter "$iv"
 			fi
 			if [ $? -ne 0 ]; then
-				log "合盖：s2idle 失败，退回深省电"
+				# 休眠失败前先确认盖子还在不在：用户可能正好在这几秒里开盖。
+				st=$(lid_state)
+				if [ ! -f "$STATE" ] || [ "$st" = open ]; then
+					log "合盖：s2idle 失败但盖已开（SW_LID=$st）→ 走开盖恢复"
+					mtu3_ensure
+					do_opened
+					return 0
+				fi
+				log "合盖：s2idle 连续失败，退回深省电（真休眠不可用时不硬睡）"
+				mtu3_ensure
 				break
 			fi
 			log "合盖：已从 s2idle 返回"
@@ -384,8 +436,21 @@ do_closed() {
 			#  ② **真实盖子已经打开**（SW_LID=open）而事件丢了 —— 这种情况必须
 			#     自己恢复，否则会一直睡下去（2026-11-12 实测把设备睡到叫不醒）。
 			st=$(lid_state)
+			if [ "$st" = unknown ]; then
+				# 刚醒时 input 设备可能还没 resume（读 EVIOCGSW 报错）——
+				# 以前这里把 unknown 当"还合着"继续睡，于是"开盖不亮、再关再开才好"。
+				# 重读两次；仍然读不到就**按开着处理**（黑屏比多醒一轮更糟）。
+				local _i=0
+				while [ "$_i" -lt 2 ] && [ "$st" = unknown ]; do
+					_i=$((_i + 1))
+					sleep 0.2
+					st=$(lid_state)
+				done
+				[ "$st" = unknown ] && { log "合盖：醒后读不到 SW_LID，按盖子已开处理（宁亮不黑）"; st=open; }
+			fi
 			if [ ! -f "$STATE" ] || [ "$st" = open ]; then
 				log "合盖：盖已开（状态文件 $([ -f "$STATE" ] && echo 在 || echo 无)，SW_LID=$st）→ 结束休眠循环"
+				mtu3_ensure
 				do_opened
 				return 0
 			fi
@@ -394,12 +459,26 @@ do_closed() {
 				# 一醒就马上又被叫醒 = 有活跃唤醒源，退避免得把电耗光
 				iv=$((iv * 2))
 				[ "$iv" -gt 3600 ] && iv=3600
-				log "合盖：唤醒过频（醒来仅 $((awake1 - awake0))s），RTC 间隔退避到 ${iv}s"
+				churn=$((churn + 1))
+				log "合盖：唤醒过频（醒来仅 $((awake1 - awake0))s，连续 ${churn} 次），RTC 间隔退避到 ${iv}s"
+				if [ "$churn" -ge 8 ]; then
+					# 连续 8 轮"刚睡就醒"说明这个环境根本睡不住，再硬睡只会耗电，
+					# 才退回深省电（唯一允许降级的情形）。
+					log "合盖：连续 ${churn} 轮睡不住，退回深省电"
+					mtu3_ensure
+					break
+				fi
 			else
 				iv=$max_dark
+				churn=0
+			fi
+			# 等 WiFi 自愈完再睡（原因见 wifi_wait_back 的注释）。
+			if ! wifi_wait_back; then
+				log "合盖：醒来 ${LID_SUSPEND_WIFI_WAIT:-120}s 内 WiFi 没恢复，停止休眠循环（再睡会打断固件下载、把网卡弄丢）"
+				break
 			fi
 			sleep 2
-			[ -f "$STATE" ] || { log "合盖：盖已开，结束休眠循环"; do_opened; return 0; }
+			[ -f "$STATE" ] || { log "合盖：盖已开，结束休眠循环"; mtu3_ensure; do_opened; return 0; }
 		done
 	fi
 	# 顺序很重要：先 deep_on（可能把 cpu8/9 下线），再 cpu_mode eco。
@@ -452,6 +531,12 @@ do_opened() {
 		set_bright "$fb" && log "开盖：没有记录但屏幕是黑的，用兜底亮度 $fb"
 	else
 		log "开盖：没有记录的亮度，保持当前亮度不动（$cur）"
+	fi
+	# 万一休眠循环被强行终止（systemd stop / 脚本被杀），mtu3 会留在解绑状态，
+	# 表现是"USB 网卡彻底不见了"。这里补一次恢复，无副作用（有 UDC 就什么都不做）。
+	if [ -x /usr/local/bin/gemini-suspend ] && [ ! -e /sys/class/udc/11271000.usb ]; then
+		/usr/local/bin/gemini-suspend mtu3 on >/dev/null 2>&1 \
+			&& log "开盖：USB 控制器未绑定，已补做恢复"
 	fi
 	# 先把键盘安排上（1.2 s 计时从"开盖"开始算），再去做 deep_off ——
 	# 那里的 nmcli 重连会阻塞 3-6 s，放前面会让键盘整整晚 8 秒才回来（实测）。

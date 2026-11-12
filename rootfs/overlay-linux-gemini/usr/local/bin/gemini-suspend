@@ -121,6 +121,26 @@ mtu3_on() {
 # B=10.15.20.83/24）。s2idle 期间 USB 控制器被解绑、gadget 重新枚举，
 # 回来以后地址就没了 —— 表现是"usb0 存在但 ping 不通、ssh 不进来"。
 # 这里把地址补回（与 initramfs/init 的映射保持一致）。
+# 睡觉前确认 WLAN 不在"正在下载固件"的窗口里。
+# 2026-11-12 实测：开盖时 `nmcli radio wifi on` 会触发一次 WLAN 固件下载（几秒），
+# 若这时立刻合盖进 s2idle，下载被 -108 ESHUTDOWN 打断 →
+#   failed to start verified WLAN firmware: -108 / failed WLAN initialization
+# → 驱动 radio_fence() 摘掉 netdev，wlan0 整场消失（只能重启）。
+# 所以：wifi 平台设备在、但还没有 netdev 时，最多等 WIFI_WAIT 秒让它把固件下完。
+wifi_settle() {
+	local wait=${WIFI_WAIT:-30} i=0
+	[ "${WIFI_SETTLE:-1}" = 1 ] || return 0
+	[ -e /sys/bus/platform/devices/180f0000.wifi ] || return 0
+	while [ "$i" -lt "$wait" ]; do
+		set -- /sys/class/net/wlan* /sys/class/net/rax*
+		[ -e "$1" ] && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	log "警告：等了 ${wait}s 仍然没有 wlan 网卡（可能已被 fence），照常休眠"
+	return 0
+}
+
 usb0_readdr() {
 	local if=usb0 serial net i=0
 	while [ "$i" -lt 10 ]; do
@@ -211,21 +231,48 @@ do_enter() {
 	sync
 	# 合盖休眠循环里每轮都解绑/绑定一次 mtu3 会把 RNDIS 反复拆掉，
 	# 由调用方用 GEMINI_SUSPEND_KEEP_MTU3=1 跳过（第一轮仍会解绑）。
-	[ "${GEMINI_SUSPEND_KEEP_MTU3:-0}" = 1 ] || mtu3_off
+	# HOLD：调用方（合盖休眠循环）已经在循环外解绑了 mtu3，并且在盖子打开时
+	# 才重新绑定 —— 这样每轮都不碰 USB，RNDIS 也不会被反复拆装。
+	# 必须解绑才能睡：插着 USB 线时 mtu3 的 platform_pm_suspend 返回 -16(EBUSY)，
+	# 整个 s2idle 会直接失败（实测 2026-11-12 12:38 "mtu3: ip sleep failed!!!"）。
+	if [ "${GEMINI_SUSPEND_MTU3_HOLD:-0}" = 1 ]; then
+		:
+	elif [ "${GEMINI_SUSPEND_KEEP_MTU3:-0}" = 1 ]; then
+		:
+	else
+		mtu3_off
+	fi
+	# 固件下载中睡觉 = 直接把 WLAN 弄成 fence，见 wifi_settle() 的注释。
+	wifi_settle
 	bail_arm "$BAIL_SEC"
 	state_begin "$secs"
 	echo 1 >/sys/power/pm_print_times 2>/dev/null || true
-	log "进入 s2idle（RTC ${secs}s，兜底 ${BAIL_SEC}s，uptime=$(cut -d' ' -f1 /proc/uptime)）"
-	echo freeze >/sys/power/state
-	local rc=$? t
+	local rc=1 t tries=${FREEZE_TRIES:-5} i=0
+	# `echo freeze` 会以 -EBUSY 拒绝：只要还有**挂起的唤醒事件**（USB 重枚举、
+	# 蓝牙 "wake event 0x0"、未处理的 input 事件都算）。以前一次拒绝就让整个
+	# 休眠循环退回深省电（等于把"真休眠"降级），实测 2026-11-12 12:33 就这样。
+	# 现在等 2 s 让事件消化掉再试，最多 $tries 次。
+	while [ "$i" -lt "$tries" ]; do
+		i=$((i + 1))
+		log "进入 s2idle（RTC ${secs}s，兜底 ${BAIL_SEC}s，uptime=$(cut -d' ' -f1 /proc/uptime)，第 ${i}/${tries} 次）"
+		echo freeze >/sys/power/state
+		rc=$?
+		[ "$rc" -eq 0 ] && break
+		[ "$i" -lt "$tries" ] && { log "s2idle 被拒绝（rc=$rc，多半是挂起的唤醒事件），2s 后重试"; sleep 2; }
+	done
 	t=$(cut -d' ' -f1 /proc/uptime)
-	log "从 s2idle 返回 rc=$rc（uptime=$t）"
+	log "从 s2idle 返回 rc=$rc（uptime=$t，尝试 ${i} 次）"
 	rtc_clear
 	bail_cancel
-	[ "${GEMINI_SUSPEND_KEEP_MTU3:-0}" = 1 ] || mtu3_on
-	# 即使没动 mtu3，醒来后也让 fusb301 重新探测一次（它自己的轮询也可能卡住）。
-	fusb301_bounce
-	usb0_readdr
+	if [ "${GEMINI_SUSPEND_MTU3_HOLD:-0}" = 1 ]; then
+		# 控制器还处于解绑状态：什么都不做，等盖子打开时由 `mtu3 on` 统一恢复。
+		:
+	else
+		[ "${GEMINI_SUSPEND_KEEP_MTU3:-0}" = 1 ] || mtu3_on
+		# 即使没动 mtu3，醒来后也让 fusb301 重新探测一次（它自己的轮询也可能卡住）。
+		fusb301_bounce
+		usb0_readdr
+	fi
 	# 醒后把可能被摘掉的 wlan0 救回来（合着盖被 RTC 叫醒时也要能 ssh 进来）。
 	# 非阻塞：网卡在就只确认连接，不在才重载驱动，最坏要几十秒。
 	if [ -x /usr/local/bin/gemini-wifi-recover ]; then
@@ -294,6 +341,19 @@ enter) shift; do_enter "${1:-300}" ;;
 test)  shift; do_enter "${1:-30}" ;;
 verify) do_verify ;;
 guard) do_guard ;;
+mtu3)
+	# 给合盖休眠循环用：整段合盖期间保持解绑，开盖时一次性恢复 USB 网卡。
+	case "${2:-}" in
+	off) mtu3_off; say "mtu3 已解绑（合盖期间保持）" ;;
+	on)
+		mtu3_on
+		fusb301_bounce
+		usb0_readdr
+		say "mtu3 已绑回，USB 网卡已恢复"
+		;;
+	*) say "用法: gemini-suspend mtu3 {off|on}"; exit 2 ;;
+	esac
+	;;
 bail-cancel) bail_cancel; say "兜底重启已取消" ;;
-*) say "用法: gemini-suspend {status|check|enter [秒]|test [秒]|verify|guard|bail-cancel}"; exit 2 ;;
+*) say "用法: gemini-suspend {status|check|enter [秒]|test [秒]|verify|guard|mtu3 off|on|bail-cancel}"; exit 2 ;;
 esac
