@@ -87,15 +87,28 @@ def call(state):
 
 
 def reconcile():
-    """开机/重启后自愈：盖子明明是开的，却留下"已合盖"状态 → 立刻恢复亮度。"""
-    if not os.path.exists(STATE):
-        return
+    """开机/重启后自愈，两个方向都要管。
+
+    1) 盖子明明是开的，却留下"已合盖"状态 → 立刻恢复亮度；
+    2) 盖子合着、却没有合盖状态 → 补做一次合盖（关背光 + 锁键盘 + 视配置进 s2idle）。
+       这一条是给"合盖状态下被 watchdog/RECOVER_REBOOT 重启"准备的：否则板子带着
+       合上的盖子开机、屏幕亮着、继续跑桌面，又热又费电。
+    """
     states = [lid_closed_now(d) for d in lid_devices()]
-    if any(s is True for s in states):
-        log("启动对账：盖仍是合着的，保持现状")
+    closed = any(s is True for s in states)
+    known = any(s is not None for s in states)
+    if os.path.exists(STATE):
+        if closed:
+            log("启动对账：盖仍是合着的，保持现状")
+            return
+        log("启动对账：发现残留的合盖状态但盖是开的 → 恢复亮度")
+        call("opened")
         return
-    log("启动对账：发现残留的合盖状态但盖是开的 → 恢复亮度")
-    call("opened")
+    if not known:
+        return                      # 读不到开关状态就别乱动
+    if closed:
+        log("启动对账：盖是合着的但没有合盖状态（多半是意外重启）→ 补做合盖")
+        call("closed")
 
 
 def die_gracefully(signum, _frame):
