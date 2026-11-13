@@ -12,6 +12,7 @@
 #include "mt6797-gemini-battery.dtsi"
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/gpio-keys.h>
+#include <dt-bindings/iio/adc/mediatek,mt6351-auxadc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/leds/common.h>
@@ -1399,6 +1400,45 @@
 			linux,keycodes = <KEY_POWER>;
 			wakeup-source;
 		};
+	};
+
+	/*
+	 * 电量计改用 gemini-pda-mainline 的方案（2026-11-13）：MT6351 的
+	 * AUXADC 提供 BATADC（电压）与 BAT_TEMP（NTC）两个通道，电量估算由
+	 * power/supply/mt6351-fuel-gauge.c 完成（counter + OCV、学满充、
+	 * 学内阻）。原来那个 mt6351-fgadc 节点在下面被禁用。
+	 */
+	pmic_adc: auxadc {
+		compatible = "mediatek,mt6351-auxadc";
+		#io-channel-cells = <1>;
+		status = "okay";
+	};
+
+	/*
+	 * 注意节点名不能叫 fuel-gauge：mt6797.dtsi 里 &pmic 已经有一个
+	 * `mt6351fg: fuel-gauge`（fg-readonly，status=disabled），dtc 会按
+	 * 节点名合并，于是新节点继承了 disabled —— 表现为驱动编进去、节点也
+	 * 在 DTB 里，但 MFD 根本不创建平台设备（没有 /sys/class/power_supply/battery）。
+	 */
+	mt6351_fuel_gauge: mt6351-fuel-gauge {
+		compatible = "mediatek,mt6351-fuel-gauge";
+		io-channels = <&pmic_adc MT6351_AUXADC_BATADC>;
+		io-channel-names = "vbat";
+		/* 电流方向由驱动按名字找 bq25890 决定（不能写 power-supplies：
+		 * power-supply 的层次遍历会回调到本驱动，把 FGADC 卡死）。 */
+		monitored-battery = <&gemini_battery>;
+		mediatek,sense-resistor-milliohm = <10>;
+		mediatek,car-tune = <115>;
+		/*
+		 * 电池温度用充电器 bq25890 的 TS 热区（TS 脚接的就是电池 NTC，
+		 * 实测 37 C 合理）。MT6351 的 BAT_TEMP 通道在本机读到满量程
+		 * (raw 4095)，按厂商表算出来是 -20 C，不能用。
+		 */
+		mediatek,battery-thermal-zone = "bq25890-charger-0";
+		/* FGADC 时钟/初始化：LK 不一定已经打开，probe 里补厂商序列。 */
+		vdda-supply = <&mt6351_va18_reg>;
+		mediatek,fgadc-init-control = <0x28>;
+		mediatek,fgadc-osr = <8>;
 	};
 
 	mt6351_sound: mt6351-sound {
@@ -2931,29 +2971,13 @@
 	status = "disabled";
 };
 
+/*
+ * 原来的 mt6351-fgadc 驱动已弃用（见上面 fuel-gauge 的注释）。节点保留但
+ * 关闭，因为两个驱动会抢同一个 FGADC 寄存器窗口；对应的两种档案表也只剩
+ * 文档价值（gemini-config 的 "副厂 3.7V 电池" 开关现在只切充电终止电压）。
+ */
 &mt6351fgadc {
-	status = "okay";
-	power-supplies = <&battery_charger>;
-	monitored-battery = <&gemini_battery>;
-	mediatek,initialize-fgadc;
-	/* VA18 feeds the FGADC analog front end. */
-	vdda-supply = <&mt6351_va18_reg>;
-	mediatek,fgadc-init-control = <0x28>;
-	mediatek,fgadc-osr = <8>;
-	mediatek,fg-resistance-milliohm = <10>;
-	mediatek,fg-board-base = <1000>;
-	mediatek,fg-board-slope = <1000>;
-	/* Active vendor MT6351 header default; its generic DTS is not used. */
-	mediatek,car-tune = <115>;
-	mediatek,fg-trim-permille = <1000>;
-	/*
-	 * Capacity profile stays the vendor's (mt6797-gemini-battery.dtsi, 25 C
-	 * Qmax 4268 mAh).  The replacement pack is a 4.0 Ah cell, so the coulomb
-	 * integration reads about 6 % high over a full discharge and a nearly
-	 * empty pack still shows ~6 % until the OCV anchor takes it to 0; that is
-	 * acceptable here, and keeping the vendor numbers keeps CHARGE_FULL,
-	 * CHARGE_FULL_DESIGN and the health figure consistent with upstream.
-	 */
+	status = "disabled";
 };
 
 &mmc1 {

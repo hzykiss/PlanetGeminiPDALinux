@@ -1,0 +1,1241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Fri, 13 Nov 2026 19:30:00 +0800
+Subject: [PATCH] power: supply: add the MediaTek MT6351 fuel gauge (mainline snapshot)
+
+电量计改用 gemini-pda-mainline 的方案（2026-11-13）。上游这套是
+ixoo/gemini-pda-mainline 自己写的，不是主线：先有 MT6351 AUXADC 的
+BAT_TEMP/BATADC 两个通道（对应上游 0357-0368），再有 fuel-gauge 驱动
+（0370）以及后续学满充/学内阻/充满即 100% 等 14 个改进（0373-0747）。
+我们原来的 mt6351-fgadc 在重负载下低估 OCV（实测 2% -> 83% 跳变），
+整条换掉，电量估算只保留上游这一份实现。
+
+快照 = origin/main d2f6ab39 的 0370 + 0373 + 0686 + 0708 + 0710 + 0711 +
+0730 + 0732 + 0734 + 0735 + 0736 + 0737 + 0745 + 0746 + 0747 应用后的结果，
+再加三处本机适配（都已实测，见下面各段注释）：
+  1) probe 里补 FGADC 时钟/初始化序列并打开 VA18（vdda-supply）：
+     缺了它们 latch 状态位永不就绪，每次读 -110，电压停在满量程 5.4 V；
+  2) 电流/库仑计方向按充电器状态定（本机 FGADC 充电时符号也是负的）；
+  3) 充电器按名字找（bq25890-charger-0），不写 DT 的 power-supplies：
+     那个链接会让 power_supply 的层次遍历回调到本驱动，把 FGADC 卡死。
+
+---
+
+diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6351-fuel-gauge.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/power/supply/mt6351-fuel-gauge.c
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6351 PMIC fuel gauge
++ *
++ * Reports what the MT6351 measures: the pack voltage from its AUXADC, the
++ * battery current and the charge counter from its FGADC coulomb counter, and
++ * the battery temperature from the battery thermal zone. The state of charge
++ * is the battery's open-circuit voltage, the measured voltage corrected for
++ * the drop across the cell and meter resistance, looked up in its OCV tables.
++ * No vendor estimator is involved: the vendor stack runs one in userspace.
++ *
++ * The FGADC is left as the bootloader configured it; this driver only latches
++ * and clears its software read.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/iio/consumer.h>
++#include <linux/regulator/consumer.h>
++#include <linux/math64.h>
++#include <linux/interrupt.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm_wakeirq.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++#include <linux/thermal.h>
++
++#define MT6351_TOP_CKPDN_CON2		0x0c34
++#define MT6351_TOP_CKPDN_CON3		0x0c36
++#define MT6351_FGADC_CLK_PDN_MASK	GENMASK(3, 2)
++#define MT6351_FGADC_FT_CLK_PDN		BIT(6)
++#define MT6351_FGADC_CON0_LOW_MASK	GENMASK(7, 0)
++#define MT6351_FGADC_OSR_MASK		GENMASK(3, 0)
++#define MT6351_FGADC_CON15		0x0cc2
++#define MT6351_FGADC_CON0		0x0ca4
++#define MT6351_FGADC_CON1		0x0ca6	/* FG_CAR[34:19] */
++#define MT6351_FGADC_CON2		0x0ca8	/* FG_CAR[18:3] */
++#define MT6351_FGADC_CON3		0x0caa	/* FG_CAR[2:0] */
++#define MT6351_FGADC_CON11		0x0cba	/* FG_CURRENT_OUT */
++/* The software read controls in CON0's upper byte; the lower byte is left. */
++#define MT6351_FG_CTRL_MASK		GENMASK(15, 8)
++#define MT6351_FG_SW_READ_PRE		BIT(9)
++#define MT6351_FG_LATCHDATA_ST		BIT(10)
++#define MT6351_FG_SW_CLEAR		BIT(11)
++#define MT6351_FG_ON			BIT(0)
++#define MT6351_FG_POLL_US		1000
++#define MT6351_FG_TIMEOUT_US		100000
++
++/*
++ * 158.122 uA per current count, and 44.98 uAh per step of FG_CAR bit 14, the
++ * vendor's counter unit, for a 20 mOhm sense. The counter is a 35-bit two's
++ * complement value; the bits below 14 are its fraction.
++ */
++#define MT6351_FG_CURRENT_NA		158122
++#define MT6351_FG_CHARGE_NAH		44983
++#define MT6351_FG_CAR_FRAC_BITS		14
++#define MT6351_FG_SENSE_BASE_MOHM	20
++
++/* The current is the counter's change over at least this long. */
++#define MT6351_FG_WINDOW_MS		5000
++
++/* Inside the idle current for this long, the voltage is taken as the OCV. */
++#define MT6351_FG_REST_MS		(300 * MSEC_PER_SEC)
++/*
++ * A rested cell's voltage moves a few mV over seconds: a reading this far from
++ * the last window's closing voltage means a load or a charge started since that
++ * window, so the rest is over and no rest reading is taken.
++ */
++#define MT6351_FG_REST_DV_UV		25000
++
++/*
++ * Learning the full charge: two OCV readings, each after this long a rest,
++ * at least MT6351_FG_LEARN_SOC points apart, within the temperature range and
++ * MT6351_FG_LEARN_MS of each other, give the charge per point.
++ */
++#define MT6351_FG_LEARN_REST_MS		(1800 * MSEC_PER_SEC)
++#define MT6351_FG_LEARN_MS		(72LL * 3600 * MSEC_PER_SEC)
++#define MT6351_FG_LEARN_SOC		40
++#define MT6351_FG_LEARN_MIN_MC		15000
++#define MT6351_FG_LEARN_MAX_MC		35000
++#define MT6351_FG_LEARN_DELTA_MC	10000
++/*
++ * A load-corrected reading: discharging at a light, steady load for this long,
++ * every window within MT6351_FG_STEADY_UA of the first, taken only where the
++ * OCV curve is steep. It is less certain than a rest, so it needs a wider
++ * span and moves the full charge by a smaller step.
++ */
++#define MT6351_FG_STEADY_MS		(600 * MSEC_PER_SEC)
++#define MT6351_FG_STEADY_MIN_UA		70000
++#define MT6351_FG_STEADY_MAX_UA		150000
++#define MT6351_FG_STEADY_UA		10000
++#define MT6351_FG_STEADY_LOW_SOC	30
++#define MT6351_FG_STEADY_HIGH_SOC	70
++#define MT6351_FG_LEARN_SOC_LOADED	50
++/* Step divisors toward a new full charge: a rest, and a load-corrected reading. */
++#define MT6351_FG_STEP_REST		4
++#define MT6351_FG_STEP_LOADED		8
++/*
++ * Near the top of a charge, in the charger's constant-voltage taper, the
++ * terminal voltage less I x R is a good OCV: take a new reading at most this
++ * often while charging within this current and this close to the design
++ * maximum voltage.
++ */
++#define MT6351_FG_CV_MS			(300 * MSEC_PER_SEC)
++#define MT6351_FG_CV_MAX_UA		300000
++#define MT6351_FG_CV_MARGIN_UV		40000
++/*
++ * The share of the OCV table's full charge that a finished charge leaves: the
++ * charger ends at 4.336 V with its termination current flowing, and the cell
++ * then rests at about 92 %. Capacity, the charge now and the full charges are
++ * reported against this usable charge, so a finished charge reads 100 %.
++ */
++#define MT6351_FG_USABLE_PERMILLE	930
++/* No step moves the full charge by more than this share of the design. */
++#define MT6351_FG_STEP_MAX_PCT		5
++/*
++ * A learned or written full charge must be within these percentages of the
++ * design to be taken; it is then kept at or below the design, so the health
++ * never reads above 100 %.
++ */
++#define MT6351_FG_FULL_MIN_PCT		50
++#define MT6351_FG_FULL_MAX_PCT		110
++
++/*
++ * Within this current, the battery is reported as not charging while a supply
++ * is online, and as discharging otherwise.
++ */
++#define MT6351_FG_IDLE_UA		20000
++
++/*
++ * The cell's resistance, learned: under a steady discharge of at least
++ * MT6351_FG_RLOAD_UA for MT6351_FG_RLOAD_MS, every window within a tenth of
++ * the first, the OCV at the counted charge less the voltage, over the
++ * current. Only within MT6351_FG_RTRUST_MS of a rest or finished-charge
++ * reading, at 15-35 C, at most every MT6351_FG_RSTEP_MS, moving 1/16 of the
++ * way and at most a tenth, within the bounds. It is kept at 25 C.
++ */
++#define MT6351_FG_RLOAD_UA		300000
++#define MT6351_FG_RLOAD_MS		(120 * MSEC_PER_SEC)
++#define MT6351_FG_RTRUST_MS		(24LL * 3600 * MSEC_PER_SEC)
++#define MT6351_FG_RSTEP_MS		(600 * MSEC_PER_SEC)
++#define MT6351_FG_R_MIN_UOHM		50000
++#define MT6351_FG_R_MAX_UOHM		1500000
++
++/*
++ * Empty is where the cell, under its typical load, reaches the cut-off: the
++ * Gemini's 3.10 V backstop (LK's 2.70 V UVLO, bursts and the BATFET drop)
++ * plus 0.10 V, so the gauge reaches 0 % first. The typical load is the
++ * discharge current averaged over about MT6351_FG_ITYP_TAU_MS, within the
++ * bounds; off battery it returns to the starting value at the same rate. The
++ * empty point moves at most a point per MT6351_FG_EMPTY_MS and stays at or
++ * below MT6351_FG_EMPTY_MAX_PCT of the table.
++ */
++#define MT6351_FG_CUTOFF_UV		3200000
++#define MT6351_FG_ITYP_INIT_UA		500000
++#define MT6351_FG_ITYP_MIN_UA		200000
++#define MT6351_FG_ITYP_MAX_UA		2000000
++#define MT6351_FG_ITYP_TAU_MS		(1800 * MSEC_PER_SEC)
++#define MT6351_FG_EMPTY_MS		(60 * MSEC_PER_SEC)
++#define MT6351_FG_EMPTY_MAX_PCT		80
++
++/*
++ * The resistance against 25 C, per mille, every 5 C from -10 to 50 C: the
++ * vendor profiles' mid-range resistance at -10, 0, 25 and 50 C, interpolated
++ * on a log scale.
++ */
++static const u16 mt6351_fg_r_temp[] = {
++	10935, 8209, 6163, 4284, 2978, 2070, 1439, 1000, 889, 790, 702, 624, 554,
++};
++
++struct mt6351_fg {
++	struct device *dev;
++	struct regmap *regmap;
++	struct iio_channel *vbat;
++	struct regulator *vdda;
++	struct thermal_zone_device *tz;
++	struct power_supply *psy;
++	struct power_supply *chg;
++	struct power_supply_battery_info *info;
++	/* Serializes the latched FGADC read. */
++	struct mutex lock;
++	u32 sense_mohm;
++	u32 car_tune;
++	/* The typical load, and the empty point on the table. */
++	s64 ityp_ua;
++	int empty_pct;
++	bool empty_valid;
++	ktime_t empty_time;
++	/* The resistance at 25 C: learned or restored, and the DT's starting value. */
++	s64 r25_uohm;
++	s64 r_design_uohm;
++	/* A steady load for the resistance, and the last update. */
++	ktime_t rl_start;
++	int rl_ua;
++	bool rl_on;
++	bool rl_done;
++	ktime_t r_time;
++	bool r_updated;
++	/* The previous window's current and closing voltage, for the step estimate. */
++	int win_prev_ua;
++	int win_prev_uv;
++	bool win_prev_valid;
++	/* The counter window the current is taken over, under the lock. */
++	ktime_t win_start;
++	s64 win_car;
++	bool win_valid;
++	bool win_first_done;
++	int win_ua;
++	bool win_ua_valid;
++	/* The latest counter value, and since when the battery has rested. */
++	s64 car;
++	ktime_t rest_start;
++	bool resting;
++	/* The charge at an OCV reading, and the counter then. */
++	s64 anchor_uah;
++	s64 anchor_car;
++	bool anchored;
++	/* When the last OCV reading was taken, and whether it was at rest. */
++	ktime_t anchor_time;
++	bool anchor_trusted;
++	/* The full charge, learned or restored, and the last learning reading. */
++	s64 full_uah;
++	bool rest_learned;
++	/* A light, steady discharge: since when, at what current. */
++	ktime_t steady_start;
++	int steady_ua;
++	bool steady;
++	bool steady_learned;
++	/* The last reading in the constant-voltage taper. */
++	ktime_t cv_time;
++	bool cv_valid;
++	/* A charge reached the taper; the rest after it is a finished charge. */
++	bool taper_seen;
++	bool full_rest;
++	bool learn_valid;
++	int learn_step;
++	s64 learn_car;
++	int learn_soc;
++	int learn_mc;
++	ktime_t learn_time;
++};
++
++/*
++ * Scale a raw FGADC count in nA (or nAh) per count to uA (or uAh), for this
++ * board's sense resistor and CAR tune.
++ */
++static s64 mt6351_fg_scale(struct mt6351_fg *fg, s64 count, s64 unit)
++{
++	return div_s64(count * unit * MT6351_FG_SENSE_BASE_MOHM * fg->car_tune,
++		       (s64)fg->sense_mohm * 100 * 1000);
++}
++
++/* A raw counter value in nAh, for this board's sense resistor and CAR tune. */
++static s64 mt6351_fg_car_nah(struct mt6351_fg *fg, s64 car)
++{
++	u64 nah = mul_u64_u64_div_u64(abs(car),
++				      MT6351_FG_CHARGE_NAH * MT6351_FG_SENSE_BASE_MOHM *
++				      fg->car_tune,
++				      ((u64)fg->sense_mohm * 100) << MT6351_FG_CAR_FRAC_BITS);
++
++	return car < 0 ? -(s64)nah : nah;
++}
++
++/* The resistance at a temperature, from the one at 25 C. */
++static s64 mt6351_fg_r_uohm(struct mt6351_fg *fg, int mc)
++{
++	int t = clamp(mc, -10000, 50000) + 10000;
++	int i = min_t(int, t / 5000, ARRAY_SIZE(mt6351_fg_r_temp) - 2);
++	int f = mt6351_fg_r_temp[i] +
++		(mt6351_fg_r_temp[i + 1] - mt6351_fg_r_temp[i]) * (t - i * 5000) / 5000;
++
++	return div_s64(fg->r25_uohm * f, 1000);
++}
++
++/* The open-circuit voltage at a terminal voltage and current. */
++static int mt6351_fg_ocv(struct mt6351_fg *fg, int uv, int ua, int mc)
++{
++	return uv - div_s64((s64)ua * mt6351_fg_r_uohm(fg, mc), 1000000);
++}
++
++/* The OCV table's voltage at a capacity in per mille, at a temperature. */
++static int mt6351_fg_cap2ocv(struct mt6351_fg *fg, int permille, int mc)
++{
++	const struct power_supply_battery_ocv_table *t;
++	int size, i;
++
++	t = power_supply_find_ocv2cap_table(fg->info, mc / 1000, &size);
++	if (!t || size < 2)
++		return -EINVAL;
++	/* The table runs from full to empty. */
++	for (i = 1; i < size - 1 && t[i].capacity * 10 > permille; i++)
++		;
++	if (t[i - 1].capacity == t[i].capacity)
++		return t[i].ocv;
++	return t[i].ocv + div_s64((s64)(t[i - 1].ocv - t[i].ocv) *
++				  (permille - t[i].capacity * 10),
++				  (t[i - 1].capacity - t[i].capacity) * 10);
++}
++
++/*
++ * The battery current is the counter's change over a window of at least
++ * MT6351_FG_WINDOW_MS. The instantaneous FG_CURRENT_OUT register is only used
++ * until the first window closes: it is one sample, and on the Gemini it has
++ * disagreed with the counter by a third over the same minutes, where the
++ * counter integrates every conversion.
++ */
++static int mt6351_fg_voltage(struct mt6351_fg *fg, int *uv);
++
++static void mt6351_fg_window(struct mt6351_fg *fg, s64 car, int reg_ua)
++{
++	ktime_t now = ktime_get_boottime();
++	s64 ms, dq_nah;
++	int uv;
++
++	if (!fg->win_valid) {
++		fg->win_start = now;
++		fg->win_car = car;
++		fg->win_valid = true;
++		return;
++	}
++
++	ms = ktime_ms_delta(now, fg->win_start);
++	if (ms < MT6351_FG_WINDOW_MS)
++		return;
++
++	/*
++	 * The first window opens at probe and spans the rest of the boot, when
++	 * the battery can carry the load before charging starts: drop it.
++	 */
++	if (!fg->win_first_done) {
++		fg->win_first_done = true;
++		fg->win_start = now;
++		fg->win_car = car;
++		return;
++	}
++
++	/* nAh over ms: x 3600 gives uA. */
++	dq_nah = mt6351_fg_car_nah(fg, car - fg->win_car);
++	fg->win_ua = div_s64(dq_nah * 3600, ms);
++	fg->win_ua_valid = true;
++
++	/*
++	 * The typical load follows the discharge; off battery it returns to the
++	 * starting value, so a charge ends against a light load.
++	 */
++	{
++		s64 w = min_t(s64, ms, MT6351_FG_ITYP_TAU_MS);
++		s64 target = fg->win_ua <= -MT6351_FG_IDLE_UA ? -fg->win_ua :
++			     MT6351_FG_ITYP_INIT_UA;
++
++		fg->ityp_ua += div_s64((target - fg->ityp_ua) * w, MT6351_FG_ITYP_TAU_MS);
++		fg->ityp_ua = clamp_t(s64, fg->ityp_ua, MT6351_FG_ITYP_MIN_UA,
++				      MT6351_FG_ITYP_MAX_UA);
++	}
++
++	if (fg->win_ua <= -MT6351_FG_IDLE_UA)
++		fg->taper_seen = false;
++	if (abs(fg->win_ua) >= MT6351_FG_IDLE_UA) {
++		fg->resting = false;
++		fg->full_rest = false;
++	} else if (!fg->resting) {
++		fg->rest_start = fg->win_start;
++		fg->resting = true;
++		fg->rest_learned = false;
++	}
++
++	/* A steady load for the resistance: windows within a tenth of the first. */
++	if (-fg->win_ua < MT6351_FG_RLOAD_UA) {
++		fg->rl_on = false;
++	} else if (!fg->rl_on || abs(fg->win_ua - fg->rl_ua) * 10 > -fg->rl_ua) {
++		fg->rl_start = fg->win_start;
++		fg->rl_ua = fg->win_ua;
++		fg->rl_on = true;
++		fg->rl_done = false;
++	}
++
++	/* A load step between two windows, logged to check the learned value. */
++	if (!mt6351_fg_voltage(fg, &uv)) {
++		if (fg->win_prev_valid && fg->win_ua < 0 && fg->win_prev_ua < 0 &&
++		    abs(fg->win_ua - fg->win_prev_ua) >= MT6351_FG_RLOAD_UA)
++			dev_dbg(fg->dev, "step resistance: %lld uOhm\n",
++				div_s64((s64)(uv - fg->win_prev_uv) * 1000000,
++					fg->win_ua - fg->win_prev_ua));
++		fg->win_prev_ua = fg->win_ua;
++		fg->win_prev_uv = uv;
++		fg->win_prev_valid = true;
++	}
++
++	if (-fg->win_ua < MT6351_FG_STEADY_MIN_UA || -fg->win_ua > MT6351_FG_STEADY_MAX_UA) {
++		fg->steady = false;
++	} else if (!fg->steady || abs(fg->win_ua - fg->steady_ua) > MT6351_FG_STEADY_UA) {
++		fg->steady_start = fg->win_start;
++		fg->steady_ua = fg->win_ua;
++		fg->steady = true;
++		fg->steady_learned = false;
++	}
++	fg->win_start = now;
++	fg->win_car = car;
++
++	dev_dbg(fg->dev, "%lld ms: counter %d uA, FG_CURRENT_OUT %d uA\n",
++		ms, fg->win_ua, reg_ua);
++}
++
++/*
++ * The latched read, as the vendor does it: request the latch, wait for the
++ * latch status, read the current and the counter, clear, wait for the status
++ * to drop, and release. Charging is positive.
++ */
++/*
++ * 充电器按名字找，不用 DT 的 power-supplies 链接：power_supply 的层次遍历
++ * （power_supply_is_system_supplied()，STATUS 里要用）会在"我们由充电器供电"
++ * 的链接上回调到我们自己，嵌套一次 FGADC latch 就把芯片卡死 —— 之后每次读都
++ * 超时（-110），电压也停在满量程 5.4 V。实测 2026-11-13，加链接那一版必然复发。
++ */
++static char *mt6351_fg_charger_name = "bq25890-charger-0";
++module_param_named(charger, mt6351_fg_charger_name, charp, 0644);
++MODULE_PARM_DESC(charger, "power supply name of the charger (current direction)");
++
++/*
++ * 这块板子的 FGADC 电流符号不随充放电翻转：放电是负的（对），充电也是负的（错），
++ * 而 Linux 的 power_supply 约定和下面的 OCV 模型都要求"充电为正"。库仑计同样
++ * 在充电时往下走。方向只能拿充电器的状态定（同老驱动 0051 的结论，实测 2026-11-13
++ * 仍然如此：插着充电器却报 Discharging、电量往下掉）。没有充电器节点时退回驱动
++ * 自己从电流符号推断的旧行为。
++ */
++static bool mt6351_fg_charging(struct mt6351_fg *fg)
++{
++	union power_supply_propval v;
++
++	/* probe 时充电器可能还没注册（bq25890 在自己的 I2C 驱动里），懒查一次。 */
++	if (!fg->chg && mt6351_fg_charger_name && *mt6351_fg_charger_name)
++		fg->chg = power_supply_get_by_name(mt6351_fg_charger_name);
++	if (!fg->chg ||
++	    power_supply_get_property(fg->chg, POWER_SUPPLY_PROP_STATUS, &v))
++		return false;
++	return v.intval == POWER_SUPPLY_STATUS_CHARGING ||
++	       v.intval == POWER_SUPPLY_STATUS_FULL;
++}
++
++/*
++ * LK 只把 FGADC 的时钟/初始化留给上层，而我们这台机器上它并不总是已经打开：
++ * 时钟门控（TOP_CKPDN_CON2 的 FGADC 位、CON3 的 FT 时钟位）没开时，latch 状态位
++ * 永远不就绪，每次读都等满超时（-110），电压通道也停在满量程 5.4 V。
++ * 用厂商序列在 probe 里补一次：打开两路时钟 → CON0 初始化值 → CON0 置位 →
++ * CON15 的 OSR。重复执行无副作用（都是 update_bits）。
++ */
++static void mt6351_fg_init_hw(struct mt6351_fg *fg)
++{
++	unsigned int init = 0x28, osr = 8;
++
++	/*
++	 * FGADC 的模拟前端吃 VA18：它没开时 latch 状态位永远不就绪（每次读都
++	 * 等满超时），BATADC 也停在满量程（5.4 V）。老驱动有 vdda-supply，
++	 * 上游这版没管，本机实测必须补上。
++	 */
++	if (!IS_ERR_OR_NULL(fg->vdda) && !regulator_is_enabled(fg->vdda))
++		regulator_enable(fg->vdda);
++
++
++	device_property_read_u32(fg->dev, "mediatek,fgadc-init-control", &init);
++	device_property_read_u32(fg->dev, "mediatek,fgadc-osr", &osr);
++
++	regmap_update_bits(fg->regmap, MT6351_TOP_CKPDN_CON2,
++			   MT6351_FGADC_CLK_PDN_MASK, 0);
++	regmap_update_bits(fg->regmap, MT6351_TOP_CKPDN_CON3,
++			   MT6351_FGADC_FT_CLK_PDN, 0);
++	regmap_update_bits(fg->regmap, MT6351_FGADC_CON0,
++			   MT6351_FGADC_CON0_LOW_MASK, init);
++	regmap_update_bits(fg->regmap, MT6351_FGADC_CON0,
++			   MT6351_FGADC_CON0_LOW_MASK, init | BIT(0));
++	regmap_update_bits(fg->regmap, MT6351_FGADC_CON15, MT6351_FGADC_OSR_MASK, osr);
++	dev_info(fg->dev, "FGADC 已初始化（init 0x%02x, osr %u）\n", init, osr);
++}
++
++static int mt6351_fg_read(struct mt6351_fg *fg, int *current_ua, int *charge_uah)
++{
++	unsigned int con0, cur, car_h, car_l, car_f;
++	s64 count, car;
++	int ret;
++
++	guard(mutex)(&fg->lock);
++
++	ret = regmap_read(fg->regmap, MT6351_FGADC_CON0, &con0);
++	if (ret)
++		return ret;
++	if (!(con0 & MT6351_FG_ON))
++		return -ENODATA;
++
++	ret = regmap_update_bits(fg->regmap, MT6351_FGADC_CON0, MT6351_FG_CTRL_MASK,
++				 MT6351_FG_SW_READ_PRE);
++	if (ret)
++		return ret;
++	ret = regmap_read_poll_timeout(fg->regmap, MT6351_FGADC_CON0, con0,
++				       con0 & MT6351_FG_LATCHDATA_ST,
++				       MT6351_FG_POLL_US, MT6351_FG_TIMEOUT_US);
++	if (!ret)
++		ret = regmap_read(fg->regmap, MT6351_FGADC_CON11, &cur);
++	if (!ret)
++		ret = regmap_read(fg->regmap, MT6351_FGADC_CON1, &car_h);
++	if (!ret)
++		ret = regmap_read(fg->regmap, MT6351_FGADC_CON2, &car_l);
++	if (!ret)
++		ret = regmap_read(fg->regmap, MT6351_FGADC_CON3, &car_f);
++
++	/* Clear and release even after a failed read. */
++	regmap_update_bits(fg->regmap, MT6351_FGADC_CON0, MT6351_FG_CTRL_MASK,
++			   MT6351_FG_SW_CLEAR);
++	regmap_read_poll_timeout(fg->regmap, MT6351_FGADC_CON0, con0,
++				 !(con0 & MT6351_FG_LATCHDATA_ST),
++				 MT6351_FG_POLL_US, MT6351_FG_TIMEOUT_US);
++	regmap_update_bits(fg->regmap, MT6351_FGADC_CON0, MT6351_FG_CTRL_MASK, 0);
++	if (ret)
++		return ret;
++
++	/* A 16-bit sign-magnitude-like code: above 32767 is discharge. */
++	count = cur > 32767 ? -(s64)(65535 - cur) : (s64)cur;
++	*current_ua = mt6351_fg_scale(fg, count, MT6351_FG_CURRENT_NA);
++
++	/*
++	 * The whole 35-bit counter. The vendor keeps only bits 30:14, with
++	 * bit 34 as the sign, which leaves 44.98 uAh steps (103 uAh on this
++	 * board); the full value is the same count with its fraction.
++	 */
++	car = sign_extend64(((u64)car_h << 19) | ((u64)car_l << 3) | (car_f & 0x7), 34);
++	*charge_uah = div_s64(mt6351_fg_car_nah(fg, car), 1000);
++
++	if (fg->chg)
++		*current_ua = mt6351_fg_charging(fg) ? abs(*current_ua) : -abs(*current_ua);
++
++	fg->car = car;
++	mt6351_fg_window(fg, car, *current_ua);
++	if (fg->win_ua_valid)
++		*current_ua = fg->win_ua;
++
++	return 0;
++}
++
++static int mt6351_fg_voltage(struct mt6351_fg *fg, int *uv)
++{
++	int raw, scale_mv, scale_den, ret;
++
++	ret = iio_read_channel_raw(fg->vbat, &raw);
++	if (ret < 0)
++		return ret;
++	/* The channel scale is the full-scale millivolts of its 15-bit code. */
++	ret = iio_read_channel_scale(fg->vbat, &scale_mv, &scale_den);
++	if (ret < 0)
++		return ret;
++	*uv = div_s64((s64)raw * scale_mv * 1000, 1 << 15);
++
++	return 0;
++}
++
++/*
++ * The capacity is counted: the charge at the last OCV reading plus the
++ * counter's change since, against the design capacity. The OCV reading, the
++ * voltage corrected by I x R and looked up in the battery's OCV table, is
++ * taken once a counter window gives the current, and again whenever the
++ * battery has rested long enough for the voltage to settle, for example held
++ * at a charge limit on the charger. Until then, the OCV reading is reported.
++ */
++/* The usable part of a charge on the OCV table's scale. */
++static s64 mt6351_fg_usable(s64 uah)
++{
++	return div_s64(uah * MT6351_FG_USABLE_PERMILLE, 1000);
++}
++
++/* Is a full charge within the accepted share of the design capacity? */
++static bool mt6351_fg_full_ok(struct mt6351_fg *fg, s64 uah)
++{
++	s64 design = fg->info->charge_full_design_uah;
++
++	return uah * 100 >= design * MT6351_FG_FULL_MIN_PCT &&
++	       uah * 100 <= design * MT6351_FG_FULL_MAX_PCT;
++}
++
++/*
++ * A new full charge, at most the design: keep the capacity of the last OCV
++ * reading.
++ */
++static void mt6351_fg_set_full(struct mt6351_fg *fg, s64 uah)
++{
++	uah = min_t(s64, uah, fg->info->charge_full_design_uah);
++	if (fg->anchored && fg->full_uah > 0)
++		fg->anchor_uah = div64_s64(fg->anchor_uah * uah, fg->full_uah);
++	fg->full_uah = uah;
++}
++
++/*
++ * One OCV reading after a long rest. Paired with the previous one, the
++ * counted charge between them over the change in capacity is the full charge;
++ * the full charge moves a quarter of the way to it. Returns true when the
++ * full charge changed. Called under the lock.
++ */
++static bool mt6351_fg_learn(struct mt6351_fg *fg, ktime_t now, int soc, int mc,
++			    int step)
++{
++	s64 dq_uah, q_uah, max_uah;
++	int dsoc, span, div;
++	bool ok;
++
++	if (mc < MT6351_FG_LEARN_MIN_MC || mc > MT6351_FG_LEARN_MAX_MC) {
++		dev_dbg(fg->dev, "learning: %d mC out of range\n", mc);
++		return false;
++	}
++
++	ok = fg->learn_valid &&
++	     ktime_ms_delta(now, fg->learn_time) <= MT6351_FG_LEARN_MS &&
++	     abs(mc - fg->learn_mc) <= MT6351_FG_LEARN_DELTA_MC;
++	dsoc = soc - fg->learn_soc;
++	dq_uah = div_s64(mt6351_fg_car_nah(fg, fg->car - fg->learn_car), 1000);
++	/* The less certain reading sets the span and step; two loaded ones halve it. */
++	div = max(step, fg->learn_step);
++	if (step == MT6351_FG_STEP_LOADED && fg->learn_step == MT6351_FG_STEP_LOADED)
++		div *= 2;
++	span = div > MT6351_FG_STEP_REST ? MT6351_FG_LEARN_SOC_LOADED : MT6351_FG_LEARN_SOC;
++
++	fg->learn_valid = true;
++	fg->learn_step = step;
++	fg->learn_car = fg->car;
++	fg->learn_soc = soc;
++	fg->learn_mc = mc;
++	fg->learn_time = now;
++
++	if (!ok || abs(dsoc) < span) {
++		dev_dbg(fg->dev, "learning: reading at %d %%, no pair\n", soc);
++		return false;
++	}
++
++	/* Charging raises both; a sign mismatch is a bad pair. */
++	q_uah = div_s64(dq_uah * 100, dsoc);
++	if (q_uah <= 0 || !mt6351_fg_full_ok(fg, q_uah)) {
++		dev_dbg(fg->dev, "learning: %lld uAh over %d points rejected\n",
++			dq_uah, dsoc);
++		return false;
++	}
++
++	max_uah = div_s64((s64)fg->info->charge_full_design_uah * MT6351_FG_STEP_MAX_PCT, 100);
++	q_uah = fg->full_uah + clamp_t(s64, div_s64(q_uah - fg->full_uah, div),
++				       -max_uah, max_uah);
++	mt6351_fg_set_full(fg, q_uah);
++	dev_info(fg->dev, "full charge %lld uAh from %lld uAh over %d points, step 1/%d\n",
++		 fg->full_uah, dq_uah, dsoc, div);
++
++	return true;
++}
++
++/* The table's capacity at which this load at this resistance reaches the cut-off. */
++static int mt6351_fg_empty(struct power_supply_battery_info *info, s64 ua, s64 r_uohm,
++			   int mc)
++{
++	int uv = MT6351_FG_CUTOFF_UV + div_s64(ua * r_uohm, 1000000);
++	int pct = power_supply_batinfo_ocv2cap(info, uv, mc / 1000);
++
++	return clamp(pct, 0, MT6351_FG_EMPTY_MAX_PCT);
++}
++
++/*
++ * The full charge as reported: the learned full charge's usable part, which
++ * only ageing moves, so the health, the full charge over the design, stays
++ * stable whatever the load.
++ */
++static s64 mt6351_fg_rep_full(struct mt6351_fg *fg)
++{
++	return max_t(s64, mt6351_fg_usable(fg->full_uah), 1);
++}
++
++/*
++ * The reported charge is what remains above the empty point, which follows
++ * the load, so the time to empty is the charge over the current; the
++ * capacity is that charge over the full charge, exactly.
++ */
++static void mt6351_fg_report(struct mt6351_fg *fg, s64 uah, int *capacity, int *charge_uah)
++{
++	s64 full = mt6351_fg_rep_full(fg);
++
++	uah = clamp_t(s64, uah - div_s64(fg->full_uah * fg->empty_pct, 100), 0, full);
++	*capacity = div64_s64(uah * 100 + full / 2, full);
++	*charge_uah = uah;
++}
++
++/*
++ * The resistance from a steady load: the OCV at the counted charge less the
++ * voltage, over the current. Returns true when it changed. Called under the
++ * lock.
++ */
++static bool mt6351_fg_learn_r(struct mt6351_fg *fg, ktime_t now, int ua, s64 full)
++{
++	s64 uah, r, step;
++	int uv, mc, ocv, permille;
++
++	if (!fg->rl_on || fg->rl_done || !fg->anchored || !fg->anchor_trusted ||
++	    ktime_ms_delta(now, fg->rl_start) < MT6351_FG_RLOAD_MS ||
++	    ktime_ms_delta(now, fg->anchor_time) > MT6351_FG_RTRUST_MS ||
++	    (fg->r_updated && ktime_ms_delta(now, fg->r_time) < MT6351_FG_RSTEP_MS))
++		return false;
++	fg->rl_done = true;
++
++	if (mt6351_fg_voltage(fg, &uv) || thermal_zone_get_temp(fg->tz, &mc) ||
++	    mc < MT6351_FG_LEARN_MIN_MC || mc > MT6351_FG_LEARN_MAX_MC || ua >= 0)
++		return false;
++
++	{
++		s64 dcar = fg->car - fg->anchor_car;
++
++		/* 库仑计充电时也往下走（见 mt6351_fg_charging 的说明）。 */
++		if (fg->chg && mt6351_fg_charging(fg))
++			dcar = -dcar;
++		uah = fg->anchor_uah + div_s64(mt6351_fg_car_nah(fg, dcar), 1000);
++	}
++	permille = clamp_t(s64, div64_s64(uah * 1000, full), 0, 1000);
++	ocv = mt6351_fg_cap2ocv(fg, permille, mc);
++	if (ocv < 0)
++		return false;
++
++	/* At this temperature, then at 25 C. */
++	r = div_s64((s64)(ocv - uv) * 1000000, -ua);
++	r = div64_s64(r * fg->r25_uohm, mt6351_fg_r_uohm(fg, mc));
++	dev_dbg(fg->dev, "resistance: %lld uOhm at 25 C from %d uV, %d uV at %d uA, %d mC\n",
++		r, ocv, uv, ua, mc);
++	if (r < MT6351_FG_R_MIN_UOHM || r > MT6351_FG_R_MAX_UOHM)
++		return false;
++
++	step = clamp_t(s64, div_s64(r - fg->r25_uohm, 16),
++		       -div_s64(fg->r25_uohm, 10), div_s64(fg->r25_uohm, 10));
++	fg->r25_uohm += step;
++	fg->r_time = now;
++	fg->r_updated = true;
++	dev_info(fg->dev, "resistance %lld uOhm at 25 C\n", fg->r25_uohm);
++
++	return step != 0;
++}
++
++static int mt6351_fg_capacity(struct mt6351_fg *fg, int ua, int *capacity,
++			      int *charge_uah, bool *full_changed)
++{
++	ktime_t now = ktime_get_boottime();
++	s64 full = fg->full_uah;
++	int uv = 0, mc = 0, ret;
++	bool settled, steep;
++	s64 uah, rest_ms = 0;
++
++	guard(mutex)(&fg->lock);
++
++	/* The empty point follows the typical load, a point at a time. */
++	if (!thermal_zone_get_temp(fg->tz, &mc)) {
++		ret = mt6351_fg_empty(fg->info, fg->ityp_ua, mt6351_fg_r_uohm(fg, mc), mc);
++		if (!fg->empty_valid) {
++			fg->empty_pct = ret;
++			fg->empty_valid = true;
++			fg->empty_time = now;
++		} else if (ret != fg->empty_pct &&
++			   ktime_ms_delta(now, fg->empty_time) >= MT6351_FG_EMPTY_MS) {
++			fg->empty_pct += ret > fg->empty_pct ? 1 : -1;
++			fg->empty_time = now;
++			dev_dbg(fg->dev, "empty at %d %% of the table, toward %d %%\n",
++				fg->empty_pct, ret);
++		}
++	}
++
++	if (fg->resting)
++		rest_ms = ktime_ms_delta(now, fg->rest_start);
++	settled = rest_ms >= MT6351_FG_REST_MS;
++	if (!fg->anchored || settled) {
++		ret = mt6351_fg_voltage(fg, &uv);
++		if (!ret)
++			ret = thermal_zone_get_temp(fg->tz, &mc);
++		if (ret)
++			return ret;
++		/* The current is from the last window: check the rest still holds. */
++		if (settled && fg->win_prev_valid &&
++		    abs(uv - fg->win_prev_uv) > MT6351_FG_REST_DV_UV) {
++			dev_dbg(fg->dev, "rest ended: %d uV after %d uV\n", uv, fg->win_prev_uv);
++			fg->resting = false;
++			fg->full_rest = false;
++			goto counted;
++		}
++		/* The open-circuit voltage: charging current raises the terminal. */
++		uv = mt6351_fg_ocv(fg, uv, ua, mc);
++		ret = power_supply_batinfo_ocv2cap(fg->info, uv, mc / 1000);
++		if (ret < 0)
++			return ret;
++		ret = clamp(ret, 0, 100);
++		if (!fg->win_ua_valid) {
++			mt6351_fg_report(fg, div_s64(full * ret, 100), capacity, charge_uah);
++			return 0;
++		}
++		fg->anchor_uah = div_s64(full * ret, 100);
++		fg->anchor_car = fg->car;
++		fg->anchored = true;
++		fg->anchor_time = now;
++		fg->anchor_trusted = settled;
++
++		if (rest_ms >= MT6351_FG_LEARN_REST_MS && !fg->rest_learned) {
++			fg->rest_learned = true;
++			*full_changed = mt6351_fg_learn(fg, now, ret, mc,
++							MT6351_FG_STEP_REST);
++			full = fg->full_uah;
++		}
++	}
++
++	/* In the charger's constant-voltage taper, the voltage gives the capacity. */
++	if (fg->anchored && ua > 0 && ua <= MT6351_FG_CV_MAX_UA &&
++	    (!fg->cv_valid || ktime_ms_delta(now, fg->cv_time) >= MT6351_FG_CV_MS) &&
++	    !mt6351_fg_voltage(fg, &uv) &&
++	    uv >= fg->info->voltage_max_design_uv - MT6351_FG_CV_MARGIN_UV &&
++	    !thermal_zone_get_temp(fg->tz, &mc)) {
++		uv = mt6351_fg_ocv(fg, uv, ua, mc);
++		ret = power_supply_batinfo_ocv2cap(fg->info, uv, mc / 1000);
++		if (ret >= 0) {
++			ret = clamp(ret, 0, 100);
++			dev_dbg(fg->dev, "taper OCV reading: %d uV at %d uA, %d mC: %d %%\n",
++				uv, ua, mc, ret);
++			fg->anchor_uah = div_s64(full * ret, 100);
++			fg->anchor_car = fg->car;
++			fg->anchor_time = now;
++			fg->anchor_trusted = false;
++			fg->cv_time = now;
++			fg->cv_valid = true;
++			fg->taper_seen = true;
++		}
++	}
++
++	/* A load-corrected reading, once per steady period, where the curve is steep. */
++	if (fg->steady && !fg->steady_learned &&
++	    ktime_ms_delta(now, fg->steady_start) >= MT6351_FG_STEADY_MS) {
++		fg->steady_learned = true;
++		ret = mt6351_fg_voltage(fg, &uv);
++		if (!ret)
++			ret = thermal_zone_get_temp(fg->tz, &mc);
++		if (!ret) {
++			uv = mt6351_fg_ocv(fg, uv, ua, mc);
++			ret = power_supply_batinfo_ocv2cap(fg->info, uv, mc / 1000);
++		}
++		dev_dbg(fg->dev, "steady reading: %d uV at %d uA, %d mC: %d\n", uv, ua, mc, ret);
++		steep = ret < MT6351_FG_STEADY_LOW_SOC || ret > MT6351_FG_STEADY_HIGH_SOC;
++		if (ret >= 0 && steep &&
++		    mt6351_fg_learn(fg, now, ret, mc, MT6351_FG_STEP_LOADED)) {
++			*full_changed = true;
++			full = fg->full_uah;
++		}
++	}
++
++counted:
++	if (mt6351_fg_learn_r(fg, now, ua, full))
++		*full_changed = true;
++
++	uah = fg->anchor_uah + div_s64(mt6351_fg_car_nah(fg, fg->car - fg->anchor_car), 1000);
++	mt6351_fg_report(fg, uah, capacity, charge_uah);
++
++	return 0;
++}
++
++static int mt6351_fg_get_property(struct power_supply *psy,
++				  enum power_supply_property psp,
++				  union power_supply_propval *val)
++{
++	struct mt6351_fg *fg = power_supply_get_drvdata(psy);
++	bool full_changed = false;
++	int ua, uah, mc, ret;
++
++	/* The battery description is read just after registration. */
++	if (!READ_ONCE(fg->info))
++		return -ENODATA;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		return 0;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		return mt6351_fg_voltage(fg, &val->intval);
++	case POWER_SUPPLY_PROP_TEMP:
++		ret = thermal_zone_get_temp(fg->tz, &mc);
++		if (ret)
++			return ret;
++		val->intval = mc / 100;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		scoped_guard(mutex, &fg->lock)
++			val->intval = mt6351_fg_rep_full(fg);
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		val->intval = mt6351_fg_usable(fg->info->charge_full_design_uah);
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++		val->intval = fg->info->voltage_max_design_uv;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
++		val->intval = fg->info->voltage_min_design_uv;
++		return 0;
++	case POWER_SUPPLY_PROP_SCOPE:
++		/* Asked of every supply when the core looks for one online. */
++		return -EINVAL;
++	default:
++		break;
++	}
++
++	ret = mt6351_fg_read(fg, &ua, &uah);
++	if (ret)
++		return ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		val->intval = ua;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
++		val->intval = uah;
++		return 0;
++	case POWER_SUPPLY_PROP_STATUS:
++		if (ua > MT6351_FG_IDLE_UA)
++			val->intval = POWER_SUPPLY_STATUS_CHARGING;
++		else if (ua < -MT6351_FG_IDLE_UA || power_supply_is_system_supplied() <= 0)
++			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		else
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		return 0;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		ret = mt6351_fg_capacity(fg, ua, &val->intval, &uah, &full_changed);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_NOW:
++		ret = mt6351_fg_capacity(fg, ua, &mc, &val->intval, &full_changed);
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	/* Userspace saves a learned full charge on this event. */
++	if (full_changed)
++		power_supply_changed(psy);
++
++	return ret;
++}
++
++static const enum power_supply_property mt6351_fg_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_CHARGE_NOW,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
++};
++
++static const struct power_supply_desc mt6351_fg_desc = {
++	.name = "battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = mt6351_fg_props,
++	.num_properties = ARRAY_SIZE(mt6351_fg_props),
++	.get_property = mt6351_fg_get_property,
++};
++
++/* The PMIC's charger detection changed: a charger came or went. */
++static irqreturn_t mt6351_fg_chrdet(int irq, void *data)
++{
++	struct mt6351_fg *fg = data;
++
++	power_supply_changed(fg->psy);
++
++	return IRQ_HANDLED;
++}
++
++static int mt6351_fg_probe(struct platform_device *pdev)
++{
++	struct power_supply_battery_info *info;
++	struct power_supply_config cfg = {};
++	struct device *dev = &pdev->dev;
++	const char *zone;
++	struct mt6351_fg *fg;
++	int ret;
++
++	fg = devm_kzalloc(dev, sizeof(*fg), GFP_KERNEL);
++	if (!fg)
++		return -ENOMEM;
++	fg->dev = dev;
++	mutex_init(&fg->lock);
++	platform_set_drvdata(pdev, fg);
++
++	/* The regmap is the PMIC wrapper's, parent of the mt6397 MFD. */
++	fg->regmap = dev_get_regmap(dev->parent->parent, NULL);
++	if (!fg->regmap)
++		return dev_err_probe(dev, -ENODEV, "no PMIC regmap\n");
++
++	fg->vbat = devm_iio_channel_get(dev, "vbat");
++	if (IS_ERR(fg->vbat))
++		return dev_err_probe(dev, PTR_ERR(fg->vbat), "no battery voltage channel\n");
++
++	if (device_property_read_string(dev, "mediatek,battery-thermal-zone", &zone))
++		return dev_err_probe(dev, -EINVAL, "no battery thermal zone\n");
++	fg->tz = thermal_zone_get_zone_by_name(zone);
++	if (IS_ERR(fg->tz))
++		return dev_err_probe(dev, -EPROBE_DEFER, "battery thermal zone %s not ready\n",
++				     zone);
++
++	if (device_property_read_u32(dev, "mediatek,sense-resistor-milliohm", &fg->sense_mohm) ||
++	    !fg->sense_mohm)
++		return dev_err_probe(dev, -EINVAL, "no sense resistor\n");
++	if (device_property_read_u32(dev, "mediatek,car-tune", &fg->car_tune))
++		fg->car_tune = 100;
++
++	fg->vdda = devm_regulator_get_optional(dev, "vdda");
++	if (IS_ERR(fg->vdda))
++		fg->vdda = NULL;
++
++	mt6351_fg_init_hw(fg);
++
++	if (mt6351_fg_charger_name && *mt6351_fg_charger_name)
++		fg->chg = power_supply_get_by_name(mt6351_fg_charger_name);
++	if (!fg->chg)
++		dev_warn(dev, "找不到充电器 %s，电流方向只能按符号推断\n",
++			 mt6351_fg_charger_name);
++
++	cfg.drv_data = fg;
++	cfg.fwnode = dev_fwnode(dev);
++	fg->psy = devm_power_supply_register(dev, &mt6351_fg_desc, &cfg);
++	if (IS_ERR(fg->psy))
++		return dev_err_probe(dev, PTR_ERR(fg->psy), "cannot register battery\n");
++
++	ret = power_supply_get_battery_info(fg->psy, &info);
++	if (ret)
++		return dev_err_probe(dev, ret, "no monitored battery\n");
++	if (!info->ocv_table[0])
++		return dev_err_probe(dev, -EINVAL, "monitored battery has no OCV table\n");
++	fg->r_design_uohm = clamp(info->factory_internal_resistance_uohm,
++				  MT6351_FG_R_MIN_UOHM, MT6351_FG_R_MAX_UOHM);
++	fg->r25_uohm = fg->r_design_uohm;
++	fg->ityp_ua = MT6351_FG_ITYP_INIT_UA;
++	fg->full_uah = info->charge_full_design_uah;
++	WRITE_ONCE(fg->info, info);
++
++	/* Open the first current window now, so the current is known 5 s on. */
++	mt6351_fg_read(fg, &ret, &ret);
++
++	/*
++	 * A charger attached while the system sleeps wakes it, so that the
++	 * charger's own policy, such as a charge limit, applies at once.
++	 */
++	ret = platform_get_irq_byname_optional(pdev, "chrdet");
++	if (ret > 0) {
++		int irq = ret;
++
++		ret = devm_request_threaded_irq(dev, irq, NULL, mt6351_fg_chrdet,
++						IRQF_ONESHOT, "chrdet", fg);
++		if (ret)
++			return dev_err_probe(dev, ret, "cannot request chrdet\n");
++		device_init_wakeup(dev, true);
++		ret = devm_pm_set_wake_irq(dev, irq);
++		if (ret)
++			return dev_err_probe(dev, ret, "cannot wake on chrdet\n");
++	}
++
++	return 0;
++}
++
++/* The learned resistance at 25 C, for userspace to keep across boots. */
++static ssize_t learned_resistance_uohm_show(struct device *dev,
++					    struct device_attribute *attr, char *buf)
++{
++	struct mt6351_fg *fg = dev_get_drvdata(dev);
++
++	guard(mutex)(&fg->lock);
++	return sysfs_emit(buf, "%lld\n", fg->r25_uohm);
++}
++
++static ssize_t learned_resistance_uohm_store(struct device *dev,
++					     struct device_attribute *attr,
++					     const char *buf, size_t count)
++{
++	struct mt6351_fg *fg = dev_get_drvdata(dev);
++	u32 r;
++	int ret;
++
++	ret = kstrtou32(buf, 0, &r);
++	if (ret)
++		return ret;
++	if (r < MT6351_FG_R_MIN_UOHM || r > MT6351_FG_R_MAX_UOHM)
++		return -ERANGE;
++	if (!READ_ONCE(fg->info))
++		return -ENODATA;
++
++	scoped_guard(mutex, &fg->lock)
++		fg->r25_uohm = r;
++	power_supply_changed(fg->psy);
++
++	return count;
++}
++static DEVICE_ATTR_RW(learned_resistance_uohm);
++
++static ssize_t design_resistance_uohm_show(struct device *dev,
++					   struct device_attribute *attr, char *buf)
++{
++	struct mt6351_fg *fg = dev_get_drvdata(dev);
++
++	if (!READ_ONCE(fg->info))
++		return -ENODATA;
++	return sysfs_emit(buf, "%lld\n", fg->r_design_uohm);
++}
++static DEVICE_ATTR_RO(design_resistance_uohm);
++
++/*
++ * The learned full charge on the OCV table's scale, for userspace to keep
++ * across boots: a write within 50-110 % of the design is held at the design.
++ */
++static ssize_t learned_full_uah_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct mt6351_fg *fg = dev_get_drvdata(dev);
++
++	guard(mutex)(&fg->lock);
++	return sysfs_emit(buf, "%lld\n", fg->full_uah);
++}
++
++static ssize_t learned_full_uah_store(struct device *dev,
++				      struct device_attribute *attr,
++				      const char *buf, size_t count)
++{
++	struct mt6351_fg *fg = dev_get_drvdata(dev);
++	u32 uah;
++	int ret;
++
++	ret = kstrtou32(buf, 0, &uah);
++	if (ret)
++		return ret;
++	if (!READ_ONCE(fg->info))
++		return -ENODATA;
++	if (!mt6351_fg_full_ok(fg, uah))
++		return -ERANGE;
++
++	scoped_guard(mutex, &fg->lock)
++		mt6351_fg_set_full(fg, uah);
++	power_supply_changed(fg->psy);
++
++	return count;
++}
++static DEVICE_ATTR_RW(learned_full_uah);
++
++static ssize_t design_full_uah_show(struct device *dev,
++				    struct device_attribute *attr, char *buf)
++{
++	struct mt6351_fg *fg = dev_get_drvdata(dev);
++
++	if (!READ_ONCE(fg->info))
++		return -ENODATA;
++	return sysfs_emit(buf, "%d\n", fg->info->charge_full_design_uah);
++}
++static DEVICE_ATTR_RO(design_full_uah);
++
++static struct attribute *mt6351_fg_attrs[] = {
++	&dev_attr_learned_full_uah.attr,
++	&dev_attr_design_full_uah.attr,
++	&dev_attr_learned_resistance_uohm.attr,
++	&dev_attr_design_resistance_uohm.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(mt6351_fg);
++
++static const struct of_device_id mt6351_fg_of_match[] = {
++	{ .compatible = "mediatek,mt6351-fuel-gauge" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6351_fg_of_match);
++
++static struct platform_driver mt6351_fg_driver = {
++	.driver = {
++		.name = "mt6351-fuel-gauge",
++		.of_match_table = mt6351_fg_of_match,
++		.dev_groups = mt6351_fg_groups,
++	},
++	.probe = mt6351_fg_probe,
++};
++module_platform_driver(mt6351_fg_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6351 PMIC fuel gauge");
++MODULE_LICENSE("GPL");
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -463,6 +463,16 @@
+ 	  voltage and configurable low-SOC wakeup interrupt.
+ 
+ 	  Driver can be build as a module (max17040_battery).
++
++config BATTERY_MT6351
++	tristate "MediaTek MT6351 PMIC fuel gauge"
++	depends on MFD_MT6397 && IIO && THERMAL
++	help
++	  Say Y or M to report the battery voltage, current, charge counter,
++	  temperature and an OCV-based capacity from the MediaTek MT6351 PMIC
++	  fuel gauge. The current and charge come from its FGADC coulomb
++	  counter, the voltage from the PMIC AUXADC and the temperature from a
++	  thermal zone; the capacity comes from the battery's OCV tables.
+ 
+ config BATTERY_MAX17042
+ 	tristate "Maxim MAX17042/17047/17050/8997/8966 family Fuel Gauge"
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -60,6 +60,7 @@
+ obj-$(CONFIG_BATTERY_DA9150)	+= da9150-fg.o
+ obj-$(CONFIG_BATTERY_MAX17040)	+= max17040_battery.o
+ obj-$(CONFIG_BATTERY_MAX17042)	+= max17042_battery.o
++obj-$(CONFIG_BATTERY_MT6351)	+= mt6351-fuel-gauge.o
+ obj-$(CONFIG_BATTERY_MAX1720X)	+= max1720x_battery.o
+ obj-$(CONFIG_BATTERY_MAX1721X)	+= max1721x_battery.o
+ obj-$(CONFIG_BATTERY_RT5033)	+= rt5033_battery.o

@@ -26,6 +26,9 @@ set -u
 
 CONF=/etc/gemini/battery-profile
 CHARGER=/sys/class/power_supply/bq25890-charger-0
+# 电量计 2026-11-13 换成 gemini-pda-mainline 的 mt6351-fuel-gauge 后，内核里
+# 已经没有 pack_37 这个开关（型号表整个删掉了）；旧镜像里还有，所以按存在性
+# 判断，查不到就只切充电终止电压。
 PACK37=/sys/module/mt6351_fgadc/parameters/pack_37
 CV_STOCK=4352000
 CV_37=4200000

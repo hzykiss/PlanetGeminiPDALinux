@@ -1563,7 +1563,8 @@ class App(Gtk.Window):
         self.theme.update(load_json(THEME, {}))
         self.span = [FMIN, FMAX]
         self.mono = False
-        self.volume = 70            # 独立音量（系统混音器 0-100）
+        self.direct = bool(self.theme.get("direct", False))   # 硬件直通（音量用调谐器）
+        self.volume = 70            # 独立音量（系统混音器 0-100；直通时是调谐器 0-15 的百分比）
         self.rec_proc = None
         self.rec_path = ""
 
@@ -2081,6 +2082,12 @@ class App(Gtk.Window):
         mute.get_style_context().add_class("tiny")
         mute.connect("clicked", lambda *_: self.toggle_mute())
         box.pack_start(mute, False, False, 0)
+        # 直通 = 厂家硬件路径：不起 arecord/ffmpeg（更省电），但声音绕过
+        # PipeWire，系统音量/静音管不住、滑条改成调谐器的 16 级增益。
+        self.direct_chk = Gtk.CheckButton(label="硬件直通（省电，音量用调谐器）")
+        self.direct_chk.set_active(bool(getattr(self, "direct", False)))
+        self.direct_chk.connect("toggled", lambda b: self.on_direct(b.get_active()))
+        box.pack_start(self.direct_chk, False, False, 0)
         box.show_all()
         pop.add(box)
         self.vol_pop = pop
@@ -2106,8 +2113,17 @@ class App(Gtk.Window):
                 if hid is not None:
                     self.vol_scale.handler_unblock(hid)
 
+    def direct_mode(self):
+        """直通模式：声音绕过 PipeWire，音量只能用调谐器的 16 级数字增益。"""
+        return bool(getattr(self, "direct", False))
+
     def read_volume(self):
-        """从 wpctl 读默认输出的音量（0-100）。"""
+        """直通模式读调谐器音量；否则从 wpctl 读默认输出的音量（0-100）。"""
+        if self.direct_mode():
+            return int(round(self.radio.volume() * 100 / 15))
+        return self._read_sink_volume()
+
+    def _read_sink_volume(self):
         try:
             out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
                                  capture_output=True, text=True, timeout=4).stdout
@@ -2120,15 +2136,23 @@ class App(Gtk.Window):
 
     def set_volume(self, value):
         self.volume = max(0, min(100, int(value)))
-        try:
-            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@",
-                            "%d%%" % self.volume],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=4, check=False)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if self.direct_mode():
+            # 直通模式：滑条 = 调谐器数字增益 0-15（系统音量完全不参与）
+            try:
+                self.radio.set_volume(round(self.volume * 15 / 100))
+            except (OSError, ValueError):
+                pass
+            self.hint = "直通音量 %d%%（调谐器）" % self.volume
+        else:
+            try:
+                subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@",
+                                "%d%%" % self.volume],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=4, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self.hint = "音量 %d%%" % self.volume
         self.sync_volume_ui()
-        self.hint = "音量 %d%%" % self.volume
         self.queue_draws()
 
     def adjust_volume(self, delta):
@@ -2992,13 +3016,31 @@ class App(Gtk.Window):
 
     # ------------------------------------------------------------ 音频桥
     def start_bridge(self, khz):
+        argv = [BRIDGE, "on", mhz(khz), "--" + self.output]
+        if getattr(self, "direct", False):
+            argv.append("--direct")
         try:
-            subprocess.run([BRIDGE, "on", mhz(khz), "--" + self.output],
-                           check=False, timeout=15,
+            subprocess.run(argv, check=False, timeout=15,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.bridge = True
         except (OSError, subprocess.SubprocessError):
             self.bridge = None
+
+    def on_direct(self, on):
+        """切换直通/软件回环：桥要重起，音量滑条的含义也跟着换。"""
+        self.direct = bool(on)
+        self.save_direct()
+        self.stop_bridge()
+        self.start_bridge(self.radio.freq)
+        self.volume = self.read_volume() if self.read_volume() is not None else self.volume
+        self.sync_volume_ui()
+        self.hint = ("硬件直通：音量用调谐器（系统音量不生效）" if self.direct
+                     else "软件回环：系统音量/静音生效")
+        self.queue_draws()
+
+    def save_direct(self):
+        self.theme["direct"] = bool(self.direct)
+        self.save_theme()
 
     def stop_bridge(self):
         try:

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Fri, 13 Nov 2026 18:05:00 +0800
+Subject: [PATCH] dt-bindings: iio: adc: add the MT6351 AUXADC channel numbers
+
+电量计改用 gemini-pda-mainline 的方案（2026-11-13）。上游这套是
+ixoo/gemini-pda-mainline 自己写的，不是主线：先有 MT6351 AUXADC 的
+BAT_TEMP/BATADC 两个通道（对应上游 0357-0368），再有 fuel-gauge 驱动
+（0370）以及后续学满充/学内阻/充满即 100% 等 14 个改进（0373-0747）。
+我们原来的 mt6351-fgadc 在重负载下低估 OCV（实测 2% -> 83% 跳变），
+整条换掉，电量估算只保留上游这一份实现。
+
+---
+
+diff --git a/include/dt-bindings/iio/adc/mediatek,mt6351-auxadc.h b/include/dt-bindings/iio/adc/mediatek,mt6351-auxadc.h
+new file mode 100644
+--- /dev/null
++++ b/include/dt-bindings/iio/adc/mediatek,mt6351-auxadc.h
++/* SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause */
++
++#ifndef _DT_BINDINGS_MEDIATEK_MT6351_AUXADC_H
++#define _DT_BINDINGS_MEDIATEK_MT6351_AUXADC_H
++
++/* ADC Channel Index */
++#define MT6351_AUXADC_BAT_TEMP		0
++#define MT6351_AUXADC_BATADC		1
++
++#endif

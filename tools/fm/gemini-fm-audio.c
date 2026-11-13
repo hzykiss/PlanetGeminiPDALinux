@@ -24,11 +24,19 @@
  * 一个打开者"决定的，所以只要它开着，`fm 91.4` 这种一次性调台程序执行完退出
  * 也不会让 tuner 断电。
  *
+ * 两种出声方式（--direct 切换）：
+ *   默认 = 软件回环（上面说的那条）。系统音量、静音、每应用音量全部生效，
+ *          代价是 arecord + ffmpeg 常驻（约 5-10% 单核）和 1-2% 的时钟偏差补偿。
+ *   --direct = 厂家硬件直通（ADDA_DL_CHx = I2S0_CHx 保持打开，不起回环）。
+ *          实测寄存器：AFE_CONN3/CONN4 直通位为 1、ASRC 校准器非 0、无 arecord/ffmpeg
+ *          进程，更省电；但声音绕过 PipeWire，**系统音量/静音管不住**，音量只能用
+ *          调谐器内部的 16 级数字增益（本程序 --volume，默认给满 15）。
+ *
  * 用法：
- *   gemini-fm-audio on [频率MHz]   起桥（默认 91.4 MHz），后台驻留
+ *   gemini-fm-audio on [频率MHz] [--direct] [--speaker|--headphone|--auto]
+ *                   [--mono] [--volume N(0-15)] [--foreground]
  *   gemini-fm-audio off            停桥，交还混音路由
- *   gemini-fm-audio status         看是否在跑、当前频率/信号/立体声
- *   --mono / --volume N(0-15，默认 15=不衰减) / --foreground
+ *   gemini-fm-audio status         看是否在跑、哪种模式、频率/信号/立体声
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -333,6 +341,40 @@ static const char *pid_path(void)
 	return buf;
 }
 
+/*
+ * 桥的运行参数落一份，供休眠回来重启用：s2idle 会掉电复位 AFE，arecord 那条
+ * 回环必死（xrun/EIO），调谐器也可能被 CONSYS 断电，所以醒后只能整条重建。
+ * gemini-suspend 在 freeze 前后读它，用 "gemini-fm-audio restart" 恢复。
+ */
+static const char *state_path(void)
+{
+	static char buf[256];
+	const char *xdg;
+
+	if (geteuid() == 0)
+		return "/run/gemini-fm-audio.state";
+	xdg = getenv("XDG_RUNTIME_DIR");
+	if (xdg && *xdg) {
+		snprintf(buf, sizeof(buf), "%s/gemini-fm-audio.state", xdg);
+		return buf;
+	}
+	return NULL;
+}
+
+static void write_state(unsigned int khz, int direct)
+{
+	const char *path = state_path();
+	FILE *f;
+
+	if (!path)
+		return;
+	f = fopen(path, "w");
+	if (!f)
+		return;
+	fprintf(f, "%u %s %s\n", khz, direct ? "direct" : "software", out_mode ? out_mode : "auto");
+	fclose(f);
+}
+
 static void write_pid(void)
 {
 	FILE *f = fopen(pid_path(), "w");
@@ -368,9 +410,11 @@ static void audio_stop(void)
 		radio = -1;
 	}
 	unlink(pid_path());
+	if (state_path())
+		unlink(state_path());
 }
 
-static int do_on(unsigned int khz, int volume, int mono, int foreground)
+static int do_on(unsigned int khz, int volume, int mono, int foreground, int direct)
 {
 	int card, dev, rate;
 
@@ -416,6 +460,31 @@ static int do_on(unsigned int khz, int volume, int mono, int foreground)
 		audio_stop();
 		return 1;
 	}
+	if (direct) {
+		/* 直通模式：直通混音**保持打开**，DAC 直接吃 AFE 的 I2S0，
+		 * 不起 arecord/ffmpeg。音量只剩调谐器的 16 级数字增益。 */
+		usleep(300000);
+		if (!foreground) {
+			printf("FM 音频桥已启动（硬件直通）：%.1f MHz，音量由调谐器控制（系统音量不生效）\n",
+			       khz / 1000.0);
+			fflush(stdout);
+		}
+		if (!foreground) {
+			if (daemon(0, 0)) {
+				perror("daemon");
+				audio_stop();
+				return 1;
+			}
+		}
+		write_pid();
+		write_state(khz, 1);
+		signal(SIGTERM, on_signal);
+		signal(SIGINT, on_signal);
+		while (!stop)
+			pause();
+		audio_stop();
+		return 0;
+	}
 	/* 3) 现在把硬件直通关掉：硬件那路静音，声音只从软件回环出，
 	 *    于是系统音量/静音/每应用音量全部生效，也不会和回环叠成回声。 */
 	silence_direct();
@@ -444,6 +513,7 @@ static int do_on(unsigned int khz, int volume, int mono, int foreground)
 		}
 	}
 	write_pid();
+	write_state(khz, 0);
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	while (!stop)
@@ -519,18 +589,60 @@ static int do_off(void)
 	return 0;
 }
 
+/*
+ * 休眠回来重建整条链：s2idle 会复位 AFE，原来那条 arecord|ffmpeg 回环一定
+ * 已经死在 xrun/EIO 上，调谐器也可能因为 CONSYS 掉电而需要重新上电。
+ * 参数从状态文件读，所以调用者（gemini-suspend）什么都不用记。
+ */
+static int do_restart(void)
+{
+	const char *path = state_path();
+	char mode[16] = "", out[16] = "";
+	unsigned int khz = 0;
+	FILE *f;
+	int pid, i;
+
+	if (!path || !(f = fopen(path, "r"))) {
+		printf("FM 音频桥不在运行，无需恢复。\n");
+		return 0;
+	}
+	if (fscanf(f, "%u %15s %15s", &khz, mode, out) != 3) {
+		fclose(f);
+		printf("状态文件损坏（%s），跳过。\n", path);
+		return 1;
+	}
+	fclose(f);
+	printf("按上次的参数重建 FM 音频桥：%.1f MHz，%s，输出 %s\n",
+	       khz / 1000.0, !strcmp(mode, "direct") ? "硬件直通" : "软件回环", out);
+	if (!strcmp(out, "speaker") || !strcmp(out, "headphone"))
+		out_mode = out;
+	else
+		out_mode = "auto";
+	pid = read_pid();
+	if (pid > 0) {
+		kill(pid, SIGTERM);
+		for (i = 0; i < 40 && kill(pid, 0) == 0; i++)
+			usleep(50000);
+	}
+	usleep(300000);	/* 让驱动把调谐器重新上电 */
+	return do_on(khz, 15, -1, 0, !strcmp(mode, "direct"));
+}
+
 static int do_status(void)
 {
 	int pid = read_pid(), fd;
 	struct v4l2_tuner t = { .index = 0 };
 	struct v4l2_frequency f = { .type = V4L2_TUNER_RADIO };
 
-	printf("音频桥：%s\n", pid > 0 ? "运行中（软件回环：UL2 → ffmpeg → PipeWire）" : "未运行");
 	if (pid > 0) {
 		int n = system("pgrep -f 'arecord -D " UL2_DEV "' >/dev/null 2>&1") == 0;
 		int m = system("pgrep -x ffmpeg >/dev/null 2>&1") == 0;
 
+		printf("音频桥：运行中（%s）\n",
+		       n ? "软件回环：UL2 → ffmpeg → PipeWire" : "硬件直通：AFE 直灌 DAC，音量用调谐器");
 		printf("回环进程：arecord %s / ffmpeg %s\n", n ? "在" : "不在", m ? "在" : "不在");
+	} else {
+		printf("音频桥：未运行\n");
 	}
 	fd = open(RADIO_DEV, O_RDWR | O_NONBLOCK);
 	if (fd < 0) {
@@ -564,7 +676,10 @@ static int do_route(const char *mode)
 	out_mode = mode;
 	if (read_pid() > 0) {
 		apply_route(mode);
-		silence_direct();	/* apply_route 会把直通打开，这里必须再关掉 */
+		/* apply_route 会把直通混音打开；只有软件回环模式才需要再关掉，
+		 * 直通模式（没有 arecord 在跑）必须留着，否则一换输出端就没声。 */
+		if (system("pgrep -f 'arecord -D " UL2_DEV "' >/dev/null 2>&1") == 0)
+			silence_direct();
 	}
 	else {
 		char cmd[256];
@@ -583,7 +698,7 @@ int main(int argc, char **argv)
 	unsigned int khz = 91400;
 	/* 默认把调谐器侧音量放到最大：响度统一交给系统音量（PipeWire/ALSA），
 	 * --volume 只在调试时用。 */
-	int volume = 15, mono = -1, foreground = 0, i;
+	int volume = 15, mono = -1, foreground = 0, direct = 0, i;
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--foreground"))
@@ -600,15 +715,22 @@ int main(int argc, char **argv)
 			out_mode = "headphone";
 		else if (!strcmp(argv[i], "--auto"))
 			out_mode = "auto";
+		else if (!strcmp(argv[i], "--direct"))
+			direct = 1;
+		else if (!strcmp(argv[i], "--software"))
+			direct = 0;
 		else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
 			printf("用法：\n"
 			       "  gemini-fm-audio on [频率MHz]   起桥（默认 91.4），后台驻留\n"
 			       "  gemini-fm-audio off            停桥\n"
 			       "  gemini-fm-audio status         状态\n"
+		       "  gemini-fm-audio restart        按上次参数重建（休眠回来用）\n"
 			       "  gemini-fm-audio route auto|speaker|headphone\n"
 			       "                                 换输出端（桥在跑就立刻生效）\n"
 			       "选项：--mode mono|stereo  --volume 0-15  --foreground\n"
-			       "      --auto|--speaker|--headphone\n");
+			       "      --auto|--speaker|--headphone\n"
+			       "      --direct  硬件直通（更省电，但系统音量不生效）\n"
+			       "      --software 软件回环（默认，系统音量/静音生效）\n");
 			return 0;
 		} else if (!cmd)
 			cmd = argv[i];
@@ -620,6 +742,8 @@ int main(int argc, char **argv)
 		return do_status();
 	if (!strcmp(cmd, "off"))
 		return do_off();
+	if (!strcmp(cmd, "restart"))
+		return do_restart();
 	if (!strcmp(cmd, "route"))
 		return do_route(argc > 2 ? argv[argc - 1] : "auto");
 	if (!strcmp(cmd, "on")) {
@@ -627,8 +751,8 @@ int main(int argc, char **argv)
 			printf("FM 音频桥已经在跑（换个频率直接用 fm <MHz>）。\n");
 			return 0;
 		}
-		return do_on(khz, volume, mono, foreground);
+		return do_on(khz, volume, mono, foreground, direct);
 	}
-	fprintf(stderr, "未知命令：%s（on | off | status | route）\n", cmd);
+	fprintf(stderr, "未知命令：%s（on | off | status | restart | route）\n", cmd);
 	return 2;
 }

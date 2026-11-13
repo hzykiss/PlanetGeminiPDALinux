@@ -604,7 +604,17 @@ fi
 
 if in_root <<'EOS'
 # 增量构建：上次已经编译装好了就跳过（gcc 装/卸 + clone + make，qemu 下 38 s）
-[ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && \
+# 但源文件比装好的二进制新时必须重编 —— 否则改了 gemini-fm-audio.c 的 REUSE
+# 构建会把旧二进制继续装进镜像（2026-11-13 踩到：直通模式改了 C 代码，镜像里还是旧的）。
+stale=0
+for pair in "gemini-fm-audio.c:/usr/local/bin/gemini-fm-audio" \
+            "fmtools/fm.c:/usr/local/bin/fm" \
+            "fmtools/fmscan.c:/usr/local/bin/fmscan"; do
+	src=${pair%%:*}; dst=${pair##*:}
+	[ -f "/tmp/fm-src/$src" ] || continue
+	[ -x "$dst" ] && [ "$dst" -nt "/tmp/fm-src/$src" ] || stale=1
+done
+[ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && [ "$stale" = 0 ] && \
 	[ -x /usr/local/bin/gemini-fm-audio ] && [ -x /usr/local/bin/fm ] && \
 	[ -x /usr/local/bin/gemini-radio ] && [ -f /usr/local/bin/gemini-radio-skins.py ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
@@ -924,6 +934,12 @@ if [ "$REUSE" != 1 ]; then
 	cp -f /out/gemini-rootfs.tar.zst "$BASE_TAR"
 	build_inputs_hash > "$BASE_META"
 	say "增量构建缓存：$BASE_TAR（$(du -h "$BASE_TAR" | cut -f1)）"
+elif [ "${ROOTFS_REUSE_FORCE:-0}" = 1 ]; then
+	# 强行复用（只改了 build.sh 的注释/跳过逻辑）时把哈希记下来，否则以后
+	# 每次 REUSE 都还要再加一次 FORCE。注意**不**替换 base tar：那是"装完包、
+	# 还没打 overlay"的树，不能拿成品树去覆盖。
+	build_inputs_hash > "$BASE_META"
+	say "增量构建缓存哈希已更新（复用模式，base tar 不变）"
 fi
 
 # 结果要让非特权宿主用户能用（也能删）。这次 chown 同样会清 setuid/setgid，立刻补回；

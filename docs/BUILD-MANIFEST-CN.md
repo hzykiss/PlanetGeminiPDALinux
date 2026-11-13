@@ -510,6 +510,12 @@ patch 0058-media-mediatek-add-the-MT6797-sensor-interface.patch
 patch 0059-media-i2c-hi556-stream-at-24-MHz.patch
 patch 0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch
 patch 0064-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch
+patch 0071-ASoC-mediatek-mt6797-keep-open-streams-across-system-suspend.patch
+patch 0073-iio-adc-mt6359-auxadc-add-the-MT6351-channels.patch
+patch 0074-dt-bindings-iio-adc-add-the-MT6351-AUXADC-channels.patch
+patch 0075-dt-bindings-iio-adc-mt6359-auxadc-allow-the-MT6351.patch
+patch 0076-mfd-mt6397-add-the-MT6351-AUXADC-and-fuel-gauge-cells.patch
+patch 0077-power-supply-add-the-MT6351-fuel-gauge-from-mainline.patch
 
 <!-- MANIFEST-END -->
 

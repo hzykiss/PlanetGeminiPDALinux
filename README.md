@@ -34,7 +34,7 @@
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351`；两台设备刷 `#99`（2026-10-30）后 PipeWire 走 `s24-32le`，扬声器不再爆音；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 用 S24_LE（S32 采集/播放都是坏的，见 patch 0028/0029），Speaker+Mic 端点 |
 | 媒体 | 只有 JPEG 硬解/硬编（`mtk-jpeg`，patch 0030 修好 M2M drain）；H.264/HEVC/VP8/VP9 无驱动+无固件，软件解码 1080p H.264 ≈10x 实时；`tools/gemini-media-check.sh` 可复测 |
-| 电池 | `bq25890` 充电器 + `mt6351-fgadc` 电量（4.30 V / 37 ℃ / capacity） |
+| 电池 | `bq25890` 充电器 + `mt6351-fuel-gauge` 电量（gemini-pda-mainline 的方案：counter + OCV、学满充/学内阻，power supply 名 `battery`） |
 | WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
@@ -213,6 +213,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `0025-dts: eMMC HS400` | 把 data-strobe 引脚 mux 出来跑 HS400 |
 | `0026-dts: microSD pad` | 时钟引脚、驱动强度、上拉补齐 |
 | `0027-power: 电量/充电` | 电池 health/energy 属性；充电器安全定时器 + ICO |
+| `0073-0077 电量计换主线方案` | MT6351 AUXADC（BATADC/BAT_TEMP）+ `mt6351-fuel-gauge`（counter + OCV、学满充 Q、学内阻 R）；自研 fgadc 的 0036/0037/0039/0044/0046/0050 停用 |
 | `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
 | `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
 | `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |

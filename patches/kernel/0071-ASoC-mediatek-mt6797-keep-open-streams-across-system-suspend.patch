@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Thu, 13 Nov 2026 13:20:00 +0800
+Subject: [PATCH] ASoC: mediatek: mt6797: keep open streams working across a
+ system suspend
+
+The AUDIO domain loses the AFE registers in a system suspend (s2idle on this
+board powers the domain down once every device in it has suspended).  A stream
+that stays open through it is resumed with prepare and start only, which do not
+program the memif addresses, format or rate again, so the AFE plays from a zero
+address range: a stream left open across an s2idle cycle fails with
+"mtk_afe_pcm_pointer hw_ptr err" and then -EIO.
+
+The generic mtk_afe_suspend()/mtk_afe_resume() already save and restore a
+per-driver register list, and mt6797 never provided one.  Give it the memif
+base/end pairs, the format registers and the whole interconnect so the AFE
+matches DAPM again after the resume.
+
+Those two helpers also have to be reachable: the shared
+mtk_afe_pcm_platform component (used by every MediaTek SoC, and the only one
+mt6797 registers after the single-component rework) carried no suspend and
+resume callbacks, so the AFE was never stopped before a system suspend and
+its registers were never restored.  Add them there.
+
+Ported from ixoo/gemini-pda-mainline proposal 0754.
+---
+--- a/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
++++ b/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
+@@ -393,6 +393,26 @@
+ 	{"UL_MONO_2_CH1", "ADDA_UL_CH2", "ADDA Capture"},
+ };
+ 
++/*
++ * Saved across a system suspend for streams that stay open through it: they
++ * resume with prepare and start, which do not program the memif addresses,
++ * format or rate again.  The routing is saved too, so the AFE matches DAPM.
++ */
++static const unsigned int mt6797_afe_backup_list[] = {
++	AFE_DAC_CON0, AFE_DAC_CON1, AFE_MEMIF_MSB, AFE_MEMIF_HD_MODE,
++	AFE_MEMIF_HDALIGN,
++	AFE_DL1_BASE, AFE_DL1_END, AFE_DL2_BASE, AFE_DL2_END,
++	AFE_DL3_BASE, AFE_DL3_END, AFE_AWB_BASE, AFE_AWB_END,
++	AFE_VUL_BASE, AFE_VUL_END, AFE_VUL_D2_BASE, AFE_VUL_D2_END,
++	AFE_DAI_BASE, AFE_DAI_END, AFE_MOD_DAI_BASE, AFE_MOD_DAI_END,
++	AFE_CONN0, AFE_CONN1, AFE_CONN2, AFE_CONN3, AFE_CONN4, AFE_CONN5,
++	AFE_CONN6, AFE_CONN7, AFE_CONN8, AFE_CONN9, AFE_CONN10, AFE_CONN11,
++	AFE_CONN12, AFE_CONN13, AFE_CONN14, AFE_CONN15, AFE_CONN16,
++	AFE_CONN17, AFE_CONN18, AFE_CONN19, AFE_CONN20, AFE_CONN21,
++	AFE_CONN22, AFE_CONN23, AFE_CONN24, AFE_CONN25, AFE_CONN26,
++	AFE_CONN27, AFE_CONN28, AFE_CONN29, AFE_CONN_24BIT,
++};
++
+ static const struct mtk_base_memif_data memif_data[MT6797_MEMIF_NUM] = {
+ 	[MT6797_MEMIF_DL1] = {
+ 		.name = "DL1",
+@@ -840,6 +860,8 @@
+ 
+ 	afe->runtime_resume = mt6797_afe_runtime_resume;
+ 	afe->runtime_suspend = mt6797_afe_runtime_suspend;
++	afe->reg_back_up_list = mt6797_afe_backup_list;
++	afe->reg_back_up_list_num = ARRAY_SIZE(mt6797_afe_backup_list);
+ 
+ 	platform_set_drvdata(pdev, afe);
+ 
+--- a/sound/soc/mediatek/common/mtk-afe-platform-driver.c
++++ b/sound/soc/mediatek/common/mtk-afe-platform-driver.c
+@@ -11,6 +11,7 @@
+ #include <sound/soc.h>
+ 
+ #include "mtk-afe-platform-driver.h"
++#include "mtk-afe-fe-dai.h"
+ #include "mtk-base-afe.h"
+ 
+ int mtk_afe_combine_sub_dai(struct mtk_base_afe *afe)
+@@ -178,6 +179,15 @@
+ 	.pointer	= mtk_afe_pcm_pointer,
+ 	.pcm_new	= mtk_afe_pcm_new,
+ 	.probe		= mtk_afe_component_probe,
++	/*
++	 * A system suspend powers the AUDIO domain down once every device in it
++	 * has suspended, which resets the AFE.  These two stop the AFE before
++	 * and put its saved registers back after (the per-SoC list in
++	 * reg_back_up_list), so a stream left open through s2idle keeps
++	 * working instead of playing from a zero address range.
++	 */
++	.suspend	= mtk_afe_suspend,
++	.resume		= mtk_afe_resume,
+ };
+ EXPORT_SYMBOL_GPL(mtk_afe_pcm_platform);
+ 

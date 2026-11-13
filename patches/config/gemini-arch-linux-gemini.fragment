@@ -174,3 +174,16 @@ CONFIG_NLS_UTF8=y
 # "Failed to find a working output layer configuration"（表面看着就是屏幕不刷新）。
 # CMA 区域只放可迁移页，空闲时仍能被普通分配使用，所以加大它对 MemAvailable 影响很小。
 CONFIG_CMA_SIZE_MBYTES=128
+
+# --- 电量计改用 gemini-pda-mainline 的方案（2026-11-13）--------------------
+# 上游主线没有 MT6351 的驱动，是 ixoo/gemini-pda-mainline 自己写了一套：
+#   0357-0368  MT6351 AUXADC（BAT_TEMP + BATADC 两个通道）
+#   0369-0747  power: supply: mt6351-fuel-gauge（counter + OCV、学满充 Q、
+#              学内阻 R、温度相关空点、充满即 100%）
+# 我们原来的 mt6351-fgadc.c（型号表 + 中值滤波 + IR 上限）在重负载下把 OCV
+# 低估，实测出现 2% -> 83% 的跳变（负载 1.5 A、电芯内阻 ~0.4 ohm，DT 只给
+# 0.24 ohm），所以整条换成上游实现：电量估算逻辑只保留一份，便于跟上游同步。
+CONFIG_MEDIATEK_MT6359_AUXADC=m
+CONFIG_BATTERY_MT6351=m
+# CONFIG_BATTERY_MT6351_FGADC is not set
+# CONFIG_MT6351_FG_READONLY is not set

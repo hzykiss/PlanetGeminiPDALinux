@@ -6,7 +6,11 @@
 # 空闲 CPU 6% 里很大一块来自这里），而 99% 的行只是噪声。
 # 现在：数值按桶粗化后比较，变化才写；另外每 HEARTBEAT 秒写一行心跳便于对齐时间轴。
 # 读错（ERR）仍然逐行记录——那正是要抓的回归信号。
-B=/sys/class/power_supply/mt6351-fgadc
+# 电量计：新驱动叫 battery，旧镜像叫 mt6351-fgadc。
+for _c in battery mt6351-fgadc; do
+	[ -d /sys/class/power_supply/$_c ] && { /bin/true; B=/sys/class/power_supply/$_c; break; }
+done
+B=${B:-/sys/class/power_supply/battery}
 C=/sys/class/power_supply/bq25890-charger-0
 LOG=${LOG:-/var/log/gemini-fg.log}
 MAXBYTES=${MAXBYTES:-4194304}

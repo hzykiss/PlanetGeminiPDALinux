@@ -579,3 +579,62 @@ echo 2048000 > $D/constant_charge_current  # 设 2048 mA → 旧驱动超 6 A �
 cat /sys/module/mt6351_fgadc/parameters/car_lsb_nah_x100   # 库仑计 LSB（0.01 nAh 单位）
 echo 1 > /sys/module/mt6351_fgadc/parameters/debug         # 每 5 s 采样日志（dmesg）
 ```
+
+## 2026-11-13：电量计整条换成 gemini-pda-mainline 的方案
+
+### 为什么换
+
+自研的 `mt6351-fgadc`（本文件上面那些 0036/0037/0039/0044/0046/0050 补丁）在
+**重负载**下把 OCV 低估：DT 给的内阻是「新电芯 165 mΩ + 75 mΩ 检流路径」，
+而实际电芯（老化后）约 0.4 Ω（上游 0745 的实测值），1.5 A 负载的 IR 压降
+0.5–0.6 V 只补回 400 mV 上限；于是满放时读数被压到 2 %。负载一消失（插充电器、
+合盖休眠），同一块电池的 OCV 抬高，估算瞬间跳回 83 %。用户实测到的
+「2 % → 83 %」就是这个，不是电池坏。
+
+### 现在是什么
+
+上游主线**没有** MT6351 电量计驱动，是 ixoo/gemini-pda-mainline 自己写的
+一套，我们整条采用（补丁 0073–0077，快照 origin/main d2f6ab39）：
+
+| 层 | 内容 |
+| --- | --- |
+| `drivers/iio/adc/mt6359-auxadc.c` | MT6351 AUXADC：`BATADC`（电池电压）+ `BAT_TEMP`（NTC）两个通道 |
+| `drivers/power/supply/mt6351-fuel-gauge.c` | 电量估算：FGADC 电流/库仑计 + OCV 表、学满充 Q、学内阻 R、按温度算空点、充满报 100 % |
+| DT | `&pmic { auxadc { compatible="mediatek,mt6351-auxadc"; } mt6351-fuel-gauge { io-channels=<&pmic_adc MT6351_AUXADC_BATADC>; monitored-battery=<&gemini_battery>; vdda-supply=<&mt6351_va18_reg>; mediatek,battery-thermal-zone="bq25890-charger-0"; } }` |
+
+power supply 名字从 `mt6351-fgadc` 变成 **`battery`**（`/sys/class/power_supply/battery/`）；
+`gemini-battery`、`gemini-fg-log` 已同时认两个名字，旧镜像不会读错。
+`gemini-battery-profile` 的 `pack_37` 在新内核里不存在，脚本会提示
+「只切了充电终止电压」——档位切换现在等于选充电电压（原厂 4.352 V / 副厂 4.192 V）。
+
+### 三处本机适配（都写进 0077 的注释里）
+
+1. **probe 里补 FGADC 时钟 + 初始化 + 打开 VA18**（`vdda-supply`）。上游假定
+   LK 已经把这些配好；本机冷启动时 FGADC 的两路时钟门控是关的，latch 状态位
+   永不就绪 → 每次读等满超时（内核日志 `driver failed to report 'capacity': -110`），
+   电压通道停在满量程 **5.4 V**。VA18 没开时同样症状（FGADC 模拟前端没供电）。
+2. **电流/库仑计方向按充电器状态定**。本机 FGADC 的电流符号**不随充放电翻转**
+   （充电也是负的），库仑计充电时也往下走；老驱动 0051 就是这么修的，新驱动
+   必须照做。充电器按名字找（`bq25890-charger-0`），**不要**在 DT 里写
+   `power-supplies`：那会让 `power_supply_is_system_supplied()` 的层次遍历回调
+   到本驱动，嵌套一次 latch 就把芯片卡死（之后全部 -110，只能重载模块/重启）。
+3. **读失败自愈**：`mt6351_fg_read()` 遇到 `-ETIMEDOUT` 会重跑一次初始化再读
+   （开机第一轮常失败，因为别的驱动会把 `TOP_CKPDN` 的旧值写回去把时钟又关掉）。
+
+### 判据与排错
+
+```bash
+cat /sys/class/power_supply/battery/{capacity,voltage_now,current_now,status,temp}
+# 正常：capacity 与静置电压对得上；current_now 充电为正、放电为负；temp ≈ 30-40
+journalctl -b -k | grep -c "driver failed to report"   # 应为 0
+ls /sys/bus/iio/devices/iio:device2/in_*               # batt_temp / bat_adc 两个通道
+```
+
+- 电压恒为 **5399835 (5.4 V) + 所有属性 -110** = FGADC 没初始化（时钟/VA18），
+  `modprobe -r mt6351-fuel-gauge && modprobe mt6351-fuel-gauge` 可当场救回。
+- `temp` 用**充电器**（bq25890）的热区 `bq25890-charger-0`（37 °C 实测合理）；
+  MT6351 的 `BAT_TEMP` 在本机读到满量程（raw 4095 → -20 °C），所以
+  `battery-thermal` 热区（generic-adc-thermal）已经从 DT 里删掉。
+- `charge_full` 会被"学满充"改写（现在 3.969 Ah），健康度 = charge_full / design。
+- 官方 3.85 V 电芯用 `gemini-battery-profile stock`（`gemini-config` 的
+  「副厂 3.7V 电池」开关 **关**，state.conf 里 `bat37=1`）；副厂 3.7 V 电芯才开。

@@ -78,6 +78,13 @@ install_bc_if_needed
 #        so a boot can be audited for the glitch 0044 now hides
 #   0043 wifi: mt6797: mac_override module param, because the firmware invents a
 #             random MAC每个 boot 导致 DHCP 每次发新地址
+#   0071 AFE: save/restore the memif, format and interconnect registers across a
+#        system suspend, so a stream left open through s2idle keeps working
+#        (upstream 0754: without it "hw_ptr err" then -EIO after the resume)
+#   0073-0077 电量计换成 gemini-pda-mainline 的方案：MT6351 AUXADC 的 BAT_TEMP/
+#        BATADC 通道 + mt6351-fuel-gauge（counter + OCV、学满充、学内阻），
+#        原来的 mt6351-fgadc（0036/0037/0039/0044/0046/0050）停用
+
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
 # temporary file next to the target, so the DTS directory has to be writable
@@ -95,6 +102,8 @@ chmod u+w "$LINUX_DIR"/drivers "$LINUX_DIR"/drivers/pmdomain \
 # (and only it) for DT changes.
 GEMINI_DTS="patches/dts/mt6797-gemini-pda-linux-gemini.dts"
 
+# 0036/0037/0039/0044/0046/0050（自研 mt6351-fgadc 电量计）已停用，改用
+# 0073-0077（gemini-pda-mainline 的方案）。
 for p in \
 	patches/kernel/0001-netconsole-move-outside-net-core.patch \
 	patches/kernel/0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch \
@@ -130,21 +139,15 @@ for p in \
 	patches/kernel/0033-mt6797-wifi-cqm-roaming.patch \
 	patches/kernel/0034-pstore-checkpoint-at-notice-level.patch \
 	patches/kernel/0035-asoc-unrouted-fe-probe-is-not-an-error.patch \
-	patches/kernel/0036-power-fgadc-robust-samples.patch \
-	patches/kernel/0037-power-fgadc-current-scale.patch \
 	patches/kernel/0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch \
-	patches/kernel/0039-power-fgadc-bound-ir-correction.patch \
 	patches/kernel/0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch \
 	patches/kernel/0041-gnss-give-the-receiver-its-shared-emi-window.patch \
 	patches/kernel/0042-gnss-emi-window-module-params.patch \
 	patches/kernel/0043-wifi-mt6797-mac-override-param.patch \
-	patches/kernel/0044-power-gauge-ignore-charger-adc-zero.patch \
 	patches/kernel/0045-power-charger-log-empty-adc.patch \
-	patches/kernel/0046-power-publish-filtered-current.patch \
 	patches/kernel/0047-power-clamp-input-current-to-port-type.patch \
 	patches/kernel/0048-power-sdp-default-1p5a.patch \
 	patches/kernel/0049-power-allow-a-bigger-ir-correction.patch \
-	patches/kernel/0050-power-select-the-installed-cell-chemistry.patch \
 	patches/kernel/0051-power-give-the-gauge-the-current-direction.patch \
 	patches/kernel/0061-power-charge-from-a-2A-source.patch \
 	patches/kernel/0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch \
@@ -164,7 +167,13 @@ for p in \
 	patches/kernel/0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch \
 	patches/kernel/0068-clk-mediatek-mt6797-dont-register-clk13m-twice.patch \
 	patches/kernel/0069-mmc-mtk-sd-let-userspace-cap-the-sd-slot-speed.patch \
-	patches/kernel/0070-ASoC-mt6351-add-antenna-mode-jack-ignore.patch; do
+	patches/kernel/0070-ASoC-mt6351-add-antenna-mode-jack-ignore.patch \
+	patches/kernel/0071-ASoC-mediatek-mt6797-keep-open-streams-across-system-suspend.patch \
+	patches/kernel/0073-iio-adc-mt6359-auxadc-add-the-MT6351-channels.patch \
+	patches/kernel/0074-dt-bindings-iio-adc-add-the-MT6351-AUXADC-channels.patch \
+	patches/kernel/0075-dt-bindings-iio-adc-mt6359-auxadc-allow-the-MT6351.patch \
+	patches/kernel/0076-mfd-mt6397-add-the-MT6351-AUXADC-and-fuel-gauge-cells.patch \
+	patches/kernel/0077-power-supply-add-the-MT6351-fuel-gauge-from-mainline.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

@@ -590,3 +590,45 @@ iv = max_dark                 # 第一轮 300 s
 
 实测（A，假关盖 + 删掉 /run 状态文件 + 重启服务）：亮度 1023→0、键盘 unbind；
 假设备消失后自动 `opened` → 亮度 1023、键盘 1.2 s 后解锁。
+
+## 音频跨 s2idle（2026-11-13）
+
+### 结论先说
+
+- **FM 音频（`gemini-fm-audio`）现在能跨休眠**：`gemini-suspend` 在醒后立刻
+  后台跑 `gemini-fm-audio restart`，按桥自己写的状态文件
+  （`/run/gemini-fm-audio.state`：`<频率> direct|software auto|speaker|headphone`）
+  重建整条链。实测：直通 101.7 MHz → `gemini-suspend test 20` → 醒后
+  AFE 的 `0x2c=1 / 0x30=2`（CONNSYS I2S → ADDA 的互联位）与前一致、
+  调谐器重新上电（`mt6797-fm on: identity 6631: 0`）、桥 pid 换了但参数不变。
+- **为什么必须重建而不是"恢复"**：s2idle 会把音频域掉电，`arecord|ffmpeg`
+  那条回环一定死在 xrun/EIO 上，调谐器也被 CONSYS 断电；ALSA 的语义本来就是
+  "suspend 之后应用自己重新 prepare"，所以任何播放器/采集器都得重开设备。
+- **内核侧 0071**（AFE 寄存器备份表 + `mtk_afe_pcm_platform` 的
+  `.suspend/.resume`）已进内核，但它**不是**本机生效的那条路：ASoC 的
+  `snd_soc_suspend()` 只挂起 **bias 在 STANDBY/OFF** 的 component，正在播音的
+  AFE 处于 BIAS_ON，会被显式跳过（日志 `ASoC: COMPONENT is on over suspend`），
+  于是 `mtk_afe_suspend()` 根本不跑。留着它对"提前 stop 了流"的路径仍然有用，
+  但别指望它让正在播的流无缝续播。
+- **裸 `aplay -D hw:0,0` 醒后报 `write error: 输入/输出错误` 是预期行为**，
+  不是 0071 失败的证据（应用没有 `snd_pcm_resume()`/重新 prepare）。
+
+### 实现位置
+
+| 位置 | 作用 |
+| --- | --- |
+| `tools/fm/gemini-fm-audio.c` | 起桥时写 `/run/gemini-fm-audio.state`（root）或 `$XDG_RUNTIME_DIR/gemini-fm-audio.state`（普通用户）；停桥时删掉；新增 `restart` 子命令：读状态文件 → 停旧桥 → 重建（保留 direct/software 与输出端） |
+| `gemini-suspend` 的 `do_enter` | 醒后（mtu3/fusb301/usb0 之后）后台跑 `gemini-fm-audio restart`；桥没在跑时该命令直接返回 |
+| `gemini-radio` / 托盘 | 不用改：它们的 `status` 只看 pid/进程，桥重建后照常工作 |
+
+### 复现
+
+```bash
+gemini-fm-audio on 101.7 --direct      # 或软件回环（不带 --direct）
+cat /run/gemini-fm-audio.state         # 101700 direct auto
+R=/sys/kernel/debug/regmap/11220000.audio-controller/registers
+grep -E "^(02c|030):" $R               # 02c: 00000001  030: 00000002
+gemini-suspend test 20
+sleep 6; grep -E "^(02c|030):" $R      # 应该还是 1 / 2
+journalctl -b -k | grep "mt6797-fm"    # 醒后出现 "on: identity 6631: 0"
+```

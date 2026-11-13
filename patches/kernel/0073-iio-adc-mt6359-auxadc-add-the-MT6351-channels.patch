@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Fri, 13 Nov 2026 18:05:00 +0800
+Subject: [PATCH] iio: adc: mt6359-auxadc: add the MT6351 battery channels
+
+电量计改用 gemini-pda-mainline 的方案（2026-11-13）。上游这套是
+ixoo/gemini-pda-mainline 自己写的，不是主线：先有 MT6351 AUXADC 的
+BAT_TEMP/BATADC 两个通道（对应上游 0357-0368），再有 fuel-gauge 驱动
+（0370）以及后续学满充/学内阻/充满即 100% 等 14 个改进（0373-0747）。
+我们原来的 mt6351-fgadc 在重负载下低估 OCV（实测 2% -> 83% 跳变），
+整条换掉，电量估算只保留上游这一份实现。
+
+MT6351 的 AUXADC 只做两件事：BAT_TEMP（电池 NTC，generic-adc-thermal
+用它建热区）和 BATADC（电池电压，电量计读它）。寄存器取 RQST0 别名
+0x0e98，与厂商驱动一致。
+
+---
+
+--- a/drivers/iio/adc/mt6359-auxadc.c
++++ b/drivers/iio/adc/mt6359-auxadc.c
+@@ -21,6 +21,7 @@
+ 
+ #include <linux/mfd/mt6397/core.h>
+ 
++#include <dt-bindings/iio/adc/mediatek,mt6351-auxadc.h>
+ #include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
+ #include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
+ #include <dt-bindings/iio/adc/mediatek,mt6359-auxadc.h>
+@@ -204,6 +205,30 @@
+ 	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) | BIT(IIO_CHAN_INFO_SCALE)	\
+ }
+ 
++static const struct iio_chan_spec mt6351_auxadc_channels[] = {
++	MTK_PMIC_IIO_CHAN(MT6351, batt_temp, BAT_TEMP, 3, 12, IIO_TEMP),
++	MTK_PMIC_IIO_CHAN(MT6351, bat_adc, BATADC, 25, 15, IIO_VOLTAGE),
++};
++
++static const struct mtk_pmic_auxadc_chan mt6351_auxadc_ch_desc[] = {
++	MTK_PMIC_ADC_CHAN(BAT_TEMP, PMIC_AUXADC_RQST0, 3, PMIC_AUXADC_IMP0, 8, 8, 2, 1),
++	/*
++	 * The pack voltage. With the BQ25896 power path the vendor reads it on
++	 * channel 1 (ISENSE), from the AP's own result register ADC25.
++	 */
++	MTK_PMIC_ADC_CHAN(BATADC, PMIC_AUXADC_RQST0, 1, PMIC_AUXADC_IMP0, 8, 128, 3, 1),
++};
++
++/*
++ * MT6351 requests go through the RQST0 set alias (0x0e98), as the vendor
++ * driver does; the stop write of 0 to it changes nothing. The ADC has no
++ * reset block, and its clocks are left as the bootloader set them.
++ */
++static const u16 mt6351_auxadc_regs[] = {
++	[PMIC_AUXADC_ADC0]	= 0x0e00,
++	[PMIC_AUXADC_RQST0]	= 0x0e98,
++};
++
+ static const struct iio_chan_spec mt6357_auxadc_channels[] = {
+ 	MTK_PMIC_IIO_CHAN(MT6357, bat_adc, BATADC, 0, 15, IIO_RESISTANCE),
+ 	MTK_PMIC_IIO_CHAN(MT6357, isense, ISENSE, 1, 12, IIO_CURRENT),
+@@ -547,6 +572,16 @@
+ 
+ 	return 0;
+ }
++
++static const struct mtk_pmic_auxadc_info mt6351_chip_info = {
++	.model_name = "MT6351",
++	.channels = mt6351_auxadc_channels,
++	.num_channels = ARRAY_SIZE(mt6351_auxadc_channels),
++	.desc = mt6351_auxadc_ch_desc,
++	.regs = mt6351_auxadc_regs,
++	.no_reset = true,
++	.vref_mV = 1800,
++};
+ 
+ static const struct mtk_pmic_auxadc_info mt6357_chip_info = {
+ 	.model_name = "MT6357",
+@@ -885,6 +920,7 @@
+ }
+ 
+ static const struct of_device_id mt6359_auxadc_of_match[] = {
++	{ .compatible = "mediatek,mt6351-auxadc", .data = &mt6351_chip_info },
+ 	{ .compatible = "mediatek,mt6357-auxadc", .data = &mt6357_chip_info },
+ 	{ .compatible = "mediatek,mt6358-auxadc", .data = &mt6358_chip_info },
+ 	{ .compatible = "mediatek,mt6359-auxadc", .data = &mt6359_chip_info },

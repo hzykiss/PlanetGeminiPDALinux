@@ -12,7 +12,12 @@
 set -u
 
 CHG=/sys/class/power_supply/bq25890-charger-0
-BAT=/sys/class/power_supply/mt6351-fgadc
+# 电量计换成了 gemini-pda-mainline 的 mt6351-fuel-gauge（power supply 名
+# 是 battery）；旧镜像里还是 mt6351-fgadc，两个都认。
+for _c in battery mt6351-fgadc; do
+	[ -d /sys/class/power_supply/$_c ] && { BAT=/sys/class/power_supply/$_c; break; }
+done
+BAT=${BAT:-/sys/class/power_supply/battery}
 
 rd() { cat "$1" 2>/dev/null || echo "?"; }
 
