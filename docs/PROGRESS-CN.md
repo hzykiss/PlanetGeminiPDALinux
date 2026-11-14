@@ -3246,3 +3246,51 @@ sink-only 口看到 sink 按拔出。实测一次 `gemini-suspend test 20` 前�
   `dsp_ready=1`，`gemini-gnssd: 内核已从固件引导 DSP，跳过灌镜像`，
   15 s 内收到 1300+ 帧、每秒 6 条测量、C/N0 18 dB-Hz（室内，仍无定位）。
 - **位置解算依旧在用户态**，这次改的是"谁引导 DSP"。
+
+## 2026-11-14（第三批）：mmc 单块标志、PM:EM 每秒自唤醒、MT6351 充电器类型检测、视频硬解
+
+三件事按"性价比"顺序做的，前两件现场验证通过，第三件把驱动/设备树/VA-API 全搬进来了，
+但**解码会让 SoC 卡死**（见 `docs/VIDEO-DECODE-CN.md`），所以设备树里默认关闭。
+
+### 1. mmc：每个请求都从多块模式开始（补丁 0089，上游 0774）
+
+`mmc_blk` 在请求失败重试时会给它打上 `MQRQ_XFER_SINGLE_BLOCK`，**这个标志从不清除**，
+而 `mmc_queue_req` 是 blk-mq 请求私有数据、按 tag 复用 —— 一次错误之后，同一个 tag 的
+每个请求都会退化成"一个扇区一条命令"，直到队列消失。这正是我们 microSD 上见过的
+"首个 512 MiB 11 MB/s，之后掉到 1.4–2.5 MB/s"。补丁在 `mmc_queue_prepare()` 里每次
+准备请求时把 `flags` 清零。
+
+### 2. PM: EM 只给有 perf domain 的 CPU 重试（补丁 0090，上游 0766）
+
+`em_check_capacity_update()` 遍历所有 possible CPU，只要有一个没有 cpufreq policy 就
+1 秒后再跑一次。永远不上线的 CPU 永远没有 policy → 这个 work 每秒自唤醒，永不停。
+A72 集群下线（`gemini-cpufreq eco`、合盖真休眠之外的场景）时就属于这种情况。
+现在只对"有 perf domain 的 CPU"重试。
+
+### 3. MT6351 BC1.1 充电器类型检测（补丁 0091/0092/0093，上游 0685/0717/0765）
+
+家里的充电器一直被 bq25890 判成 SDP，原因是**它的 D+/D- 根本没接到 bq25890**。
+MT6797 的 USB2 PHY 可以把数据线交给 MT6351 的 BC1.1 比较器，厂商就是这么判断
+"主机 / 充电主机 / 专用充电器 / Apple 充电器"的。
+
+- `drivers/power/supply/mt6351-usb-type.c`（新驱动，376 行）：插上时把数据线切给 PMIC，
+  跑 接触检测 → A1/A2/B2 三步比较，再切回来；结果作为 `mt6351-usb` 这个 power supply 的
+  `usb_type` 报出来，不写任何充电寄存器。
+- `0765` 把它从"每秒读一次 CHRDET"改成"电量计的 chrdet 中断触发"（`0685` 给电量计的
+  MFD cell 补了 `chrdet` 中断资源），空闲时不再每秒唤醒系统。
+- 用户态：`gemini-charge-guard` 每次巡检先按 `usb_type` 设输入限流
+  （DCP 3 A / CDP 2 A / BrickID 2 A / SDP 1.5 A / Unknown 不动，后者保持 bq25890 自己的判断）。
+- 实机（A，插在 PC 的 USB 口上）：`mt6351-usb` 出现，`usb_type` 报 **SDP**（正确 ——
+  对端就是主机端口），输入限流自动降到 1.5 A；**切换数据线期间 USB gadget 没掉**
+  （`udc=configured`，`usb0 10.15.19.82` 保持）。
+
+### 4. 视频硬解：驱动与用户态都到了，但解码会卡死（补丁 0095/0097/0098）
+
+- 内核：`drivers/media/platform/mediatek/mt6797-vdec/`（stateless V4L2，H.264/HEVC/VP9，
+  输出 MM21），VDECSYS 时钟控制器改挂 VDEC 电源域并加 `need_runtime_pm`；
+- 用户态：`tools/build-libva-v4l2-request.sh` 交叉编译出 `v4l2_request_drv_video.so`
+  （六个 MM21 补丁），装进 `/usr/lib/dri/`；
+- 实测：`/dev/video3` 注册成功、时钟 249.6 MHz、`vainfo` 列出三个件的 VLD 入口；
+  **但喂码流就卡死**（mtk-wdt 31 s 复位，无 panic）→ 上电/复位序列还差（详见
+  `docs/VIDEO-DECODE-CN.md` 的"继续调试步骤"）。
+- 因此 DT 节点 `status = "disabled"`，两个只读诊断模块在 fragment 里是 `is not set`。

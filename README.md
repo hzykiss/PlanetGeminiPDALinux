@@ -37,6 +37,7 @@
 | 电池 | `bq25890` 充电器 + `mt6351-fuel-gauge` 电量（gemini-pda-mainline 的方案：counter + OCV、学满充/学内阻，power supply 名 `battery`） |
 | WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
+| 充电器类型 | ✅ MT6351 BC1.1 检测（`mt6351-usb` 的 `usb_type`，chrdet 中断驱动），输入限流按 SDP/DCP/CDP 自动调整 | 见 `docs/BT-BATTERY-CN.md` |
 | 蓝牙语音 | 驱动 + 独立声卡就绪（`mt6797-btcvsd`，CONSYS SRAM ↔ PCM） | 端到端通话要真蓝牙耳机验证，见 `docs/BTCVSD-CN.md` |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
 | 键盘 | 逐键实测（`tools/keymap-probe.py`）：字母/数字/Enter/Tab 就是标准 US；`Del` 上报 `KEY_BACKSPACE`、`\|:` 键 `KEY_APOSTROPHE`、`Sym` 键 `KEY_COMMA`、`.?` 键 `KEY_DOT`。**Fn 层在 keyd 里**（Fn 上报 `KEY_LEFTMETA`），XKB 只补 4 个键；键位表见 `docs/gemini-keymap-check.xlsx` |
@@ -217,6 +218,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `0073-0077 电量计换主线方案` | MT6351 AUXADC（BATADC/BAT_TEMP）+ `mt6351-fuel-gauge`（counter + OCV、学满充 Q、学内阻 R）；自研 fgadc 的 0036/0037/0039/0044/0046/0050 停用 |
 | `0078-0085 从 gemini-pda-mainline 移植` | 声卡随系统挂起（0655）、memif HDALIGN（0712）、aw8736（0395）、panel 8bpc（0500）、矩阵键盘一次数组读 + ghost filter（0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、musb/phy 卫生（0607/0616） |
 | `0086-0088 Bluetooth 语音 / fusb301 / GNSS 引导` | btcvsd 声卡（CONSYS SRAM ↔ PCM，含上游 0527/0528/0531/0537/0538/0540）；fusb301 状态更新加锁 + sleep PM ops + shutdown 留在 sink（0595/0597/0623/0624/0631）；GNSS 内核从 gnss_dsp_6797.bin 引导 DSP（0636 的做法） |
+| `0089-0098 mmc / PM:EM / 充电器类型 / 视频硬解` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块 |
 | `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
 | `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
 | `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
@@ -269,6 +271,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；九个频点（90.9–91.2、103.8–104.2 MHz）驱动拒绝 |
 | ~~摄像头~~ | ✅ **前摄可抓帧**（2026-11-08）：Hi-556 + mt6797-seninf，`/dev/video2` 2592×1944 Bayer | 未去马赛克（灰度），后摄无模块 |
+| **视频硬解** | ⚠️ 驱动 + VA-API 后端已就位（`/dev/video3`、`vainfo` 认 H.264/HEVC/VP9），**但解码会卡死 SoC**，DT 里默认关闭 | 缺上电/复位序列，见 `docs/VIDEO-DECODE-CN.md` |
 | **GNSS** | ⚠️ DSP 由**内核**从固件引导（`gnss_dsp_6797.bin`），每秒出测量帧，**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md`、`docs/GNSS-DSP-BOOT-CN.md` |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
@@ -283,6 +286,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | 文档 | 内容 |
 | --- | --- |
 | [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单**：源码来源、为什么不能直接 make、菜单操作、刷机与回滚 |
+| [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：已搬的驱动/VA-API、卡死在复位序列的现场证据与下一步 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/OPTIMIZE-TODO-CN.md](docs/OPTIMIZE-TODO-CN.md) | **待优化 / 待移植清单**（11 条 + 基线实测数据 + 逐条状态，做完一项改一项） |
 | [docs/TODO-CN.md](docs/TODO-CN.md) | **待优化清单**：每条待办的数据、根因线索、改法、验收（键盘矩阵轮询 2900 次/秒、音频栈、sugov、shell 定时器、内存、开机前 3 项、未验证改动） |

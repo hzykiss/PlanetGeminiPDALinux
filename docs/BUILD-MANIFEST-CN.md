@@ -241,6 +241,7 @@
 | 脚本 | 作用 |
 | --- | --- |
 | `tools/fix-rootfs-ownership.sh` | 打包前把 rootfs 树的属主校正成 `root:root`（`/home/*` 与 passwd 里的非 root 用户除外），并从 pacman `mtree` 恢复所有 setuid/setgid 位；校验失败退出 1 |
+| `tools/build-libva-v4l2-request.sh` | 交叉编译 libva-v4l2_request（VA-API 后端，六个 MM21 补丁）到 `out-gemini/rootfs/usr/lib/dri/` |
 | `tools/check-image-ownership.sh` | 用 `debugfs` 直接读镜像 inode，断言 `empty.sshd/sshd/sudo/su/passwd/mount/shadow/passwd` 的属主与模式 —— 属主错了的镜像刷上去 sshd 必然起不来 |
 | `tools/audit-package-permissions.py` | 按 pacman `mtree` 逐条比对 mode/uid/gid：专抓"该带 setuid 却掉了"（`unix_chkpwd` 6755 → 锁屏输密码永远失败就是这一类）和"该是 root 属主却不是"。`--root DIR` 可体检挂载好的镜像，`--only-setid` 给构建当断言；`scripts/72-pack-rootfs.sh` 打包前强制跑它，不过就拒绝出镜像 |
 | `tools/gemini-remote.sh` | 走 `gemini-remote-exec`（2222，仅 USB 线侧）的应急命令通道，sshd 坏掉时仍能进设备 |
@@ -314,6 +315,7 @@ cfg etc/udev/rules.d/72-gemini-tfcard.rules
 cfg etc/gemini/suspend.conf
 cfg etc/gemini/battery-profile
 cfg etc/gemini/charge-guard.conf
+cfg etc/modules-load.d/gemini-usb-type.conf
 cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
@@ -532,6 +534,14 @@ patch 0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch
 patch 0086-ASoC-mediatek-add-the-MT6797-Bluetooth-voice-path.patch
 patch 0087-usb-typec-fusb301-lock-and-stop-the-status-reader.patch
 patch 0088-gnss-boot-the-MT6797-DSP-from-its-firmware-file.patch
+patch 0089-mmc-core-start-each-request-in-multi-block-mode.patch
+patch 0090-PM-EM-retry-the-capacity-update-only-for-CPUs-with-a-perf-domain.patch
+patch 0091-mfd-mt6397-give-the-MT6351-fuel-gauge-the-charger-detect-irq.patch
+patch 0092-power-supply-add-MT6351-BC1.1-USB-charger-type-detection.patch
+patch 0093-power-supply-mt6351-usb-type-detect-at-the-charger-detect-irq.patch
+patch 0095-clk-mediatek-mt6797-power-VDECSYS-through-runtime-PM.patch
+patch 0097-media-mediatek-add-the-MT6797-stateless-video-decoder.patch
+patch 0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch
 
 <!-- MANIFEST-END -->
 

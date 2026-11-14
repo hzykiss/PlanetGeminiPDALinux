@@ -339,6 +339,16 @@ if [ -f "$_gnss_img" ]; then
 else
 	warn "GNSS：构建机上没有 DSP 镜像（$HOME/gemini-gnss/dsp-image.bin），本次镜像不带数据面"
 fi
+# VA-API 后端（libva-v4l2_request）：宿主的 tools/build-libva-v4l2-request.sh
+# 交叉编译好挂在 /vapkg，这里只负责装到 /usr/lib/dri。
+if [ -f /vapkg/v4l2_request_drv_video.so ]; then
+	install -d -m 755 "$ROOT/usr/lib/dri"
+	install -m 755 /vapkg/v4l2_request_drv_video.so "$ROOT/usr/lib/dri/"
+	say "VA-API：v4l2_request_drv_video.so 已装（$(stat -c %s /vapkg/v4l2_request_drv_video.so) 字节）"
+else
+	warn "VA-API：没有 /vapkg/v4l2_request_drv_video.so（硬解缺用户态后端）"
+fi
+
 # 同一份镜像再拼成内核固件（header + 镜像）：打开 /dev/gnss0 时由
 # drivers/gnss/mtk-consys.c 引导 DSP，用户态就不必自己灌镜像。
 # 文件由宿主的 scripts/60-rootfs.sh 用 tools/gnss-dsp-firmware.py 生成（容器里没有

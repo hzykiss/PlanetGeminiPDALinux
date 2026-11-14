@@ -3047,6 +3047,55 @@
 	mfg_async-supply = <&rt5735_vgpu>;
 	mediatek,gemini-gpuldo-owner;
 };
+/*
+ * 视频硬解码（stateless V4L2 解码器，drivers/media/platform/mediatek/
+ * mt6797-vdec）。VDECSYS 的 gate 寄存器在 VDEC 电源域里，所以时钟控制器
+ * 也要挂到该域上（clk-mt6797-vdec 的 need_runtime_pm 靠它取寄存器）。
+ * vdec_sel 必须 ≤338 MHz（驱动会检查）；默认父钟不可知，这里钉到
+ * univpll_d5（约 249.6 MHz）。
+ */
+&vdecsys {
+	power-domains = <&scpsys MT6797_POWER_DOMAIN_VDEC>;
+	assigned-clocks = <&topckgen CLK_TOP_MUX_VDEC>;
+	assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D5>;
+	status = "okay";
+};
+
+&topckgen {
+	status = "okay";
+};
+
+/*
+ * 只启用这一个 vcodec 节点：mt6797.dtsi 里还有一个旧 binding 的
+ * vcodec_decoder（mainline mediatek-vcodec 用，status=disabled），
+ * 两个节点 compatible 相同，同时开就会抢同一个设备。
+ */
+&vcodec_decoder {
+	status = "disabled";
+};
+
+/ {
+	vdec: video-decoder@16020000 {
+		compatible = "mediatek,mt6797-vcodec-dec";
+		reg = <0 0x16020000 0 0x1000>;
+		interrupts = <GIC_SPI 240 IRQ_TYPE_LEVEL_LOW>;
+		clock-names = "vdec", "larb";
+		clocks = <&vdecsys CLK_VDEC_CKEN>,
+			 <&vdecsys CLK_VDEC_LARB1_CKEN>;
+		power-domains = <&scpsys MT6797_POWER_DOMAIN_VDEC>;
+		/*
+		 * 默认关：驱动能 probe（/dev/video3 会注册、VA-API 也能识别），
+		 * 但第一次真正解码会把整机卡死（mtk-wdt 31 s 后复位，无 panic
+		 * 记录），说明 VDEC 的上电/复位序列还没对上（上游后面几片
+		 * 0730+ 做的 MM 域、SMI/M4U、TOP_RGU 部分我们还没搬）。在
+		 * 那之前不要打开，否则一次播放 = 一次重启。
+		 * 继续调试时把 status 改成 "okay"，然后先只做初始化（vainfo）
+		 * 再试一帧解码。
+		 */
+		status = "disabled";
+	};
+};
+
 
 &mfgsys {
 	status = "okay";

@@ -77,6 +77,20 @@ else
 	log "FM：宿主没有 ~/gemini-fm 固件，镜像不带 FM 数据面（驱动器会报 -ENOENT）"
 fi
 
+VAPKG_MOUNT=""
+mkdir -p "$PWD/out-gemini/libva"
+if [ -f "$PWD/tools/build-libva-v4l2-request.sh" ]; then
+	if [ ! -x "$PWD/out-gemini/libva/v4l2_request_drv_video.so" ] && \
+	   [ ! -f "$PWD/out-gemini/libva/v4l2_request_drv_video.so" ]; then
+		log "libva：宿主交叉编译 v4l2_request_drv_video.so（VA-API 后端）"
+		bash "$PWD/tools/build-libva-v4l2-request.sh" --stage >/dev/null 2>&1 || \
+			log "libva：编译失败，镜像里不带 VA-API 后端"
+	fi
+	if [ -f "$PWD/out-gemini/libva/v4l2_request_drv_video.so" ]; then
+		VAPKG_MOUNT="-v $PWD/out-gemini/libva:/vapkg:ro"
+	fi
+fi
+
 docker run --rm --privileged --platform linux/arm64 \
 	-e KVER="$KVER" \
 	-e HOST_UID="$(id -u)" \
@@ -103,7 +117,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/scripts/rootfs:/scripts/rootfs:ro" \
 	-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
 	-v "$HOME/.pi/agent/.secrets/pi:/secrets/pi:ro" \
-	${GNSS_MOUNT} ${GNSS_ENV} ${FM_MOUNT} ${FM_ENV} ${WIFI_MOUNT} \
+	${GNSS_MOUNT} ${GNSS_ENV} ${FM_MOUNT} ${FM_ENV} ${WIFI_MOUNT} ${VAPKG_MOUNT} \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
 _rc=$?
 beat_stop

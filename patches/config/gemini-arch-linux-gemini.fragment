@@ -185,6 +185,16 @@ CONFIG_CMA_SIZE_MBYTES=128
 # 0.24 ohm），所以整条换成上游实现：电量估算逻辑只保留一份，便于跟上游同步。
 CONFIG_MEDIATEK_MT6359_AUXADC=m
 CONFIG_BATTERY_MT6351=m
+# MT6351 BC1.1 充电器类型检测（PMIC 比较器 + T-PHY 数据线切换，见 0091）
+CONFIG_CHARGER_MT6351_USB_TYPE=m
+# MT6797 视频硬解（stateless V4L2 解码器，输出 MM21 瓦片格式）
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_V4L_MEM2MEM_DRIVERS=y
+CONFIG_VIDEO_MT6797_VDEC=m
+# 这两个是上游的诊断工具（读寄存器/重放寄存器序列），会自动 probe 同一个
+# 节点、抢在解码器前面绑定，平时不编进来；调试时再单独打开。
+# CONFIG_MTK_MT6797_VDEC_PROBE is not set
+# CONFIG_MTK_MT6797_VDEC_REPLAY is not set
 # CONFIG_BATTERY_MT6351_FGADC is not set
 # CONFIG_MT6351_FG_READONLY is not set
 # Bluetooth 语音：编好的 CVSD 包在 CONSYS SRAM 里（btcvsd），单独一张声卡

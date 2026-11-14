@@ -26,7 +26,30 @@ HOT_ICHG=${HOT_ICHG:-1024000}
 HOT_DV=${HOT_DV:-100000}
 [ -r "$CONF" ] && . "$CONF"
 
+# USB 端口的类型决定输入限流能要多少。mt6351-usb 报的是 PMIC BC1.1 比较器的
+# 结果（0=Unknown 1=SDP 2=DCP 3=CDP 4=Apple BrickID），比 bq25890 自己那份
+# "数据线没接到它"的检测准。
+port_limit() {
+	local t lim
+	[ -r "$USBT/usb_type" ] || return 0
+	t=$(sed -n 's/.*\[\([A-Za-z]*\)\].*/\1/p' "$USBT/usb_type" 2>/dev/null)
+	[ -n "$t" ] || t=$(awk '{print $1}' "$USBT/usb_type" 2>/dev/null)
+	case "$t" in
+	DCP)      lim=3000000 ;;   # 专用充电器：本机实测 3.25 A 也稳
+	BrickID)  lim=2000000 ;;
+	CDP)      lim=2000000 ;;
+	SDP)      lim=1500000 ;;   # 主机端口，别按 2 A 硬要
+	*)        return 0 ;;      # Unknown：保持 bq25890 驱动自己的判断
+	esac
+	if [ "$(cat "$IIN" 2>/dev/null)" != "$lim" ]; then
+		echo "$lim" > "$IIN" 2>/dev/null &&
+			log "USB 端口类型 $t → 输入限流 $lim uA"
+	fi
+}
+
 CHG=/sys/class/power_supply/bq25890-charger-0
+USBT=/sys/class/power_supply/mt6351-usb
+IIN=$CHG/input_current_limit
 BAT=/sys/class/power_supply/battery
 FORCED=/run/gemini-charge-guard.forced
 
@@ -70,6 +93,8 @@ status() {
 
 do_guard() {
 	local t; t=$(temp_now)
+	# 端口类型先落地（SDP/DCP…），温度降档在它之后覆盖
+	[ -e "$FORCED" ] || port_limit
 	if ! charging_now; then
 		[ -e "$FORCED" ] && { rm -f "$FORCED"; log "没在充电：解除温度降档"; }
 		return 0

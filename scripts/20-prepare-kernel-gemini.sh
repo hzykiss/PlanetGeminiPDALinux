@@ -93,6 +93,14 @@ install_bc_if_needed
 #        0537/0538/0540
 #   0087 fusb301：状态更新加锁、sleep PM ops（醒来补读）、shutdown/remove 留在
 #        sink、sink-only 口看到 sink 按拔出（上游 0595/0597/0623/0624/0631 的语义）
+#   0089 mmc：每个请求都从多块模式开始（单块标志从不清除，一次错误后永久变慢）
+#   0090 PM:EM 只给有 perf domain 的 CPU 重试容量更新（否则每秒自唤醒一次）
+#   0091 MFD 给电量计一个 chrdet 中断资源
+#   0092 MT6351 BC1.1 充电器类型检测（PMIC 比较器 + T-PHY 数据线切换）
+#   0093 上一条改成由 chrdet 中断触发，不再每秒轮询
+#   0095 VDECSYS 的 gate 访问经 runtime PM 上电（含 mt6797.dtsi 的 vdecsys 节点）
+#   0097 MT6797 stateless 视频解码器（上游 0727-0753 折叠，DT 里默认 disabled）
+#   0098 VDEC 只读诊断工具（默认不编，见 fragment）
 #   0088 GNSS：内核从 gnss_dsp_6797.bin 引导 DSP（上游 0636 的做法，接在我们
 #        自己的 CONSYS GNSS 客户端上）
 
@@ -196,7 +204,15 @@ for p in \
 	patches/kernel/0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch \
 	patches/kernel/0086-ASoC-mediatek-add-the-MT6797-Bluetooth-voice-path.patch \
 	patches/kernel/0087-usb-typec-fusb301-lock-and-stop-the-status-reader.patch \
-	patches/kernel/0088-gnss-boot-the-MT6797-DSP-from-its-firmware-file.patch; do
+	patches/kernel/0088-gnss-boot-the-MT6797-DSP-from-its-firmware-file.patch \
+	patches/kernel/0089-mmc-core-start-each-request-in-multi-block-mode.patch \
+	patches/kernel/0090-PM-EM-retry-the-capacity-update-only-for-CPUs-with-a-perf-domain.patch \
+	patches/kernel/0091-mfd-mt6397-give-the-MT6351-fuel-gauge-the-charger-detect-irq.patch \
+	patches/kernel/0092-power-supply-add-MT6351-BC1.1-USB-charger-type-detection.patch \
+	patches/kernel/0093-power-supply-mt6351-usb-type-detect-at-the-charger-detect-irq.patch \
+	patches/kernel/0095-clk-mediatek-mt6797-power-VDECSYS-through-runtime-PM.patch \
+	patches/kernel/0097-media-mediatek-add-the-MT6797-stateless-video-decoder.patch \
+	patches/kernel/0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
