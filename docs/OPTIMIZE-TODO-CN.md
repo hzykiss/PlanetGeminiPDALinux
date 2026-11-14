@@ -1839,6 +1839,13 @@ s2idle 期间 WLAN 芯片驱动不了，醒来时 HIF 还是坏的；NetworkMana
 注意：`scan_guard_ms` 在 **`mt6797_wifi`** 模块里（`radio.o` 编进它），不是 `radio_mt6797`
 （那是 FM 收音机的模块，同名容易混）。
 
+**复查（同一晚，最终镜像，A 上 60 s s2idle）**：唤醒那一刻确实没有 HIF fault，但**三分钟后**
+（02:52:55）`mt6797_radio_scan_work` 又打了一次 `runtime HIF fault -125`（驱动自己
+`WLAN restarted after HIF fault`，`fence=0`、`wlan0` 地址不变、NM 状态 100）。
+也就是说静默期只挡住了"醒来立刻扫"这一种；**只要 HIF 处在坏状态，之后任何一次扫描都可能
+再触发一次**，能保证的只是"不变成只能重启的 -108"。要根治得让扫描路径本身健壮
+（上游 0638/0669/0709 那批是针对他们自己驱动的 join/scan 架构，我们是 `ais_*`，不能照搬）。
+
 ### 36.3 VDEC：把"卡死"变成"解码失败"，时钟是关键
 
 **换时钟解决了挂死**：`&vdecsys` 的 `assigned-clock-parents` 从 `CLK_TOP_UNIVPLL_D5`

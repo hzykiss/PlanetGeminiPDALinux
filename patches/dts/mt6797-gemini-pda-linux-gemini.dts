@@ -3110,7 +3110,15 @@
 		 * 也就是说块本身没有被真正点亮/加时钟 —— 下次从这里查（见
 		 * docs/VIDEO-DECODE-CN.md 的"剩下什么"）。
 		 */
-		status = "okay";	/* 2026-11-15 实验：配合 vdecpll 再试一次硬解 */
+		/*
+		 * 2026-11-15：把 vdec_sel 的父钟换成 vdecpll(338 MHz) 之后，
+		 * 硬解**不再挂死整机**（此前必挂、无 panic、靠 mtk-wdt 31 s 复位），
+		 * 改成干净失败：0 帧 / 90 decode errors，ffmpeg 报 -22。
+		 * 驱动侧 irq 239 有中断计数、无 "decode timed out"、动态调试下也没有
+		 * "decode not started"，说明失败前移到 QBUF/request 协商。
+		 * 默认仍关：等解码真的出图再打开（打开只是把这行改成 okay）。
+		 */
+		status = "disabled";
 	};
 };
 
