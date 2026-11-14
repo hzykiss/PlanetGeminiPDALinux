@@ -61,3 +61,68 @@ LIBVA_DRIVER_NAME=v4l2_request vainfo
    我们 LARB1 节点在 dtsi 里是 disabled，没有 SMI 驱动插手，行为应当一致）。
 
 ⚠️ 每次试解码都会重启一次设备，别在只有远程一条路的时候盲试。
+
+## 2026-11-14 晚：把"卡死"压缩到两个真因 + 一个未解之谜
+
+这一轮在 A 机（真机）上做了带 sysfs 探针、`stop_at` 逐级中止、TOPRGU/SPM 读数的
+迭代调试，结论如下。
+
+### 已找到并修掉的两个真 bug
+
+1. **四道门控缺两道**（设备树 + 驱动）。VDECSYS 的 `clk-mt6797-vdec.c` 定义的是
+   四道门控：`vdec_cken`（`GCON+0x0` bit0）、`vdec_active`（bit4）、
+   `vdec_cken_eng`（bit8，引擎时钟）、`vdec_larb1_cken`（`GCON+0x8` bit0）。
+   我们的 DT 只列了 `vdec` 和 `larb` 两道，**引擎时钟从来没开过**。
+   把四道都列出来、驱动把
+   `active`/`eng` 当可选时钟开在后面之后，故障点从"VA-API 刚打开设备就挂"推进到
+   "格式协商、缓冲区分配、STREAMON 全过，直到真正开始解码才挂"。
+
+2. **电源域不能"沿用 bootloader 留下的 on"**。开机时 SPM 的 `PWR_STATUS` 位 7
+   （VDEC）确实是 1，但那是 LK 留下的状态、SPM 的上电序列（`SPM_VDE_PWR_CON`
+   + SRAM PDN 解除）从来没在这颗核上跑过。改成 `MTK_SCPD_KEEP_DEFAULT_OFF`
+   （与 gemini-pda-mainline 的 0696 一致，补丁 0099），由第一个 consumer 的
+   runtime PM 触发完整上电之后，**寄存器读不再挂死**（改成恒返回 0，见下）。
+
+### 还没解掉的：VDECSYS 寄存器读恒 0，写门控寄存器挂死整机
+
+修完上面两条之后，实测（`cat` 一个只读 sysfs 属性，只做 `readl`）：
+
+| 动作 | 结果 |
+| --- | --- |
+| 读 `GCON+0x00/0x04/0x08/0x0c/0x10/0x14` | 全 0（不挂） |
+| 读 `VDEC_MISC+0x84/0xA4/0xC8/0xCC/0x178` | 全 0（不挂） |
+| `TOPRGU WDT_SWSYSRST` | `0x00010000`，VDEC 复位位（bit4）= 0，没按着 |
+| `SPM_PWR_STATUS` | VDEC bit7=1（域确实是 on） |
+| `clk_summary` 里的 `vdec_sel` | enable=1，249.6 MHz（univpll_d5） |
+| `mm_smi_common` | enable=2（显示在用，SMI common 是开的） |
+| 上电后写 `GCON+0x0`（SET 寄存器） | **整机挂死**，31 s 后 mtk-wdt 复位，无 panic |
+
+也就是说：**块本身没有被真正点亮/加时钟**——所有寄存器都读 0，写门控寄存器的
+那一刻总线就停住了（典型"访问一个没时钟的 slave"）。而门控寄存器本身又必须写，
+形成鸡生蛋问题：厂商是凭什么先让 GCON 可写的？
+
+用过的诊断手段（都留在 `/root` 或补丁里，下次可复用）：
+
+- `stop_at=N` 模块参数：在解码路径的第 N 步（电源、各道门控、MMU_EN、MISC 读、
+  寄存器编程）之后主动返回错误。逐级加 N，看第几步开始挂 —— 就是靠这个把
+  "整机挂死" 定位到具体的一步。
+- sysfs 只读探针：`spm`（SPM 电源状态，安全）、`toprgu`（复位寄存器，安全）、
+  `gcon_ro` / `misc`（VDEC 寄存器，可能挂）、`regs`（上电+开门控后读全部）。
+- **诊断教训**：`dev_info` 打的点在硬复位时全部丢失（journald 没落盘、pstore 只有
+  本次启动），所以调试一律用"能返回 / 不能返回"当判据，别指望日志。
+  另外模块文件在硬复位后会变成 0 字节（脏页丢失），每次装完要 `sync` 并核对 md5。
+
+### 剩下什么（下次从这儿开始）
+
+1. **确认"谁给 GCON 提供时钟"**。在 Gemian（厂商 3.18）上 `clk_summary` 里
+   `vdec_sel` 是"338 MHz、unprepared"，说明厂商访问 GCON 时**并不需要 `vdec_sel`
+   被 enable** —— 那 GCON 的访问时钟多半来自 MMSYS 侧（厂商 `vdecsys` 节点的
+   clocks 里第一个就是 `mmsys MM_SMI_COMMON`）。我们这里 `mm_smi_common` enable=2
+   但仍然读 0，下一步该用厂商 LK/内核的 `vdec_gcon_base` 寄存器 dump 对照，
+   或者干脆在驱动里先 `writel(1, gcon+0x8)` 只动 LARB 那一道（`mm_sel` 域），
+   看是全局不可写还是只有 `vdec_sel` 域不可写。
+2. **试 338 MHz（VPLL）而不是 249.6 MHz（univpll_d5）**：把
+   `assigned-clock-parents` 换成 `CLK_TOP_VDECPLL_CK` 再测一次。
+3. **eFuse 能力位**：ixoo 的记录里 Gemian 的解码能力还受 `dev_info` eFuse 位门控，
+   值得确认这颗芯片的 VDEC 能力位没被 fuse 关掉。
+4. 若最终能用，再去接 `libva-v4l2_request` 做端到端（`vainfo` 已经能列出三件套）。

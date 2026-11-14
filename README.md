@@ -218,7 +218,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `0073-0077 电量计换主线方案` | MT6351 AUXADC（BATADC/BAT_TEMP）+ `mt6351-fuel-gauge`（counter + OCV、学满充 Q、学内阻 R）；自研 fgadc 的 0036/0037/0039/0044/0046/0050 停用 |
 | `0078-0085 从 gemini-pda-mainline 移植` | 声卡随系统挂起（0655）、memif HDALIGN（0712）、aw8736（0395）、panel 8bpc（0500）、矩阵键盘一次数组读 + ghost filter（0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、musb/phy 卫生（0607/0616） |
 | `0086-0088 Bluetooth 语音 / fusb301 / GNSS 引导` | btcvsd 声卡（CONSYS SRAM ↔ PCM，含上游 0527/0528/0531/0537/0538/0540）；fusb301 状态更新加锁 + sleep PM ops + shutdown 留在 sink（0595/0597/0623/0624/0631）；GNSS 内核从 gnss_dsp_6797.bin 引导 DSP（0636 的做法） |
-| `0089-0098 mmc / PM:EM / 充电器类型 / 视频硬解` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块 |
+| `0089-0099 mmc / PM:EM / 充电器类型 / 视频硬解` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块、0099 VDEC 电源域不再沿用 loader 状态 |
 | `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
 | `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
 | `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
@@ -271,7 +271,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；九个频点（90.9–91.2、103.8–104.2 MHz）驱动拒绝 |
 | ~~摄像头~~ | ✅ **前摄可抓帧**（2026-11-08）：Hi-556 + mt6797-seninf，`/dev/video2` 2592×1944 Bayer | 未去马赛克（灰度），后摄无模块 |
-| **视频硬解** | ⚠️ 驱动 + VA-API 后端已就位（`/dev/video3`、`vainfo` 认 H.264/HEVC/VP9），**但解码会卡死 SoC**，DT 里默认关闭 | 缺上电/复位序列，见 `docs/VIDEO-DECODE-CN.md` |
+| **视频硬解** | ⚠️ 驱动 + VA-API 后端就位（`vainfo` 认 H.264/HEVC/VP9）；已修"引擎时钟/m门控缺失"和"电源域沿用 loader 状态"两个真因，**但 VDECSYS 寄存器读恒 0、写门控挂死整机**，DT 里默认关闭 | 见 `docs/VIDEO-DECODE-CN.md` 的"剩下什么" |
 | **GNSS** | ⚠️ DSP 由**内核**从固件引导（`gnss_dsp_6797.bin`），每秒出测量帧，**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md`、`docs/GNSS-DSP-BOOT-CN.md` |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |

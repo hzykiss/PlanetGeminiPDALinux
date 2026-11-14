@@ -3294,3 +3294,22 @@ MT6797 的 USB2 PHY 可以把数据线交给 MT6351 的 BC1.1 比较器，厂商
   **但喂码流就卡死**（mtk-wdt 31 s 复位，无 panic）→ 上电/复位序列还差（详见
   `docs/VIDEO-DECODE-CN.md` 的"继续调试步骤"）。
 - 因此 DT 节点 `status = "disabled"`，两个只读诊断模块在 fragment 里是 `is not set`。
+
+### 视频硬解：2026-11-14 晚的深挖（两个真因 + 一个未解）
+
+真机（A）上带 `stop_at` 逐级中止 + sysfs 探针调了一晚：
+
+- **修掉①**：VDECSYS 有四道门控，我们只开了两道（缺 `vdec_active`、
+  `vdec_cken_eng`），引擎从来没时钟。四道都开之后故障点从"打开设备就挂"
+  推到"真正开始解码才挂"。
+- **修掉②**：VDEC 电源域不能沿用 bootloader 的 on 状态（SPM 上电序列没跑过），
+  改成 `MTK_SCPD_KEEP_DEFAULT_OFF`（补丁 0099，等同上游 0696）。之后寄存器
+  读不再挂死，但**恒返回 0**。
+- **未解**：写门控寄存器（`GCON+0x0`）立刻挂死整机（mtk-wdt 31 s 复位、无 panic）。
+  即"块没有真正点亮/加时钟"。诊断数据：TOPRGU 复位位=0、SPM 里 VDEC=on、
+  `vdec_sel` 249.6 MHz 已 enable、`mm_smi_common` 已 enable。
+- 诊断经验：硬复位会丢掉全部 `dev_info` 打点（journald 未落盘、pstore 只有本轮），
+  只能用"能返回/不能返回"当判据；模块文件在硬复位后会变 0 字节（脏页丢失），
+  装完必须 `sync` 并核 md5。
+- 因此 DT 节点仍保持 `disabled`，镜像对外没有 `/dev/video` 解码节点。
+  下一步清单在 `docs/VIDEO-DECODE-CN.md` 的"剩下什么"。

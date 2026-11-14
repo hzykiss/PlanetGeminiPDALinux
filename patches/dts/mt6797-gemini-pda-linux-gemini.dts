@@ -3079,18 +3079,30 @@
 		compatible = "mediatek,mt6797-vcodec-dec";
 		reg = <0 0x16020000 0 0x1000>;
 		interrupts = <GIC_SPI 240 IRQ_TYPE_LEVEL_LOW>;
-		clock-names = "vdec", "larb";
+		/*
+		 * 四道门控缺一不可：vdec_cken（GCON+0x0 bit0）、vdec_active
+		 * （bit4）、vdec_cken_eng（bit8，引擎时钟）、vdec_larb1_cken
+		 * （GCON+0x8 bit0）。只开 cken 的话引擎没有时钟，第一次写
+		 * 引擎寄存器就把 AXI 总线挂死（mtk-wdt 31 s 后复位整机）。
+		 */
+		clock-names = "vdec", "active", "eng", "larb";
 		clocks = <&vdecsys CLK_VDEC_CKEN>,
+			 <&vdecsys CLK_VDEC_ACTIVE>,
+			 <&vdecsys CLK_VDEC_CKEN_ENG>,
 			 <&vdecsys CLK_VDEC_LARB1_CKEN>;
 		power-domains = <&scpsys MT6797_POWER_DOMAIN_VDEC>;
 		/*
-		 * 默认关：驱动能 probe（/dev/video3 会注册、VA-API 也能识别），
-		 * 但第一次真正解码会把整机卡死（mtk-wdt 31 s 后复位，无 panic
-		 * 记录），说明 VDEC 的上电/复位序列还没对上（上游后面几片
-		 * 0730+ 做的 MM 域、SMI/M4U、TOP_RGU 部分我们还没搬）。在
-		 * 那之前不要打开，否则一次播放 = 一次重启。
-		 * 继续调试时把 status 改成 "okay"，然后先只做初始化（vainfo）
-		 * 再试一帧解码。
+		 * 默认关：VDEC 在这块板子上还起不来。
+		 * 已确认/已修的两件事：
+		 *   ① 四道门控缺一不可（vdec_cken / vdec_active / vdec_cken_eng /
+		 *      vdec_larb1_cken），只开 vdec_cken 时引擎没时钟；
+		 *   ② 电源域不能再"沿用 bootloader 留下的 on 状态"（那时 SPM 的
+		 *      上电序列没跑过），现在用 MTK_SCPD_KEEP_DEFAULT_OFF，由
+		 *      runtime PM 触发完整上电。
+		 * 剩下的问题：VDECSYS 的寄存器（GCON 与 MISC）读出来恒为 0，
+		 * 写门控寄存器会把总线挂死（mtk-wdt 31 s 复位，无 panic）。
+		 * 也就是说块本身没有被真正点亮/加时钟 —— 下次从这里查（见
+		 * docs/VIDEO-DECODE-CN.md 的"剩下什么"）。
 		 */
 		status = "disabled";
 	};

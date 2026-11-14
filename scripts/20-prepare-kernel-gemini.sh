@@ -101,6 +101,7 @@ install_bc_if_needed
 #   0095 VDECSYS 的 gate 访问经 runtime PM 上电（含 mt6797.dtsi 的 vdecsys 节点）
 #   0097 MT6797 stateless 视频解码器（上游 0727-0753 折叠，DT 里默认 disabled）
 #   0098 VDEC 只读诊断工具（默认不编，见 fragment）
+#   0099 VDEC 电源域不再沿用 bootloader 的 on 状态（KEEP_DEFAULT_OFF）
 #   0088 GNSS：内核从 gnss_dsp_6797.bin 引导 DSP（上游 0636 的做法，接在我们
 #        自己的 CONSYS GNSS 客户端上）
 
@@ -212,7 +213,8 @@ for p in \
 	patches/kernel/0093-power-supply-mt6351-usb-type-detect-at-the-charger-detect-irq.patch \
 	patches/kernel/0095-clk-mediatek-mt6797-power-VDECSYS-through-runtime-PM.patch \
 	patches/kernel/0097-media-mediatek-add-the-MT6797-stateless-video-decoder.patch \
-	patches/kernel/0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch; do
+	patches/kernel/0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch \
+	patches/kernel/0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

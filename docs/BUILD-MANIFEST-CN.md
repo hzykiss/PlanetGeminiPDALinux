@@ -542,6 +542,7 @@ patch 0093-power-supply-mt6351-usb-type-detect-at-the-charger-detect-irq.patch
 patch 0095-clk-mediatek-mt6797-power-VDECSYS-through-runtime-PM.patch
 patch 0097-media-mediatek-add-the-MT6797-stateless-video-decoder.patch
 patch 0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch
+patch 0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch
 
 <!-- MANIFEST-END -->
 

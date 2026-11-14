@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 18:30:00 +0800
+Subject: [PATCH] pmdomain: mediatek: do not adopt the loader VDEC power state
+
+VDEC 的上电改由第一个 consumer（mt6797-vdec）的 runtime PM 触发，不在 probe
+时抢着开：bootloader 虽然把域留在 on，但没跑过 SPM 的上电序列（SRAM 仍 PDN），
+此时访问 VDECSYS 寄存器会把总线挂死。与 gemini-pda-mainline 的 0696 一致。
+---
+
+--- a/drivers/pmdomain/mediatek/mtk-scpsys.c
++++ b/drivers/pmdomain/mediatek/mtk-scpsys.c
+@@ -1299,6 +1299,7 @@
+ 		 * "先 off，用时再 on" 的路径走，SPM 序列和 vdec_sel 时钟才
+ 		 * 是按正确顺序发生的。
+ 		 */
++		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
+ 	},
+ 	[MT6797_POWER_DOMAIN_VENC] = {
+ 		.name = "venc",
