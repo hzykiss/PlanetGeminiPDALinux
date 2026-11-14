@@ -14,6 +14,7 @@ diff --git a/drivers/soc/mediatek/mt6797-vdec-probe.c b/drivers/soc/mediatek/mt6
 new file mode 100644
 --- /dev/null
 +++ b/drivers/soc/mediatek/mt6797-vdec-probe.c
+@@ -0,0 +1,176 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MT6797 video decoder resource probe.
@@ -194,6 +195,7 @@ diff --git a/drivers/soc/mediatek/mt6797-vdec-replay.c b/drivers/soc/mediatek/mt
 new file mode 100644
 --- /dev/null
 +++ b/drivers/soc/mediatek/mt6797-vdec-replay.c
+@@ -0,0 +1,397 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MT6797 video decoder register replay.

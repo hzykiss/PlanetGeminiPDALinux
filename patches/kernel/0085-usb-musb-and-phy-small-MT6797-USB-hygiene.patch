@@ -64,6 +64,7 @@ diff --git a/drivers/phy/mediatek/phy-mtk-usb11-dump.c b/drivers/phy/mediatek/ph
 new file mode 100644
 --- /dev/null
 +++ b/drivers/phy/mediatek/phy-mtk-usb11-dump.c
+@@ -0,0 +1,73 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * DIAGNOSTIC: print the MT6797 USB11 PHY and MUSB registers that the vendor

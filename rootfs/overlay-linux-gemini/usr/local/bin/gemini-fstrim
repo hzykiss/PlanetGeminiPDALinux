@@ -1,0 +1,25 @@
+#!/bin/bash
+# 开机头 10 分钟不要跑全盘 fstrim。
+#
+# Arch 的 fstrim.timer 是 OnCalendar=weekly + Persistent=true，镜像里把
+# Persistent 关掉了（不再补做），但这块板子的 RTC 每次开机都是出厂时间、
+# 20 秒后由 gemini-time-sync 跳到正确时间 —— 时间一跳，本周的那次 trim 就
+# 落在"刚刚过去"，systemd 于是立刻触发，实测在 eMMC 上要跑 18 秒，正好压在
+# 桌面刚起来的窗口上，磁盘和桌面抢 I/O。
+#
+# 这里的处理：开机不到 10 分钟就跑的话，改成 15 分钟后再跑一次；其余情况
+# 直接照原样执行 fstrim。weekly 定时本身不受影响。
+set -u
+
+UPTIME=$(cut -d. -f1 /proc/uptime)
+if [ "${UPTIME:-0}" -lt 600 ]; then
+    logger -t gemini-fstrim -- "开机 ${UPTIME}s，推迟 fstrim 15 分钟（避开桌面启动）"
+    systemd-run --on-active=15min --timer-property=AccuracySec=1min \
+        --unit=gemini-fstrim-deferred --collect \
+        /usr/local/bin/gemini-fstrim >/dev/null 2>&1 || \
+        logger -t gemini-fstrim -- "无法 arm 推迟单元，本次跳过"
+    exit 0
+fi
+
+exec /usr/bin/fstrim --listed-in /etc/fstab:/proc/self/mountinfo \
+    --verbose --quiet-unsupported

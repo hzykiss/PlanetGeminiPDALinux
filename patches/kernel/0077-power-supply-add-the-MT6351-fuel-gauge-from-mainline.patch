@@ -25,6 +25,7 @@ diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6
 new file mode 100644
 --- /dev/null
 +++ b/drivers/power/supply/mt6351-fuel-gauge.c
+@@ -0,0 +1,1185 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6351 PMIC fuel gauge

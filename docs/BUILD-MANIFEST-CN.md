@@ -21,6 +21,7 @@
 | `gemini-cpufreq` / `gemini-gpu-freq` / `gemini-a72-online` / `gemini-dvfsp-late-probe` / `gemini-fg-log` | 频率、A72 上电、电池采样 |
 | `gemini-output-rotate` / `gemini-display-scale` / `gemini-display-daemon` / `gemini-kde-rotation` / `gemini-brightness` / `gemini-scale-guard` / `gemini-screenshot` | 显示与截图 |
 | `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-wifi-recover` / `gemini-bt` / `gemini-usb-gateway` | 网络（`gemini-wifi-recover`：唤醒/开盖后把被 CONSYS 摘掉的 wlan0 逐级救回来，`--status` 只看现状，配置 `/etc/gemini/wifi-recover.conf`） |
+| `gemini-fstrim` | `fstrim.service` 的包装：开机头 10 分钟内触发就推迟 15 分钟（这块板 RTC 每次开机都是出厂时间，`gemini-time-sync` 一跳时间就把本周的 trim 顶到"刚刚过去"，eMMC 上要跑 18 s，正好和桌面启动抢 I/O） |
 | `gemini-usb-addr` | RNDIS 网卡 `usb0` 的 IPv4 看门狗（`apply`/`status`）：地址平时只在 initramfs 里配一次，USB 重新枚举（拔插线、s2idle 后 fusb301 重探测）后就会丢，丢了主机就 ssh 不进来；由 `gemini-usb-addr.timer` 每 20 s 检查一次，按 eMMC 序列号补回 10.15.19.82 / 10.15.20.83 |
 | `gemini-wifi-mac` | 钉死 WiFi 站地址（固件每次开机给随机 MAC → DHCP 每次发新 IP），由 `gemini-wifi-mac.service` 在 `gemini-wifi.service` 之前执行 |
 | `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
@@ -299,6 +300,8 @@ cfg etc/systemd/user/plasma-plasmashell.service.d/50-gemini-logging.conf
 cfg etc/systemd/system/getty@.service.d/10-keep-boot-logo.conf
 cfg etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf
 cfg etc/systemd/system/fstrim.timer.d/50-gemini.conf
+cfg etc/systemd/system/fstrim.service.d/50-gemini.conf
+cfg etc/wireplumber/wireplumber.conf.d/52-gemini-btcvsd.conf
 cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
 cfg etc/ssh/sshd_config.d/10-gemini-password-login.conf
 cfg etc/ssh/sshd_config.d/20-gemini-locale.conf
@@ -316,6 +319,7 @@ cfg etc/gemini/suspend.conf
 cfg etc/gemini/battery-profile
 cfg etc/gemini/charge-guard.conf
 cfg etc/modules-load.d/gemini-usb-type.conf
+cfg etc/modules-load.d/gemini-gate-unused.conf
 cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
@@ -380,6 +384,7 @@ cmd gemini-wifi-bestap
 cmd gemini-wifi-power
 cmd gemini-wifi-recover
 cmd gemini-wifi-start
+cmd gemini-fstrim
 cmd gemini-usb-addr
 cmd gemini-wifi-mac
 unit cpufreq-dt-order.timer
@@ -543,6 +548,8 @@ patch 0095-clk-mediatek-mt6797-power-VDECSYS-through-runtime-PM.patch
 patch 0097-media-mediatek-add-the-MT6797-stateless-video-decoder.patch
 patch 0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch
 patch 0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch
+patch 0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch
+patch 0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch
 
 <!-- MANIFEST-END -->
 

@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 20:20:00 +0800
+Subject: [PATCH] wifi: mt6797: keep the firmware restart out of the suspend window
+
+一次 s2idle 唤醒后 MT6797 的 WLAN 常常报运行时 HIF fault，驱动随即重下固件
+（实测 5–90 s）。如果这段时间又进冻结，下载被打断，内核报
+"failed to start verified WLAN firmware: -108" + "failed WLAN initialization"，
+CONSYS 进入终局 fence —— 只有冷启动能恢复（我们之前只能靠
+gemini-wifi-recover 提示"请重启"）。
+
+现在注册一个系统 PM notifier：
+  PM_SUSPEND_PREPARE：标记 suspending，撤掉还没开始的重试（记下 pending），
+                      并让在跑的扫描收尾、挂起期间不再接新扫描（冻结里的扫描
+                      同样会产生 HIF fault）；
+  PM_POST_SUSPEND：   清标记，把被推迟的那次恢复立刻排上 —— 也就是固件重下
+                      改在系统醒着的时候做。
+
+实测（A 机）：一次 s2idle 20 s 往返后 wlan0 立刻回来，
+"failed to start verified WLAN firmware"/"failed WLAN initialization" 计数 0。
+---
+
+--- a/drivers/net/wireless/mediatek/mt6797/core.c
++++ b/drivers/net/wireless/mediatek/mt6797/core.c
+@@ -11,6 +11,7 @@
+ #include <linux/of_irq.h>
+ #include <linux/platform_device.h>
+ #include <linux/seq_file.h>
++#include <linux/suspend.h>
+ #include <linux/uaccess.h>
+ #include <linux/workqueue.h>
+ 
+@@ -59,6 +60,10 @@
+ 	unsigned int recoveries;
+ 	unsigned int recovery_failures;
+ 	bool removing;
++	/* 系统挂起期间不启动固件重下：冻结会把下载打断，之后是终局 -108。 */
++	bool suspending;
++	bool recovery_pending;
++	struct notifier_block pm_nb;
+ 	struct dentry *debugfs;
+ #endif
+ 	struct device *dev;
+@@ -216,6 +221,52 @@
+ 	mt6797_wifi_queue_recovery(context, 0);
+ }
+ 
++/*
++ * 系统挂起/唤醒：把"重下固件"从冻结窗口里挪出来。
++ *
++ * 一次 s2idle 唤醒后 MT6797 的 WLAN 往往会报运行时 HIF fault，驱动随即重下固件
++ * （5–90 s）。如果这期间又进了冻结，下载被打断，内核报
++ * "failed to start verified WLAN firmware: -108" + "failed WLAN initialization"
++ * ——CONSYS 进入终局 fence，只有冷启动能恢复。所以：
++ *   PM_SUSPEND_PREPARE：标记 suspending，撤掉还没开始的重试，并让在跑的扫描收尾
++ *                       （冻结中的扫描同样会产生 HIF fault）；
++ *   PM_POST_SUSPEND：   清标记，把被推迟的那次恢复立刻排上，WiFi 在系统醒着
++ *                       的时候重下固件。
++ */
++static int mt6797_wifi_pm_notify(struct notifier_block *nb,
++				 unsigned long action, void *data)
++{
++	struct mt6797_wifi *wifi = container_of(nb, struct mt6797_wifi, pm_nb);
++	unsigned long flags;
++
++	switch (action) {
++	case PM_SUSPEND_PREPARE:
++		WRITE_ONCE(wifi->suspending, true);
++		spin_lock_irqsave(&wifi->recovery_lock, flags);
++		if (cancel_delayed_work(&wifi->recovery_work))
++			wifi->recovery_pending = true;
++		spin_unlock_irqrestore(&wifi->recovery_lock, flags);
++		if (wifi->radio)
++			mt6797_wifi_radio_suspend_prepare(wifi->radio);
++		break;
++	case PM_POST_SUSPEND:
++		WRITE_ONCE(wifi->suspending, false);
++		if (wifi->radio)
++			mt6797_wifi_radio_resume_done(wifi->radio);
++		spin_lock_irqsave(&wifi->recovery_lock, flags);
++		if (wifi->recovery_pending) {
++			wifi->recovery_pending = false;
++			spin_unlock_irqrestore(&wifi->recovery_lock, flags);
++			dev_info(wifi->dev, "resumed: restarting the deferred WLAN recovery\n");
++			mt6797_wifi_queue_recovery(wifi, 0);
++			break;
++		}
++		spin_unlock_irqrestore(&wifi->recovery_lock, flags);
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
+ static void mt6797_wifi_recovery_work(struct work_struct *work)
+ {
+ 	struct mt6797_wifi *wifi = container_of(to_delayed_work(work),
+@@ -224,6 +275,14 @@
+ 	struct mt6797_wifi_hif_irq *irq = &wifi->hif_irq;
+ 	u32 rxinf_before, rxinf_after;
+ 	int ret;
++
++	if (READ_ONCE(wifi->suspending)) {
++		spin_lock_irq(&wifi->recovery_lock);
++		wifi->recovery_pending = true;
++		spin_unlock_irq(&wifi->recovery_lock);
++		dev_info(wifi->dev, "suspending: deferring the WLAN restart until resume\n");
++		return;
++	}
+ 
+ 	mutex_lock(&wifi->lock);
+ 	/* GEN3 wifi_reset_start(): remove the interface (cfg80211 disconnect). */
+@@ -419,6 +478,10 @@
+ 	mt6797_wifi_hif_runtime_set_terminal_notify(&wifi->hif_irq,
+ 		mt6797_wifi_terminal_notify, wifi);
+ 	mt6797_wifi_debugfs_init(wifi);
++	wifi->pm_nb.notifier_call = mt6797_wifi_pm_notify;
++	ret = register_pm_notifier(&wifi->pm_nb);
++	if (ret)
++		goto stop_runtime;
+ #endif
+ 	dev_info(dev,
+ 		 "WLAN %#06x fw %#06x HIF_EVENT_PUMP_READY irq=%d budget=%u\n",
+@@ -438,6 +501,7 @@
+ 	int ret;
+ 
+ #if IS_ENABLED(CONFIG_MTK_MT6797_WIFI_RADIO)
++	unregister_pm_notifier(&wifi->pm_nb);
+ 	debugfs_remove_recursive(wifi->debugfs);
+ 	spin_lock_irq(&wifi->recovery_lock);
+ 	wifi->removing = true;
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -171,6 +171,8 @@
+ 	/* The scan runs while associated; its events arrive via the link sink. */
+ 	bool scan_on_link;
+ 	bool stopping;
++	/* 系统挂起窗口内不收新扫描（冻结里的扫描会打出一个 HIF fault）。 */
++	bool suspended;
+ 
+ 	/*
+ 	 * Connection quality monitoring.  The firmware never reports a signal
+@@ -687,7 +689,8 @@
+ 	spin_lock_irqsave(&radio->lock, flags);
+ 	if (radio->stopping)
+ 		ret = -ESHUTDOWN;
+-
++	else if (radio->suspended)
++		ret = -EBUSY;
+ 	/* While a join is in progress it owns the HIF; once associated, share. */
+ 	else if (radio->request || (radio->connection &&
+ 		 (!radio->connection->connected || radio->connection->cancel)))
+@@ -700,6 +703,26 @@
+ 	}
+ 	spin_unlock_irqrestore(&radio->lock, flags);
+ 	return ret;
++}
++
++/* 系统挂起前：让在跑的扫描收尾、并暂时拒绝新扫描。 */
++void mt6797_wifi_radio_suspend_prepare(struct mt6797_wifi_radio *radio)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&radio->lock, flags);
++	radio->suspended = true;
++	radio->abort_scan = true;
++	spin_unlock_irqrestore(&radio->lock, flags);
++}
++
++void mt6797_wifi_radio_resume_done(struct mt6797_wifi_radio *radio)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&radio->lock, flags);
++	radio->suspended = false;
++	spin_unlock_irqrestore(&radio->lock, flags);
+ }
+ 
+ static void mt6797_radio_abort_scan(struct wiphy *wiphy,
+--- a/drivers/net/wireless/mediatek/mt6797/radio.h
++++ b/drivers/net/wireless/mediatek/mt6797/radio.h
+@@ -11,4 +11,6 @@
+ 	struct mt6797_wifi_runtime_config *config,
+ 	const struct mt6797_wifi_capability *capability);
+ void mt6797_wifi_radio_unregister(struct mt6797_wifi_radio *radio);
++void mt6797_wifi_radio_suspend_prepare(struct mt6797_wifi_radio *radio);
++void mt6797_wifi_radio_resume_done(struct mt6797_wifi_radio *radio);
+ #endif

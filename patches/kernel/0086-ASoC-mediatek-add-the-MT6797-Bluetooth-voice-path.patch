@@ -289,6 +289,7 @@ diff --git a/sound/soc/mediatek/mt6797/mt6797-btcvsd.c b/sound/soc/mediatek/mt67
 new file mode 100644
 --- /dev/null
 +++ b/sound/soc/mediatek/mt6797/mt6797-btcvsd.c
+@@ -0,0 +1,62 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The MT6797 Bluetooth voice path: btcvsd moves coded packets between the CONSYS
@@ -355,6 +356,7 @@ diff --git a/Documentation/devicetree/bindings/sound/mediatek,mt6797-btcvsd-soun
 new file mode 100644
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/sound/mediatek,mt6797-btcvsd-sound.yaml
+@@ -0,0 +1,31 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---

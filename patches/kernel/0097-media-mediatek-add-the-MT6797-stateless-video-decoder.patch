@@ -20,6 +20,7 @@ diff --git a/drivers/media/platform/mediatek/mt6797-vdec/Kconfig b/drivers/media
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6797-vdec/Kconfig
+@@ -0,0 +1,18 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +config VIDEO_MT6797_VDEC
 +	tristate "MediaTek MT6797 video decoder (stateless prototype)"
@@ -42,6 +43,7 @@ diff --git a/drivers/media/platform/mediatek/mt6797-vdec/Makefile b/drivers/medi
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6797-vdec/Makefile
+@@ -0,0 +1,4 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +obj-$(CONFIG_VIDEO_MT6797_VDEC) += mt6797-vdec.o
 +mt6797-vdec-y := mt6797-vdec-core.o mt6797-vdec-hevc.o mt6797-vdec-h264.o \
@@ -50,6 +52,7 @@ diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec.h b/drivers
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec.h
+@@ -0,0 +1,236 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * MT6797 video decoder (VDEC), V4L2 stateless prototype.
@@ -290,6 +293,7 @@ diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-core.c b/dr
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-core.c
+@@ -0,0 +1,938 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MT6797 video decoder (VDEC), V4L2 stateless prototype.
@@ -1232,6 +1236,7 @@ diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c b/dr
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c
+@@ -0,0 +1,867 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MT6797 VDEC: H.264 register programming.
@@ -2103,6 +2108,7 @@ diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-hevc.c b/dr
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-hevc.c
+@@ -0,0 +1,1207 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MT6797 VDEC: HEVC register programming.
@@ -3314,6 +3320,7 @@ diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c b/dri
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c
+@@ -0,0 +1,1224 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MT6797 VDEC: VP9 register programming.

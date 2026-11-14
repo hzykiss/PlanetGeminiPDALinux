@@ -632,3 +632,17 @@ gemini-suspend test 20
 sleep 6; grep -E "^(02c|030):" $R      # 应该还是 1 / 2
 journalctl -b -k | grep "mt6797-fm"    # 醒后出现 "on: identity 6631: 0"
 ```
+
+## 固件重下不再进挂起窗口（2026-11-14 晚，内核补丁 0101）
+
+以前的老结论是：**暂停时如果 WLAN 正在重下固件，就会落进终局 `-108` fence**（只能冷启动）。
+现在 `mt6797-wifi` 自己看住这个窗口：
+
+- `PM_SUSPEND_PREPARE`：标记 `suspending`；撤掉还没开始的重试（记 `recovery_pending`）；
+  让在跑的扫描收尾，挂起期间新扫描直接返回 `-EBUSY`（冻结里的扫描同样会打出一个 HIF fault）。
+- `PM_POST_SUSPEND`：清标记，把推迟的那次恢复立刻排上 —— 固件重下改在系统醒着的时候做。
+
+实测（A 机，`gemini-suspend test 20`）：往返后 `wlan0 192.168.88.137/24` 立即回来，
+`journalctl -k | grep -c "failed to start verified WLAN firmware\|failed WLAN initialization"` = 0，
+`udc=configured`、`usb0 10.15.19.82/24` 也在。**HIF fault 本身仍会出现（1–2 条，自愈）**，
+这不是故障，`gemini-wifi-recover` 的 fence 判定不看它。

@@ -102,6 +102,8 @@ install_bc_if_needed
 #   0097 MT6797 stateless 视频解码器（上游 0727-0753 折叠，DT 里默认 disabled）
 #   0098 VDEC 只读诊断工具（默认不编，见 fragment）
 #   0099 VDEC 电源域不再沿用 bootloader 的 on 状态（KEEP_DEFAULT_OFF）
+#   0100 关掉 loader 留下、没人用的基础设施门控（SPM 深睡的前提）
+#   0101 WiFi 固件重下不进挂起窗口（避免终局 -108 fence）
 #   0088 GNSS：内核从 gnss_dsp_6797.bin 引导 DSP（上游 0636 的做法，接在我们
 #        自己的 CONSYS GNSS 客户端上）
 
@@ -214,7 +216,9 @@ for p in \
 	patches/kernel/0095-clk-mediatek-mt6797-power-VDECSYS-through-runtime-PM.patch \
 	patches/kernel/0097-media-mediatek-add-the-MT6797-stateless-video-decoder.patch \
 	patches/kernel/0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch \
-	patches/kernel/0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch; do
+	patches/kernel/0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch \
+	patches/kernel/0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch \
+	patches/kernel/0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

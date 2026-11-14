@@ -1690,3 +1690,69 @@ D-Bus 查询；面板里 FM 图标正常（关=灰色 `gemini-fm-off`，开=深�
 门户进程（portal-gtk 9 MB、document-portal 1 MB）删了收益太小而风险在
 文件对话框/屏幕共享；plasmashell 的 ~580 MB 里大头是 QML 场景图与字体，
 再往下压就要动默认面板（托盘容器，需用户点头）。
+
+## 35. ✅ 空闲省电（loader 留下的门控）+ WiFi 挂起窗口 + fstrim/音频噪音（2026-11-14 晚）
+
+四件事一起做完了，A/B 两台都已刷入（boot 19:38 / rootfs 20:04）。
+
+### 35.1 关掉没人用的基础设施门控（内核补丁 0100）
+
+板子带 `clk_ignore_unused` 启动（显示、WiFi、GPU 还要用），于是 loader 留下的
+门控一直开着，SPM 的深睡/SODI 进不去。移植上游 gemini-pda-mainline 的 0768+0770
+（`drivers/soc/mediatek/mt6797-gate-unused.c`，196 行）——它逐个确认"没有启用的
+设备树节点引用 + 时钟框架里没人 prepare"才直接写 infra 的 gate set 寄存器，
+卸载时写 clear 恢复原状。
+
+- 名单：ICUSB、PWM 全家、UART1-3、SPI0-5、IR TX、AES_TOP1、两个 ANC_MD32、
+  VAD_WRAP、CPUM、L2C_SRAM，外加板上禁用的 I2C2/I2C3 控制器（I2C2、I2C3、
+  I2C2_IMM、I2C2_ARB）。
+- 自加载：`/etc/modules-load.d/gemini-gate-unused.conf`（模块没有设备，靠这个加载）。
+- 实测 A/B：**24 道被关**，`infra_icusb` 因为 `usb@11200000` 在用而保留：
+  `journalctl -k | grep 'mt6797_gate_unused: gated' | wc -l` = 24；
+  `cat /sys/kernel/debug/clk/infra_pwm_hclk/clk_enable_count` = 0。
+- 副作用检查：WiFi、音频（7 个 PCM）、键盘、摄像头（video0-2）、FM、存储全部正常，
+  `is-system-running=running`、0 failed、0 HIF fault。
+- ⚠️ 别用 `clk_summary` 验证：它会去读 VDECSYS 的门控状态寄存器，那台会因为
+  VDEC 没点亮直接挂死（见第 36 节）。要看就按名字读 `clk_enable_count`。
+
+### 35.2 WiFi 固件重下不再进挂起窗口（内核补丁 0101）
+
+一次 s2idle 唤醒后 WLAN 常报运行时 HIF fault，驱动随即重下固件（5–90 s）；如果
+这段时间又进冻结，内核报 `failed to start verified WLAN firmware: -108` +
+`failed WLAN initialization` = CONSYS 终局 fence，只能冷启动。
+
+`mt6797-wifi` 现在注册系统 PM notifier：
+
+| 时机 | 动作 |
+| --- | --- |
+| `PM_SUSPEND_PREPARE` | 标记 suspending；撤掉还没开始的重试并记 pending；让在跑的扫描收尾，挂起期间新扫描返回 `-EBUSY`（冻结里的扫描同样会打出 HIF fault） |
+| `PM_POST_SUSPEND` | 清标记；把被推迟的那次恢复立刻排上 —— 固件重下改在系统醒着时做 |
+
+实测 A：`gemini-suspend test 20` 往返后 wlan0 立刻回来，
+`grep -c "failed to start verified WLAN firmware\|failed WLAN initialization"` = **0**
+（以前这种往返有约 1/4 概率落到终局 fence）。HIF fault 本身仍会出现（自愈）。
+
+### 35.3 fstrim 不再撞开机（`gemini-fstrim`）
+
+`fstrim.timer` 是 weekly + `Persistent=false`（镜像已改），但这台 RTC 每次开机是
+出厂时间、20 秒后被 `gemini-time-sync` 一跳，于是"本周那次 trim"变成刚刚过去、
+systemd 立刻触发 —— eMMC 上 18 s，正好和桌面启动抢 I/O。
+
+`/usr/local/bin/gemini-fstrim`（`fstrim.service.d/50-gemini.conf` 换掉 ExecStart）：
+开机 <10 分钟就推迟 15 分钟（`systemd-run --on-active=15min`），否则照原样执行。
+判据：`journalctl -t gemini-fstrim` 出现「开机 Ns，推迟 fstrim 15 分钟」。
+
+### 35.4 蓝牙语音卡的 wireplumber 噪音（`52-gemini-btcvsd.conf`）
+
+`mtk-btcvsd` 那张"假"声卡硬件报 255 通道，ALSA/PulseAudio 上限 128，每次开机
+刷两行 error：`spa.alsa: Device hw:1,0 has 255 channels, but PulseAudio supports
+only 128 channels`。给 WirePlumber 加规则按设备名忽略这张卡
+（`alsa_card.platform-bluetooth-voice-sound`，`device.disabled = true`）——
+内核里的 card 1 还在，HFP/SCO 通话链路不受影响。开机 err 级日志里该条已是 0。
+
+### 35.5 顺带修好的补丁生成缺陷
+
+之前几个"新增文件"的内核补丁（0074/0077/0085/0086/0097/0098/0100）缺
+`@@ -0,0 +1,N @@` 头，只有内容行 —— `patch` 无法在干净树上应用它们（当前树里文件
+已存在所以一直被"already applied"掩盖）。已统一补上 hunk 头并逐一校验内容与树内
+文件逐字节一致。**以后用脚本生成新文件补丁必须带 hunk 头。**
