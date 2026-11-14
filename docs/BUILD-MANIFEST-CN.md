@@ -222,6 +222,8 @@
 | --- | --- |
 | `/etc/gemini/lid-power.conf` | `MAX_DARK_SEC=900`（救生定时器秒数）、`ECO=1`、`LID_KB_LOCK/LID_KB_GRACE`（开盖后 1.2 s 才解锁键盘，避开掰盖子的幽灵键）、`LID_WIFI_RECOVER=1`（开盖调 wifi-recover）；不是 gemini-* 单元的一部分，故只在此登记 |
 | `/etc/gemini/wifi-recover.conf` | `WAIT=8`（网卡缺失先等几秒）、`CONNECT_WAIT=40`（等 NM 自己连） |
+| `gemini-display-wake` | 唤醒/开盖后调 `org.freedesktop.ScreenSaver.SimulateUserActivity`，清掉"屏幕已空白"的会话状态（长睡后背光 1023、DPMS On、无 DSI 报错却全黑、点触摸不亮的那一类）；`-q` 静默 |
+| `gemini-display-watch` | 每次 s2idle 唤醒后给显示子系统拍"体检照"（背光/DPMS/连接器/DSI 寄存器/会话状态 + 一张 spectacle 截图），存 `/var/log/gemini-display/`（保留最近 12 次），用于区分"开盖黑屏"是 do_opened 没跑 / 面板没初始化 / 合成器没画；`--now` 立刻拍一次 |
 | `gemini-wifi-watch` | WiFi 看门狗（timer 每 90 s）：网卡在、但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；覆盖"s2idle 返回后驱动 restart 过、扫描能用却永远关联不上"的状态（A 机 2026-11-14 20:37 实测，重载驱动即恢复）。`touch /etc/gemini/no-wifi-watch` 可关 |
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
 
@@ -390,6 +392,8 @@ cmd gemini-wifi-bestap
 cmd gemini-wifi-power
 cmd gemini-wifi-recover
 cmd gemini-wifi-watch
+cmd gemini-display-watch
+cmd gemini-display-wake
 cmd gemini-wifi-start
 cmd gemini-fstrim
 cmd gemini-usb-addr

@@ -285,7 +285,13 @@ do_enter() {
 	# 一定是死的（xrun/EIO），调谐器也可能被 CONSYS 断电。桥在 freeze 前自己
 	# 把参数写进状态文件，这里只要按它重建即可（没在跑就什么都不做）。
 	if [ -x /usr/local/bin/gemini-fm-audio ]; then
-		( /usr/local/bin/gemini-fm-audio restart >/dev/null 2>&1 & )
+		# 清掉"屏幕空白"状态（长睡之后背光亮着却全黑的那一类）
+	[ -x /usr/local/bin/gemini-display-wake ] && \
+		/usr/local/bin/gemini-display-wake -q || true
+	# 先拍一张显示体检照（背光/DPMS/DSI 寄存器/截图），"开盖黑屏"时才有据可查
+	[ -x /usr/local/bin/gemini-display-watch ] && \
+		( /usr/local/bin/gemini-display-watch >/dev/null 2>&1 & )
+	( /usr/local/bin/gemini-fm-audio restart >/dev/null 2>&1 & )
 	fi
 	# 醒后把可能被摘掉的 wlan0 救回来（合着盖被 RTC 叫醒时也要能 ssh 进来）。
 	# 非阻塞：网卡在就只确认连接，不在才重载驱动，最坏要几十秒。

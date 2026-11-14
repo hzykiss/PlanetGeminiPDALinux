@@ -429,6 +429,9 @@ do_restore() {
 
 do_opened() {
 	local b=0
+	# 长睡之后"背光亮着却全黑、点触摸也点不亮"的那一类：会话还停在屏幕空白状态。
+	# 先发一次 SimulateUserActivity（等价于真人动一下），再走亮度恢复。
+	[ -x /usr/local/bin/gemini-display-wake ] && /usr/local/bin/gemini-display-wake -q || true
 	if [ -f "$STATE" ]; then
 		b=$(cat "$STATE" 2>/dev/null || echo 0)
 		rm -f "$STATE"

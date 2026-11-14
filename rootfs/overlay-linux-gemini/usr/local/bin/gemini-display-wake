@@ -1,0 +1,42 @@
+#!/bin/bash
+# 唤醒/开盖后把"屏幕空白"状态清掉（Plasma 的 DPMS/待机显示）。
+#
+# 为什么需要：长睡（超过 KWin/PowerDevil 的空白阈值）之后唤醒，有时背光是 1023、
+# DPMS 也报 On、内核日志里一条 DSI 报错都没有 —— 屏幕却一直是黑的，点触摸屏也点不亮，
+# 只有按电源键才能叫回来（2026-11-14 深夜 B 机实测）。这类不是面板/DSI 没起来，
+# 而是合成器/会话还停在"屏幕已空白"的状态，触摸在我们这套触摸板模式下不算 user
+# activity。标准做法就是调一次 ScreenSaver.SimulateUserActivity —— 和真人动一下
+# 鼠标等价，PowerDevil 会清 idle、KWin 会把输出重新点亮。
+#
+# 用法：gemini-display-wake [-q]      -q 不打印
+set -u
+QUIET=0
+[ "${1:-}" = "-q" ] && QUIET=1
+TAG=gemini-display-wake
+log() { logger -t "$TAG" -- "$*" 2>/dev/null || true; [ "$QUIET" = 1 ] || echo "$*" >&2; }
+
+# seat0 上的用户（没有图形会话就直接退出，别在开机阶段折腾）
+user=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$3 != "" {print $3}' | grep -v '^root$' | head -1)
+[ -n "${user:-}" ] || { log "没有图形会话，跳过"; exit 0; }
+uid=$(id -u "$user" 2>/dev/null) || exit 0
+
+if [ "$(id -u)" = 0 ]; then
+	if busctl --user --machine="${user}@.host" call org.freedesktop.ScreenSaver /ScreenSaver \
+			org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1; then
+		log "已通知会话 $user：SimulateUserActivity（清掉屏幕空白状态）"
+		exit 0
+	fi
+	if runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+			DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+			busctl --user call org.freedesktop.ScreenSaver /ScreenSaver \
+			org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1; then
+		log "已通知会话 $user：SimulateUserActivity（runuser 路径）"
+		exit 0
+	fi
+	log "调 SimulateUserActivity 失败（会话可能还没起）"
+	exit 1
+fi
+
+busctl --user call org.freedesktop.ScreenSaver /ScreenSaver \
+	org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1 && exit 0
+exit 1

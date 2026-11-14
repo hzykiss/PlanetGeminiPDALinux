@@ -721,3 +721,40 @@ panel 驱动收到 -62 后整段放弃，于是**背光 1023、屏体全黑**（
 | `Failed to delay sleep` | 0 |
 | uptime / boot_id | 连续（160 → 562 s），无重启 |
 | 背光 / DPMS / 盖 | 1023 / On / open |
+
+## 第三类「开盖黑屏」：会话还停在屏幕空白（2026-11-15 深夜）
+
+前面两类（看门狗杀 logind、DSI 命令超时）都修掉以后，B 机一次 **900 s** 的真实挂起
+依然出现"背光 1023、`dpms=On`、内核里一条 DSI 报错都没有，屏幕却全黑、点触摸也点不亮，
+按电源键才回来"。这一类的特征与判据：
+
+| 现象 | 说明 |
+| --- | --- |
+| 背光 1023、`card0-DSI-1/dpms` = On | 不是 `do_opened` 没跑，也不是面板没上电 |
+| `journalctl -k -b \| grep -c "DSI timeout"` = 0 | 不是 DSI 命令通道的问题 |
+| `journalctl -b \| grep -c "Watchdog timeout"` = 0 | 不是 logind/journald 被杀 |
+| 截图（spectacle）能截到桌面 | 合成器在画，只是"输出被空白" |
+| 触摸点不亮、按电源键能点亮 | 触摸在这套触摸板模式下不算 user activity |
+
+**修法**：唤醒/开盖时发一次标准的
+`org.freedesktop.ScreenSaver.SimulateUserActivity`（等价于真人动一下鼠标），
+PowerDevil 清 idle、KWin 把输出重新点亮。新增 `gemini-display-wake`
+（`-q` 静默），接入两处：
+
+- `gemini-suspend` 唤醒后（`mtu3`/`fusb301`/`usb0` 之后，WiFi 恢复之前）
+- `gemini-lid-power` 的 `do_opened` 最开头（亮度恢复之前）
+
+## 唤醒体检照：`gemini-display-watch`
+
+每次 s2idle 唤醒后自动留一份"体检照"到 `/var/log/gemini-display/`（保留最近 12 次）：
+
+- 背光 / `dpms` / 连接器 `status`
+- `/sys/kernel/debug/mtk_dsi_regs`（`enabled/lanes_ready/refcount` 是驱动自己的认知）
+- 最近 40 条 DSI/panel 内核日志
+- kwin / plasmashell 是否 active
+- **一张 spectacle 截图**（能截到内容 ⇒ 合成器在画，可排除"合成器没画"那一类）
+
+⚠️ 两个坑：`con` / `ld0` 两位在**正常工作**时也读到 `0x0`（屏亮着实测同样如此），
+不能拿来判 DSI；spectacle 以 gemini 身份跑写不进 root 的目录，且 `--background`
+立刻返回、文件几秒后才落地，所以脚本先写 `/tmp` 再搬并轮询等待。
+

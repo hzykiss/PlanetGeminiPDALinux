@@ -1,0 +1,65 @@
+#!/bin/bash
+# 唤醒后给显示子系统拍一张"体检照"，供事后判断"开盖黑屏"到底是哪一种：
+#   A) do_opened 没跑（背光 0）           → lid 事件/守护脚本的问题
+#   B) 面板没初始化 / DSI 没起来（背光有、DSI 寄存器异常）→ 内核 DSI 的问题
+#   C) 合成器没画（DSI 正常、截图全黑）    → KWin/Plasma 的问题
+# 每次唤醒跑一遍，保留最近 KEEP 次（默认 12），日志进 journald（tag gemini-display-watch）。
+#
+# 用法：gemini-display-watch [--now]      --now 不等到唤醒、立刻拍一次
+set -u
+DIR=${DIR:-/var/log/gemini-display}
+KEEP=${KEEP:-12}
+TAG=gemini-display-watch
+log() { logger -t "$TAG" -- "$*" 2>/dev/null || true; }
+
+[ "${1:-}" = "--now" ] || true
+mkdir -p "$DIR"
+
+ts=$(date +%Y%m%d-%H%M%S)
+f="$DIR/$ts.txt"
+{
+    echo "== 时间 $(date '+%F %T')  uptime=$(cut -d. -f1 /proc/uptime)s"
+    echo "-- 背光/DPMS/连接器"
+    for b in /sys/class/backlight/*/brightness; do [ -e "$b" ] && echo "  $b = $(cat "$b")/$(cat "${b%/*}/max_brightness" 2>/dev/null)"; done
+    for d in /sys/class/drm/card*-*/dpms; do [ -e "$d" ] && echo "  $d = $(cat "$d" 2>/dev/null)"; done
+    for s in /sys/class/drm/card*-*/status; do [ -e "$s" ] && echo "  $s = $(cat "$s" 2>/dev/null)"; done
+    echo "-- DSI 寄存器（enabled/lanes_ready/refcount 是驱动自己的认知）"
+    echo "   注意：con/ld0 在**正常工作时**也读到 0x0（2026-11-15 实测，屏亮着同样是 con=0 ld0=0），"
+    echo "   所以别看这两位，判据是 intsta/驱动认知 + 有没有 DSI timeout 日志。"
+    cat /sys/kernel/debug/mtk_dsi_regs 2>/dev/null | sed 's/^/  /'
+    echo "-- DSI/panel 相关内核日志（最近 40 条）"
+    journalctl -k -b --no-pager 2>/dev/null | grep -aiE "dsi|nt36672e|HFP \+ HBP" | tail -40 | cut -c1-160 | sed 's/^/  /'
+    echo "-- 会话"
+    echo "  kwin=$(systemctl --user --machine=gemini@.host is-active plasma-kwin_wayland 2>/dev/null) shell=$(systemctl --user --machine=gemini@.host is-active plasma-plasmashell 2>/dev/null)"
+} > "$f" 2>&1
+
+# 截图：能截到内容说明合成器在画（C 类可排除）
+if [ "$(id -u)" = 0 ] && [ -S /run/user/1001/wayland-1 ]; then
+    # 唤醒后合成器要几秒才画得动，太早截图会一张都拿不到（2026-11-15 01:09 实测）
+    sleep 2
+    # 注意：spectacle 以 gemini 身份跑，写不进 root 的 $DIR；而 --background 会立刻返回，
+    # 文件几秒后才落地（2026-11-15 01:11 实测）。所以先写 /tmp 再搬，并轮询等待。
+    tmp="/tmp/gemini-display-$ts.png"
+    rm -f "$tmp"
+    runuser -u gemini -- env XDG_RUNTIME_DIR=/run/user/1001 WAYLAND_DISPLAY=wayland-1 \
+        DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+        spectacle --fullscreen --background --nonotify --output "$tmp" >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [ -s "$tmp" ] && break
+        sleep 1
+    done
+    if [ -s "$tmp" ]; then
+        mv -f "$tmp" "$DIR/$ts.png"
+        echo "-- 截图 $DIR/$ts.png" >> "$f"
+    else
+        echo "-- 截图失败（spectacle 没产出文件）" >> "$f"
+    fi
+fi
+
+log "已记录 $f（背光 $(cat /sys/class/backlight/backlight/brightness 2>/dev/null)，DSI $(grep -o 'enabled=[0-9]* refcount=[0-9]*' /sys/kernel/debug/mtk_dsi_regs 2>/dev/null | head -1)）"
+
+# 只留最近 KEEP 次
+ls -1t "$DIR"/*.txt 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do
+    rm -f "$old" "${old%.txt}.png"
+done
+exit 0

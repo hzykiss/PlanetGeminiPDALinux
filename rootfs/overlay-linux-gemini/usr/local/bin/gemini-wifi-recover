@@ -12,6 +12,7 @@
 #
 # ⚠️ 关键实测（2026-11-11，设备 B）：如果内核日志里出现
 #      failed to start verified WLAN firmware: -71 / -108
+#      WLAN firmware state unknown after HIF fault; reboot required
 #      failed terminal CONSYS/STP bring-up: -EALREADY
 #    那就已经进了 radio_fence —— 驱动把 CONSYS/STP 判死，**软件救不回来**
 #    （重载 mt6797-wifi 没用；连 mt6797-consys 一起重载后 STP 报 -EALREADY，
@@ -54,7 +55,7 @@ PDEV=/sys/bus/platform/devices/180f0000.wifi
 fenced() {
 	# CONSYS/STP 被判死的特征日志（最近一次开机）
 	journalctl -k -b --no-pager -o cat 2>/dev/null | tail -400 | \
-		grep -qE "failed terminal CONSYS/STP bring-up|failed to start verified WLAN firmware: -(71|108)|failed WLAN initialization"
+		grep -qE "failed terminal CONSYS/STP bring-up|failed to start verified WLAN firmware: -(71|108)|failed WLAN initialization|WLAN firmware state unknown after HIF fault|WLAN firmware powered off and stopped.*reboot"
 }
 
 netdev() {
