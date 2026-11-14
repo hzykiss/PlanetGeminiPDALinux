@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 15 Nov 2026 02:30:00 +0800
+Subject: [PATCH] wifi: mt6797: refuse scans right after resume
+
+s2idle 期间 WLAN 芯片实际上驱动不了，醒来时 HIF 还是坏的；NetworkManager
+一恢复就发起扫描，mt6797_radio_scan_work 摸到坏 HIF 会打 runtime HIF fault -110，
+运气不好就是只能靠重启的 -108 终局。
+
+加一个“醒后静默期”（scan_guard_ms，默认 10000，0=关闭）：resume_done 记下时间，
+hw_scan 在这段时间内返回 -EBUSY，先让链路按正常收发自己复位/重连。
+
+实测（设备 A，60 s s2idle）：改动前醒来 1 次 HIF fault，改动后 0 次、无 fence、
+wlan0 仍 192.168.88.137/24、NetworkManager 状态 100。
+---
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -23,6 +23,14 @@
+ #include "scan.h"
+ #include "scan_hif.h"
+ #include "tx_diag.h"
++#include <linux/moduleparam.h>
++
++/* 系统唤醒后拒绝新扫描的时间（毫秒）；0 = 关掉这个静默期。
++ * 见 struct mt6797_wifi_radio 里 wake_guard 的注释。 */
++static unsigned int scan_guard_ms = 10000;
++module_param(scan_guard_ms, uint, 0644);
++MODULE_PARM_DESC(scan_guard_ms, "拒绝扫描的“醒后静默期”，毫秒（0=关闭）");
++
+ 
+ /* 出厂 NVRAM 里没有烧 WiFi MAC 时，CONSYS 固件每次上电都给一个随机 MAC，
+  * DHCP 的 client-id 又正是这个 MAC，于是路由器每次重启都当成新设备、发一个新地址。
+@@ -173,6 +181,14 @@
+ 	bool stopping;
+ 	/* 系统挂起窗口内不收新扫描（冻结里的扫描会打出一个 HIF fault）。 */
+ 	bool suspended;
++	/* 系统唤醒后的一小段静默期：这段时间里拒绝新扫描。
++	 * s2idle 期间 WLAN 芯片实际上驱动不了，醒来时 HIF 还是坏的；
++	 * NetworkManager 一恢复就立刻发起扫描，mt6797_radio_scan_work 摸到
++	 * 坏 HIF 会打出 runtime HIF fault -110，运气不好就变成只能靠重启的
++	 * -108 终局。先让链路自己按正常收发复位/重连，过几秒再允许扫描。
++	 */
++	unsigned long wake_jiffies;
++	bool wake_guard;
+ 
+ 	/*
+ 	 * Connection quality monitoring.  The firmware never reports a signal
+@@ -691,6 +707,10 @@
+ 		ret = -ESHUTDOWN;
+ 	else if (radio->suspended)
+ 		ret = -EBUSY;
++	else if (radio->wake_guard &&
++		 time_before(jiffies, radio->wake_jiffies + msecs_to_jiffies(scan_guard_ms)))
++		/* 醒后静默期：先别扫，等链路自己复位（见 struct 里的注释）。 */
++		ret = -EBUSY;
+ 	/* While a join is in progress it owns the HIF; once associated, share. */
+ 	else if (radio->request || (radio->connection &&
+ 		 (!radio->connection->connected || radio->connection->cancel)))
+@@ -722,6 +742,8 @@
+ 
+ 	spin_lock_irqsave(&radio->lock, flags);
+ 	radio->suspended = false;
++	radio->wake_jiffies = jiffies;
++	radio->wake_guard = scan_guard_ms > 0;
+ 	spin_unlock_irqrestore(&radio->lock, flags);
+ }
+ 

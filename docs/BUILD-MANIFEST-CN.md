@@ -565,6 +565,8 @@ patch 0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch
 patch 0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch
 patch 0102-pmdomain-mediatek-give-the-MT6797-AUDIO-domain-its-bus-clock.patch
 patch 0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch
+patch 0104-media-i2c-hi556-add-white-balance-and-flip-controls.patch
+patch 0105-wifi-mt6797-refuse-scans-right-after-resume.patch
 
 <!-- MANIFEST-END -->
 

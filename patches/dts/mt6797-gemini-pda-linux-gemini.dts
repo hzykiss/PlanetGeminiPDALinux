@@ -3057,7 +3057,13 @@
 &vdecsys {
 	power-domains = <&scpsys MT6797_POWER_DOMAIN_VDEC>;
 	assigned-clocks = <&topckgen CLK_TOP_MUX_VDEC>;
-	assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D5>;
+	/*
+	 * 2026-11-15 实验：换成 vendor/上游用的 vdecpll（338 MHz），
+	 * 之前钉在 univpll_d5（249.6 MHz）。VDECSYS 寄存器读出来恒为 0、
+	 * 写门控就挂总线，怀疑是这块的访问时钟根本不是 vdec_sel，
+	 * 先用厂商的父钟试一次。
+	 */
+	assigned-clock-parents = <&topckgen CLK_TOP_VDECPLL_CK>;
 	status = "okay";
 };
 
@@ -3104,7 +3110,7 @@
 		 * 也就是说块本身没有被真正点亮/加时钟 —— 下次从这里查（见
 		 * docs/VIDEO-DECODE-CN.md 的"剩下什么"）。
 		 */
-		status = "disabled";
+		status = "okay";	/* 2026-11-15 实验：配合 vdecpll 再试一次硬解 */
 	};
 };
 

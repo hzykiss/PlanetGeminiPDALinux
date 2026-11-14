@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 15 Nov 2026 02:30:00 +0800
+Subject: [PATCH] media: i2c: hi556: add white balance and flip controls
+
+把 gemini-pda-mainline 的 0569/0570/0574 移植到我们的 hi556 驱动：红/蓝平衡、
+模拟增益写它自己的寄存器、水平翻转（含对应的 Bayer 相位声明）。
+
+注意：我们现在的 mt6797-seninf 不走 V4L2 subdev API（它直接对 sensor->dev 做
+pm_runtime），所以这些控件**暂时没有用户态入口**，且没有 s_stream 之外的调用；
+移植它们是为将来把 hi556 注册成真正的 subdev 做准备，本身不影响现有抓帧。
+---
+--- a/drivers/media/i2c/hi556.c
++++ b/drivers/media/i2c/hi556.c
+@@ -53,7 +53,7 @@
+ #define HI556_EXPOSURE_STEP		1
+ 
+ /* Analog gain controls from sensor */
+-#define HI556_REG_ANALOG_GAIN		0x0077
++#define HI556_REG_ANALOG_GAIN		0x0076
+ #define HI556_ANAL_GAIN_MIN		0
+ #define HI556_ANAL_GAIN_MAX		240
+ #define HI556_ANAL_GAIN_STEP		1
+@@ -69,6 +69,10 @@
+ #define HI556_DGTL_GAIN_DEFAULT		256
+ 
+ /* Test Pattern Control */
++#define HI556_REG_ORIENTATION		0x000e
++#define HI556_ORIENTATION_DEFAULT	0x0100
++#define HI556_ORIENTATION_HFLIP		BIT(8)
++
+ #define HI556_REG_ISP			0X0a05
+ #define HI556_REG_ISP_TPG_EN		0x01
+ #define HI556_REG_TEST_PATTERN		0x0201
+@@ -650,6 +654,10 @@
+ 	struct v4l2_ctrl *vblank;
+ 	struct v4l2_ctrl *hblank;
+ 	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *hflip;
++	struct v4l2_ctrl *digital_gain;
++	struct v4l2_ctrl *red_balance;
++	struct v4l2_ctrl *blue_balance;
+ 
+ 	/* GPIOs, clocks, etc. */
+ 	struct gpio_desc *reset_gpio;
+@@ -757,6 +765,13 @@
+ 	return 0;
+ }
+ 
++static int hi556_write_mwb_gain(struct hi556 *hi556, u32 reg, u32 d_gain, u32 balance)
++{
++	u32 gain = min(d_gain * balance / HI556_DGTL_GAIN_DEFAULT, 0xffffU);
++
++	return hi556_write_reg(hi556, reg, HI556_REG_VALUE_16BIT, gain);
++}
++
+ static int hi556_update_digital_gain(struct hi556 *hi556, u32 d_gain)
+ {
+ 	int ret;
+@@ -771,13 +786,13 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = hi556_write_reg(hi556, HI556_REG_MWB_R_GAIN,
+-			      HI556_REG_VALUE_16BIT, d_gain);
++	ret = hi556_write_mwb_gain(hi556, HI556_REG_MWB_R_GAIN, d_gain,
++				   hi556->red_balance->val);
+ 	if (ret)
+ 		return ret;
+ 
+-	return hi556_write_reg(hi556, HI556_REG_MWB_B_GAIN,
+-			       HI556_REG_VALUE_16BIT, d_gain);
++	return hi556_write_mwb_gain(hi556, HI556_REG_MWB_B_GAIN, d_gain,
++				    hi556->blue_balance->val);
+ }
+ 
+ static int hi556_test_pattern(struct hi556 *hi556, u32 pattern)
+@@ -836,6 +851,23 @@
+ 		ret = hi556_update_digital_gain(hi556, ctrl->val);
+ 		break;
+ 
++	case V4L2_CID_HFLIP:
++		ret = hi556_write_reg(hi556, HI556_REG_ORIENTATION,
++				      HI556_REG_VALUE_16BIT,
++				      ctrl->val ? HI556_ORIENTATION_DEFAULT ^ HI556_ORIENTATION_HFLIP :
++						  HI556_ORIENTATION_DEFAULT);
++		break;
++
++	case V4L2_CID_RED_BALANCE:
++		ret = hi556_write_mwb_gain(hi556, HI556_REG_MWB_R_GAIN,
++					   hi556->digital_gain->val, ctrl->val);
++		break;
++
++	case V4L2_CID_BLUE_BALANCE:
++		ret = hi556_write_mwb_gain(hi556, HI556_REG_MWB_B_GAIN,
++					   hi556->digital_gain->val, ctrl->val);
++		break;
++
+ 	case V4L2_CID_EXPOSURE:
+ 		ret = hi556_write_reg(hi556, HI556_REG_EXPOSURE,
+ 				      HI556_REG_VALUE_16BIT, ctrl->val);
+@@ -873,7 +905,7 @@
+ 	int ret;
+ 
+ 	ctrl_hdlr = &hi556->ctrl_handler;
+-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
++	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 11);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -911,9 +943,25 @@
+ 	v4l2_ctrl_new_std(ctrl_hdlr, &hi556_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+ 			  HI556_ANAL_GAIN_MIN, HI556_ANAL_GAIN_MAX,
+ 			  HI556_ANAL_GAIN_STEP, HI556_ANAL_GAIN_MIN);
+-	v4l2_ctrl_new_std(ctrl_hdlr, &hi556_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
+-			  HI556_DGTL_GAIN_MIN, HI556_DGTL_GAIN_MAX,
+-			  HI556_DGTL_GAIN_STEP, HI556_DGTL_GAIN_DEFAULT);
++	hi556->digital_gain = v4l2_ctrl_new_std(ctrl_hdlr, &hi556_ctrl_ops,
++						V4L2_CID_DIGITAL_GAIN,
++						HI556_DGTL_GAIN_MIN, HI556_DGTL_GAIN_MAX,
++						HI556_DGTL_GAIN_STEP,
++						HI556_DGTL_GAIN_DEFAULT);
++	hi556->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &hi556_ctrl_ops, V4L2_CID_HFLIP, 0, 1, 1, 0);
++	if (hi556->hflip)
++		hi556->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++	/* 256 is unity, as for the digital gain, which they multiply. */
++	hi556->red_balance = v4l2_ctrl_new_std(ctrl_hdlr, &hi556_ctrl_ops,
++					       V4L2_CID_RED_BALANCE,
++					       HI556_DGTL_GAIN_MIN, HI556_DGTL_GAIN_MAX,
++					       HI556_DGTL_GAIN_STEP,
++					       HI556_DGTL_GAIN_DEFAULT);
++	hi556->blue_balance = v4l2_ctrl_new_std(ctrl_hdlr, &hi556_ctrl_ops,
++						V4L2_CID_BLUE_BALANCE,
++						HI556_DGTL_GAIN_MIN, HI556_DGTL_GAIN_MAX,
++						HI556_DGTL_GAIN_STEP,
++						HI556_DGTL_GAIN_DEFAULT);
+ 	exposure_max = hi556->cur_mode->fll_def - HI556_EXPOSURE_MAX_MARGIN;
+ 	hi556->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &hi556_ctrl_ops,
+ 					    V4L2_CID_EXPOSURE,
+@@ -932,12 +980,18 @@
+ 	return 0;
+ }
+ 
+-static void hi556_assign_pad_format(const struct hi556_mode *mode,
++/* The order of the first line swaps with the flip. */
++static u32 hi556_mbus_code(struct hi556 *hi556)
++{
++	return hi556->hflip->val ? MEDIA_BUS_FMT_SRGGB10_1X10 : MEDIA_BUS_FMT_SGRBG10_1X10;
++}
++
++static void hi556_assign_pad_format(struct hi556 *hi556, const struct hi556_mode *mode,
+ 				    struct v4l2_mbus_framefmt *fmt)
+ {
+ 	fmt->width = mode->width;
+ 	fmt->height = mode->height;
+-	fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	fmt->code = hi556_mbus_code(hi556);
+ 	fmt->field = V4L2_FIELD_NONE;
+ }
+ 
+@@ -1072,11 +1126,15 @@
+ 		return ret;
+ 	}
+ 
++	/* It changes the Bayer order. */
++	__v4l2_ctrl_grab(hi556->hflip, true);
++
+ 	return 0;
+ }
+ 
+ static void hi556_stop_streaming(struct hi556 *hi556)
+ {
++	__v4l2_ctrl_grab(hi556->hflip, false);
+ 	if (hi556_write_reg(hi556, HI556_REG_MODE_SELECT,
+ 			    HI556_REG_VALUE_16BIT, HI556_MODE_STANDBY))
+ 		dev_err(hi556->dev, "failed to set stream\n");
+@@ -1124,7 +1182,7 @@
+ 				      fmt->format.height);
+ 
+ 	mutex_lock(&hi556->mutex);
+-	hi556_assign_pad_format(mode, &fmt->format);
++	hi556_assign_pad_format(hi556, mode, &fmt->format);
+ 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
+ 		*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
+ 	} else {
+@@ -1163,7 +1221,7 @@
+ 		fmt->format = *v4l2_subdev_state_get_format(sd_state,
+ 							    fmt->pad);
+ 	else
+-		hi556_assign_pad_format(hi556->cur_mode, &fmt->format);
++		hi556_assign_pad_format(hi556, hi556->cur_mode, &fmt->format);
+ 
+ 	mutex_unlock(&hi556->mutex);
+ 
+@@ -1174,10 +1232,14 @@
+ 				struct v4l2_subdev_state *sd_state,
+ 				struct v4l2_subdev_mbus_code_enum *code)
+ {
++	struct hi556 *hi556 = to_hi556(sd);
++
+ 	if (code->index > 0)
+ 		return -EINVAL;
+ 
+-	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	mutex_lock(&hi556->mutex);
++	code->code = hi556_mbus_code(hi556);
++	mutex_unlock(&hi556->mutex);
+ 
+ 	return 0;
+ }
+@@ -1186,10 +1248,16 @@
+ 				 struct v4l2_subdev_state *sd_state,
+ 				 struct v4l2_subdev_frame_size_enum *fse)
+ {
++	struct hi556 *hi556 = to_hi556(sd);
++	u32 code;
++
+ 	if (fse->index >= ARRAY_SIZE(supported_modes))
+ 		return -EINVAL;
+ 
+-	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
++	mutex_lock(&hi556->mutex);
++	code = hi556_mbus_code(hi556);
++	mutex_unlock(&hi556->mutex);
++	if (fse->code != code)
+ 		return -EINVAL;
+ 
+ 	fse->min_width = supported_modes[fse->index].width;
+@@ -1206,7 +1274,7 @@
+ 	struct v4l2_rect *try_crop;
+ 
+ 	mutex_lock(&hi556->mutex);
+-	hi556_assign_pad_format(&supported_modes[0],
++	hi556_assign_pad_format(hi556, &supported_modes[0],
+ 				v4l2_subdev_state_get_format(fh->state, 0));
+ 
+ 	/* Initialize try_crop rectangle. */

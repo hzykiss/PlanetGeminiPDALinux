@@ -106,6 +106,8 @@ install_bc_if_needed
 #   0101 WiFi 固件重下不进挂起窗口（避免终局 -108 fence）
 #   0102 MT6797 audio 域补上总线时钟（挂起时 SRAM ack 才回得来）
 #   0103 DSI 命令超时后重新拉起 PHY 通道再发一次（s2idle 后的"开盖黑屏"）
+#   0104 hi556 白平衡/翻转控件（0569/0570/0574；seninf 还没暴露 subdev，先备着）
+#   0105 WiFi 醒后静默期：醒来头 10 s 拒绝扫描，别让 scan work 摸到坏 HIF
 #   0088 GNSS：内核从 gnss_dsp_6797.bin 引导 DSP（上游 0636 的做法，接在我们
 #        自己的 CONSYS GNSS 客户端上）
 
@@ -222,6 +224,8 @@ for p in \
 	patches/kernel/0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch \
 	patches/kernel/0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch \
 	patches/kernel/0102-pmdomain-mediatek-give-the-MT6797-AUDIO-domain-its-bus-clock.patch \
+	patches/kernel/0104-media-i2c-hi556-add-white-balance-and-flip-controls.patch \
+	patches/kernel/0105-wifi-mt6797-refuse-scans-right-after-resume.patch \
 	patches/kernel/0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \

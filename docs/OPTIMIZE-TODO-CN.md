@@ -1804,3 +1804,59 @@ wpa_supplicant 反复 `Trying to associate`，NM 一直 `disconnected`，内核�
 
 实测：两台各一次 `gemini-suspend test 20`，唤醒后 `gemini-wifi-recover` 均记录
 `wifi 已连上：wlan0`，fence 0；看门狗在健康状态下不产生任何 strike 日志。
+
+## 36. 摄像头彩色 / WiFi 醒后静默期 / VDEC 不再挂死（2026-11-15 凌晨，A 上实测）
+
+三件事一起做，都在设备 A（192.168.88.137）上验证过。
+
+### 36.1 摄像头：彩色是用户态的事，硬件链路早就通
+
+- `tools/camera-frame-to-color.py`（新）：`MBgA`/`MBRA` RAW10 → 双线性去马赛克 + 亮部
+  灰世界白平衡 + 色度盒式降噪 → PPM（`magick` 转 PNG）。2592x1944 一帧 6.8 s 出图。
+  实测：`v4l2-ctl -d /dev/video3 --set-fmt-video=width=2592,height=1944,pixelformat=MBgA
+  --stream-mmap --stream-count=1 --stream-to=/tmp/f.bin` 抓 6,298,560 字节，转换后
+  36 万色，画面内容（吸顶灯、桌面）清楚可辨。
+- 白平衡增益：亮部统计 R×0.99 / B×0.99（说明 hi556 的 RAW 本身已经比较中性；
+  用全图统计会被暗部噪声带偏，所以只在最亮的 20% 里算）。
+- 内核侧移植了上游 0569/0570/0574（补丁 0104：红/蓝平衡、模拟增益写自己的寄存器、
+  水平翻转 + Bayer 相位声明）。**但我们的 `mt6797-seninf` 不走 V4L2 subdev API**
+  （它只对 `sensor->dev` 做 pm_runtime，控件挂在 hi556 的 ctrl_handler 上），
+  所以 `/dev/v4l-subdev*` 里只有 seninf、看不到这些控件 —— 移植是先备着，
+  要让它们可用得把 hi556 注册成真正的 subdev，那是另一件事。
+- 遗留：没有 ISP（无镜头阴影校正、无标定 AWB、无降噪），低光画质有限；
+  后摄接口没有模块。
+
+### 36.2 WiFi：醒后静默期（补丁 0105）
+
+s2idle 期间 WLAN 芯片驱动不了，醒来时 HIF 还是坏的；NetworkManager 立刻扫描，
+`mt6797_radio_scan_work` 摸到坏 HIF 就打 `runtime HIF fault -110`，运气不好就是只能
+靠重启的 `-108`。补丁 0105 加 `scan_guard_ms`（`/sys/module/mt6797_wifi/parameters/`，
+默认 10000，0=关闭）：`mt6797_wifi_radio_resume_done()` 记时间，`hw_scan` 在静默期内
+返回 `-EBUSY`。
+
+实测（A，60 s s2idle）：改动前醒来 **1 次** HIF fault（来源 `ais_hif_real_terminal`），
+改动后 **0 次**、0 fence、`wlan0` 仍 `192.168.88.137/24`、NetworkManager 状态 100。
+注意：`scan_guard_ms` 在 **`mt6797_wifi`** 模块里（`radio.o` 编进它），不是 `radio_mt6797`
+（那是 FM 收音机的模块，同名容易混）。
+
+### 36.3 VDEC：把"卡死"变成"解码失败"，时钟是关键
+
+**换时钟解决了挂死**：`&vdecsys` 的 `assigned-clock-parents` 从 `CLK_TOP_UNIVPLL_D5`
+（249.6 MHz）改成 `CLK_TOP_VDECPLL_CK`（**338 MHz**，vendor/上游用的那个）之后，
+ffmpeg VA-API 解码不再硬挂整机，而是干净地失败：
+
+```
+libva-v4l2request: decoding h264 via /dev/video2 [MT6797 VDEC] (media /dev/media0)
+libva-v4l2request: using CAPTURE format MM21 (640x368)
+90 packets read; 0 frames decoded; 90 decode errors      ← 0 帧，但不再挂机器
+```
+
+驱动侧证据：`/proc/interrupts` 里 `mt6797-vdec`（irq 239）**有中断计数**（180 次），
+说明硬件真的在跑；内核也没有 `decode timed out`。打开 `module mt6797_vdec +p` 动态调试后
+仍然连 `decode not started` / `unsupported H.264 stream` 都没打印，所以问题在更前面：
+`VIDIOC_QBUF`/request 协商就失败了（ffmpeg 报 `-22 Invalid argument`），
+下一步该抓 ioctl（libva 的 0003 补丁"传完整 plane 数组"、MM21 的 640x368 尺寸、
+capture buffer 数量都值得先查）。
+
+板级 DTS 里 `vdec` 节点目前**开着**（调试用），要收工就改回 `status = "disabled"`。
+
