@@ -304,6 +304,11 @@ cfg etc/systemd/system/fstrim.timer.d/50-gemini.conf
 cfg etc/systemd/system/fstrim.service.d/50-gemini.conf
 cfg etc/wireplumber/wireplumber.conf.d/52-gemini-btcvsd.conf
 cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
+cfg etc/systemd/system/systemd-logind.service.d/50-gemini-no-watchdog.conf
+cfg etc/systemd/system/systemd-journald.service.d/50-gemini-no-watchdog.conf
+cfg etc/systemd/system/systemd-udevd.service.d/50-gemini-no-watchdog.conf
+cfg etc/systemd/system/systemd-timesyncd.service.d/50-gemini-no-watchdog.conf
+cfg etc/systemd/system/systemd-resolved.service.d/50-gemini-no-watchdog.conf
 cfg etc/ssh/sshd_config.d/10-gemini-password-login.conf
 cfg etc/ssh/sshd_config.d/20-gemini-locale.conf
 cfg usr/share/libalpm/hooks/90-gemini-image-patches.hook
@@ -555,6 +560,7 @@ patch 0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch
 patch 0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch
 patch 0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch
 patch 0102-pmdomain-mediatek-give-the-MT6797-AUDIO-domain-its-bus-clock.patch
+patch 0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch
 
 <!-- MANIFEST-END -->
 

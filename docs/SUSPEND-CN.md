@@ -670,3 +670,54 @@ restart 成功但之后扫描能用、关联永远握不上手（wpa_supplicant 
 排查这类问题的判据：`nmcli -g GENERAL.STATE dev show wlan0`（30 = disconnected）、
 `iw dev wlan0 scan`（能扫到 AP 说明射频没问题，问题在 AIS/关联）、
 `journalctl -k | grep "restarted after HIF fault"`。
+
+## 「长时间合盖后开盖黑屏」的两个真因（2026-11-14 深夜）
+
+### 1) 一次"15 分钟"的挂起会让 systemd 杀掉 logind/journald
+
+日志（B 机，23:02 唤醒瞬间，`PM: suspend exit` 同一毫秒级）：
+
+```
+systemd[1]: systemd-logind.service: Watchdog timeout (limit 3min)!
+systemd[1]: systemd-logind.service: Killing process 13321 (systemd-logind) with signal SIGABRT.
+systemd-coredump: Process 13292 (systemd-journal) of user 0 terminated abnormally with signal 6/ABRT
+kwin_wayland[1352]: Failed to delay sleep: Remote peer disconnected
+```
+
+`sd-event` 的定时器按 `CLOCK_BOOTTIME` 走，s2idle 期间这块时间照样前进，于是
+**只要一次挂起超过 3 分钟**，logind 的看门狗在唤醒后立刻超期 → SIGABRT。
+`systemd-logind` 被杀最要命：KWin 当场 `Failed to delay sleep: Remote peer disconnected`，
+会话/DRM master 状态被打乱。**短时间（20-60 s）测试永远复现不出来**，所以一直没被发现。
+
+修法：`/etc/systemd/system/<svc>.service.d/50-gemini-no-watchdog.conf` 里
+`WatchdogSec=0`（logind/journald/udevd/timesyncd/resolved 五个都设）。
+
+### 2) s2idle 之后 DSI 的 DCS 命令整段超时 → 屏体没收到 `SET_DISPLAY_ON`
+
+```
+[drm:mtk_dsi_wait_for_irq_done] *ERROR* MT6797 DSI timeout:
+   start=0x000001 inten=0x00000b intsta=0x80000790 con=0x000000 mode=0x000000
+   txrx=0x00003c cmdq_size=0x000001 cmdq0=0x9280500 lcc=0x000001 ld0=0x000000
+panel-novatek-nt36672e: sending dcs data 28 failed: -62
+mediatek-drm: [drm] *ERROR* failed to switch cmd mode
+panel-novatek-nt36672e: sending DCS SET_DISPLAY_ON failed: -62
+```
+
+`ld0=0` = 数据 lane 根本没进 HS 模式：时钟/寄存器都在，只是 PHY 通道没准备好。
+panel 驱动收到 -62 后整段放弃，于是**背光 1023、屏体全黑**（"开盖黑屏"）；再合盖开盖
+之所以能恢复，是因为那次走了完整的 poweroff/poweron（`lanes_ready` 被清、PHY 重编程）。
+
+修法（补丁 0103）：超时处理里补一次 DPHY 复位；`mtk_dsi_host_send_cmd()` 超时后
+**重新编程 PHY 通道再发一次**（rxtx → DPHY reset → ULP 退出 → HS），仍失败才返回 -ETIME。
+
+### 验证（B 机，2026-11-14 23:26）
+
+一次 **300 s**（>3 分钟，也就是唯一能复现的长度）的真实 s2idle：
+
+| 判据 | 结果 |
+| --- | --- |
+| `Watchdog timeout` 条数 | **0**（改之前每次长挂起都有 logind+journald 各 1 条） |
+| `DSI timeout` 条数 | **0** |
+| `Failed to delay sleep` | 0 |
+| uptime / boot_id | 连续（160 → 562 s），无重启 |
+| 背光 / DPMS / 盖 | 1023 / On / open |

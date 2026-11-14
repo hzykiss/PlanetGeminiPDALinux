@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 23:40:00 +0800
+Subject: [PATCH] drm: mediatek: retry a DSI command after re-arming the PHY lanes
+
+s2idle 返回之后，DSI 的 DCS 命令偶尔会整段超时（实测 B 机 2026-11-14 23:02）：
+
+  MT6797 DSI timeout: start=0x000001 inten=0x00000b intsta=0x80000790
+                      con=0x000000 mode=0x000000 txrx=0x00003c lcc=0x000001 ld0=0x000000
+  panel-novatek-nt36672e: sending dcs data 28 failed: -62
+  failed to switch cmd mode
+  panel-novatek-nt36672e: sending DCS SET_DISPLAY_ON failed: -62
+
+ld0=0 说明数据 lane 根本没进 HS 模式：时钟和寄存器都还在，只是 PHY 通道没准备好，
+可 panel 驱动一旦收到 -62 就整段放弃，于是背光 1023、屏体却始终黑着（"开盖黑屏"）。
+
+两条改动：
+1) 超时处理里除了复位引擎，也做一次 DPHY 复位（清掉残留的 lane 状态）；
+2) mtk_dsi_host_send_cmd() 超时后重新编程 PHY 通道（rxtx/DPHY/ULP/HS）再发一次，
+   还是不行才返回 -ETIME。正常路径不变，只影响失败分支。
+---
+
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -708,6 +708,7 @@
+ 		 * otherwise only cleared on power off, which leaves the command
+ 		 * channel recovered but the video output dead.
+ 		 */
++		mtk_dsi_reset_dphy(dsi);
+ 		dsi->lanes_ready = false;
+ 	}
+ 
+@@ -1219,18 +1220,38 @@
+ 	}
+ }
+ 
++/*
++ * 一条 DCS 命令超时**不能**直接判死：s2idle 返回之后偶尔会出现"寄存器和时钟都在、
++ * PHY 数据通道却没准备好"的状态（实测 B 机 2026-11-14 23:02 那次：
++ *   MT6797 DSI timeout: start=1 intsta=0x80000790 lcc=1 ld0=0
++ *   sending dcs data 28 failed: -62 / failed to switch cmd mode /
++ *   sending DCS SET_DISPLAY_ON failed: -62
++ * 结果屏幕一直黑（背光却是 1023）。那时引擎已经复位、lanes_ready 也被清了，只要
++ * 重新把 PHY 通道拉起来再发一次就能过 —— 否则 panel 驱动的初始化就整段放弃了。
++ */
+ static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
+ 				     const struct mipi_dsi_msg *msg, u8 flag)
+ {
+-	mtk_dsi_wait_for_idle(dsi);
+-	mtk_dsi_irq_data_clear(dsi, flag);
+-	mtk_dsi_cmdq(dsi, msg);
+-	mtk_dsi_start(dsi);
+-
+-	if (!mtk_dsi_wait_for_irq_done(dsi, flag, 2000))
+-		return -ETIME;
+-	else
+-		return 0;
++	int attempt;
++
++	for (attempt = 0; attempt < 2; attempt++) {
++		mtk_dsi_wait_for_idle(dsi);
++		/*
++		 * 第一次已经在 transfer 里 lane_ready 过了；重试时 PHY 刚被超时处理
++		 * 复位过，必须重新编程（rxtx/DPHY/ULP/HS），否则发出的还是空包。
++		 */
++		if (attempt)
++			mtk_dsi_lane_ready(dsi);
++
++		mtk_dsi_irq_data_clear(dsi, flag);
++		mtk_dsi_cmdq(dsi, msg);
++		mtk_dsi_start(dsi);
++
++		if (mtk_dsi_wait_for_irq_done(dsi, flag, 2000))
++			return 0;
++	}
++
++	return -ETIME;
+ }
+ 
+ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
