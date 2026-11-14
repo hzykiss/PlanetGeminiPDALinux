@@ -1757,19 +1757,50 @@ only 128 channels`。给 WirePlumber 加规则按设备名忽略这张卡
 已存在所以一直被"already applied"掩盖）。已统一补上 hunk 头并逐一校验内容与树内
 文件逐字节一致。**以后用脚本生成新文件补丁必须带 hunk 头。**
 
-### 35.6 顺带查出来的一个真问题：suspend 时音频电源域关不掉
-
-`journalctl -k` 里每次 s2idle 都有：
-
+### 35.6 ✅ 修好：suspend 时音频电源域关不掉（内核补丁 0102）
 ```
-mtk-scpsys 10006000.power-controller: Failed to power off domain audio at SRAM acknowledge: -110
+（原始症状）mtk-scpsys 10006000.power-controller: Failed to power off domain audio at SRAM acknowledge: -110
 ```
 
-**A/B 验过不是 0100 的门控造成的**：把 `mt6797-gate-unused` 卸掉（门控恢复原样）再
-跑一次 `gemini-suspend test 20`，该错误照样出现（计数 1 → 2）。也就是说 AUDIO 电源域
-在挂起时 SRAM PDN 一直不 ack，音频子系统在 s2idle 期间实际仍带电 —— 这是休眠电流
-里的一块（也是"合盖续航"没量之前就存在的旧账）。
+**根因**：MT6797 的 `audio` 域在厂商 3.18 的表里 `clk_id` 是 **`CLK_AUDIO`**（infra 的
+26 MHz 音频时钟），我们这张表写的是 `CLK_NONE`、`scpsys` 节点也没有这个时钟。
+SRAM 掉电握手要靠这条总线时钟把 ack 写回来；没有它 ack 永不到来，mtk-scpsys 超时
+放弃，音频域整个 s2idle 期间都带电（休眠电流里的一块，也是"合盖发烫"的候选原因之一）。
 
-下一步：确认 AUDIO 域 `ctl_offs`/SRAM 位与 `clk_id`（`mtk-scpsys.c` 里 MT6797 的
-`audio` 条目），以及挂起前 AFE 是否还有 memif/hostless 在用（FM 桥、通话）——
-`wifi_settle` 那样的"等设备安静下来再睡"也可能是必要的。
+**修法（补丁 0102）**：`mt6797.dtsi` 的 `scpsys` 节点补
+`<&infrasys CLK_INFRA_AUDIO_26M>`（`clock-names` 里叫 `"audio"`，驱动是按名字
+`devm_clk_get` 取的），`mtk-scpsys.c` 里 audio 域的 `clk_id` 改成 `CLK_AUDIO`。
+
+**验证（A/B 两台各跑一次 `gemini-suspend test 20`）**：
+
+| 项 | 结果 |
+| --- | --- |
+| `Failed to power off domain audio` 计数 | 0（改之前每次挂起都有 1 条） |
+| uptime / boot_id | 连续，无重启 |
+| `infra_audio_26m` 的 clk_enable_count | 域上电期间为 2（scpsys + AFE 各一份） |
+| 音频 | 7 个 PCM、播放正常 |
+| WiFi | 唤醒后自动连回（A 1 次 restart、B 3 次 restart，fence 都是 0） |
+
+### 35.7 ✅ WiFi「restart 过就再也关联不上」+ 看门狗（`gemini-wifi-watch`）
+
+排查 35.6 时撞见一个真 bug：s2idle 返回后驱动会打
+`leaving the BSS failed error=-110 state=6; restarting WLAN`，restart 本身成功
+（`WLAN restarted after HIF fault (restart 1)`），但之后**扫描正常、关联却永远握不上手**：
+wpa_supplicant 反复 `Trying to associate`，NM 一直 `disconnected`，内核还刷
+`RX data rejected error=-95 ... cipher=0`。实测原地 `modprobe -r mt6797-wifi` +
+重载后立刻恢复（wlan0 拿回 192.168.88.137）—— 也就是驱动 restart 之后留下的状态，
+只有重新 probe 能清掉。
+
+两层修：
+
+1. `gemini-wifi-recover`：网卡在、但 `nm_connect` 等满 `CONNECT_WAIT`（40 s）还没连上时，
+   不再只打一句"NM 会继续重试"，而是**升级为重载 WiFi 模块**并再试一次
+   （重载逻辑抽成 `reload_wifi()`，两条路径共用）。
+2. 新 `gemini-wifi-watch` + `gemini-wifi-watch.timer`（`OnBootSec=120s`，
+   每 90 s）：网卡在但**连续 2 次没有 IPv4** 就调 `gemini-wifi-recover`；
+   网卡整个不见时直接交给它（它更擅长处理消失的 netdev）。
+   `touch /etc/gemini/no-wifi-watch` 可关；判据只用"有没有 IPv4"，
+   避免和正常漫游/重连抢。
+
+实测：两台各一次 `gemini-suspend test 20`，唤醒后 `gemini-wifi-recover` 均记录
+`wifi 已连上：wlan0`，fence 0；看门狗在健康状态下不产生任何 strike 日志。

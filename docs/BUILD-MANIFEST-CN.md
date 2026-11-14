@@ -222,6 +222,7 @@
 | --- | --- |
 | `/etc/gemini/lid-power.conf` | `MAX_DARK_SEC=900`（救生定时器秒数）、`ECO=1`、`LID_KB_LOCK/LID_KB_GRACE`（开盖后 1.2 s 才解锁键盘，避开掰盖子的幽灵键）、`LID_WIFI_RECOVER=1`（开盖调 wifi-recover）；不是 gemini-* 单元的一部分，故只在此登记 |
 | `/etc/gemini/wifi-recover.conf` | `WAIT=8`（网卡缺失先等几秒）、`CONNECT_WAIT=40`（等 NM 自己连） |
+| `gemini-wifi-watch` | WiFi 看门狗（timer 每 90 s）：网卡在、但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；覆盖"s2idle 返回后驱动 restart 过、扫描能用却永远关联不上"的状态（A 机 2026-11-14 20:37 实测，重载驱动即恢复）。`touch /etc/gemini/no-wifi-watch` 可关 |
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
 
 `gemini-lid-power.service` 是普通 systemd 单元（已在上面 `unit` 块里登记），
@@ -383,11 +384,14 @@ cmd gemini-usb-gateway
 cmd gemini-wifi-bestap
 cmd gemini-wifi-power
 cmd gemini-wifi-recover
+cmd gemini-wifi-watch
 cmd gemini-wifi-start
 cmd gemini-fstrim
 cmd gemini-usb-addr
 cmd gemini-wifi-mac
 unit cpufreq-dt-order.timer
+unit gemini-wifi-watch.service
+unit gemini-wifi-watch.timer
 unit gemini-a72-online.service
 unit gemini-audio-route.service
 unit gemini-battery-profile.service
@@ -550,6 +554,7 @@ patch 0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch
 patch 0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch
 patch 0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch
 patch 0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch
+patch 0102-pmdomain-mediatek-give-the-MT6797-AUDIO-domain-its-bus-clock.patch
 
 <!-- MANIFEST-END -->
 

@@ -122,6 +122,16 @@ nm_connect() { # <iface> —— 等 NM 自己连，连不上就催一次
 	return 1
 }
 
+reload_wifi() {
+	# 只重载 WiFi 模块（不动 CONSYS，蓝牙/GNSS 不受影响）
+	log "重新加载 mt6797-wifi 模块"
+	for m in mt6797-wifi mt6797_wifi; do
+		modprobe -r "$m" 2>/dev/null && break
+	done
+	sleep 1
+	/usr/local/bin/gemini-wifi-start >/dev/null 2>&1 || true
+}
+
 if [ "${1:-}" = "--status" ]; then
 	if n=$(netdev); then
 		echo "网卡: $n"
@@ -154,9 +164,24 @@ if n=$(netdev); then
 			iw dev "$n" scan >/dev/null 2>&1 || true
 	fi
 	nm_on
-	nm_connect "$n"
-	exit $?
+	if nm_connect "$n"; then
+		exit 0
+	fi
+	# 网卡在、但一直关联不上：驱动内部 restart 过之后（日志里
+	# "leaving the BSS failed ...; restarting WLAN"）会留下这种状态 ——
+	# 扫描能用、AIS 永远握不上手，只有重载模块才能恢复（实测 A 机 20:37）。
+	log "网卡 $n 在但关联不上（多半是驱动 restart 之后的状态），改为重载驱动"
+	reload_wifi
+	if wait_netdev 10; then
+		n=$(netdev)
+		nm_on
+		nm_connect "$n" || true
+		exit $?
+	fi
+	log "重载后网卡仍未回来"
+	exit 1
 fi
+
 
 log "网卡不见了（$PDEV/net 为空），等 ${WAIT}s 看驱动能不能自愈"
 if wait_netdev "${WAIT:-8}"; then
@@ -167,12 +192,8 @@ if wait_netdev "${WAIT:-8}"; then
 	exit $?
 fi
 
-# 第 2 步：只重载 WiFi 模块（不动 CONSYS，蓝牙/GNSS 不受影响）
-log "重新加载 mt6797-wifi 模块"
-for m in mt6797-wifi mt6797_wifi; do
-	modprobe -r "$m" 2>/dev/null && break
-done
-sleep 1
+# 第 2 步：只重载 WiFi 模块
+reload_wifi
 if [ -x /usr/local/bin/gemini-wifi-start ]; then
 	/usr/local/bin/gemini-wifi-start >/dev/null 2>&1 || true
 else

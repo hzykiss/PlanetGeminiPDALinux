@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 21:10:00 +0800
+Subject: [PATCH] pmdomain: mediatek: give the MT6797 AUDIO domain its bus clock
+
+每次 s2idle 都报：
+  mtk-scpsys 10006000.power-controller: Failed to power off domain audio at
+  SRAM acknowledge: -110
+也就是音频域根本没断电，整个休眠期间音频子系统仍带电。
+
+根因：MT6797 的 audio 域在厂商 3.18 里 clk_id 是 CLK_AUDIO（infra 的 26 MHz
+音频时钟），我们这张表是 CLK_NONE、scpsys 节点也没有这个时钟。SRAM 掉电握手
+要靠这条总线时钟把 ack 写回来，没有它 ack 永不到来，mtk-scpsys 超时放弃。
+
+修法：scpsys 节点补 <&infrasys CLK_INFRA_AUDIO_26M>（名字 "audio"，按名匹配），
+audio 域 clk_id 改 CLK_AUDIO。
+
+实测（A 机）：改前每次 suspend 都有这条 -110；改后不再出现，uptime 连续、
+无重启，音频（7 个 PCM）与 WiFi 均正常。
+---
+
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -381,12 +381,13 @@
+ 		compatible = "mediatek,mt6797-scpsys", "syscon";
+ 		#power-domain-cells = <1>;
+ 		reg = <0 0x10006000 0 0x1000>;
+-		clocks = <&topckgen CLK_TOP_MUX_MFG>,
++		clocks = <&infrasys CLK_INFRA_AUDIO_26M>,
++			 <&topckgen CLK_TOP_MUX_MFG>,
+ 			 <&topckgen CLK_TOP_MUX_MFG_52M>,
+ 			 <&topckgen CLK_TOP_MUX_MM>,
+ 			 <&topckgen CLK_TOP_MUX_VDEC>,
+ 			 <&topckgen CLK_TOP_MUX_VENC>;
+-		clock-names = "mfg", "mfg_52m", "mm", "vdec", "venc";
++		clock-names = "audio", "mfg", "mfg_52m", "mm", "vdec", "venc";
+ 		infracfg = <&infrasys>;
+ 	};
+ 
+--- a/drivers/pmdomain/mediatek/mtk-scpsys.c
++++ b/drivers/pmdomain/mediatek/mtk-scpsys.c
+@@ -1330,13 +1330,19 @@
+ 		.clk_id = {CLK_MM},
+ 		.bus_prot_mask = (BIT(1) | BIT(2)),
+ 	},
++	/*
++	 * 音频域必须带 infra 的 26 MHz 音频时钟（厂商 3.18 的 clk_id 就是
++	 * CLK_AUDIO）：SRAM 掉电握手要靠这条总线时钟把 ack 写回来，否则
++	 * 挂起时 mtk-scpsys 会报 "Failed to power off domain audio at SRAM
++	 * acknowledge: -110"，音频子系统整个 s2idle 期间都带电。
++	 */
+ 	[MT6797_POWER_DOMAIN_AUDIO] = {
+ 		.name = "audio",
+ 		.sta_mask = BIT(24),
+ 		.ctl_offs = 0x314,
+ 		.sram_pdn_bits = GENMASK(11, 8),
+ 		.sram_pdn_ack_bits = GENMASK(15, 12),
+-		.clk_id = {CLK_NONE},
++		.clk_id = {CLK_AUDIO},
+ 	},
+ 	[MT6797_POWER_DOMAIN_MFG_ASYNC] = {
+ 		.name = "mfg_async",

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the WiFi link every 90 s (see gemini-wifi-watch)
+
+[Timer]
+OnBootSec=120s
+OnUnitActiveSec=90s
+AccuracySec=15s
+Unit=gemini-wifi-watch.service
+
+[Install]
+WantedBy=timers.target

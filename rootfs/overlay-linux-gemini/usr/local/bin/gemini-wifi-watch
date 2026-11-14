@@ -1,0 +1,51 @@
+#!/bin/bash
+# WiFi 掉线看门狗：网卡在、但一直没有 IPv4 → 交给 gemini-wifi-recover。
+#
+# 为什么需要它：s2idle 返回后驱动偶尔会走 "leaving the BSS failed ...;
+# restarting WLAN"，restart 完扫描能用、关联却永远握不上手（wpa_supplicant 一直
+# "Trying to associate"）。这种状态没人来救就一直没网 —— 开盖/唤醒那一刻
+# gemini-wifi-recover 早就跑完并退出了（那时网卡还在，它只等 40 s）。
+# 实测（A 机 2026-11-14 20:37 那次）：restart 之后 20 分钟都没连上，
+# `modprobe -r mt6797-wifi` + 重载驱动后立刻恢复。
+#
+# 判据只用"有没有 IPv4"，连续 STRIKES 次（默认 2，约 3 分钟）都没有才动手，
+# 避免和正常的漫游/重连抢。
+set -u
+STRIKES=${STRIKES:-2}
+STRIKE_FILE=/run/gemini-wifi-watch.strikes
+TAG=gemini-wifi-watch
+log() { logger -t "$TAG" -- "$*" 2>/dev/null || true; }
+
+[ -e /etc/gemini/no-wifi-watch ] && exit 0
+
+iface=""
+for i in /sys/class/net/wlan* /sys/class/net/rax*; do
+    [ -e "$i" ] || continue
+    iface=$(basename "$i")
+    break
+done
+
+if [ -z "$iface" ]; then
+    # 网卡整个不见了：那是 gemini-wifi-recover 的活（它更擅长处理消失的 netdev）
+    log "网卡不存在，交给 gemini-wifi-recover"
+    /usr/local/bin/gemini-wifi-recover -q >/dev/null 2>&1 &
+    rm -f "$STRIKE_FILE"
+    exit 0
+fi
+
+if ip -4 -br addr show dev "$iface" 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
+    [ -e "$STRIKE_FILE" ] && rm -f "$STRIKE_FILE"
+    exit 0
+fi
+
+n=$(cat "$STRIKE_FILE" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$STRIKE_FILE"
+log "$iface 没有 IPv4（第 $n/$STRIKES 次）"
+if [ "$n" -lt "$STRIKES" ]; then
+    exit 0
+fi
+
+rm -f "$STRIKE_FILE"
+log "$iface 连续 $n 次没有地址，启动恢复"
+/usr/local/bin/gemini-wifi-recover -q >/dev/null 2>&1

@@ -646,3 +646,27 @@ journalctl -b -k | grep "mt6797-fm"    # 醒后出现 "on: identity 6631: 0"
 `journalctl -k | grep -c "failed to start verified WLAN firmware\|failed WLAN initialization"` = 0，
 `udc=configured`、`usb0 10.15.19.82/24` 也在。**HIF fault 本身仍会出现（1–2 条，自愈）**，
 这不是故障，`gemini-wifi-recover` 的 fence 判定不看它。
+
+## 音频域与 WiFi 在 s2idle 前后的两个真 bug（2026-11-14 晚，补丁 0102 + 看门狗）
+
+### 1) 音频电源域根本关不掉 → `Failed to power off domain audio ... -110`
+
+MT6797 的 `audio` 域需要 infra 的 26 MHz 音频时钟才能完成 SRAM 掉电握手，我们的
+scpsys 表写的是 `CLK_NONE`、节点也没这个时钟，于是 ack 永不到来、域一直带电。
+补上 `CLK_INFRA_AUDIO_26M`（`clock-names = "audio"`）+ `clk_id = CLK_AUDIO` 后，
+A/B 两台各跑一次 `gemini-suspend test 20`，该错误计数 = 0，uptime 连续。
+
+### 2) `restarting WLAN` 之后关联不上 → 新增 WiFi 看门狗
+
+s2idle 返回后驱动可能打 `leaving the BSS failed error=-110 state=6; restarting WLAN`，
+restart 成功但之后扫描能用、关联永远握不上手（wpa_supplicant 反复
+`Trying to associate`，内核 `RX data rejected ... cipher=0`）。只有重载
+`mt6797-wifi` 才能恢复。因此：
+
+- `gemini-wifi-recover` 在"网卡在但 40 s 没连上"时升级为重载模块；
+- 新增 `gemini-wifi-watch.timer`（每 90 s）：连续 2 次没有 IPv4 就调
+  `gemini-wifi-recover`。
+
+排查这类问题的判据：`nmcli -g GENERAL.STATE dev show wlan0`（30 = disconnected）、
+`iw dev wlan0 scan`（能扫到 AP 说明射频没问题，问题在 AIS/关联）、
+`journalctl -k | grep "restarted after HIF fault"`。

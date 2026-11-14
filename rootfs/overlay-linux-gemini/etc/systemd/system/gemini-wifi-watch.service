@@ -1,0 +1,10 @@
+[Unit]
+Description=WiFi watchdog (no IPv4 for a while → run gemini-wifi-recover)
+Documentation=file:///usr/local/bin/gemini-wifi-watch
+ConditionPathExists=!/etc/gemini/no-wifi-watch
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/gemini-wifi-watch

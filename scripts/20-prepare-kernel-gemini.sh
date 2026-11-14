@@ -104,6 +104,7 @@ install_bc_if_needed
 #   0099 VDEC 电源域不再沿用 bootloader 的 on 状态（KEEP_DEFAULT_OFF）
 #   0100 关掉 loader 留下、没人用的基础设施门控（SPM 深睡的前提）
 #   0101 WiFi 固件重下不进挂起窗口（避免终局 -108 fence）
+#   0102 MT6797 audio 域补上总线时钟（挂起时 SRAM ack 才回得来）
 #   0088 GNSS：内核从 gnss_dsp_6797.bin 引导 DSP（上游 0636 的做法，接在我们
 #        自己的 CONSYS GNSS 客户端上）
 
@@ -218,7 +219,8 @@ for p in \
 	patches/kernel/0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch \
 	patches/kernel/0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch \
 	patches/kernel/0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch \
-	patches/kernel/0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch; do
+	patches/kernel/0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch \
+	patches/kernel/0102-pmdomain-mediatek-give-the-MT6797-AUDIO-domain-its-bus-clock.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
