@@ -3206,3 +3206,43 @@ i2c 冻结、keyd 收不到事件。改成 `interrupts = <10 IRQ_TYPE_LEVEL_LOW>
 - 充电闸门：`HOT=300 --once` → 2000000/2048000/4352000 降到 500000/1024000/4240000，
   再 `HOT=600 COOL=999 --once` → 逐项回到原值。
 - `card_off_ms=100`、`udc=configured`、`systemctl is-system-running=running`、0 failed。
+
+## 2026-11-14（下半场）：把剩下三块也补了 —— btcvsd / fusb301 / GNSS 内核引导
+
+上一批之后还挂着的三项（当初列为"不跟"）这次都做了，A 机刷机实测：
+
+### 1. 蓝牙语音 btcvsd（补丁 0086）
+
+驱动 `mtk-btcvsd.c` 本来就在树里，缺的是 **MT6797 的声卡**、**DT 节点**和上游那五个修整。
+补上后：
+
+- DT：`bluetooth-voice@18000000`（PKV 0x18000000 64 KiB + SRAM bank2 0x18080000 32 KiB，
+  中断 GIC_SPI 286，offset `0xf00 0x800 0xfd0 0xfd4 0xfd8`，来自 gemian 3.18 dtsi）
+  + `bluetooth-voice-sound`；
+- 实测：`lsmod` 里 `mtk_btcvsd` / `mt6797_btcvsd` 都在，`aplay -l` 出现
+  `card 1: mt6797btcvsd [mt6797-btcvsd], device 0: BTCVSD`；
+- 端到端通话还差真蓝牙耳机（HFP 协商后 SCO 走这张卡），见 `docs/BTCVSD-CN.md`。
+
+### 2. fusb301（补丁 0087）
+
+`-95 failed to poll Type-C status` 的真因是**挂起时轮询还在读 i2c**；另外 IRQ 与轮询两条
+路径没有锁、Mode 写入不结束 attach、shutdown 会把 host 模式留给下一个内核。补上：
+互斥锁、sleep PM ops（挂起停更新/醒来补读）、`fusb301_stop()` 挂在 shutdown/remove、
+sink-only 口看到 sink 按拔出。实测一次 `gemini-suspend test 20` 前后 -95 计数都是 0，
+醒来 `udc=configured`、两个口角色正确。
+
+### 3. GNSS：内核从固件引导 DSP（补丁 0088）
+
+上游那条独立 `drivers/gnss/mt6797.c` 用的是他们自己的 CONSYS STP API，本机没有；所以把
+**引导逻辑**搬进了我们的 `mtk-consys.c`：open `/dev/gnss0` 时 `request_firmware()`
+取 `mediatek/mt6797/gnss_dsp_6797.bin`（106 字节 header + 61440 字节镜像 = 44 片），
+发 header/分片并等 `0xFE31`/`0xFE32`（5 次重试、等待翻倍），后者报 `dsp_ready=1`。
+`gemini-gnssd` 看到 `dsp_ready=1` 就跳过自己灌镜像，只发 setup 帧。
+
+- 固件由宿主的 `tools/gnss-dsp-firmware.py` 拼（header 取自 `tools/gnss-capture/harness/
+  capture-gemian-frames.txt` 的 `HDR` 行，镜像仍是厂商文件、不进仓库），
+  `scripts/60-rootfs.sh` 生成、`build.sh` 装进 `/lib/firmware/mediatek/mt6797/`。
+- 实测（A）：内核日志 `GNSS DSP 已从固件引导（61440 字节 / 44 片）`，
+  `dsp_ready=1`，`gemini-gnssd: 内核已从固件引导 DSP，跳过灌镜像`，
+  15 s 内收到 1300+ 帧、每秒 6 条测量、C/N0 18 dB-Hz（室内，仍无定位）。
+- **位置解算依旧在用户态**，这次改的是"谁引导 DSP"。

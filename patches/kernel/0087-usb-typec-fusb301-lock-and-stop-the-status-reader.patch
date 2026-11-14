@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 11:30:00 +0800
+Subject: [PATCH] usb typec fusb301 lock and stop the status reader
+
+usb: typec: fusb301: IRQ 和轮询会同时跑状态更新（没有锁），挂起期间还会去读
+挂着总线的控制器（"failed to poll Type-C status: -95" 就是它），并且 Mode 写入
+不结束一次 attach。补上互斥锁、sleep PM ops（醒来补读一次）、shutdown/remove
+把控制器留在 sink、以及 sink-only 口看到 sink 就当拔出。上游 0595/0597/0623/
+0624/0631 的语义，按本机驱动（自带 VBUS 与角色切换）改写。
+---
+
+--- a/drivers/usb/typec/fusb301.c
++++ b/drivers/usb/typec/fusb301.c
+@@ -8,6 +8,8 @@
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/pm.h>
+ #include <linux/of.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+@@ -72,6 +74,8 @@
+ 	bool vbus_on;
+ 	bool polling;
+ 	struct delayed_work poll_work;
++	struct mutex lock;	/* the status update, from the IRQ and the poller */
++	int irq;
+ };
+ 
+ static int fusb301_set_vbus(struct fusb301 *fusb, bool on)
+@@ -228,7 +232,13 @@
+ 	/* A failing provider may have partially applied the new state. */
+ 	fusb->status_valid = false;
+ 
+-	if (!(status & FUSB301_STATUS_ATTACH)) {
++	/*
++	 * Mode 写入不会结束一次 attach：切到 sink-only 之后，芯片仍然上报
++	 * 它之前在供电的那个 sink，直到线被拔掉。sink-only 口无法服务 sink，
++	 * 所以这种情况按"已拔出"处理。
++	 */
++	if (!(status & FUSB301_STATUS_ATTACH) ||
++	    (fusb->cap.type == TYPEC_PORT_SNK && (type & FUSB301_TYPE_SINK))) {
+ 		ret = fusb301_disconnect(fusb);
+ 		pwr_role = fusb301_default_role(fusb);
+ 		data_role = pwr_role == TYPEC_SOURCE ? TYPEC_HOST : TYPEC_DEVICE;
+@@ -323,7 +333,9 @@
+ 	if (ret)
+ 		return IRQ_NONE;
+ 
++	mutex_lock(&fusb->lock);
+ 	ret = fusb301_update_status(fusb);
++	mutex_unlock(&fusb->lock);
+ 	if (ret)
+ 		dev_warn(fusb->dev, "failed to update Type-C status: %d\n", ret);
+ 
+@@ -336,7 +348,9 @@
+ 					  struct fusb301, poll_work);
+ 	int ret;
+ 
++	mutex_lock(&fusb->lock);
+ 	ret = fusb301_update_status(fusb);
++	mutex_unlock(&fusb->lock);
+ 	if (ret)
+ 		dev_warn_ratelimited(fusb->dev,
+ 				     "failed to poll Type-C status: %d\n", ret);
+@@ -429,6 +443,8 @@
+ 		ret = client->irq;
+ 		goto err_put_connector;
+ 	}
++	fusb->irq = client->irq;
++	mutex_init(&fusb->lock);
+ 	fusb->polling = !client->irq;
+ 	if (fusb->polling && fusb->cap.type != TYPEC_PORT_SNK) {
+ 		ret = dev_err_probe(dev, -EINVAL,
+@@ -464,7 +480,9 @@
+ 		goto err_put_role;
+ 	}
+ 
++	mutex_lock(&fusb->lock);
+ 	ret = fusb301_update_status(fusb);
++	mutex_unlock(&fusb->lock);
+ 	if (ret)
+ 		goto err_unregister_port;
+ 
+@@ -492,6 +510,68 @@
+ 	return ret;
+ }
+ 
++/*
++ * 睡着时控制器自己继续工作、端口保持原来的角色；总线挂了就别再去读它
++ * （"failed to poll Type-C status: -95" 就是挂起期间 i2c 读被拒），醒来补读一次。
++ */
++static int fusb301_suspend(struct device *dev)
++{
++	struct fusb301 *fusb = dev_get_drvdata(dev);
++
++	if (fusb->irq > 0)
++		disable_irq(fusb->irq);
++	else
++		cancel_delayed_work_sync(&fusb->poll_work);
++
++	return 0;
++}
++
++static int fusb301_resume(struct device *dev)
++{
++	struct fusb301 *fusb = dev_get_drvdata(dev);
++
++	if (fusb->irq > 0) {
++		enable_irq(fusb->irq);
++		/* 关中断期间的边沿不会重放，只能自己读一次 */
++		mutex_lock(&fusb->lock);
++		fusb301_update_status(fusb);
++		mutex_unlock(&fusb->lock);
++	} else {
++		schedule_delayed_work(&fusb->poll_work, 0);
++	}
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(fusb301_pm_ops, fusb301_suspend, fusb301_resume);
++
++/*
++ * 控制器断电不丢模式，下一个睡醒的内核可能指望复位默认值：
++ * 停掉状态更新、结束 host 角色、把自己留在 sink。
++ */
++static void fusb301_stop(struct fusb301 *fusb)
++{
++	unsigned int status;
++
++	if (fusb->polling)
++		cancel_delayed_work_sync(&fusb->poll_work);
++
++	fusb301_disconnect(fusb);
++
++	if (!regmap_read(fusb->regmap, FUSB301_REG_STATUS, &status) &&
++	    (status & FUSB301_STATUS_ATTACH))
++		return;
++
++	if (regmap_update_bits(fusb->regmap, FUSB301_REG_MODE,
++			       FUSB301_MODE_MASK, FUSB301_MODE_SINK))
++		dev_warn(fusb->dev, "failed to restore the sink mode\n");
++}
++
++static void fusb301_shutdown(struct i2c_client *client)
++{
++	fusb301_stop(i2c_get_clientdata(client));
++}
++
+ static void fusb301_remove(struct i2c_client *client)
+ {
+ 	struct fusb301 *fusb = i2c_get_clientdata(client);
+@@ -522,9 +602,11 @@
+ static struct i2c_driver fusb301_driver = {
+ 	.probe = fusb301_probe,
+ 	.remove = fusb301_remove,
++	.shutdown = fusb301_shutdown,
+ 	.driver = {
+ 		.name = "fusb301",
+ 		.of_match_table = fusb301_of_match,
++		.pm = pm_sleep_ptr(&fusb301_pm_ops),
+ 	},
+ 	.id_table = fusb301_i2c_id,
+ };
+--- a/drivers/usb/typec/class.c
++++ b/drivers/usb/typec/class.c
+@@ -1856,42 +1856,52 @@
+ }
+ static DEVICE_ATTR_RW(power_role);
+ 
++/**
++ * typec_set_port_type - Change the port type of a dual-role port
++ * @port: The USB Type-C port
++ * @type: The new port type
++ *
++ * Does what writing the port_type attribute does: the port driver's
++ * port_type_set operation, then the recorded type. A driver can use it to
++ * start a dual-role port as a source or a sink only, and the attribute
++ * still reports what the port does.
++ */
++int typec_set_port_type(struct typec_port *port, enum typec_port_type type)
++{
++	int ret = 0;
++
++	if (port->cap->type != TYPEC_PORT_DRP ||
++	    !port->ops || !port->ops->port_type_set)
++		return -EOPNOTSUPP;
++
++	mutex_lock(&port->port_type_lock);
++	if (port->port_type != type) {
++		ret = port->ops->port_type_set(port, type);
++		if (!ret)
++			port->port_type = type;
++	}
++	mutex_unlock(&port->port_type_lock);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(typec_set_port_type);
++
+ static ssize_t
+ port_type_store(struct device *dev, struct device_attribute *attr,
+ 			const char *buf, size_t size)
+ {
+ 	struct typec_port *port = to_typec_port(dev);
+ 	int ret;
+-	enum typec_port_type type;
+-
+-	if (port->cap->type != TYPEC_PORT_DRP ||
+-	    !port->ops || !port->ops->port_type_set) {
+-		dev_dbg(dev, "changing port type not supported\n");
+-		return -EOPNOTSUPP;
+-	}
+ 
+ 	ret = sysfs_match_string(typec_port_power_roles, buf);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	type = ret;
+-	mutex_lock(&port->port_type_lock);
+-
+-	if (port->port_type == type) {
+-		ret = size;
+-		goto unlock_and_ret;
+-	}
+-
+-	ret = port->ops->port_type_set(port, type);
+-	if (ret)
+-		goto unlock_and_ret;
+-
+-	port->port_type = type;
+-	ret = size;
+-
+-unlock_and_ret:
+-	mutex_unlock(&port->port_type_lock);
+-	return ret;
++	ret = typec_set_port_type(port, ret);
++	if (ret == -EOPNOTSUPP)
++		dev_dbg(dev, "changing port type not supported\n");
++
++	return ret ? ret : size;
+ }
+ 
+ static ssize_t
+--- a/include/linux/usb/typec.h
++++ b/include/linux/usb/typec.h
+@@ -352,6 +352,7 @@
+ 			  enum typec_orientation orientation);
+ enum typec_orientation typec_get_orientation(struct typec_port *port);
+ int typec_set_mode(struct typec_port *port, int mode);
++int typec_set_port_type(struct typec_port *port, enum typec_port_type type);
+ 
+ void *typec_get_drvdata(struct typec_port *port);
+ 

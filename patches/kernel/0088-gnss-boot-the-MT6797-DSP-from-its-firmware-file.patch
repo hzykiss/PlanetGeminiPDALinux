@@ -1,0 +1,423 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 11:30:00 +0800
+Subject: [PATCH] gnss boot the MT6797 DSP from its firmware file
+
+gnss: 打开 /dev/gnss0 时由内核从 mediatek/mt6797/gnss_dsp_6797.bin 引导 DSP
+（106 字节 header + 1400 字节分片 + 每片等 ACK，最多 5 次、等待时间翻倍），
+之后收到的字节照旧交给用户态；新增 dsp_ready 属性供用户态判断要不要自己灌
+镜像。取自 gemini-pda-mainline 0636 的做法，接在我们自己的 CONSYS GNSS 客户端上
+（上游那份驱动用的是它们自己的 consys STP API，与本机不兼容）。
+---
+
+--- a/drivers/gnss/mtk-consys.c
++++ b/drivers/gnss/mtk-consys.c
+@@ -23,6 +23,269 @@
+ #include <linux/soc/mediatek/mt6797-consys-gnss.h>
+ #include <linux/soc/mediatek/mtk-gnss.h>
+ #include <linux/soc/mediatek/mt6797-consys-stp-session.h>
++#include <linux/firmware.h>
++#include <linux/jiffies.h>
++#include <linux/minmax.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++
++/*
++ * 固件 = 106 字节 boot header + DSP 镜像。header 的 byte14 是镜像的 16 位
++ * 字数、byte22 是分片数；分片 1400 字节，每片都要等 DSP 的 ACK。
++ */
++#define MTK_GNSS_FIRMWARE	"mediatek/mt6797/gnss_dsp_6797.bin"
++#define MTK_GNSS_HEADER_SIZE	106
++#define MTK_GNSS_FRAGMENT_SIZE	1400
++#define MTK_GNSS_ID_HEADER	0xfe08
++#define MTK_GNSS_ID_FRAGMENT	0xfe0c
++#define MTK_GNSS_ID_HEADER_ACK	0xfe31
++#define MTK_GNSS_ID_FRAGMENT_ACK 0xfe32
++#define MTK_GNSS_MARK		0xaa
++#define MTK_GNSS_ESCAPE		0xde
++#define MTK_GNSS_FRAME_MAX	(2 * (4 + 2 + MTK_GNSS_FRAGMENT_SIZE + 2) + 4)
++#define MTK_GNSS_ACK_MAX	32
++#define MTK_GNSS_SEND_MAX	1024
++#define MTK_GNSS_TRIES		5
++
++/* 引导期间收到的帧里，是不是我们正等的那条 ACK（校验和覆盖 channel 字节）。 */
++static bool mtk_gnss_is_wanted(struct mtk_gnss *gnss)
++{
++	const u8 *f = gnss->dsp_ack;
++	unsigned int length, i;
++	u16 sum = 0;
++
++	if (gnss->dsp_ack_length < 8)
++		return false;
++	length = (get_unaligned_le16(f) & 0xfff) - 4;
++	if (gnss->dsp_ack_length != 4 + length + 2 || length < 2)
++		return false;
++	for (i = 0; i < 4 + length; i++)
++		sum += f[i];
++	return sum == get_unaligned_le16(f + 4 + length) &&
++	       get_unaligned_le16(f + 2) == gnss->dsp_wanted_id &&
++	       get_unaligned_le16(f + 4) == gnss->dsp_wanted_seq;
++}
++
++/*
++ * 引导期间把字节流拆成帧：吃掉到"最后一条 ACK"为止的字节，剩下的（DSP 开始
++ * 输出的测量帧）原样交给用户态。返回消耗了多少字节。
++ */
++static unsigned int mtk_gnss_parse_boot(struct mtk_gnss *gnss, const u8 *data,
++					unsigned int length)
++{
++	unsigned int i;
++
++	for (i = 0; i < length; i++) {
++		u8 c = data[i];
++
++		if (gnss->dsp_marked) {
++			gnss->dsp_marked = false;
++			if (c == 0xf0) {
++				gnss->dsp_in_frame = true;
++				gnss->dsp_escaped = false;
++				gnss->dsp_ack_length = 0;
++			} else if (c == 0x0f && gnss->dsp_in_frame) {
++				gnss->dsp_in_frame = false;
++				if (mtk_gnss_is_wanted(gnss)) {
++					complete(&gnss->dsp_acked);
++					if (gnss->dsp_wanted_id == MTK_GNSS_ID_FRAGMENT_ACK &&
++					    gnss->dsp_wanted_seq == gnss->dsp_last_seq) {
++						gnss->dsp_booting = false;
++						gnss->dsp_ready = true;
++						return i + 1;
++					}
++				}
++			}
++			continue;
++		}
++		if (c == MTK_GNSS_MARK) {
++			gnss->dsp_marked = true;
++			continue;
++		}
++		if (!gnss->dsp_in_frame)
++			continue;
++		if (gnss->dsp_escaped) {
++			gnss->dsp_escaped = false;
++			c = c == 0xdf ? MTK_GNSS_MARK : c == 0xe0 ? MTK_GNSS_ESCAPE : c;
++		} else if (c == MTK_GNSS_ESCAPE) {
++			gnss->dsp_escaped = true;
++			continue;
++		}
++		if (gnss->dsp_ack_length == MTK_GNSS_ACK_MAX)
++			gnss->dsp_in_frame = false;
++		else
++			gnss->dsp_ack[gnss->dsp_ack_length++] = c;
++	}
++	return length;
++}
++
++static unsigned int mtk_gnss_put(u8 *out, const u8 *data, unsigned int length,
++				 u16 *sum)
++{
++	unsigned int i, n = 0;
++
++	for (i = 0; i < length; i++) {
++		*sum += data[i];
++		if (data[i] == MTK_GNSS_MARK || data[i] == MTK_GNSS_ESCAPE) {
++			out[n++] = MTK_GNSS_ESCAPE;
++			out[n++] = data[i] == MTK_GNSS_MARK ? 0xdf : 0xe0;
++		} else {
++			out[n++] = data[i];
++		}
++	}
++	return n;
++}
++
++/* 一帧：AA F0, 长度, ID, 前缀, 数据, 校验和, AA 0F（AA/DE 要转义）。 */
++static unsigned int mtk_gnss_build(u8 *out, u16 id, const u8 *prefix,
++				   unsigned int prefix_length, const u8 *data,
++				   unsigned int length)
++{
++	u8 head[4], tail[2];
++	unsigned int n = 0;
++	u16 sum = 0;
++
++	put_unaligned_le16(4 + prefix_length + length, head);
++	put_unaligned_le16(id, head + 2);
++	out[n++] = MTK_GNSS_MARK;
++	out[n++] = 0xf0;
++	n += mtk_gnss_put(out + n, head, sizeof(head), &sum);
++	n += mtk_gnss_put(out + n, prefix, prefix_length, &sum);
++	n += mtk_gnss_put(out + n, data, length, &sum);
++	put_unaligned_le16(sum, tail);
++	n += mtk_gnss_put(out + n, tail, sizeof(tail), &sum);
++	out[n++] = MTK_GNSS_MARK;
++	out[n++] = 0x0f;
++	return n;
++}
++
++static int mtk_gnss_boot_send(struct mtk_gnss *gnss, const u8 *data,
++			      unsigned int length)
++{
++	unsigned int sent, n;
++	int ret;
++
++	for (sent = 0; sent < length; sent += n) {
++		n = min_t(unsigned int, length - sent, MTK_GNSS_SEND_MAX);
++		ret = mtk_gnss_write(gnss, data + sent, n);
++		if (ret < 0)
++			return ret;
++	}
++	return 0;
++}
++
++static int mtk_gnss_boot_acked(struct mtk_gnss *gnss, const u8 *frame,
++			       unsigned int length, u16 ack_id, u16 seq)
++{
++	unsigned int wait = 200, try;
++	int ret;
++
++	mutex_lock(&gnss->lock);
++	gnss->dsp_wanted_id = ack_id;
++	gnss->dsp_wanted_seq = seq;
++	reinit_completion(&gnss->dsp_acked);
++	mutex_unlock(&gnss->lock);
++
++	for (try = 0; try < MTK_GNSS_TRIES; try++, wait *= 2) {
++		ret = mtk_gnss_boot_send(gnss, frame, length);
++		if (ret)
++			return ret;
++		if (wait_for_completion_timeout(&gnss->dsp_acked,
++						msecs_to_jiffies(wait)))
++			return 0;
++	}
++	return -ETIMEDOUT;
++}
++
++/*
++ * 打开设备时把 DSP 从固件引导起来（用户态不用再自己灌镜像）。
++ * 固件不存在时只告警并返回 0：老镜像/没装固件的板子仍可由用户态灌。
++ */
++static int mtk_gnss_boot_dsp(struct mtk_gnss *gnss)
++{
++	const struct firmware *fw;
++	unsigned int count, i, n;
++	const u8 *image;
++	size_t size;
++	u8 seq[2];
++	u8 *frame;
++	int ret;
++
++	ret = request_firmware(&fw, MTK_GNSS_FIRMWARE, &gnss->gdev->dev);
++	if (ret) {
++		dev_warn(&gnss->gdev->dev,
++			 "GNSS 固件 %s 不可用（%d）：退回用户态灌镜像\n",
++			 MTK_GNSS_FIRMWARE, ret);
++		return 0;
++	}
++
++	size = fw->size - min_t(size_t, fw->size, MTK_GNSS_HEADER_SIZE);
++	count = DIV_ROUND_UP(size, MTK_GNSS_FRAGMENT_SIZE);
++	if (!size || size != 2 * get_unaligned_le16(fw->data + 14) ||
++	    count != get_unaligned_le16(fw->data + 22)) {
++		dev_err(&gnss->gdev->dev, "%s 与它自己的 header 不符\n",
++			MTK_GNSS_FIRMWARE);
++		ret = -EINVAL;
++		goto out;
++	}
++	image = fw->data + MTK_GNSS_HEADER_SIZE;
++
++	frame = kmalloc(MTK_GNSS_FRAME_MAX, GFP_KERNEL);
++	if (!frame) {
++		ret = -ENOMEM;
++		goto out;
++	}
++
++	mutex_lock(&gnss->lock);
++	memset(gnss->dsp_ack, 0, sizeof(gnss->dsp_ack));
++	gnss->dsp_ack_length = 0;
++	gnss->dsp_in_frame = false;
++	gnss->dsp_escaped = false;
++	gnss->dsp_marked = false;
++	gnss->dsp_ready = false;
++	gnss->dsp_last_seq = count;
++	gnss->dsp_booting = true;
++	mutex_unlock(&gnss->lock);
++
++	n = mtk_gnss_build(frame, MTK_GNSS_ID_HEADER, NULL, 0, fw->data,
++			   MTK_GNSS_HEADER_SIZE);
++	ret = mtk_gnss_boot_acked(gnss, frame, n, MTK_GNSS_ID_HEADER_ACK, 0);
++	if (ret) {
++		dev_err(&gnss->gdev->dev, "DSP 没有回 boot header 的 ACK：%d\n", ret);
++		goto out_stop;
++	}
++	for (i = 0; i < count; i++) {
++		unsigned int offset = i * MTK_GNSS_FRAGMENT_SIZE;
++
++		put_unaligned_le16(i + 1, seq);
++		n = mtk_gnss_build(frame, MTK_GNSS_ID_FRAGMENT, seq, sizeof(seq),
++				   image + offset,
++				   min_t(size_t, size - offset,
++					 MTK_GNSS_FRAGMENT_SIZE));
++		ret = mtk_gnss_boot_acked(gnss, frame, n,
++					  MTK_GNSS_ID_FRAGMENT_ACK, i + 1);
++		if (ret) {
++			dev_err(&gnss->gdev->dev, "第 %u 片没有 ACK：%d\n",
++				i + 1, ret);
++			goto out_stop;
++		}
++	}
++	dev_info(&gnss->gdev->dev,
++		 "GNSS DSP 已从固件引导（%zu 字节 / %u 片）\n", size, count);
++	kfree(frame);
++	release_firmware(fw);
++	return 0;
++
++out_stop:
++	mutex_lock(&gnss->lock);
++	gnss->dsp_booting = false;
++	mutex_unlock(&gnss->lock);
++	kfree(frame);
++out:
++	release_firmware(fw);
++	return ret;
++}
+ 
+ static int mtk_gnss_receive(void *context, const u8 *payload, size_t length)
+ {
+@@ -34,6 +297,13 @@
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&gnss->lock);
++	if (gnss->dsp_booting && length) {
++		/* 引导期间的 ACK 帧不进 FIFO，剩下的字节（测量帧）照旧交给用户态 */
++		unsigned int used = mtk_gnss_parse_boot(gnss, payload, length);
++
++		payload += used;
++		length -= used;
++	}
+ 	accepting = gnss->registered && gnss->active;
+ 	if (accepting) {
+ 		/* STP retries the entire frame after an enqueue error. */
+@@ -206,7 +476,19 @@
+ 
+ static int mtk_gnss_open(struct gnss_device *gdev)
+ {
+-	return mtk_gnss_start(gnss_get_drvdata(gdev));
++	struct mtk_gnss *gnss = gnss_get_drvdata(gdev);
++	int ret;
++
++	ret = mtk_gnss_start(gnss);
++	if (ret)
++		return ret;
++
++	ret = mtk_gnss_boot_dsp(gnss);
++	if (ret) {
++		mtk_gnss_stop(gnss);
++		return ret;
++	}
++	return 0;
+ }
+ 
+ static void mtk_gnss_close(struct gnss_device *gdev)
+@@ -240,6 +522,7 @@
+ 	if (!gnss->initialized) {
+ 		mutex_init(&gnss->lock);
+ 		init_waitqueue_head(&gnss->transition_queue);
++		init_completion(&gnss->dsp_acked);
+ 		gnss->initialized = true;
+ 	}
+ 	mutex_lock(&gnss->lock);
+@@ -378,8 +661,23 @@
+ }
+ static DEVICE_ATTR_RO(rx_delivery);
+ 
++static ssize_t dsp_ready_show(struct device *dev,
++			      struct device_attribute *attr, char *buf)
++{
++	struct mt6797_gnss_device *device = dev_get_drvdata(dev);
++	struct mtk_gnss *gnss = &device->endpoint;
++	ssize_t ret;
++
++	mutex_lock(&gnss->lock);
++	ret = sysfs_emit(buf, "%u\n", gnss->dsp_ready ? 1 : 0);
++	mutex_unlock(&gnss->lock);
++	return ret;
++}
++static DEVICE_ATTR_RO(dsp_ready);
++
+ static struct attribute *mt6797_gnss_attrs[] = {
+ 	&dev_attr_rx_delivery.attr,
++	&dev_attr_dsp_ready.attr,
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(mt6797_gnss);
+@@ -509,5 +807,6 @@
+ };
+ module_platform_driver(mt6797_gnss_driver);
+ 
++MODULE_FIRMWARE("mediatek/mt6797/gnss_dsp_6797.bin");
+ MODULE_DESCRIPTION("MediaTek CONSYS GNSS STP endpoint");
+ MODULE_LICENSE("GPL");
+--- a/include/linux/soc/mediatek/mtk-gnss.h
++++ b/include/linux/soc/mediatek/mtk-gnss.h
+@@ -10,6 +10,7 @@
+ #ifndef __LINUX_SOC_MEDIATEK_MTK_GNSS_H
+ #define __LINUX_SOC_MEDIATEK_MTK_GNSS_H
+ 
++#include <linux/completion.h>
+ #include <linux/mutex.h>
+ #include <linux/types.h>
+ #include <linux/wait.h>
+@@ -46,6 +47,23 @@
+ 	bool registered;
+ 	bool active;
+ 	bool faulted;
++	/*
++	 * DSP 固件引导：打开 /dev/gnss0 时由内核把 gnss_dsp_6797.bin 灌进 DSP
++	 * （boot header + 1400 字节分片 + 每片等 ACK），之后收到的字节才是
++	 * 每秒的测量帧。固件不在时退回"用户态自己灌镜像"的老办法。
++	 */
++	struct completion dsp_acked;
++	bool dsp_booting;
++	bool dsp_ready;
++	unsigned int dsp_wanted_id;
++	unsigned int dsp_wanted_seq;
++	unsigned int dsp_last_seq;
++	u8 dsp_ack[32];
++	unsigned int dsp_ack_length;
++	bool dsp_in_frame;
++	bool dsp_escaped;
++	bool dsp_marked;
++	unsigned int dsp_dropped;
+ 	/* Nonempty RX frame outcomes, preserved for this endpoint's lifetime. */
+ 	u64 rx_admitted_frames;
+ 	u64 rx_inactive_frames;
+--- a/drivers/gnss/core.c
++++ b/drivers/gnss/core.c
+@@ -334,6 +334,7 @@
+ 	[GNSS_TYPE_SIRF]	= "SiRF",
+ 	[GNSS_TYPE_UBX]		= "UBX",
+ 	[GNSS_TYPE_MTK]		= "MTK",
++	[GNSS_TYPE_MT6797]	= "MT6797",
+ };
+ 
+ static const char *gnss_type_name(const struct gnss_device *gdev)
+--- a/include/linux/gnss.h
++++ b/include/linux/gnss.h
+@@ -23,6 +23,7 @@
+ 	GNSS_TYPE_SIRF,
+ 	GNSS_TYPE_UBX,
+ 	GNSS_TYPE_MTK,
++	GNSS_TYPE_MT6797,
+ 
+ 	GNSS_TYPE_COUNT
+ };
+--- a/drivers/gnss/Makefile
++++ b/drivers/gnss/Makefile
+@@ -16,6 +16,8 @@
+ gnss-mtk-consys-y := mtk-consys.o
+ obj-$(CONFIG_GNSS_MTK_CONSYS_KUNIT_TEST) += mtk-consys-kunit-test.o
+ 
++gnss-mt6797-y := mt6797.o
++
+ obj-$(CONFIG_GNSS_SIRF_SERIAL)		+= gnss-sirf.o
+ gnss-sirf-y := sirf.o
+ 

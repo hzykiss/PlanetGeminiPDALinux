@@ -24,6 +24,21 @@ IMAGE    = os.path.join(IMGDIR, "dsp-image.bin")
 RUNDIR   = os.environ.get("GEMINI_GNSS_RUN", "/run/gemini-gnss")
 STATUS   = os.path.join(RUNDIR, "status")
 IMAGE_SHA = "898a5cca5aa3011d119a7c92a1c74720753a2b1c03e253cfd88bad4f8966f603"
+# 内核如果能从固件引导 DSP（drivers/gnss/mtk-consys.c 的 dsp_ready），
+# 本进程就不必自己灌镜像，只发每秒的 setup 帧并读测量帧。
+def kernel_booted():
+    """内核是不是已经自己引导过 DSP（drivers/gnss/mtk-consys.c 的 dsp_ready）。
+
+    设备名随 DT 走，本机是 18070000.consys:gnss，别写死。
+    """
+    import glob
+    for p in glob.glob("/sys/bus/platform/devices/*gnss*/dsp_ready"):
+        try:
+            if open(p).read().strip() == "1":
+                return True
+        except OSError:
+            pass
+    return False
 FRAG      = 1400
 HEADER_HEX = ("1a0000000000c301a502000000000078008004807b002c000000000005009d006f3c8889a2"
               "040000dc00c10028005c4a1e00c53728005c4a8f65070000002800ff008000470064005000"
@@ -226,15 +241,18 @@ def main():
     if os.path.exists(hp):
         hdr_hex = open(hp).read().strip().replace(" ", "")
     header = bytes.fromhex(hdr_hex)
-    try:
-        img = open(IMAGE, "rb").read()
-    except OSError:
-        state["note"] = "缺少 DSP 镜像：%s（用 gemini-gnss provision 配好）" % IMAGE; write_status()
-        log("缺少镜像 %s" % IMAGE); return 1
-    got = hashlib.sha256(img).hexdigest()
-    if got != IMAGE_SHA:
-        state["note"] = "镜像哈希不符（%s…），拒绝加载" % got[:12]; write_status()
-        log("镜像 sha256 不符"); return 1
+    booted = kernel_booted()
+    img = None
+    if not booted:
+        try:
+            img = open(IMAGE, "rb").read()
+        except OSError:
+            state["note"] = "缺少 DSP 镜像：%s（用 gemini-gnss provision 配好）" % IMAGE; write_status()
+            log("缺少镜像 %s" % IMAGE); return 1
+        got = hashlib.sha256(img).hexdigest()
+        if got != IMAGE_SHA:
+            state["note"] = "镜像哈希不符（%s…），拒绝加载" % got[:12]; write_status()
+            log("镜像 sha256 不符"); return 1
 
     stop = {"flag": False}
     def on_term(signum, frm):
@@ -260,32 +278,49 @@ def main():
     rd.start()
     time.sleep(0.3)
 
-    state["note"] = "正在灌镜像"; write_status()
-    write_all(fd, frame(0xfe08, header), time.time() + 5)
-    for _ in range(50):
-        if rd.got_header: break
-        time.sleep(0.1)
-    if not rd.got_header:
-        state["note"] = "DSP 没有回应 boot header（0xFE31）"; write_status()
-        log("boot header 无回应"); os.close(fd); return 1
+    # 内核是在 open() 里引导 DSP 的，所以这里必须再看一次：第一次 open 之前
+    # dsp_ready 还是 0，但如果内核刚把它引导起来，我们就不要再灌一遍镜像
+    # （再灌一遍会被 DSP 当成重复的 boot header，我们还会误判成"没回应"）。
+    if not booted and kernel_booted():
+        booted = True
+        log("内核在这次 open 里引导了 DSP（dsp_ready=1），跳过灌镜像")
 
-    nfrag = (len(img) + FRAG - 1) // FRAG
-    for i in range(nfrag):
-        seq = i + 1
-        part = img[i*FRAG:(i+1)*FRAG]
-        pl = struct.pack("<H", seq) + part
-        ok = False
-        for _ in range(5):
-            write_all(fd, frame(0xfe0c, pl), time.time() + 2)
-            t0 = time.time()
-            while time.time() - t0 < 1.5:
-                if rd.acks.get(seq): ok = True; break
-                time.sleep(0.004)
-            if ok: break
-        if not ok:
-            state["note"] = "分片 %d/%d 没有 ACK" % (seq, nfrag); write_status()
-            log("分片 %d 失败" % seq); os.close(fd); return 1
-    state["note"] = "镜像已灌入，运行中"; state["active"] = 1; write_status()
+    if booted:
+        log("内核已从固件引导 DSP（dsp_ready=1），跳过灌镜像")
+        state["note"] = "内核已引导 DSP"
+        write_status()
+    else:
+        state["note"] = "正在灌镜像"; write_status()
+
+    if not booted:
+        write_all(fd, frame(0xfe08, header), time.time() + 5)
+        for _ in range(50):
+            if rd.got_header: break
+            time.sleep(0.1)
+        if not rd.got_header:
+            state["note"] = "DSP 没有回应 boot header（0xFE31）"; write_status()
+            log("boot header 无回应"); os.close(fd); return 1
+
+        nfrag = (len(img) + FRAG - 1) // FRAG
+        for i in range(nfrag):
+            seq = i + 1
+            part = img[i*FRAG:(i+1)*FRAG]
+            pl = struct.pack("<H", seq) + part
+            ok = False
+            for _ in range(5):
+                write_all(fd, frame(0xfe0c, pl), time.time() + 2)
+                t0 = time.time()
+                while time.time() - t0 < 1.5:
+                    if rd.acks.get(seq): ok = True; break
+                    time.sleep(0.004)
+                if ok: break
+            if not ok:
+                state["note"] = "分片 %d/%d 没有 ACK" % (seq, nfrag); write_status()
+                log("分片 %d 失败" % seq); os.close(fd); return 1
+        state["note"] = "镜像已灌入，运行中"
+    else:
+        state["note"] = "内核已引导 DSP，运行中"
+    state["active"] = 1; write_status()
 
     for h in SETUP:
         write_all(fd, frame(0xfe05, bytes.fromhex(h)), time.time() + 2)

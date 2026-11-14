@@ -339,6 +339,19 @@ if [ -f "$_gnss_img" ]; then
 else
 	warn "GNSS：构建机上没有 DSP 镜像（$HOME/gemini-gnss/dsp-image.bin），本次镜像不带数据面"
 fi
+# 同一份镜像再拼成内核固件（header + 镜像）：打开 /dev/gnss0 时由
+# drivers/gnss/mtk-consys.c 引导 DSP，用户态就不必自己灌镜像。
+# 文件由宿主的 scripts/60-rootfs.sh 用 tools/gnss-dsp-firmware.py 生成（容器里没有
+# python3），经 /out 挂进来，这里只负责装到位。
+if [ -f /out/gnss_dsp_6797.bin ]; then
+	install -d -m 755 "$ROOT/lib/firmware/mediatek/mt6797"
+	install -m 644 /out/gnss_dsp_6797.bin \
+		"$ROOT/lib/firmware/mediatek/mt6797/gnss_dsp_6797.bin"
+	say "GNSS：内核固件 gnss_dsp_6797.bin 已装（$(stat -c %s \
+		"$ROOT/lib/firmware/mediatek/mt6797/gnss_dsp_6797.bin") 字节）"
+else
+	warn "GNSS：没有 /out/gnss_dsp_6797.bin，内核不会自己引导 DSP（仍然可用户态灌镜像）"
+fi
 
 # ===========================================================================
 # FM 收音机的 MT6631 DSP 补丁与系数（厂商文件，仓库里不存）。linux-firmware 也

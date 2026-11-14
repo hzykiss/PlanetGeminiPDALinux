@@ -705,6 +705,29 @@
 		};
 	};
 
+	/*
+	 * Bluetooth 语音（CVSD/mSBC）不走 HCI，编好的包放在 CONSYS 的 SRAM 里，
+	 * 由 btcvsd 在 SRAM 和一条 PCM 之间搬。地址/中断/offset 取自 gemian 的
+	 * 3.18 dtsi（btcvsd@10001000）：INFRA 走 syscon，PKV 0x18000000，
+	 * SRAM bank2 0x18080000，中断 GIC_SPI 286。
+	 */
+	btcvsd: bluetooth-voice@18000000 {
+		compatible = "mediatek,mtk-btcvsd-snd";
+		reg = <0 0x18000000 0 0x10000>,
+		      <0 0x18080000 0 0x8000>;
+		interrupts = <GIC_SPI 286 IRQ_TYPE_LEVEL_LOW>;
+		mediatek,infracfg = <&infrasys>;
+		/* INFRA MISC / conn_bt_cvsd_mask / mcu read / write / packet indicator */
+		mediatek,offset = <0xf00 0x800 0xfd0 0xfd4 0xfd8>;
+		status = "okay";
+	};
+
+	bluetooth-voice-sound {
+		compatible = "mediatek,mt6797-btcvsd-sound";
+		mediatek,platform = <&btcvsd>;
+		status = "okay";
+	};
+
 	consys_emi_mpu: emi-mpu@10203000 {
 		compatible = "mediatek,mt6797-consys-emi-mpu";
 		reg = <0 0x10203000 0 0x1000>,

@@ -1,0 +1,388 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 11:30:00 +0800
+Subject: [PATCH] ASoC mediatek add the MT6797 Bluetooth voice path
+
+ASoC: mediatek: MT6797 的蓝牙语音不经过 HCI：编好的 CVSD 包放在 CONSYS 的 SRAM
+里，btcvsd 在 SRAM 和一条 PCM 之间搬。带上上游 0527/0531/0537/0538/0540 的
+修整（先映射再申请中断、关中断前先关唤醒门、不给核心补静音、无流时回 idle、
+例行等待不再告警）和 0528 的新声卡。
+---
+
+--- a/sound/soc/mediatek/common/mtk-btcvsd.c
++++ b/sound/soc/mediatek/common/mtk-btcvsd.c
+@@ -7,7 +7,7 @@
+ 
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+-#include <linux/of_address.h>
++#include <linux/platform_device.h>
+ #include <linux/sched/clock.h>
+ 
+ #include <sound/soc.h>
+@@ -114,6 +114,7 @@
+ 	struct regmap *infra;
+ 	void __iomem *bt_pkv_base;
+ 	void __iomem *bt_sram_bank2_base;
++	void *silence_area;
+ 
+ 	unsigned int infra_misc_offset;
+ 	unsigned int conn_bt_cvsd_mask;
+@@ -657,10 +658,10 @@
+ 		t2 = t2 - t1; /* in ns (10^9) */
+ 
+ 		if (t2 > timeout_limit) {
+-			dev_warn(bt->dev, "%s(), stream %d, timeout %llu, limit %llu, ret %d, flag %d\n",
+-				 __func__, bt_stream->stream,
+-				 t2, timeout_limit, ret,
+-				 bt_stream->wait_flag);
++			dev_dbg(bt->dev, "%s(), stream %d, timeout %llu, limit %llu, ret %d, flag %d\n",
++				__func__, bt_stream->stream,
++				t2, timeout_limit, ret,
++				bt_stream->wait_flag);
+ 		}
+ 
+ 		if (ret < 0) {
+@@ -677,11 +678,13 @@
+ 		} else if (ret == 0) {
+ 			/* conidtion is false after timeout */
+ 			max_timeout_trial--;
+-			dev_warn(bt->dev, "%s(), stream %d, error, timeout, condition is false, trial left %d\n",
+-				 __func__,
+-				 bt_stream->stream, max_timeout_trial);
++			dev_dbg(bt->dev, "%s(), stream %d, timeout, condition is false, trial left %d\n",
++				__func__,
++				bt_stream->stream, max_timeout_trial);
+ 
+ 			if (max_timeout_trial <= 0) {
++				dev_warn_ratelimited(bt->dev, "%s(), stream %d, no interrupt\n",
++						     __func__, bt_stream->stream);
+ 				bt_stream->timeout = 1;
+ 				return -ETIME;
+ 			}
+@@ -849,12 +852,13 @@
+ }
+ 
+ /* pcm ops */
++#define BTCVSD_BUFFER_BYTES_MAX (24 * 1024)
++
+ static const struct snd_pcm_hardware mtk_btcvsd_hardware = {
+-	.info = (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_INTERLEAVED |
+-		 SNDRV_PCM_INFO_RESUME),
++	.info = (SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_RESUME),
+ 	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+-	.buffer_bytes_max = 24 * 1024,
+-	.period_bytes_max = 24 * 1024,
++	.buffer_bytes_max = BTCVSD_BUFFER_BYTES_MAX,
++	.period_bytes_max = BTCVSD_BUFFER_BYTES_MAX,
+ 	.periods_min = 2,
+ 	.periods_max = 16,
+ 	.fifo_size = 0,
+@@ -910,6 +914,9 @@
+ 	}
+ 
+ 	substream->runtime->dma_bytes = params_buffer_bytes(hw_params);
++	/* Data goes through copy; only the core's silence fill lands here. */
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++		substream->runtime->dma_area = bt->silence_area;
+ 	return 0;
+ }
+ 
+@@ -918,8 +925,10 @@
+ {
+ 	struct mtk_btcvsd_snd *bt = snd_soc_component_get_drvdata(component);
+ 
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+ 		btcvsd_tx_clean_buffer(bt);
++		substream->runtime->dma_area = NULL;
++	}
+ 
+ 	return 0;
+ }
+@@ -1077,9 +1086,12 @@
+ 	if (ucontrol->value.integer.value[0]) {
+ 		mtk_btcvsd_snd_set_state(bt, bt->tx, BT_SCO_STATE_LOOPBACK);
+ 		mtk_btcvsd_snd_set_state(bt, bt->rx, BT_SCO_STATE_LOOPBACK);
+-	} else {
+-		mtk_btcvsd_snd_set_state(bt, bt->tx, BT_SCO_STATE_RUNNING);
+-		mtk_btcvsd_snd_set_state(bt, bt->rx, BT_SCO_STATE_RUNNING);
++	} else if (bt->tx->state == BT_SCO_STATE_LOOPBACK) {
++		/* A stream with nobody behind it would open the gate for good. */
++		mtk_btcvsd_snd_set_state(bt, bt->tx, bt->tx->substream ?
++					 BT_SCO_STATE_RUNNING : BT_SCO_STATE_IDLE);
++		mtk_btcvsd_snd_set_state(bt, bt->rx, bt->rx->substream ?
++					 BT_SCO_STATE_RUNNING : BT_SCO_STATE_IDLE);
+ 	}
+ 	return 0;
+ }
+@@ -1259,6 +1271,18 @@
+ 	.copy		= mtk_pcm_btcvsd_copy,
+ };
+ 
++static void __iomem *mtk_btcvsd_map(struct platform_device *pdev, unsigned int index)
++{
++	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, index);
++
++	return res ? devm_ioremap(&pdev->dev, res->start, resource_size(res)) : NULL;
++}
++
++static void mtk_btcvsd_close_gate(void *data)
++{
++	mtk_btcvsd_snd_irq_disable(data);
++}
++
+ static int mtk_btcvsd_snd_probe(struct platform_device *pdev)
+ {
+ 	int ret;
+@@ -1283,6 +1307,11 @@
+ 	if (!btcvsd->tx)
+ 		return -ENOMEM;
+ 
++	btcvsd->silence_area = devm_kzalloc(btcvsd->dev, BTCVSD_BUFFER_BYTES_MAX,
++					    GFP_KERNEL);
++	if (!btcvsd->silence_area)
++		return -ENOMEM;
++
+ 	spin_lock_init(&btcvsd->tx_lock);
+ 	spin_lock_init(&btcvsd->rx_lock);
+ 
+@@ -1292,33 +1321,22 @@
+ 	mtk_btcvsd_snd_tx_init(btcvsd);
+ 	mtk_btcvsd_snd_rx_init(btcvsd);
+ 
+-	/* irq */
+ 	irq_id = platform_get_irq(pdev, 0);
+ 	if (irq_id <= 0)
+ 		return irq_id < 0 ? irq_id : -ENXIO;
+-
+-	ret = devm_request_irq(dev, irq_id, mtk_btcvsd_snd_irq_handler,
+-			       IRQF_TRIGGER_LOW, "BTCVSD_ISR_Handle",
+-			       (void *)btcvsd);
+-	if (ret) {
+-		dev_err(dev, "could not request_irq for BTCVSD_ISR_Handle\n");
+-		return ret;
+-	}
+-
+ 	btcvsd->irq_id = irq_id;
+ 
+ 	/* iomap */
+-	btcvsd->bt_pkv_base = of_iomap(dev->of_node, 0);
++	btcvsd->bt_pkv_base = mtk_btcvsd_map(pdev, 0);
+ 	if (!btcvsd->bt_pkv_base) {
+ 		dev_err(dev, "iomap bt_pkv_base fail\n");
+ 		return -EIO;
+ 	}
+ 
+-	btcvsd->bt_sram_bank2_base = of_iomap(dev->of_node, 1);
++	btcvsd->bt_sram_bank2_base = mtk_btcvsd_map(pdev, 1);
+ 	if (!btcvsd->bt_sram_bank2_base) {
+ 		dev_err(dev, "iomap bt_sram_bank2_base fail\n");
+-		ret = -EIO;
+-		goto unmap_pkv_err;
++		return -EIO;
+ 	}
+ 
+ 	btcvsd->infra = syscon_regmap_lookup_by_phandle(dev->of_node,
+@@ -1326,8 +1344,7 @@
+ 	if (IS_ERR(btcvsd->infra)) {
+ 		dev_err(dev, "cannot find infra controller: %ld\n",
+ 			PTR_ERR(btcvsd->infra));
+-		ret = PTR_ERR(btcvsd->infra);
+-		goto unmap_bank2_err;
++		return PTR_ERR(btcvsd->infra);
+ 	}
+ 
+ 	/* get offset */
+@@ -1336,7 +1353,7 @@
+ 					 ARRAY_SIZE(offset));
+ 	if (ret) {
+ 		dev_warn(dev, "%s(), get offset fail, ret %d\n", __func__, ret);
+-		goto unmap_bank2_err;
++		return ret;
+ 	}
+ 	btcvsd->infra_misc_offset = offset[0];
+ 	btcvsd->conn_bt_cvsd_mask = offset[1];
+@@ -1351,30 +1368,25 @@
+ 	btcvsd->bt_reg_ctl = btcvsd->bt_pkv_base +
+ 			     btcvsd->cvsd_packet_indicator;
+ 
+-	/* init state */
+-	mtk_btcvsd_snd_set_state(btcvsd, btcvsd->tx, BT_SCO_STATE_IDLE);
+-	mtk_btcvsd_snd_set_state(btcvsd, btcvsd->rx, BT_SCO_STATE_IDLE);
+-
+-	ret = devm_snd_soc_register_component(dev, &mtk_btcvsd_snd_platform,
+-					      NULL, 0);
++	/* Both streams are idle: the gate stays closed and the interrupt off until one opens. */
++	mtk_btcvsd_snd_irq_disable(btcvsd);
++	btcvsd->irq_disabled = 1;
++
++	ret = devm_request_irq(dev, irq_id, mtk_btcvsd_snd_irq_handler,
++			       IRQF_TRIGGER_LOW | IRQF_NO_AUTOEN, "BTCVSD_ISR_Handle",
++			       (void *)btcvsd);
++	if (ret) {
++		dev_err(dev, "could not request_irq for BTCVSD_ISR_Handle\n");
++		return ret;
++	}
++
++	/* Runs before the interrupt is freed and the windows are unmapped. */
++	ret = devm_add_action_or_reset(dev, mtk_btcvsd_close_gate, btcvsd);
+ 	if (ret)
+-		goto unmap_bank2_err;
+-
+-	return 0;
+-
+-unmap_bank2_err:
+-	iounmap(btcvsd->bt_sram_bank2_base);
+-unmap_pkv_err:
+-	iounmap(btcvsd->bt_pkv_base);
+-	return ret;
+-}
+-
+-static void mtk_btcvsd_snd_remove(struct platform_device *pdev)
+-{
+-	struct mtk_btcvsd_snd *btcvsd = dev_get_drvdata(&pdev->dev);
+-
+-	iounmap(btcvsd->bt_pkv_base);
+-	iounmap(btcvsd->bt_sram_bank2_base);
++		return ret;
++
++	return devm_snd_soc_register_component(dev, &mtk_btcvsd_snd_platform,
++					       NULL, 0);
+ }
+ 
+ static const struct of_device_id mtk_btcvsd_snd_dt_match[] = {
+@@ -1389,7 +1401,6 @@
+ 		.of_match_table = mtk_btcvsd_snd_dt_match,
+ 	},
+ 	.probe = mtk_btcvsd_snd_probe,
+-	.remove = mtk_btcvsd_snd_remove,
+ };
+ 
+ module_platform_driver(mtk_btcvsd_snd_driver);
+--- a/sound/soc/mediatek/Kconfig
++++ b/sound/soc/mediatek/Kconfig
+@@ -64,6 +64,15 @@
+ 	  This adds ASoC driver for Mediatek MT6797 boards
+ 	  with the MT6351 codecs.
+ 	  Select Y if you have such device.
++	  If unsure select "N".
++
++config SND_SOC_MT6797_BTCVSD
++	tristate "ASoC card for the MT6797 Bluetooth voice path"
++	depends on SND_SOC_MT6797
++	select SND_SOC_MTK_BTCVSD
++	help
++	  This adds a sound card for the Bluetooth voice path on Mediatek
++	  MT6797 boards, which moves coded packets through CONSYS memory.
+ 	  If unsure select "N".
+ 
+ config SND_SOC_MT7986
+--- a/sound/soc/mediatek/mt6797/Makefile
++++ b/sound/soc/mediatek/mt6797/Makefile
+@@ -13,3 +13,4 @@
+ 
+ # machine driver
+ obj-$(CONFIG_SND_SOC_MT6797_MT6351) += mt6797-mt6351.o
++obj-$(CONFIG_SND_SOC_MT6797_BTCVSD) += mt6797-btcvsd.o
+diff --git a/sound/soc/mediatek/mt6797/mt6797-btcvsd.c b/sound/soc/mediatek/mt6797/mt6797-btcvsd.c
+new file mode 100644
+--- /dev/null
++++ b/sound/soc/mediatek/mt6797/mt6797-btcvsd.c
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The MT6797 Bluetooth voice path: btcvsd moves coded packets between the CONSYS
++ * SRAM and one PCM device. A card of its own keeps the main audio card independent.
++ */
++
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <sound/soc.h>
++
++SND_SOC_DAILINK_DEFS(btcvsd,
++		     DAILINK_COMP_ARRAY(COMP_DUMMY()),
++		     DAILINK_COMP_ARRAY(COMP_DUMMY()),
++		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++static struct snd_soc_dai_link mt6797_btcvsd_link = {
++	.name = "BTCVSD",
++	.stream_name = "BTCVSD",
++	SND_SOC_DAILINK_REG(btcvsd),
++};
++
++static struct snd_soc_card mt6797_btcvsd_card = {
++	.name = "mt6797-btcvsd",
++	.owner = THIS_MODULE,
++	.dai_link = &mt6797_btcvsd_link,
++	.num_links = 1,
++};
++
++static int mt6797_btcvsd_probe(struct platform_device *pdev)
++{
++	struct snd_soc_card *card = &mt6797_btcvsd_card;
++	struct device_node *platform;
++	int ret;
++
++	card->dev = &pdev->dev;
++	platform = of_parse_phandle(pdev->dev.of_node, "mediatek,platform", 0);
++	if (!platform)
++		return dev_err_probe(&pdev->dev, -EINVAL, "no mediatek,platform\n");
++	mt6797_btcvsd_link.platforms->of_node = platform;
++	ret = devm_snd_soc_register_card(&pdev->dev, card);
++	of_node_put(platform);
++	return ret;
++}
++
++static const struct of_device_id mt6797_btcvsd_match[] = {
++	{ .compatible = "mediatek,mt6797-btcvsd-sound" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, mt6797_btcvsd_match);
++
++static struct platform_driver mt6797_btcvsd_driver = {
++	.driver = {
++		.name = "mt6797-btcvsd",
++		.of_match_table = mt6797_btcvsd_match,
++	},
++	.probe = mt6797_btcvsd_probe,
++};
++module_platform_driver(mt6797_btcvsd_driver);
++
++MODULE_DESCRIPTION("MT6797 Bluetooth voice sound card");
++MODULE_LICENSE("GPL");
+diff --git a/Documentation/devicetree/bindings/sound/mediatek,mt6797-btcvsd-sound.yaml b/Documentation/devicetree/bindings/sound/mediatek,mt6797-btcvsd-sound.yaml
+new file mode 100644
+--- /dev/null
++++ b/Documentation/devicetree/bindings/sound/mediatek,mt6797-btcvsd-sound.yaml
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/sound/mediatek,mt6797-btcvsd-sound.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6797 Bluetooth voice sound card
++
++maintainers:
++  - Julien Etienne <julien.etienne@gmail.com>
++
++properties:
++  compatible:
++    const: mediatek,mt6797-btcvsd-sound
++
++  mediatek,platform:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: The mediatek,mtk-btcvsd-snd node.
++
++required:
++  - compatible
++  - mediatek,platform
++
++additionalProperties: false
++
++examples:
++  - |
++    sound {
++        compatible = "mediatek,mt6797-btcvsd-sound";
++        mediatek,platform = <&btcvsd>;
++    };

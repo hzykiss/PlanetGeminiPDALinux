@@ -54,6 +54,15 @@ if [ -f "$HOME/gemini-gnss/dsp-image.bin" ]; then
 	GNSS_MOUNT="-v $HOME/gemini-gnss:/gnss:ro"
 	GNSS_ENV="-e GNSS_IMAGE=/gnss/dsp-image.bin"
 	log "GNSS：把 $HOME/gemini-gnss/dsp-image.bin 一起烤进镜像"
+	# 内核固件（header + 镜像）在宿主拼，容器里没有 python3。
+	mkdir -p "$PWD/$OUT_DIR"
+	if python3 "$PWD/tools/gnss-dsp-firmware.py" \
+	     "$PWD/$OUT_DIR/gnss_dsp_6797.bin" >/dev/null 2>&1; then
+		log "GNSS：内核固件 gnss_dsp_6797.bin 已生成（$(stat -c %s \
+			"$PWD/$OUT_DIR/gnss_dsp_6797.bin") 字节）"
+	else
+		log "GNSS：内核固件拼装失败（tools/gnss-dsp-firmware.py）"
+	fi
 else
 	log "GNSS：宿主没有 ~/gemini-gnss/dsp-image.bin，镜像不带数据面（gemini-gnss provision 可补）"
 fi

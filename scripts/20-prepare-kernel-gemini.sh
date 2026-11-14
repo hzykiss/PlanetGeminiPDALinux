@@ -89,6 +89,12 @@ install_bc_if_needed
 #        panel 8bpc（0500 的一部分）、矩阵键盘一次数组读 + ghost filter
 #        （0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、
 #        musb/phy 卫生（0607/0616）
+#   0086 Bluetooth 语音（btcvsd）：CONSYS SRAM ↔ PCM，上游 0527/0528/0531/
+#        0537/0538/0540
+#   0087 fusb301：状态更新加锁、sleep PM ops（醒来补读）、shutdown/remove 留在
+#        sink、sink-only 口看到 sink 按拔出（上游 0595/0597/0623/0624/0631 的语义）
+#   0088 GNSS：内核从 gnss_dsp_6797.bin 引导 DSP（上游 0636 的做法，接在我们
+#        自己的 CONSYS GNSS 客户端上）
 
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
@@ -187,7 +193,10 @@ for p in \
 	patches/kernel/0082-dt-bindings-input-document-needs-ghost-filter.patch \
 	patches/kernel/0083-mmc-mtk-sd-power-the-card-off-for-real.patch \
 	patches/kernel/0084-usb-mtu3-let-a-suspended-bus-suspend-the-system.patch \
-	patches/kernel/0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch; do
+	patches/kernel/0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch \
+	patches/kernel/0086-ASoC-mediatek-add-the-MT6797-Bluetooth-voice-path.patch \
+	patches/kernel/0087-usb-typec-fusb301-lock-and-stop-the-status-reader.patch \
+	patches/kernel/0088-gnss-boot-the-MT6797-DSP-from-its-firmware-file.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

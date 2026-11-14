@@ -529,6 +529,9 @@ patch 0082-dt-bindings-input-document-needs-ghost-filter.patch
 patch 0083-mmc-mtk-sd-power-the-card-off-for-real.patch
 patch 0084-usb-mtu3-let-a-suspended-bus-suspend-the-system.patch
 patch 0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch
+patch 0086-ASoC-mediatek-add-the-MT6797-Bluetooth-voice-path.patch
+patch 0087-usb-typec-fusb301-lock-and-stop-the-status-reader.patch
+patch 0088-gnss-boot-the-MT6797-DSP-from-its-firmware-file.patch
 
 <!-- MANIFEST-END -->
 
