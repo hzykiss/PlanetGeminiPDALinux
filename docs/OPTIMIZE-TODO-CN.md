@@ -1756,3 +1756,20 @@ only 128 channels`。给 WirePlumber 加规则按设备名忽略这张卡
 `@@ -0,0 +1,N @@` 头，只有内容行 —— `patch` 无法在干净树上应用它们（当前树里文件
 已存在所以一直被"already applied"掩盖）。已统一补上 hunk 头并逐一校验内容与树内
 文件逐字节一致。**以后用脚本生成新文件补丁必须带 hunk 头。**
+
+### 35.6 顺带查出来的一个真问题：suspend 时音频电源域关不掉
+
+`journalctl -k` 里每次 s2idle 都有：
+
+```
+mtk-scpsys 10006000.power-controller: Failed to power off domain audio at SRAM acknowledge: -110
+```
+
+**A/B 验过不是 0100 的门控造成的**：把 `mt6797-gate-unused` 卸掉（门控恢复原样）再
+跑一次 `gemini-suspend test 20`，该错误照样出现（计数 1 → 2）。也就是说 AUDIO 电源域
+在挂起时 SRAM PDN 一直不 ack，音频子系统在 s2idle 期间实际仍带电 —— 这是休眠电流
+里的一块（也是"合盖续航"没量之前就存在的旧账）。
+
+下一步：确认 AUDIO 域 `ctl_offs`/SRAM 位与 `clk_id`（`mtk-scpsys.c` 里 MT6797 的
+`audio` 条目），以及挂起前 AFE 是否还有 memif/hostless 在用（FM 桥、通话）——
+`wifi_settle` 那样的"等设备安静下来再睡"也可能是必要的。
