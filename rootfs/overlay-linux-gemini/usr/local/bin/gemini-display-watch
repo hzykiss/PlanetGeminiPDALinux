@@ -29,6 +29,10 @@ f="$DIR/$ts.txt"
     cat /sys/kernel/debug/mtk_dsi_regs 2>/dev/null | sed 's/^/  /'
     echo "-- DSI/panel 相关内核日志（最近 40 条）"
     journalctl -k -b --no-pager 2>/dev/null | grep -aiE "dsi|nt36672e|HFP \+ HBP" | tail -40 | cut -c1-160 | sed 's/^/  /'
+    echo "-- KWin 认知的输出状态（Enabled/Geometry，supportInformation）"
+    runuser -u gemini -- env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus \
+        busctl --user call org.kde.KWin /KWin org.kde.KWin supportInformation 2>/dev/null | \
+        sed 's/\\n/\n/g' | grep -aA 9 '^Screens' | sed 's/^/  /'
     echo "-- 会话"
     echo "  kwin=$(systemctl --user --machine=gemini@.host is-active plasma-kwin_wayland 2>/dev/null) shell=$(systemctl --user --machine=gemini@.host is-active plasma-plasmashell 2>/dev/null)"
 } > "$f" 2>&1
