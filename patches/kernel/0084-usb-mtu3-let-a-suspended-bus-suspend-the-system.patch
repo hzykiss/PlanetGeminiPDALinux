@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 09:30:00 +0800
+Subject: [PATCH] usb mtu3 let a suspended bus suspend the system
+
+usb: mtu3: 总线已 suspend（主机在睡，或 PHY 强制 session valid 看不到 VBUS
+掉电的拔线）时不再否决挂起。上游 0632（本机版本把条件收在 PMSG_IS_AUTO 上）。
+---
+
+--- a/drivers/usb/mtu3/mtu3.h
++++ b/drivers/usb/mtu3/mtu3.h
+@@ -374,6 +374,8 @@
+ 	unsigned delayed_status:1;
+ 	unsigned gen2cp:1;
+ 	unsigned connected:1;
++	/* 总线处于 suspend（睡眠的主机，或看不到 VBUS 掉电的拔线）。 */
++	unsigned bus_suspended:1;
+ 	unsigned async_callbacks:1;
+ 	unsigned separate_fifo:1;
+ 
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -1127,8 +1127,11 @@
+ 	if (!mtu->gadget_driver)
+ 		return 0;
+ 
+-	/* Prevent runtime suspend when active connection exists */
+-	if (mtu->connected && PMSG_IS_AUTO(msg))
++	/*
++	 * 有活动连接时不让运行时挂起；但"总线已经 suspend"（主机在睡，或 PHY
++	 * 强制 session valid、看不到 VBUS 掉电的拔线）不算活动，系统可以跟着睡。
++	 */
++	if (mtu->connected && !mtu->bus_suspended && PMSG_IS_AUTO(msg))
+ 		return -EBUSY;
+ 
+ 	/* Perform soft disconnect for system suspend */
+--- a/drivers/usb/mtu3/mtu3_gadget.c
++++ b/drivers/usb/mtu3/mtu3_gadget.c
+@@ -729,6 +729,7 @@
+ void mtu3_gadget_resume(struct mtu3 *mtu)
+ {
+ 	dev_dbg(mtu->dev, "gadget RESUME\n");
++	mtu->bus_suspended = 0;
+ 	if (mtu->async_callbacks && mtu->gadget_driver && mtu->gadget_driver->resume) {
+ 		spin_unlock(&mtu->lock);
+ 		mtu->gadget_driver->resume(&mtu->g);
+@@ -740,6 +741,7 @@
+ void mtu3_gadget_suspend(struct mtu3 *mtu)
+ {
+ 	dev_dbg(mtu->dev, "gadget SUSPEND\n");
++	mtu->bus_suspended = 1;
+ 	if (mtu->async_callbacks && mtu->gadget_driver && mtu->gadget_driver->suspend) {
+ 		spin_unlock(&mtu->lock);
+ 		mtu->gadget_driver->suspend(&mtu->g);

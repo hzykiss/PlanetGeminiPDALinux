@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 09:30:00 +0800
+Subject: [PATCH] Input matrix_keypad one array read and the ghost filter
+
+Input: matrix_keypad: 一次 gpiod_get_array_value_cansleep 读全部行（AW9523 上
+每列从 8 次 i2c 变 1 次）；轮询模式下不再一直把列拉高；可选 ghost filter
+（矩形幽灵键整帧丢弃）。对应上游 0362/0363/0364/0365。
+---
+
+--- a/drivers/input/keyboard/matrix_keypad.c
++++ b/drivers/input/keyboard/matrix_keypad.c
+@@ -66,6 +66,7 @@
+ 	unsigned int poll_interval_ms;
+ 	unsigned int idle_scans;
+ 	bool drive_inactive_cols;
++	bool needs_ghost_filter;
+ 
+ 	struct gpio_desc *row_gpios[MATRIX_MAX_ROWS];
+ 	unsigned int num_row_gpios;
+@@ -119,11 +120,6 @@
+ 		fsleep(keypad->all_cols_on_delay_us);
+ }
+ 
+-static bool row_asserted(struct matrix_keypad *keypad, int row)
+-{
+-	return gpiod_get_value_cansleep(keypad->row_gpios[row]);
+-}
+-
+ static void enable_row_irqs(struct matrix_keypad *keypad)
+ {
+ 	int i;
+@@ -146,14 +142,53 @@
+ 		disable_irq_nosync(keypad->row_irqs[i]);
+ }
+ 
+-static uint32_t read_row_state(struct matrix_keypad *keypad)
+-{
+-	int row;
+-	u32 row_state = 0;
+-
+-	for (row = 0; row < keypad->num_row_gpios; row++)
+-		row_state |= row_asserted(keypad, row) ? BIT(row) : 0;
+-	return row_state;
++/*
++ * Read all rows with one array call, so that a GPIO provider that implements
++ * get_multiple() (an I2C expander, for example) is accessed once per column
++ * rather than once per row.  On the Gemini the keyboard sits behind an AW9523
++ * on i2c-6, and this is what makes a full scan 7 i2c transactions instead of
++ * 7 * 8.
++ */
++static int read_row_state(struct matrix_keypad *keypad, u32 *row_state)
++{
++	DECLARE_BITMAP(values, MATRIX_MAX_ROWS) = { };
++	int err;
++
++	err = gpiod_get_array_value_cansleep(keypad->num_row_gpios,
++					     keypad->row_gpios, NULL, values);
++	*row_state = err ? 0 : values[0];
++
++	return err;
++}
++
++/*
++ * Without a diode per key, three pressed keys on the corners of a rectangle
++ * also connect the fourth corner, which then reads as pressed.  Two columns
++ * that share more than one pressed row form such a rectangle.  Only positions
++ * that carry a key count; a phantom where there is no key reports nothing.
++ */
++static bool matrix_keypad_has_ghosting(struct matrix_keypad *keypad,
++				       const u32 *state)
++{
++	const unsigned short *keycodes = keypad->input_dev->keycode;
++	u32 keys[MATRIX_MAX_COLS];
++	int row, col, other, code;
++
++	for (col = 0; col < keypad->num_col_gpios; col++) {
++		keys[col] = 0;
++		for (row = 0; row < keypad->num_row_gpios; row++) {
++			code = MATRIX_SCAN_CODE(row, col, keypad->row_shift);
++			if ((state[col] & BIT(row)) &&
++			    keycodes[code] != KEY_RESERVED)
++				keys[col] |= BIT(row);
++		}
++
++		for (other = 0; other < col; other++)
++			if (hweight32(keys[col] & keys[other]) > 1)
++				return true;
++	}
++
++	return false;
+ }
+ 
+ /*
+@@ -169,10 +204,11 @@
+ 	int row, col, code;
+ 	u32 init_row_state, new_row_state;
+ 	bool active;
++	int err = 0;
+ 
+ 	/* read initial row state to detect changes between scan */
+ 	if (!keypad->poll_interval_ms)
+-		init_row_state = read_row_state(keypad);
++		read_row_state(keypad, &init_row_state);
+ 
+ 	/* de-activate all columns for scanning */
+ 	activate_all_cols(keypad, false);
+@@ -182,16 +218,22 @@
+ 
+ 	for (row = 0; row < keypad->num_row_gpios; row++)
+ 		gpiod_direction_input(keypad->row_gpios[row]);
++	/* A failed array read means no key: the next scan retries. */
+ 
+ 	/* assert each column and read the row status out */
+ 	for (col = 0; col < keypad->num_col_gpios; col++) {
+ 
+ 		activate_col(keypad, col, true);
+ 
+-		new_state[col] = read_row_state(keypad);
++		err = read_row_state(keypad, &new_state[col]);
+ 
+ 		activate_col(keypad, col, false);
+ 	}
++
++	/* an ambiguous scan reports nothing until a key is released */
++	if (keypad->needs_ghost_filter &&
++	    matrix_keypad_has_ghosting(keypad, new_state))
++		goto out;
+ 
+ 	for (col = 0; col < keypad->num_col_gpios; col++) {
+ 		uint32_t bits_changed;
+@@ -219,10 +261,16 @@
+ 
+ 	memcpy(keypad->last_key_state, new_state, sizeof(new_state));
+ 
+-	activate_all_cols(keypad, true);
+-
++out:
+ 	if (keypad->poll_interval_ms) {
+ 		unsigned int delay = keypad->poll_interval_ms;
++
++		/*
++		 * Columns are only held active between scans so that a key press
++		 * can raise a row interrupt.  Polling needs no such interrupt,
++		 * so leave them inactive until the next scan (fewer writes on
++		 * an I2C expander).
++		 */
+ 
+ 		if (active) {
+ 			keypad->idle_scans = 0;
+@@ -243,6 +291,8 @@
+ 		return;
+ 	}
+ 
++	activate_all_cols(keypad, true);
++
+ 	/* Enable IRQs again */
+ 	scoped_guard(spinlock_irq, &keypad->lock) {
+ 		keypad->scan_pending = false;
+@@ -250,7 +300,7 @@
+ 	}
+ 
+ 	/* read new row state and detect if value has changed */
+-	new_row_state = read_row_state(keypad);
++	read_row_state(keypad, &new_row_state);
+ 	if (init_row_state != new_row_state) {
+ 		guard(spinlock_irq)(&keypad->lock);
+ 		if (unlikely(keypad->scan_pending || keypad->stopped))
+@@ -526,6 +576,8 @@
+ 				 &keypad->all_cols_on_delay_us);
+ 	device_property_read_u32(&pdev->dev, "poll-interval",
+ 				 &keypad->poll_interval_ms);
++	keypad->needs_ghost_filter =
++		device_property_read_bool(&pdev->dev, "needs-ghost-filter");
+ 
+ 	if (poll_override) {
+ 		if (poll_override < 0)

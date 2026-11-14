@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 09:30:00 +0800
+Subject: [PATCH] drm panel nt36672e declare 8 bpc so the dither stays
+
+drm/panel: nt36672e: 声明 8 bpc，管线就不会把 dither 关掉（Gemini 两块屏）。
+取自上游 0500 的 bpc 部分；880 Mbit/s 的 mode clock 我们本来就对齐了。
+---
+
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36672e.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36672e.c
+@@ -50,6 +50,8 @@
+ 	unsigned int display_on_delay_ms;
+ 	/* The SSD2092 only latches video if display on is sent after it starts. */
+ 	bool display_on_after_video;
++	/* 8 bpc: the pipeline keeps the vendor dither (0500). */
++	unsigned int bpc;
+ };
+ 
+ struct nt36672e_panel {
+@@ -1099,6 +1101,7 @@
+ 	.sleep_in_delay_ms = 120,
+ 	.exit_sleep_delay_ms = 120,
+ 	.display_on_delay_ms = 10,
++	.bpc = 8,
+ };
+ 
+ static const struct drm_display_mode gemini_ssd2092_1080x2160 = {
+@@ -1154,6 +1157,7 @@
+ 	.exit_sleep_delay_ms = 120,
+ 	.display_on_delay_ms = 50,
+ 	.display_on_after_video = true,
++	.bpc = 8,
+ };
+ 
+ static int nt36672e_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector)
+@@ -1170,6 +1174,8 @@
+ 	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+ 	connector->display_info.width_mm = ctx->desc->width_mm;
+ 	connector->display_info.height_mm = ctx->desc->height_mm;
++	if (ctx->desc->bpc)
++		connector->display_info.bpc = ctx->desc->bpc;
+ 	drm_mode_probed_add(connector, mode);
+ 
+ 	return 1;

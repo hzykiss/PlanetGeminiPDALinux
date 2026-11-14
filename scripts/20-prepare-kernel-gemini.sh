@@ -84,6 +84,11 @@ install_bc_if_needed
 #   0073-0077 电量计换成 gemini-pda-mainline 的方案：MT6351 AUXADC 的 BAT_TEMP/
 #        BATADC 通道 + mt6351-fuel-gauge（counter + OCV、学满充、学内阻），
 #        原来的 mt6351-fgadc（0036/0037/0039/0044/0046/0050）停用
+#   0078-0085 从 gemini-pda-mainline 移植的一批小补丁（2026-11-14）：
+#        声卡随系统挂起（0655）、memif HDALIGN（0712）、aw8736（0395）、
+#        panel 8bpc（0500 的一部分）、矩阵键盘一次数组读 + ghost filter
+#        （0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、
+#        musb/phy 卫生（0607/0616）
 
 
 # The linux-gemini tarball ships read-only directories and patch(1) creates its
@@ -173,7 +178,16 @@ for p in \
 	patches/kernel/0074-dt-bindings-iio-adc-add-the-MT6351-AUXADC-channels.patch \
 	patches/kernel/0075-dt-bindings-iio-adc-mt6359-auxadc-allow-the-MT6351.patch \
 	patches/kernel/0076-mfd-mt6397-add-the-MT6351-AUXADC-and-fuel-gauge-cells.patch \
-	patches/kernel/0077-power-supply-add-the-MT6351-fuel-gauge-from-mainline.patch; do
+	patches/kernel/0077-power-supply-add-the-MT6351-fuel-gauge-from-mainline.patch \
+	patches/kernel/0078-ASoC-mt6797-suspend-the-sound-card-with-the-system.patch \
+	patches/kernel/0079-ASoC-mt6797-describe-the-memif-HD-alignment.patch \
+	patches/kernel/0080-ASoC-aw8738-add-the-AW8736-compatible.patch \
+	patches/kernel/0081-drm-panel-nt36672e-declare-8-bpc-so-the-dither-stays.patch \
+	patches/kernel/0082-Input-matrix_keypad-one-array-read-and-the-ghost-filter.patch \
+	patches/kernel/0082-dt-bindings-input-document-needs-ghost-filter.patch \
+	patches/kernel/0083-mmc-mtk-sd-power-the-card-off-for-real.patch \
+	patches/kernel/0084-usb-mtu3-let-a-suspended-bus-suspend-the-system.patch \
+	patches/kernel/0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \

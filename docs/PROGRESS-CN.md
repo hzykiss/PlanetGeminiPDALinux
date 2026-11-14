@@ -3172,3 +3172,37 @@ i2c 冻结、keyd 收不到事件。改成 `interrupts = <10 IRQ_TYPE_LEVEL_LOW>
 6. 来源核查：ixoo 的 `2026-10-31-keyboard-eint10` 是**真机上跑通的**（station 19 次开机行中断
    可用、空闲 I2C5 0 次/秒），所以方向没错，是他们用的是自己写的 aw9523/pinctrl 组合，没有我们
    这个 regmap 竞态。
+
+## 2026-11-14：从 gemini-pda-mainline 移植第一批（补丁 0078–0085 + 充电闸门）
+
+上游 `origin/main` 到 `c1c3421f`，745 个 proposals 里挑出和本机痛点直接相关、
+以及"小而稳"的两档，逐条核对后能移植的都移植了：
+
+| 上游 | 我们 | 结果 |
+| --- | --- | --- |
+| 0655 声卡随系统挂起 | **0078** `.pm = &snd_soc_pm_ops` | 补上后 ASoC 核心的 suspend 才会被调用（0071 的 AFE 回调也因此才真正会跑） |
+| 0712 memif HDALIGN | **0079** | S32_LE 不再按低 24 位读（PipeWire 开 S32_LE 时 48 dB 过响/溢出） |
+| 0395 aw8736 | **0080** | 同一颗功放的另一种丝印 |
+| 0500 panel 8bpc | **0081** | 管线保留厂商 dither（880 Mbit/s 的 mode clock 我们本来就对齐） |
+| 0362-0365 矩阵键盘 | **0082** | `gpiod_get_array_value_cansleep` 一次读全部行（AW9523 每列 8 次 i2c → 1 次）+ 轮询时不再常拉高列 + 可选 ghost filter |
+| 0758 mtk-sd 卡断电 | **0083** | `card_off_ms`（默认 100 ms）；`cd-supply` 支持一并带进来，本机是 `broken-cd` 所以不配该属性 |
+| 0632 mtu3 总线 suspend | **0084** | 总线已 suspend 时不再否决系统挂起（本机版本把条件收在 `PMSG_IS_AUTO` 上，保留每轮 unbind mtu3 的既有做法） |
+| 0607/0616 musb + USB11 PHY | **0085** | 卸载时先摘 transceiver；PHY 只读诊断 dump |
+| 0495 DSI 中断掩到 poweron 之后 | 已在树里 | 我们的实现更彻底：`IRQF_NO_AUTOEN` + `irq_needs_power`（mt6797 为 true） |
+| 0671 AFE suspend 挂到 DAI component | 等价于 0071 | 我们把 `mtk_afe_suspend/resume` 挂在 `mtk_afe_pcm_platform`（0009 之后 AFE 与平台共用一个 component） |
+| 0718-0743 充电 | **用户态 `gemini-charge-guard`** | 上游那套建在他们的 `guard_*` 框架上（我们 bq25890 没有），改成每 30 s 读温度：≥45.0 ℃ 时输入限流 500 mA、充电电流 1.02 A、终止电压 -100 mV；回落到 ≤43.0 ℃ 逐项写回原值 |
+| 0755/0757 合盖背光策略 | **`gemini-lid-power` 采纳语义** | 合盖时记下"屏幕是否亮着"（`/run/gemini-lid-power.lit`），开盖只在这时点灯；合盖前已熄屏的保持熄灭（连 2 s 补写也尊重这个标记） |
+| 0595-0631 typec/fusb301 系列 | **未移植** | 我们的 fusb301 已经有轮询、只在 sink 时轮询等；剩下的是角色切换重构，而 USB gadget 是这台机器唯一的调试通道，风险大于收益 |
+| GNSS 8 个（0422 等） | **未移植** | 上游走"把 MNL 协议搬进内核 GNSS 驱动"的路线，我们是用户态 `gemini-gnssd`；整套换掉等于重做解算链路 |
+| btcvsd 5 个（蓝牙通话） | **未移植** | 我们的树里没有 btcvsd 平台驱动与 BT voice card，需要先移植驱动本体，属独立工程 |
+
+实测（A 机，两分区都刷）：
+
+- 键盘：`polling mode, interval 20 ms (adaptive)` 不变，但 i2c-6 中断从 ~936/s 降到 ~320/s
+  （10 s 采样 3227 次）。
+- 合盖：亮着合盖 → 开盖恢复 1023；先关屏再合盖 → 开盖保持熄灭（0755/0757 语义）。
+- 音频：`gemini-fm-audio on 91.4 --direct` → `gemini-suspend test 20` → 醒后 AFE `02c/030`
+  与睡前一致，桥按原参数重建。
+- 充电闸门：`HOT=300 --once` → 2000000/2048000/4352000 降到 500000/1024000/4240000，
+  再 `HOT=600 COOL=999 --once` → 逐项回到原值。
+- `card_off_ms=100`、`udc=configured`、`systemctl is-system-running=running`、0 failed。

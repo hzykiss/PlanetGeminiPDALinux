@@ -1,0 +1,118 @@
+#!/bin/bash
+# gemini-charge-guard —— 充电的"温度闸门"（2026-11-14）
+#
+# 为什么用用户态而不是内核补丁：gemini-pda-mainline 把这件事做在 bq25890 驱动
+# 里（他们的 charge guard，0718/0722/0724/0739/0741/0743），但那份驱动带一整套
+# guard_* 框架，而我们的 bq25890 有自己的 0027/0045/0047/0061（安全定时器 +
+# 按端口类型钳流 + SDP 放松到 2 A），把上游那套叠上去冲突面很大、还要重测
+# 充电。这两个 sysfs 属性本来就是可写的，用户态做同样的事更稳、可现场调。
+#
+# 做的事（每 POLL 秒一次）：
+#   * 电池温度 >= HOT(45.0 ℃)：输入限流降到 HOT_IIN(500 mA)、充电电流降到
+#     HOT_ICHG(1 A)、终止电压降 HOT_DV(100 mV)
+#   * 温度回到 <= COOL(43.0 ℃) 且已经退过：恢复档位（gemini-battery-profile apply）
+#   * 没插充电器 / 没在充电：不动作（避免覆盖手动设置）
+#
+# 判据：`gemini-charge-guard --status`；日志 journalctl -t gemini-charge-guard
+set -u
+
+CONF=/etc/gemini/charge-guard.conf
+TAG=gemini-charge-guard
+POLL=${POLL:-30}
+HOT=${HOT:-450}          # 0.1 ℃
+COOL=${COOL:-430}
+HOT_IIN=${HOT_IIN:-500000}
+HOT_ICHG=${HOT_ICHG:-1024000}
+HOT_DV=${HOT_DV:-100000}
+[ -r "$CONF" ] && . "$CONF"
+
+CHG=/sys/class/power_supply/bq25890-charger-0
+BAT=/sys/class/power_supply/battery
+FORCED=/run/gemini-charge-guard.forced
+
+log() { logger -t "$TAG" -- "$*"; [ -t 2 ] && echo "$*" >&2; return 0; }
+
+temp_now() {
+	local t=""
+	[ -r "$BAT/temp" ] && t=$(cat "$BAT/temp" 2>/dev/null)
+	if [ -z "$t" ] || [ "$t" = "0" ]; then
+		[ -r "$CHG/temp" ] && t=$(cat "$CHG/temp" 2>/dev/null)
+	fi
+	echo "${t:-0}"
+}
+
+charging_now() {
+	local s
+	s=$(cat "$CHG/status" 2>/dev/null)
+	[ "$s" = "Charging" ] || [ "$s" = "Full" ]
+}
+
+write_attr() {  # $1=属性 $2=值
+	local p="$CHG/$1"
+	[ -w "$p" ] || { log "跳过：$1 不可写（这个内核没有该属性）"; return 1; }
+	local cur
+	cur=$(cat "$p" 2>/dev/null)
+	[ "$cur" = "$2" ] && return 0
+	printf '%s' "$2" > "$p" 2>/dev/null || { log "写 $1=$2 失败（当前 $cur）"; return 1; }
+	return 0
+}
+
+status() {
+	local t; t=$(temp_now)
+	printf '电池温度   : %s（%.1f ℃）\n' "$t" "$(echo "scale=1; $t/10" | bc 2>/dev/null || echo "$((t/10))")"
+	printf '充电状态   : %s（%s）\n' "$(cat "$CHG/status" 2>/dev/null)" "$([ -r "$CHG/online" ] && cat "$CHG/online")"
+	printf '输入限流   : %s uA\n' "$(cat "$CHG/input_current_limit" 2>/dev/null)"
+	printf '充电电流   : %s uA\n' "$(cat "$CHG/constant_charge_current" 2>/dev/null)"
+	printf '终止电压   : %s uV\n' "$(cat "$CHG/constant_charge_voltage" 2>/dev/null)"
+	printf '档位       : %s\n' "$(cat /etc/gemini/battery-profile 2>/dev/null)"
+	printf '温度闸门   : %s\n' "$([ -e "$FORCED" ] && echo "已降档（热点 $(echo "scale=1; $HOT/10" | bc 2>/dev/null || echo "$((HOT/10))") ℃）" || echo "未触发")"
+}
+
+do_guard() {
+	local t; t=$(temp_now)
+	if ! charging_now; then
+		[ -e "$FORCED" ] && { rm -f "$FORCED"; log "没在充电：解除温度降档"; }
+		return 0
+	fi
+	if [ "$t" -ge "$HOT" ] 2>/dev/null; then
+		[ -e "$FORCED" ] && return 0
+		log "电池 ${t} >= ${HOT}（0.1℃）：输入降到 ${HOT_IIN} uA、充电电流 ${HOT_ICHG} uA、终止电压 -${HOT_DV} uV"
+		# 先把原值记下来，恢复时逐项写回（只调 battery-profile 不够：
+		# 它只管终止电压，限流/充电电流是驱动按端口类型自己定的）。
+		local v
+		v=$(cat "$CHG/constant_charge_voltage" 2>/dev/null)
+		{
+			cat "$CHG/input_current_limit" 2>/dev/null
+			cat "$CHG/constant_charge_current" 2>/dev/null
+			echo "${v:-0}"
+		} > "$FORCED"
+		write_attr input_current_limit "$HOT_IIN"
+		write_attr constant_charge_current "$HOT_ICHG"
+		[ -n "$v" ] && write_attr constant_charge_voltage "$((v - HOT_DV))"
+	elif [ -e "$FORCED" ] && [ "$t" -le "$COOL" ] 2>/dev/null; then
+		log "电池回到 ${t} <= ${COOL}（0.1℃）：恢复降档前的设置"
+		local oi oc ov
+		{ read -r oi; read -r oc; read -r ov; } < "$FORCED"
+		rm -f "$FORCED"
+		[ -n "${oi:-}" ] && [ "$oi" != 0 ] && write_attr input_current_limit "$oi"
+		[ -n "${oc:-}" ] && [ "$oc" != 0 ] && write_attr constant_charge_current "$oc"
+		[ -n "${ov:-}" ] && [ "$ov" != 0 ] && write_attr constant_charge_voltage "$ov"
+		# 兜底：万一 gzip 里的档位文件也变了，再按档位重放一次终止电压
+		if [ -x /usr/local/bin/gemini-battery-profile ] && [ -z "${ov:-}" ]; then
+			/usr/local/bin/gemini-battery-profile apply >/dev/null 2>&1 || true
+		fi
+	fi
+}
+
+case "${1:---loop}" in
+	--status|status) status ;;
+	--once|once)     do_guard; log "已检查一次（温度 $(temp_now)）" ;;
+	--loop|loop)
+		# 允许 systemd 停下来：SIGTERM 时直接退出
+		trap 'exit 0' TERM INT
+		log "启动：热点 ${HOT}、恢复 ${COOL}（0.1℃），每 ${POLL}s 检查"
+		while :; do do_guard; sleep "$POLL"; done ;;
+	-h|--help|help)
+		awk 'NR>1 && /^#!/ {exit} NR>1' "$0" ;;
+	*) echo "用法: gemini-charge-guard [--status|--once|--loop|--help]" >&2; exit 2 ;;
+esac

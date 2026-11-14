@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 09:30:00 +0800
+Subject: [PATCH] mmc mtk sd power the card off for real
+
+mmc: mtk-sd: card_off_ms —— 卡断电后保持多一会儿（默认 100 ms），让卡真正
+掉电再上电；cd-supply 支持一并带进来（本机用 broken-cd，不配该属性）。上游 0758。
+---
+
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -364,6 +364,16 @@
+ #define MSDC_MMAP_FLAG BIT(2)
+ 
+ #define MTK_MMC_AUTOSUSPEND_DELAY	50
++
++/*
++ * How long a card power-off keeps the card-detect supply off as well, so
++ * that the card really loses power before it comes back on.
++ */
++static unsigned int card_off_ms = 100;
++module_param(card_off_ms, uint, 0644);
++MODULE_PARM_DESC(card_off_ms,
++		 "ms the card-detect supply stays off at a card power-off (0: not at all)");
++
+ #define CMD_TIMEOUT         (HZ/10 * 5)	/* 100ms x5 */
+ #define DAT_TIMEOUT         (HZ    * 5)	/* 1000ms x5 */
+ 
+@@ -523,6 +533,8 @@
+ 	u32 src_clk_freq;	/* source clock frequency */
+ 	unsigned char timing;
+ 	bool vqmmc_enabled;
++	struct regulator *cd_supply; /* also holds vmmc on for card detect */
++	bool cd_supply_enabled;
+ 	u32 latch_ck;
+ 	u32 hs400_ds_delay;
+ 	u32 hs400_ds_dly3;
+@@ -2526,6 +2538,35 @@
+ 	return 0;
+ }
+ 
++/*
++ * Card detect needs the card supply on, so the slot holds it on even with the
++ * card powered off. A power cycle that is to reset the card has to remove it
++ * for a while all the same.
++ */
++static void msdc_cd_supply_pulse(struct msdc_host *host)
++{
++	int ret;
++
++	regulator_disable(host->cd_supply);
++	msleep(card_off_ms);
++	ret = regulator_enable(host->cd_supply);
++	if (ret) {
++		host->cd_supply_enabled = false;
++		dev_err(host->dev, "card-detect supply stays off: %d\n", ret);
++		return;
++	}
++	dev_info(host->dev, "card powered off for %u ms\n", card_off_ms);
++}
++
++static void msdc_cd_supply_off(void *data)
++{
++	struct msdc_host *host = data;
++
++	if (host->cd_supply_enabled)
++		regulator_disable(host->cd_supply);
++	host->cd_supply_enabled = false;
++}
++
+ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
+ {
+ 	struct msdc_host *host = mmc_priv(mmc);
+@@ -2569,6 +2610,9 @@
+ 			regulator_disable(mmc->supply.vqmmc);
+ 			host->vqmmc_enabled = false;
+ 		}
++
++		if (host->cd_supply_enabled && card_off_ms)
++			msdc_cd_supply_pulse(host);
+ 		break;
+ 	default:
+ 		break;
+@@ -3621,6 +3665,23 @@
+ 	if (ret)
+ 		return ret;
+ 
++	host->cd_supply = devm_regulator_get_optional(&pdev->dev, "cd");
++	if (IS_ERR(host->cd_supply)) {
++		if (PTR_ERR(host->cd_supply) != -ENODEV)
++			return PTR_ERR(host->cd_supply);
++		host->cd_supply = NULL;
++	} else {
++		ret = regulator_enable(host->cd_supply);
++		if (ret)
++			return dev_err_probe(&pdev->dev, ret,
++					     "Cannot enable card-detect supply\n");
++		host->cd_supply_enabled = true;
++		ret = devm_add_action_or_reset(&pdev->dev, msdc_cd_supply_off,
++					       host);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = msdc_of_clock_parse(pdev, host);
+ 	if (ret)
+ 		return ret;

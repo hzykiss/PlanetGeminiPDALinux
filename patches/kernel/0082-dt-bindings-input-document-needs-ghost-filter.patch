@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 09:40:00 +0800
+Subject: [PATCH] dt-bindings: input: document needs-ghost-filter
+
+matrix_keypad 的可选属性，和 0082 的 ghost filter 配套。上游 0364。
+---
+
+--- a/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
++++ b/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
+@@ -82,6 +82,14 @@
+       Drive inactive columns during scan,
+       default is to turn inactive columns into inputs.
+ 
++  needs-ghost-filter:
++    type: boolean
++    description:
++      The matrix has no diode per key, so three pressed keys on the corners
++      of a rectangle make the fourth corner read as pressed. Ignore any scan
++      in which two columns share more than one pressed key, until the
++      ambiguity clears.
++
+   wakeup-source: true
+ 
+ required:

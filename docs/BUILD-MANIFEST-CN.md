@@ -38,6 +38,7 @@
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
 | `gemini-battery-profile` | 电池档位：原厂 3.85 V（4.352 V / 4268 mAh）⇄ 副厂 3.7 V（4.200 V / 4x4000 mAh） | 写 charger 的 `constant_charge_voltage` 和 `/sys/module/mt6351_fgadc/parameters/pack_37`；设置存 `/etc/gemini/battery-profile` |
+| `gemini-charge-guard` | 充电温度闸门：电池 ≥45.0 ℃ 时降输入限流/充电电流/终止电压，回落到 ≤43.0 ℃ 恢复档位 | `--status` / `--once` / `--loop`（systemd 常驻）；参数 `/etc/gemini/charge-guard.conf` |
 | `gemini-remote-exec` | 应急命令通道：`gemini-remote-exec.socket` 在 2222 监听但只允许 10.15.0.0/16（USB 线侧），每连接一个 `gemini-remote-exec@.service`；每行一条 `bash -c`，`__END__ rc=n` 结束。sshd 起不来时仍能进设备（`tools/gemini-remote.sh`），`/etc/gemini/no-remote-exec` 可关闭 |
 | `gemini-build-module` | 用镜像自带的内核头编译树外模块（自动 modules_prepare，LLVM=1） |
 | `gemini-gnss` | GPS（CONSYS/BORA DSP）开关/诊断：`on/off/toggle/status/probe/provision` |
@@ -312,6 +313,7 @@ cfg etc/gemini/tfcard.conf
 cfg etc/udev/rules.d/72-gemini-tfcard.rules
 cfg etc/gemini/suspend.conf
 cfg etc/gemini/battery-profile
+cfg etc/gemini/charge-guard.conf
 cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
@@ -322,6 +324,7 @@ cmd gemini-audit
 cmd gemini-battery
 cmd gemini-brightness
 cmd gemini-battery-profile
+cmd gemini-charge-guard
 cmd gemini-bootlog-push
 cmd gemini-boot-boost
 cmd gemini-remote-exec
@@ -381,6 +384,7 @@ unit cpufreq-dt-order.timer
 unit gemini-a72-online.service
 unit gemini-audio-route.service
 unit gemini-battery-profile.service
+unit gemini-charge-guard.service
 unit gemini-bootlog-push.service
 unit gemini-remote-exec.socket
 unit gemini-remote-exec@.service
@@ -516,6 +520,15 @@ patch 0074-dt-bindings-iio-adc-add-the-MT6351-AUXADC-channels.patch
 patch 0075-dt-bindings-iio-adc-mt6359-auxadc-allow-the-MT6351.patch
 patch 0076-mfd-mt6397-add-the-MT6351-AUXADC-and-fuel-gauge-cells.patch
 patch 0077-power-supply-add-the-MT6351-fuel-gauge-from-mainline.patch
+patch 0078-ASoC-mt6797-suspend-the-sound-card-with-the-system.patch
+patch 0079-ASoC-mt6797-describe-the-memif-HD-alignment.patch
+patch 0080-ASoC-aw8738-add-the-AW8736-compatible.patch
+patch 0081-drm-panel-nt36672e-declare-8-bpc-so-the-dither-stays.patch
+patch 0082-Input-matrix_keypad-one-array-read-and-the-ghost-filter.patch
+patch 0082-dt-bindings-input-document-needs-ghost-filter.patch
+patch 0083-mmc-mtk-sd-power-the-card-off-for-real.patch
+patch 0084-usb-mtu3-let-a-suspended-bus-suspend-the-system.patch
+patch 0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch
 
 <!-- MANIFEST-END -->
 

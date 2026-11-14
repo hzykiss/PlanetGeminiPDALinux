@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 09:30:00 +0800
+Subject: [PATCH] ASoC mt6797 describe the memif HD alignment
+
+ASoC: mt6797: S32_LE 按 MSB 对齐要靠 memif 的 HD align 位；memif 表里没有这个
+寄存器时写到了 AUDIO_TOP_CON0 BIT(0)，播放 48 dB 过响并溢出。上游 0712。
+---
+
+--- a/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
++++ b/sound/soc/mediatek/mt6797/mt6797-afe-pcm.c
+@@ -428,6 +428,8 @@
+ 		.enable_shift = DL1_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = DL1_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = DL1_HD_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},
+@@ -445,6 +447,8 @@
+ 		.enable_shift = DL2_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = DL2_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = DL2_HD_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},
+@@ -462,6 +466,8 @@
+ 		.enable_shift = DL3_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = DL3_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = DL3_HD_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},
+@@ -479,6 +485,8 @@
+ 		.enable_shift = VUL_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = VUL_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = VUL_HD_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},
+@@ -496,6 +504,8 @@
+ 		.enable_shift = AWB_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = AWB_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = AWB_HD_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},
+@@ -513,6 +523,8 @@
+ 		.enable_shift = VUL_DATA2_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = VUL_DATA2_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = VUL_DATA2_HD_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},
+@@ -530,6 +542,8 @@
+ 		.enable_shift = DAI_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = DAI_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = DAI_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},
+@@ -547,6 +561,8 @@
+ 		.enable_shift = MOD_DAI_ON_SFT,
+ 		.hd_reg = AFE_MEMIF_HD_MODE,
+ 		.hd_shift = MOD_DAI_HD_SFT,
++		.hd_align_reg = AFE_MEMIF_HDALIGN,
++		.hd_align_mshift = MOD_DAI_HD_ALIGN_SFT,
+ 		.agent_disable_reg = -1,
+ 		.msb_reg = -1,
+ 	},

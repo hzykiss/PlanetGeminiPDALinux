@@ -1,0 +1,19 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sat, 14 Nov 2026 09:30:00 +0800
+Subject: [PATCH] ASoC mt6797 suspend the sound card with the system
+
+ASoC: mt6797-mt6351: 机器驱动没有电源管理操作，系统挂起时流还在跑、codec 还 bias 着。
+按其它 MediaTek 机器驱动接上 snd_soc_pm_ops。上游 0655。
+---
+
+--- a/sound/soc/mediatek/mt6797/mt6797-mt6351.c
++++ b/sound/soc/mediatek/mt6797/mt6797-mt6351.c
+@@ -661,6 +661,7 @@
+ static struct platform_driver mt6797_mt6351_driver = {
+ 	.driver = {
+ 		.name = "mt6797-mt6351",
++		.pm = &snd_soc_pm_ops,
+ #ifdef CONFIG_OF
+ 		.of_match_table = mt6797_mt6351_dt_match,
+ #endif

@@ -1,0 +1,15 @@
+[Unit]
+Description=Gemini 充电温度闸门（板温高时自动降流/降压）
+Documentation=file:/usr/local/bin/gemini-charge-guard
+ConditionPathExists=!/etc/gemini/no-charge-guard
+Wants=gemini-battery-profile.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-charge-guard --loop
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

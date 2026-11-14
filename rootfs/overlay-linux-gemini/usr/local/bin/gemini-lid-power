@@ -55,6 +55,7 @@ BL_DIR=/sys/class/backlight
 STATE=/run/gemini-lid-power.state
 # 合盖前亮度的持久化副本（/run 重启会清，这条是长期兜底）
 LASTBRIGHT=/var/lib/gemini/lid-brightness
+LIT=/run/gemini-lid-power.lit
 CONF=/etc/gemini/lid-power.conf
 RESTORE_UNIT=gemini-lid-restore
 LOG_TAG=gemini-lid-power
@@ -230,7 +231,14 @@ do_closed() {
 		printf '%s\n' "$b" > "$STATE"
 		# 长期兜底：/run 会随重启清空，STATE 也可能被 do_opened 消费掉；
 		# 开盖时若"没有记录 + 当前亮度是 0"，就靠这份回到合盖前的亮度（避免黑屏）。
-		[ "$b" -gt 0 ] 2>/dev/null && printf '%s\n' "$b" > "$LASTBRIGHT"
+		# 记下"关闭前屏幕是不是亮着"：上游 0755 的规矩是开盖只在
+		# "关闭前亮着"时才点灯，否则会把桌面自己关掉的屏强行点亮。
+		if [ "$b" -gt 0 ] 2>/dev/null; then
+			printf '1\n' > "$LIT" 2>/dev/null || true
+			printf '%s\n' "$b" > "$LASTBRIGHT"
+		else
+			printf '0\n' > "$LIT" 2>/dev/null || true
+		fi
 		if set_bright 0; then
 			log "合盖：亮度 $b → 0"
 		else
@@ -429,6 +437,10 @@ do_opened() {
 	cur=$(cur_bright 2>/dev/null || echo 0)
 	if [ "$b" -gt 0 ] 2>/dev/null; then
 		set_bright "$b" && log "开盖：亮度恢复为 $b"
+	elif [ -r "$LIT" ] && [ "$(cat "$LIT" 2>/dev/null)" = 0 ]; then
+		# 合盖前屏幕就是关的（桌面 idle 关屏 / 手动关屏）：照 0755/0757 的规矩
+		# 不点亮，交给它自己的 unblank（DPMS/控制台）恢复背光。
+		log "开盖：合盖前屏幕已是熄灭状态 → 保持不点亮（等 unblank 自己恢复）"
 	elif [ "${cur:-0}" -eq 0 ] 2>/dev/null; then
 		# 没有记录 + 屏幕是黑的：绝不能"保持不动"（那样盖子开了也一直黑着，
 		# 2026-11-12 实际踩到）。用上次合盖前的亮度，再退一步用 60%。
@@ -463,6 +475,11 @@ do_opened() {
 		sleep 2
 		local c=0 fb2=0
 		c=$(cur_bright 2>/dev/null || echo 0)
+		# 合盖前屏幕本来就是关着的（LIT=0）时不补写：照上游 0755/0757 的规矩，
+		# 这种屏要等它自己的 unblank（DPMS/控制台）恢复，而不是被策略强行点亮。
+		if [ -r "$LIT" ] && [ "$(cat "$LIT" 2>/dev/null)" = 0 ]; then
+			exit 0
+		fi
 		if [ "${c:-0}" -eq 0 ] && [ "$(lid_state)" != closed ]; then
 			fb2=${keep:-0}
 			[ "${fb2:-0}" -gt 0 ] 2>/dev/null || fb2=$(cat "$LASTBRIGHT" 2>/dev/null || echo 0)
