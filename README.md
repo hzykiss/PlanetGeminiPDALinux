@@ -161,6 +161,8 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `gemini-loglevel` | `quiet / verbose / status`：内核日志是否上屏 |
 | `gemini-time-sync` | 校时：HTTP `Date:` 头 + 状态文件/单调时钟兜底（本网络封了 UDP/123、RTC 没电池）；`--status`/`--check`/`--force` |
 | `gemini-wifi-power` | WiFi 省电状态（驱动未实现，仅报告） |
+| `gemini-wifi-recover` | 唤醒/开盖后把消失的 wlan0 逐级救回来：等待自愈 → 重载 `mt6797-wifi` → 连 CONSYS 一起 reload；网卡在却 40 s 连不上也会升级为重载驱动；`--status` 只看现状，配置 `/etc/gemini/wifi-recover.conf` |
+| `gemini-wifi-watch` | WiFi 看门狗（`gemini-wifi-watch.timer`，每 90 s）：网卡在但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；网卡整个不见则直接交给它。`touch /etc/gemini/no-wifi-watch` 可关 |
 | `gemini-keymap` | `gb / us` 控制台键盘切换 |
 | `gemini-config` | raspi-config 风格的 whiptail 界面（ssh/bt/wifi/校时/传感器/大核/CPU 全频段/GPU 高频/音频唤醒/触摸板模式）：**空格**切换、回车应用、Esc 返回；`nonint do_<f> 0\|1` 可脚本化 |
 | `gemini-output-rotate` / `gemini-display-scale` | 面板转 90°（labwc/XFCE 用）与缩放（`1.5` 等），存 `~/.config/gemini-display.conf` |
@@ -218,7 +220,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `0073-0077 电量计换主线方案` | MT6351 AUXADC（BATADC/BAT_TEMP）+ `mt6351-fuel-gauge`（counter + OCV、学满充 Q、学内阻 R）；自研 fgadc 的 0036/0037/0039/0044/0046/0050 停用 |
 | `0078-0085 从 gemini-pda-mainline 移植` | 声卡随系统挂起（0655）、memif HDALIGN（0712）、aw8736（0395）、panel 8bpc（0500）、矩阵键盘一次数组读 + ghost filter（0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、musb/phy 卫生（0607/0616） |
 | `0086-0088 Bluetooth 语音 / fusb301 / GNSS 引导` | btcvsd 声卡（CONSYS SRAM ↔ PCM，含上游 0527/0528/0531/0537/0538/0540）；fusb301 状态更新加锁 + sleep PM ops + shutdown 留在 sink（0595/0597/0623/0624/0631）；GNSS 内核从 gnss_dsp_6797.bin 引导 DSP（0636 的做法） |
-| `0089-0101 mmc / PM:EM / 充电器类型 / 视频硬解 / 门控 / WiFi 挂起` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块、0099 VDEC 电源域不再沿用 loader 状态 ；0100 关掉 loader 留下的基础设施门控（24 道，SPM 深睡前提）；0101 WiFi 固件重下不进挂起窗口（避免终局 -108）|
+| `0089-0102 mmc / PM:EM / 充电器类型 / 视频硬解 / 门控 / WiFi 挂起 / 音频域` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块、0099 VDEC 电源域不再沿用 loader 状态 ；0100 关掉 loader 留下的基础设施门控（24 道，SPM 深睡前提）；0101 WiFi 固件重下不进挂起窗口（避免终局 -108）；0102 MT6797 `audio` 域补上 infra 26 MHz 总线时钟（挂起时 SRAM 掉电握手才回得来 ack，之前音频域整个 s2idle 期间都带电）|
 | `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
 | `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
 | `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
@@ -262,8 +264,8 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 
 | 缺口 | 影响 | 状态 |
 | --- | --- | --- |
-| **cpuidle** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有更深的省电态 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md`；2026-11-14 起 loader 留下的 24 道基础设施门控已关（补丁 0100），SPM/SODI 仍是下一步 |
-| ~~suspend/resume~~ | ✅ **s2idle 可用**（2026-11-09 打通，2026-11-12 补齐多轮合盖循环）：`echo freeze` 进出正常，RTC 唤醒、硬件看门狗、醒后兜底三道保险；合盖"真休眠"会一直睡到开盖（每轮解绑 mtu3 → 冻 → 绑回，睡醒后等 WiFi 自愈完再睡），**默认开**（"合盖省电"深省电那套 2026-11-12 已整套删除：SoC 停下来以后那些动作多余，且断 WiFi 会偶发丢网卡） | 见 `docs/SUSPEND-CN.md`。**WiFi 在 s2idle 后只能靠驱动自愈，绝不可为了省电 unbind 驱动或 `radio off`**（-108 是终局，只能冷启动）；vendor 的 `mem` 深睡仍会挂死；`systemctl suspend` 目标仍 mask，统一走 `gemini-suspend` |
+| **cpuidle** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有更深的省电态 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md`；2026-11-14 起 loader 留下的 24 道基础设施门控已关（补丁 0100）、audio 电源域挂起时也能断电（0102），SPM/SODI 仍是下一步 |
+| ~~suspend/resume~~ | ✅ **s2idle 可用**（2026-11-09 打通，2026-11-12 补齐多轮合盖循环）：`echo freeze` 进出正常，RTC 唤醒、硬件看门狗、醒后兜底三道保险；合盖"真休眠"会一直睡到开盖（每轮解绑 mtu3 → 冻 → 绑回，睡醒后等 WiFi 自愈完再睡），**默认开**（"合盖省电"深省电那套 2026-11-12 已整套删除：SoC 停下来以后那些动作多余，且断 WiFi 会偶发丢网卡） | 见 `docs/SUSPEND-CN.md`。**WiFi 在 s2idle 后只能靠驱动自愈，绝不可为了省电 unbind 驱动或 `radio off`**（-108 是终局，只能冷启动）；2026-11-14 晚起音频电源域也能真正断电（补丁 0102，之前每次挂起都报 `Failed to power off domain audio … -110`），并新增 `gemini-wifi-watch` 看门狗兜住"驱动 restart 过之后扫描能用却永远关联不上"的状态；vendor 的 `mem` 深睡仍会挂死；`systemctl suspend` 目标仍 mask，统一走 `gemini-suspend` |
 | ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
 | ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，现测 5 GHz **46 / 29 Mbit/s**（RX/TX）、2.4 GHz **47 / 26** | 硬件原始上限 433 Mbit/s（VHT80），但驱动只到 HT40 且固件每帧一次中断（≈4000 帧/s，空口只用到 1/3）→ 现实上限 ~45–50 Mbit/s，发端 A-MPDU 会让 TCP 崩，未启用；见 `docs/WIFI-RATE-CN.md` §8 |
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |
