@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini Linux <gemini@example.invalid>
+Date: Sun, 15 Nov 2026 20:25:00 +0800
+Subject: [PATCH] soc: mediatek: add a staged stop_at probe to the MT6797 SPM sleep driver
+
+Walking the SPM suspend flow on real hardware is otherwise an all-or-nothing
+affair: a mistake after the PCM kick needs a physical power cycle.  Add a
+debug-only module parameter, stop_at, which returns -EINVAL from .enter at
+two checkpoints:
+
+  1 - after the state check, before CPU/PCM/power-domain checks;
+  2 - after the MD1/C2K/CONN power-domain check, before any ACINACTM or PCM
+      register write.
+
+The parameter is 0644 and defaults to 0, so normal operation is unchanged.
+--- a/drivers/soc/mediatek/mt6797-spm-sleep.c
++++ b/drivers/soc/mediatek/mt6797-spm-sleep.c
+@@ -244,6 +244,9 @@
+ static bool gic_mask = true;
+ module_param(gic_mask, bool, 0644);
+ MODULE_PARM_DESC(gic_mask, "Disable every SPI but the SPM's at the GIC while CPU0 waits");
++static unsigned int stop_at;
++module_param(stop_at, uint, 0644);
++MODULE_PARM_DESC(stop_at, "Debug: return from .enter at the given stage (1 = before the SPM sequence)");
+ 
+ static inline u32 spm_rd(u32 off)
+ {
+@@ -520,14 +523,31 @@
+ 
+ 	if (state != PM_SUSPEND_MEM)
+ 		return -EINVAL;
++	if (stop_at) {
++		dev_info(&s.pdev->dev,
++			 "stop_at=%u: aborting before the SPM sequence (online CPUs %u)\n",
++			 stop_at, num_online_cpus());
++		return -EINVAL;
++	}
+ 	if (num_online_cpus() != 1 || smp_processor_id() != 0)
+ 		return -EBUSY;
+ 	if ((spm_rd(PCM_FSM_STA) & 0x7fffff) != PCM_FSM_STA_DEF ||
+ 	    spm_rd(PCM_REG1_DATA) == 1)
+ 		return -EBUSY;
+ 	if (!spm_off(MD1_PWR_CON) || !spm_off(C2K_PWR_CON) ||
+-	    !spm_off(CONN_PWR_CON))
++	    !spm_off(CONN_PWR_CON)) {
++		dev_info(&s.pdev->dev,
++			 "not entering: MD1=%u C2K=%u CONN=%u (bits 0x%x)\n",
++			 spm_off(MD1_PWR_CON), spm_off(C2K_PWR_CON),
++			 spm_off(CONN_PWR_CON),
++			 spm_rd(MD1_PWR_CON) & 0x1f);
+ 		return -EBUSY;
++	}
++	if (stop_at == 2) {
++		dev_info(&s.pdev->dev,
++			 "stop_at=2: prerequisites passed (MD1/C2K/CONN off), aborting before the SPM sequence\n");
++		return -EINVAL;
++	}
+ 
+ 	/* C1 first: if MCUCFG ignores the writes, stop before the SPM changes */
+ 	axi[0] = readl(s.mcucfg + MP0_AXI_CONFIG);

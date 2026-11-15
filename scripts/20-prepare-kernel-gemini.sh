@@ -231,7 +231,9 @@ for p in \
 	patches/kernel/0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch \
 	patches/kernel/0107-soc-mediatek-add-MT6797-SPM-mem-suspend.patch \
 	patches/kernel/0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch \
-	patches/kernel/0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch; do
+	patches/kernel/0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch \
+	patches/kernel/0110-devfreq-mt6797-cci-ignore-policy-removal-while-suspended.patch \
+	patches/kernel/0111-soc-mediatek-mt6797-spm-sleep-add-stop-at-debug.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -268,6 +270,7 @@ for p in \
 		 drivers/power/supply/mt6351-fgadc.c \
 		 drivers/power/supply/bq25890_charger.c \
 		 drivers/watchdog/mtk_wdt.c \
+		 drivers/devfreq/mt6797-cci-devfreq.c \
 		 drivers/soc/mediatek/Kconfig drivers/soc/mediatek/Makefile \
 		 drivers/soc/mediatek/mt6797-spm-sleep.c \
 		 drivers/mmc/host/mtk-sd.c \

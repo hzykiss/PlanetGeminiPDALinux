@@ -2008,8 +2008,25 @@ GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行）
   也就是说 **A72 预 offline 会让 DVFSP handoff 永久 fault，而 handoff 没有恢复路径**；
   这不是加一个 `flush_work`/重试就能解决的，得重新设计 A72/CCI/handoff 与 suspend
   的协作（或先绕开 handoff 做 SPM 实验）。
-- **当前决定**：SPM `mem` 保持“可加载但不默认加载、不用于生产”，继续用 s2idle；
-  在 A72/CCI/DVFSP 方案确定前不再做真机 `mem` 进入（失败需长按电源，且会留坏状态）。
+- **2026-11-15 20:0x（关键突破）**：补丁 **0110** 在 `mt6797_cci_policy_event()`
+  的 `CPUFREQ_REMOVE_POLICY` 分支加了 `!cci->suspended`，suspend 期间不再
+  fence CPU DVFS。B 机 kernel #188 随后**第一次真正跑完 SPM `mem`**：
+  `PM: suspend entry (deep)` 20:04:55 → `wake: returned=1 loops=0
+  timer_out=000a0088` 20:05:16 → `PM: suspend exit`，CPU1-7/A72 全部回
+  `online=0-9`，**0 CCI fence、0 DVFSP fault、0 i2c-7 报错**。
+  所以 A72/CCI 阻塞已经解决；`-112` 的 `CPUCLK_OBSERVE` 仍会出现，但可容忍。
+- **新的唯一阻塞：醒后 CONNSYS 不能重新 claim**。深睡要求卸载
+  `mt6797_consys`，但 `mt6797-consys-emi-mpu` 的 claim 是一次性 boot latch
+  （`IDLE→COMMITTED`，之后 `-EALREADY`，无反向 API）。醒后
+  `modprobe mt6797-btif-pio-platform` → `failed terminal CONSYS/STP bring-up`
+  → `gemini-wifi-start` 30 s 没有 netdev；WiFi/BT/GNSS 只能重启恢复。
+- **不要**“保留 `mt6797_consys`、只卸载 consumers”去试 `mem`：B 实测在
+  `PM: suspend entry (deep)` 后直接不返回（没有 stop_at/PCM 日志），只能长按。
+  要试 `mem` 必须把整条 CONNSYS 链全部卸载。
+- **当前决定**：`mem` 仍不默认加载、不用于生产；日常合盖继续 s2idle。
+  可选方向：①“关机式深睡”（醒后自动重启）②给 EMI-MPU 加受控 reclaim 并验证
+  重新 `emi_start` ③继续保留为实验模块。细节见 `docs/CPUIDLE-CN.md`
+  「2026-11-15 20:0x」。
 - **注意：`mt6797-spm-sleep` 默认不加载**，所以正常开机的 `mem_sleep` 仍是
   `[s2idle]`，`gemini-suspend` 的 freeze 路径不受影响。
 
@@ -2212,7 +2229,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 
 | 优先级 | 项 | 现状 / 证据 | 下一步 | 风险 |
 | --- | --- | --- | --- | --- |
-| **P0** | **SPM `mem` 深睡 / cpuidle** | 0107 模块能注册 `[deep]`，但 `.enter` 没跑。19:xx 的 `stop_at=1` 证明是 **A72/CCI/DVFSP**：A72 预 offline 后，CPU1-7 上线时 CCI 发现状态不匹配 → `handoff_rail_fault`（`cpu-rail-transition-failed`，无恢复 API）→ handoff/i2c `resume_early -112` → A72 online `-108`、CPU0 cpufreq `-112`。s2idle 正常 | 这是独立电源管理项目：需让 CCI devfreq 在 CPU online 前 resume（或 online 时不 update target），并给 handoff 一条 suspend 期间 rail transition 的可恢复路径；在此之前不再真机 `mem` | **极高**：失败要长按电源，没有远程恢复；必须在设备旁 |
+| **P0** | **SPM `mem` 深睡 / cpuidle** | **0107/0110 已真正跑通**：`mem` 进入 20 s 后由 PCM timer 唤醒，A72/CCI/DVFSP 不再 fault（B 实测 2 次）。**但醒后 CONNSYS/EMI-MPU 不能重新 claim（`-EALREADY`），WiFi/BT/GNSS 只能重启恢复**；保留 consys 再 suspend 会卡在设备 suspend 阶段 | 先决定产品形态：①醒后自动重启（关机式深睡）②给 EMI-MPU 加受控 reclaim 并验证 `emi_start` ③保持实验模块。不要在无人值守时做 `mem` | **极高**：失败要长按电源；且当前恢复需重启 |
 | **P0** | **WiFi HIF / 唤醒后关联** | **已修（0109，B 实测）**：suspend 前等 scan/join 收尾（扫描自然结束、join 取消），bss_parse 信任 beacon 的 DS/HT 信道；连着 5G 时 scan+suspend 25 s，WiFi IP 不变、0 frame rejected、74 BSS。HIF fault 本身仍会自愈出现 | 继续观察 HIF `-110/-125`；上层重连策略可再优化。用户态 `gemini-wifi-recover` 保留作兜底 | 已落地；不再需要刷 boot（模块） |
 | P1 | **GNSS 定位解算** | DSP 由内核从 `gnss_dsp_6797.bin` 引导，`/dev/gnss0` 每秒有测量帧；`gemini-gnss-nmea` → GeoClue 链路已通；但**没有定位** | 户外强信号抓 5–10 min，标定 `0xFE29` 字段；用 0xFE2A/2B（GPS）、3A/3B（GLONASS）、4A/4B（北斗）星历 + 伪距 + 最小二乘；室内只有 1–2 星，无法定位 | 中：纯用户态/算法，但需要一次开阔天空数据 |
 | P1 | **摄像头 ISP / subdev / 后摄** | 前摄 Hi-556 + `mt6797-seninf`，`/dev/video3` 2592×1944 Bayer 可抓；`camera-frame-to-color.py` 已能出彩色；**无 ISP**，`hi556` 不是真 V4L2 subdev（0104 控件无入口），后摄无模块 | 先把 hi556 注册成 subdev（让红蓝平衡/增益/翻转可用）；再决定写 seninf/ISP 还是移植 vendor cam；后摄先确认型号 | 大：需要 CSI/ISP 框架或 vendor cam |
@@ -2227,7 +2244,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 | P2 | **开机 13.4 s 再优化** | 见 41.1 blame；`dev-mmcblk0p29` 2.5 s + udev-trigger 1.6 s 是 30 个分区冷插拔；startplasma→KWin 仍有 ~4 s；面板 systemtray 第一帧 8–12 s | 可把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq` 移到 graphical.target 后（省 4–5 s，但桌面头一秒用默认频率）；分区/udev 收益小、风险高 | 低 |
 | P2 | **内存** | A 当前已用 1638/2049 MB（约 44%，比历史 34% 高，含测试/服务）；stock KDE 稳定态约 1.25–1.3 GB；plasmashell 仍有 ~32 MB/h 缓慢增长 | 已做 CJK 裁剪、mem-tune、门户/托盘取舍；再往下只能砍 xdg portals/systemtray 或换轻 shell（需用户点头）；可加 plasmashell 定期重启守卫 | 低 |
 | P2 | **NextKDE 专项** | 见 `docs/TODO-CN.md`：quickshell 空闲 ~4.8%、音频栈 ~3.4%、sugov ~3.5%、shell 定时器；仅 NextKDE 镜像相关 | 若继续维护 NextKDE：逐定时器 A/B，控制中心/glass/window-bridge 三个上游补丁 | 低（默认 KDE 不受影响） |
-| P2 | **上游化** | `patches/kernel/` 106 个补丁文件（编号到 0108）；README 旧写 39 个已过时 | 先把 VDEC/SPM/键盘/电源等整理成可上游的独立系列；NextKDE 三个补丁先提 issue | 长期 |
+| P2 | **上游化** | `patches/kernel/` 109 个补丁文件（编号到 0111）；README 旧写 39 个已过时 | 先把 VDEC/SPM/键盘/电源等整理成可上游的独立系列；NextKDE 三个补丁先提 issue | 长期 |
 
 ### 41.3 明确不追 / 已有结论
 
@@ -2241,7 +2258,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 ### 41.4 建议动手顺序
 
 1. **WiFi HIF/唤醒关联**（不需要刷机、影响日常联网，先在 B 上做代码级修复和长测）。
-2. **SPM `mem` 的 A72/i2c-7/DVFSP**（需要人在设备旁；先 `stop_at=1`，不要直接踢 PCM）。
+2. **SPM `mem` 的醒后 CONNSYS/EMI-MPU 重新初始化**（入口已通；聚焦“醒后不重启恢复 WiFi/BT/GNSS”，不要重复无物理接触的进入测试）。
 3. **GNSS 户外抓包/解算**（一次强信号数据就能推进，和内核无关）。
 4. **摄像头 subdev / 后摄确认**、**BLE 配对**、**WiFi PS** 这些单点功能。
 5. **蜂窝 CCCI** 作为独立大项目，不混在以上优化里。

@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini Linux <gemini@example.invalid>
+Date: Sun, 15 Nov 2026 20:20:00 +0800
+Subject: [PATCH] devfreq: mt6797-cci: do not fence DVFS while suspended
+
+The CCI devfreq driver fences CPU DVFS and faults the one-way DVFSP
+handoff when a CPU0/CPU1 policy is removed.  System suspend removes every
+policy while taking the non-boot CPUs down, and the CCI device is already
+suspended at that point, so that fence is spurious and permanently faults
+the handoff (it has no recovery path).  A following A72 re-online then
+reads the DA9213 over an i2c adapter that the faulted handoff refuses to
+resume, which leaves CPU8/9 offline and CPU0 DVFS broken.
+
+Ignore the policy-removal fence while the CCI device is suspended.  The
+existing stopping guard already covers driver removal; suspend/resume is
+handled by the devfreq suspend ops and by re-adoption on the next boot.
+
+This is what makes an SPM 'mem' suspend reach platform_suspend_ops->enter
+with the A72 cluster cleanly offlined (verified on device B: a 20 s SPM
+PCM suspend entered and returned with no CCI fence and no DVFSP fault).
+--- a/drivers/devfreq/mt6797-cci-devfreq.c
++++ b/drivers/devfreq/mt6797-cci-devfreq.c
+@@ -341,6 +341,7 @@
+ 	struct cpufreq_policy *policy = data;
+ 
+ 	if (event == CPUFREQ_REMOVE_POLICY && !READ_ONCE(cci->stopping) &&
++	    !READ_ONCE(cci->suspended) &&
+ 	    (cpumask_intersects(policy->related_cpus, &cci->cpus[0]) ||
+ 	     cpumask_intersects(policy->related_cpus, &cci->cpus[1]))) {
+ 		/* CPU clocks can outlive their voltage votes after driver removal. */

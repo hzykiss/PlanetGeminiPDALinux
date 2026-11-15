@@ -289,3 +289,78 @@ pre-offline A72 会让 CCI 在 CPU 重新上线时判定状态不一致并永久
 - handoff 在 suspend 期间的 rail transition 要么允许恢复、要么不要被 CCI fence。
 
 这已经是独立的电源管理项目，不是 SPM 驱动里的一个补丁。
+
+## 2026-11-15 20:0x：SPM `mem` 真的进去了，也被 CCI 修复救回来了
+
+补丁 0110（`devfreq: mt6797-cci: do not fence DVFS while suspended`）只改了一行：
+`mt6797_cci_policy_event()` 的 `CPUFREQ_REMOVE_POLICY` 分支在 `cci->suspended`
+时不再 `fence`。这是 **A72 预 offline 与 suspend 的关键差别**：
+
+- 之前：CPU1-7 在 `pm_sleep_enable_secondary_cpus()` 重新上线，CCI 还处于
+  suspended，`CPUCLK_OBSERVE` / `cpufreq ->get` 失败 → CCI 发现状态不一致 →
+  `mt6797_dvfsp_handoff_rail_fault()` → handoff 永久 `FAULTED` → i2c-7
+  `resume_early -112` → A72 online `-ESHUTDOWN`，只能重启。
+- 修后：REMOVE_POLICY 在 suspend 期间不再 fence；CPU1-7 的 `-112` 观测仍会打印，
+  但不会升级成 handoff fault。**这些 `-112` 本身是可容忍的**。
+
+### 实测（B，kernel #188，`gemini-pcm` 模块 + pcm_suspend.bin）
+
+脚本顺序：停 `gemini-wifi-watch` / `gemini-bt-load` / `bluetooth` /
+`NetworkManager` / `wpa_supplicant` → 卸载
+`mt6797_wifi, radio_mt6797, gnss_mtk_consys, hci_mt6797,
+mt6797_btif_pio_platform, mt6797_consys_{postpatch,wmt_patch,postid},
+mt6797_consys` → `insmod mt6797-spm-sleep.ko timer_sec=20 gic_mask=1` →
+用户态预 offline CPU9 再 CPU8 → unbind `11271000.usb` → `echo mem`。
+
+成功日志：
+
+```
+PM: suspend entry (deep)
+... wake: returned=1 loops=0 cg0=83aff800>83aff800 cg1=02424816>02424816
+    cg2=2dfe34ff>2dfe34ff clk_cfg_0=01010101>01010101
+    r12=00000001 r12_ext=000020a0 raw=00000000 ext=0002aaaa
+    misc=00080000 timer_out=000a0088 r13=00060000 idle=000001f7
+    debug=000000ff event=90100000 isr=00000018 pc=00000000
+PM: suspend exit
+```
+
+- 20:04:55 进，20:05:16 出；PCM 由 `timer_out=0x000a0088` 的 20 s 定时器唤醒；
+- CPU1-7 / A72 都能正常 online，`online=0-9`；
+- **没有** `fencing CPU DVFS`、`state=faulted`、`Transfer while suspended`；
+- 第二次同类测试也通过。
+
+### 新阻塞：醒后 CONNSYS 不能重新 claim
+
+深睡要求 `spm_off()` 看到 `MD1/C2K/CONN_PWR_CON` 全关，所以必须卸载
+`mt6797_consys`。但 `mt6797-consys-emi-mpu` 的 claim 是**一次性 boot latch**
+（`mt6797_consys_emi_mpu_boot_state` 从 `IDLE` → `COMMITTED`，之后再次
+`mt6797_consys_emi_mpu_claim()` 直接 `-EALREADY`，且无反向 API）。醒来后：
+
+```
+modprobe mt6797-btif-pio-platform
+-> error -EALREADY: failed terminal CONSYS/STP bring-up
+-> adev bind failed: -114
+gemini-wifi-start: 30 s 内没有 wlan netdev
+```
+
+所以当前 `mem` 的结果是：**能睡、能醒，但 WiFi/BT/GNSS 只能靠重启恢复**。
+这不是 PCM 的问题，而是 CONSYS/EMI-MPU 的生命周期设计。
+
+### 另一个已踩的坑：不要“保留 consys、只卸载 consumers”去试
+
+试过保留 `mt6797_consys` + `mt6797_btif_pio_platform`、只卸载
+wifi/radio/gnss/hci，然后 `stop_at=2` + `echo mem`。结果在
+`PM: suspend entry (deep)` 之后**没有返回**，没有 stop_at 日志、没有 PCM 日志，
+只能长按电源。说明 `mt6797_consys` 仍活跃时 suspend 会在设备 suspend 阶段
+就卡住（不是 PCM），**以后不要走这条路**。
+
+### 结论 / 下一步
+
+- `mem` 入口本身已经可用；**阻碍生产化的是“醒后 CONSYS 重新初始化”**。
+- 可选方向：
+  1. **把 `mem` 当“关机式深睡”**：醒后自动重启，恢复 WiFi/BT；对长时间合盖可接受，
+     但 KDE 会话会丢；
+  2. **给 `mt6797_consys_emi_mpu` 加可控 reclaim**（仅在一次真实 CONSYS 掉电后允许
+     重置 latch），并验证 `mt6797_consys` 能重新 `emi_start`；
+  3. 继续保留 s2idle 作为日常合盖，`mem` 保持实验模块，不默认加载。
+- 在方向 1/2 验证前，**不要再在没有物理接触的情况下做 `mem`**。
