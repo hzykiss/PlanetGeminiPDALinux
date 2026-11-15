@@ -92,6 +92,8 @@ do_dim() {
 	fi
 	if set_b 0; then
 		echo "dimmed $cur" > "$STATE"
+		# 告诉 gemini-lid-power"开盖该恢复到多少"：熄屏期间合盖，它会把这个值当原本亮度
+		[ -d /var/lib/gemini ] && printf '%s\n' "$cur" > /var/lib/gemini/lid-brightness 2>/dev/null
 		log "空闲 ${1}s：背光 ${cur}→0（动一下键鼠立刻恢复）"
 	else
 		log "写背光失败，本轮不熄屏"
