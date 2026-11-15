@@ -245,6 +245,20 @@ if wait_netdev "${WAIT:-8}"; then
 	exit $?
 fi
 
+# 已经是 radio_fence（-108/ESHUTDOWN 或 CONSYS/STP 判死）就别再重载折腾了：
+# 每次 modprobe 都要等 3 s 固件超时，后面还会把日志刷得更乱。直接按配置重启。
+if fenced; then
+	log "✗ 判定为 radio_fence（-71/-108 或 CONSYS/STP 判死），软件救不回来"
+	if [ "${RECOVER_REBOOT:-0}" = 1 ]; then
+		log "RECOVER_REBOOT=1：30 秒后重启（gemini-wifi-recover 自动恢复）"
+		systemd-run --on-active=30 --unit=gemini-wifi-recover-reboot \
+			--timer-property=AccuracySec=1s /usr/bin/systemctl reboot >/dev/null 2>&1 \
+			|| ( sleep 30; /usr/bin/systemctl reboot ) &
+		exit 2
+	fi
+	exit 2
+fi
+
 # 第 2 步：先让驱动自己重启固件（不 unload 模块，唤醒后最可靠）
 if driver_restart; then
 	if wait_netdev 10; then
@@ -270,7 +284,7 @@ if wait_netdev 10; then
 	exit $?
 fi
 
-# 第 3 步：连 CONSYS 一起 reload（WiFi/BT/GNSS 共用的射频块，蓝牙会跟着重启）
+# 第 4 步：连 CONSYS 一起 reload（WiFi/BT/GNSS 共用的射频块，蓝牙会跟着重启）
 log "警告：只重载 WiFi 无效，连 CONSYS 一起 reload"
 # mt6797_consys 被 4 个模块引用（hci_mt6797 / radio_mt6797 / gnss_mtk_consys /
 # mt6797_btif_pio_platform），不先摘掉它们就永远 "Module is in use"。
