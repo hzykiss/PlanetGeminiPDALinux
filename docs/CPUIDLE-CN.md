@@ -188,3 +188,62 @@ ping 正常（USB gadget 还在应答），SSH 能建连但用户态不再执行
      EINT，要么程序根本没跑到 WFI 循环。
 4. 任何一次进入前都先 `echo 1 > /sys/module/mtk_wdt/parameters/suspend_keep_running`
    （0108 让它可写），并让在场的人可以长按电源。
+
+## 2026-11-15 18:00：挂起失败的真因是 A72 热插拔 + i2c-7，不是 PCM
+
+长按电源恢复 A 后，`journalctl -b -1 -k` 留下了完整现场（这次没有 pstore 可用，
+`console-ramoops-0` 已被新 boot 覆盖）：
+
+```
+16:00:07 PM: suspend entry (deep)
+16:00:07 Disabling non-boot CPUs ...
+16:00:07 i2c i2c-7: Transfer while suspended
+16:00:07 WARNING: drivers/i2c/i2c-core.h:57 at __i2c_transfer
+          da9213_legacy_raw_read <- mt6797_a72_off_sample <- mt6797_a72_finish_cpu_off
+          <- mt6797_a72_power_cpu_kill <- mt6797_psci_cpu_kill
+16:00:07 CPU9 shutdown verification failed: err=-108 ...
+16:00:07 Error taking CPU8 down: -117
+16:00:07 Non-boot CPUs are not disabled
+16:00:07 Error taking CPU9 up: -117
+16:00:07 PM: suspend exit
+16:00:30 （host 最后一次看到 USB；之后整机无响应）
+```
+
+也就是说：
+
+1. `dpm_suspend_start()` 先把 i2c-7 挂起（`mtk_i2c_suspend_late()` 给 adapter
+   置 `I2C_ALF_IS_SUSPENDED`）。
+2. `disable_nonboot_cpus()` 才去 offline CPU9/8；A72 的 `cpu_kill` 要
+   `regulator_is_enabled()` 读 DA9213，`i2c_transfer()` 直接
+   `-ESHUTDOWN` → A72 off 失败 → suspend 整体 abort。
+3. abort 之后 A72 已经半关，i2c-7/DVFSP 状态不一致，约 23 s 后整机卡死。
+   **`.enter()`（PCM）根本没被调用**，之前“SPM 程序挂死”的判断是错的。
+
+### 试过的绕法（能进、不能回）
+
+- `PM_SUSPEND_PREPARE` 的 CPU hotplug notifier 是 priority 0，会在
+  `cpu_hotplug_disable()` 之后才轮到普通 notifier；用 priority **+1** 的 notifier
+  在它之前先 `remove_cpu(9)`、`remove_cpu(8)`（顺序不能反：CPU8 的
+  `mt6797_a72_power_cpu_disable_admit()` 在 CPU9 还在线时返回 `-EBUSY`）。
+- 入口这一段实测通过：`CPU9 offline before suspend` / `CPU8 offline before
+  suspend`，`disable_nonboot_cpus()` 不再碰 A72，**没有** `Transfer while
+  suspended`；mtu3 的 -16 中止后 `PM: suspend exit` 干净返回。
+- 但 `PM_POST_SUSPEND`（priority **-1**，在 hotplug 重新 enable 之后）再
+  `add_cpu(8/9)` 时，i2c-7 仍处于 suspended（`-108 ESHUTDOWN`），CPU8 online
+  失败、CPU9 `-11`；随后 CPU0 的 `_set_opp_voltage` 全部 `-112 EHOSTDOWN`，
+  A72 只能保持 offline，必须重启。
+- 结论：**必须在 A72 online 之前让 i2c-7 / DVFSP handoff 真正恢复**，或者
+  换一种不 offline A72 的 SPM 进入方式。这个绕法已从树里回退（0107 恢复为
+  941 行原样），A 重启后 `online=0-9`、policy0/4/8 正常、0 err。
+
+### 下一步（按顺序）
+
+1. 先解决 i2c-7/DVFSP 跨 suspend：确认 `mtk_i2c_resume_early()` 为什么在
+   `mt6797_dvfsp_handoff_is_ready_atomic()` 为假时返回 `-EHOSTDOWN` 后不再重试；
+   可以试“resume 失败后延迟 retry”“hotplug 完成前不标记 adapter resumed”
+   或“A72 online 放到 handoff ready 之后的工作队列”。
+2. 再给 `spm_enter()` 加 `stop_at=1`（在 PCM kick 之前返回）和分步 `pr_info`，
+   先验证 A72 已 offline、generic CPU off、PMIC prepare/finish、A72 再 online
+   这条完整往返，再谈 `PCM_KICK`。
+3. 只有上面两项都干净后，才值得再冒一次“PCM 真跑”的险；那一步随时可能
+   需要长按电源，必须有人在设备旁。

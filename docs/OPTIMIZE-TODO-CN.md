@@ -1948,7 +1948,7 @@ mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚�
 软解 `ffmpeg -i t1080.mp4 -f null -` 正常 233 fps（≈5.7 核）；`on` 后恢复 442 MHz 硬解。
 
 
-## 38. 2026-11-15：ixoo「未移植」项审计 + SPM mem 挂起首次尝试（挂死，待恢复）
+## 38. 2026-11-15：ixoo「未移植」项审计 + SPM mem 挂起首次尝试（已定位：A72 热插拔/i2c，不是 PCM）
 
 ### 38.1 审计：那三项里只有一项真的可移植
 
@@ -1958,7 +1958,7 @@ mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚�
 | **WiFi 0628–0638 那批** | **不可移植**。该范围里只有 0637/0638 是 WiFi，且它们改的是上游**自己重写的**驱动（`drivers/net/wireless/mediatek/mt6797/join.c`、`main.c`、`struct mt6797_mac`）。`origin/main` 里根本没有这个目录，补丁的目标 blob 在仓库里也不存在；我们用的是 vendor `ais_*.c` 驱动。 | `git ls-tree origin/main drivers/net/wireless/mediatek/mt6797` 为空；`git cat-file -t 02febf786` → not a valid object |
 | **typec/fusb301 0595–0631** | 可移植，但已在 0087 做了等价工作（锁、sleep PM、shutdown 留 sink、`typec_set_port_type`）；剩下的角色切换重构风险大于收益（USB gadget 是唯一调试通道）。 | `patches/kernel/0087-…` |
 
-所以本轮实际要做的是 **WiFi 的 HIF fault 根治**（见第 39 节，尚未开始），
+所以本轮实际要做的是 **WiFi 的 HIF fault 根治**（见第 39 节，已做用户态兜底，内核根因待补），
 GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行），不是驱动移植。
 
 ### 38.2 SPM mem 挂起：驱动已进仓库，首次进入挂死
@@ -1971,8 +1971,22 @@ GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行）
 - 设备 A（新 boot，`7.2.9-gemini-da921x-lkro`）实测：模块加载成功、
   carveout `0xbfdd0000`、`mem_sleep` 出现 `[deep]`；第一次因为 mtu3 拒绝休眠
   安全退出；解除 mtu3 后再次进入就**没有返回**，看门狗也没复位，需长按电源。
-  详细时间线与下一次诊断顺序写在 `docs/CPUIDLE-CN.md` 的
-  「2026-11-15：移植上游 SPM mem 挂起」。
+- **2026-11-15 18:00 复查（关键更正）**：拿恢复后的 journal 看清了，**PCM 根本
+  没有跑**。第二次 `PM: suspend entry (deep)` 停在 `disable_nonboot_cpus()`：
+  A72 的 `cpu_kill` 要读 DA9213（i2c-7），而设备 suspend 已经把 i2c-7 挂起 →
+  `i2c i2c-7: Transfer while suspended` → `CPU9 shutdown verification failed:
+  err=-108` → `Error taking CPU8 down: -117` → `Non-boot CPUs are not disabled`
+  → `PM: suspend exit`。约 23 s 后整机才真正卡死，是**热插拔失败留下的
+  A72/i2c-7/DVFSP 坏状态**，不是 PCM 挂起。
+- 试过的绕法：在 `PM_SUSPEND_PREPARE`（priority +1，先于 CPU hotplug 的
+  priority 0）先 offline CPU9→CPU8，`PM_POST_SUSPEND`（priority -1，后于
+  hotplug 重新使能）再 online CPU8→CPU9。入口这一段确实通了（无 i2c 警告），
+  但**唤醒后 online 失败**：i2c-7 仍标记 suspended（`-ESHUTDOWN`），A72 留在
+  offline，连 CPU0 的 cpufreq 都报 `-112 EHOSTDOWN`，只能重启。说明卡点已经
+  从“PCM”变成“A72 热插拔 + i2c-7/DVFSP 跨 suspend 的握手”。
+- **该绕法已从树里回退**（0107 恢复为原样，941 行），A 已重启恢复
+  （`online=0-9`、policy0/4/8 schedutil、0 err）。详细证据与下一步写在
+  `docs/CPUIDLE-CN.md` 的「2026-11-15 18:00：挂起失败的真因」。
 - **注意：`mt6797-spm-sleep` 默认不加载**，所以正常开机的 `mem_sleep` 仍是
   `[s2idle]`，`gemini-suspend` 的 freeze 路径不受影响。
 
