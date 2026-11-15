@@ -1911,7 +1911,9 @@ mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚�
   记成"原本亮度"。
 - 配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），
   `touch /etc/gemini/no-idle-dim` 或 `systemctl disable --now gemini-idle-dim` 关闭。
-- B 上实测：临时把阈值改成 20 s → `空闲 30s：背光 1023→0`，恢复分支
-  `有活动：背光恢复为 1023`；正式配置 300 s 已 enable + active，空闲 15 s 的位置显示
-  `空闲判定 true / 熄屏阈值 300s / 抑制锁 无`。
+- 熄屏时还会把"熄屏前的亮度"写进 `/var/lib/gemini/lid-brightness`，所以熄屏期间合盖再开盖，
+  `gemini-lid-power` 恢复到那个值（不会误以为"本来就很暗"）。
+- 实测（两台）：临时把阈值改成 20 s → `空闲 30s：背光 1023→0`，恢复分支
+  `有活动：背光恢复为 1023`；正式配置 300 s 已 enable + active。放 5 分钟不动后两台都是
+  `背光=0 / 状态=dimmed 1023`、日志 `空闲 300s：背光 1023→0` —— "放一晚上亮屏"这条修掉了。
 
