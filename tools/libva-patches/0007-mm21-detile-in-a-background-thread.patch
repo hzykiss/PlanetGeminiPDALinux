@@ -1,0 +1,505 @@
+--- a/src/convert.c
++++ b/src/convert.c
+@@ -30,6 +30,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <poll.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
+@@ -44,6 +45,10 @@
+ 
+ #define V4L2R_CONVERT_TIMEOUT_MS 2000
+ 
++static bool detile_async(void);
++static bool detile_worker_start(struct v4l2r_convert *conv);
++static void detile_worker_stop(struct v4l2r_convert *conv);
++
+ /* Dimension limits of the converter's crop/compose rectangles (the mainline
+  * Rockchip RGA driver rejects anything smaller than 34 pixels and frames
+  * larger than 8192). */
+@@ -113,10 +118,17 @@
+ 	for (unsigned int i = 0; i < V4L2R_CONVERT_SLOTS; i++)
+ 		conv->jobs[i].capture_index = -1;
+ 
++	for (unsigned int i = 0; i < V4L2R_CONVERT_SLOTS; i++)
++		conv->jobs[i].capture_index = -1;
++
+ 	ctx->conv = conv;
+ 
+-	v4l2r_log("converting MM21 to NV12 on the CPU (%ux%u, pitch %u)\n",
+-		  dst->width, dst->height, pitch);
++	if (detile_async() && detile_worker_start(conv))
++		v4l2r_log("converting MM21 to NV12 on the CPU (%ux%u, pitch %u), background thread\n",
++			  dst->width, dst->height, pitch);
++	else
++		v4l2r_log("converting MM21 to NV12 on the CPU (%ux%u, pitch %u)\n",
++			  dst->width, dst->height, pitch);
+ 
+ 	return VA_STATUS_SUCCESS;
+ }
+@@ -135,17 +147,41 @@
+ 		continue;
+ }
+ 
+-/* Detile the surface's decoded CAPTURE buffer into its NV12 backing.
+- * ctx->mutex must be held. */
+-static VAStatus convert_software(struct v4l2r_context *ctx,
+-				 struct v4l2r_surface *surface)
++/*
++ * Background detile (software converter)
++ *
++ * The MM21 detile is a plain CPU copy of the whole frame (~5 ms at 1080p), and
++ * the VDEC engine needs ~7 ms for the same frame. Running the copy on its own
++ * thread lets both overlap: while the worker detiles frame N the decode thread
++ * submits frame N+1. Only the copy itself runs unlocked - every pointer it
++ * uses is resolved under ctx->mutex when the job is queued, and a CAPTURE
++ * buffer cannot be reused before v4l2r_convert_drain_index() waited for its
++ * job, so the worker never sees a buffer the kernel is rewriting.
++ *
++ * Set V4L2R_DETILE_ASYNC=0 to fall back to the old synchronous detile.
++ */
++
++static bool detile_async(void)
++{
++	static int cached = -1;
++
++	if (cached < 0) {
++		const char *e = getenv("V4L2R_DETILE_ASYNC");
++
++		cached = !(e && (!strcmp(e, "0") || !strcmp(e, "no")));
++	}
++	return cached;
++}
++
++/* Resolve everything the copy needs. ctx->mutex must be held. */
++static VAStatus detile_prepare(struct v4l2r_context *ctx,
++			       struct v4l2r_surface *surface,
++			       struct v4l2r_detile_job *job)
+ {
+ 	const struct v4l2_pix_format_mplane *dst =
+ 		&ctx->conv->capture_format.fmt.pix_mp;
+ 	struct v4l2r_surface_backing *backing;
+ 	struct v4l2r_frame_view src;
+-	uint32_t rows;
+-	uint64_t t0;
+ 
+ 	if (v4l2r_surface_convert_backing(ctx->drv, surface) !=
+ 	    VA_STATUS_SUCCESS)
+@@ -165,34 +201,245 @@
+ 		backing->map[0] = addr;
+ 	}
+ 
+-	rows = dst->height < backing->height ? dst->height : backing->height;
++	memset(job, 0, sizeof(*job));
++	job->surface = surface;
++	job->capture_index = surface->capture_index;
++	job->src_fd[0] = src.dmabuf_fd[0];
++	job->src_fd[1] = src.dmabuf_fd[1];
++	job->src_map[0] = src.map[0];
++	job->src_map[1] = src.map[1];
++	job->src_pitch = src.pitch;
++	job->dst_fd = backing->dmabuf_fd[0];
++	job->dst_y = backing->map[0];
++	job->dst_uv = (uint8_t *)backing->map[0] +
++		      (size_t)backing->pitch * backing->height;
++	job->dst_pitch = backing->pitch;
++	job->width = dst->width;
++	job->rows = dst->height < backing->height ? dst->height : backing->height;
++	job->status = VA_STATUS_SUCCESS;
+ 
+-	t0 = v4l2r_now_ns();
++	return VA_STATUS_SUCCESS;
++}
++
++/* The copy itself: touches the job only, never the context. */
++static VAStatus detile_execute(struct v4l2r_detile_job *job)
++{
++	uint64_t t0 = v4l2r_now_ns();
+ 
+ 	/* The write sync also waits for readers of the previous frame (a GPU
+ 	 * still sampling the backing) through the dma-buf fences. */
+-	dmabuf_sync(src.dmabuf_fd[0], DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+-	dmabuf_sync(src.dmabuf_fd[1], DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+-	dmabuf_sync(backing->dmabuf_fd[0],
+-		    DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+-
+-	v4l2r_mm21_detile(backing->map[0],
+-			  (uint8_t *)backing->map[0] +
+-			  (size_t)backing->pitch * backing->height,
+-			  backing->pitch, src.map[0], src.map[1], src.pitch,
+-			  dst->width, rows);
+-
+-	dmabuf_sync(backing->dmabuf_fd[0],
+-		    DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+-	dmabuf_sync(src.dmabuf_fd[1], DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+-	dmabuf_sync(src.dmabuf_fd[0], DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+-
+-	v4l2r_trace("detile (surface 0x%08x buf #%d): %.2f ms\n", surface->id,
+-		    surface->capture_index, (v4l2r_now_ns() - t0) / 1e6);
++	dmabuf_sync(job->src_fd[0], DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
++	dmabuf_sync(job->src_fd[1], DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
++	dmabuf_sync(job->dst_fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
++
++	uint64_t t1 = v4l2r_now_ns();
++
++	v4l2r_mm21_detile(job->dst_y, job->dst_uv, job->dst_pitch,
++			  job->src_map[0], job->src_map[1], job->src_pitch,
++			  job->width, job->rows);
++
++	uint64_t t2 = v4l2r_now_ns();
++
++	dmabuf_sync(job->dst_fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
++	dmabuf_sync(job->src_fd[1], DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
++	dmabuf_sync(job->src_fd[0], DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
++
++	v4l2r_trace("detile (surface 0x%08x buf #%d): %.2f ms = sync-in %.2f "
++		    "copy %.2f sync-out %.2f\n", job->surface->id,
++		    job->capture_index, (v4l2r_now_ns() - t0) / 1e6,
++		    (t1 - t0) / 1e6, (t2 - t1) / 1e6,
++		    (v4l2r_now_ns() - t2) / 1e6);
+ 
+ 	return VA_STATUS_SUCCESS;
+ }
+ 
++/* Queue one detile. ctx->mutex must be held. */
++static void detile_kick(struct v4l2r_context *ctx, int capture_index)
++{
++	struct v4l2r_convert *conv = ctx->conv;
++	struct v4l2r_surface *surface;
++	struct v4l2r_detile_job *job;
++
++	if (capture_index < 0 || capture_index >= (int)ctx->nb_captures)
++		return;
++	surface = ctx->captures[capture_index].surface;
++	if (!surface)
++		return;
++
++	/* Converted on first read (v4l2r_convert_wait()). */
++	surface->convert_pending = true;
++
++	if (!conv->worker_started)
++		return;
++
++	job = &conv->djobs[capture_index];
++	if (detile_prepare(ctx, surface, job) != VA_STATUS_SUCCESS) {
++		/* v4l2r_convert_wait() runs the copy inline then. */
++		return;
++	}
++
++	pthread_mutex_lock(&conv->job_lock);
++	job->state = V4L2R_DETILE_QUEUED;
++	job->cancel = false;
++	job->serial = ++conv->job_serial;
++	pthread_cond_signal(&conv->job_cond);
++	pthread_mutex_unlock(&conv->job_lock);
++}
++
++static void *detile_worker(void *arg)
++{
++	struct v4l2r_convert *conv = arg;
++
++	pthread_mutex_lock(&conv->job_lock);
++	while (!conv->worker_stop) {
++		struct v4l2r_detile_job *job = NULL;
++		unsigned int i;
++
++		for (i = 0; i < conv->njobs; i++) {
++			struct v4l2r_detile_job *j = &conv->djobs[i];
++
++			if (j->state == V4L2R_DETILE_QUEUED &&
++			    (!job || j->serial < job->serial))
++				job = j;
++		}
++		if (!job) {
++			pthread_cond_wait(&conv->job_cond, &conv->job_lock);
++			continue;
++		}
++		if (job->cancel) {
++			/* Nobody read this frame, do not spend time on it. */
++			job->state = V4L2R_DETILE_IDLE;
++			pthread_cond_broadcast(&conv->job_cond);
++			continue;
++		}
++
++		job->state = V4L2R_DETILE_RUNNING;
++		pthread_mutex_unlock(&conv->job_lock);
++
++		job->status = detile_execute(job);
++
++		pthread_mutex_lock(&conv->job_lock);
++		job->state = V4L2R_DETILE_DONE;
++		pthread_cond_broadcast(&conv->job_cond);
++	}
++	pthread_mutex_unlock(&conv->job_lock);
++
++	return NULL;
++}
++
++/* Wait for this surface's job; if it never got queued, copy inline.
++ * ctx->mutex must be held. */
++static VAStatus detile_finish(struct v4l2r_context *ctx,
++			      struct v4l2r_surface *surface)
++{
++	struct v4l2r_convert *conv = ctx->conv;
++	struct v4l2r_detile_job *job = NULL;
++	struct v4l2r_detile_job inline_job;
++	VAStatus status = VA_STATUS_SUCCESS;
++	int index = surface->capture_index;
++
++	if (conv->worker_started && index >= 0 && index < (int)conv->njobs &&
++	    conv->djobs[index].surface == surface)
++		job = &conv->djobs[index];
++
++	if (job) {
++		pthread_mutex_lock(&conv->job_lock);
++		while (job->state == V4L2R_DETILE_QUEUED ||
++		       job->state == V4L2R_DETILE_RUNNING)
++			pthread_cond_wait(&conv->job_cond, &conv->job_lock);
++		status = job->state == V4L2R_DETILE_DONE ?
++			 job->status : VA_STATUS_SUCCESS;
++		job->state = V4L2R_DETILE_IDLE;
++		job->surface = NULL;
++		job->cancel = false;
++		pthread_mutex_unlock(&conv->job_lock);
++		return status;
++	}
++
++	/* Not queued (no worker, or an allocation failure at kick time). */
++	if (index < 0)
++		return VA_STATUS_SUCCESS;
++	if (detile_prepare(ctx, surface, &inline_job) != VA_STATUS_SUCCESS)
++		return VA_STATUS_ERROR_ALLOCATION_FAILED;
++	status = detile_execute(&inline_job);
++
++	return status;
++}
++
++/* Drop the pending job for a CAPTURE buffer about to be reused, waiting for
++ * a copy already running. ctx->mutex must be held. */
++static void detile_drain(struct v4l2r_context *ctx, int capture_index)
++{
++	struct v4l2r_convert *conv = ctx->conv;
++	struct v4l2r_detile_job *job;
++
++	if (!conv->worker_started || capture_index < 0 ||
++	    capture_index >= (int)conv->njobs)
++		return;
++
++	job = &conv->djobs[capture_index];
++	pthread_mutex_lock(&conv->job_lock);
++	if (job->state == V4L2R_DETILE_QUEUED) {
++		job->cancel = true;
++		pthread_cond_broadcast(&conv->job_cond);
++	}
++	while (job->state == V4L2R_DETILE_RUNNING ||
++	       job->state == V4L2R_DETILE_QUEUED)
++		pthread_cond_wait(&conv->job_cond, &conv->job_lock);
++	job->state = V4L2R_DETILE_IDLE;
++	job->surface = NULL;
++	job->cancel = false;
++	pthread_mutex_unlock(&conv->job_lock);
++}
++
++static void detile_worker_stop(struct v4l2r_convert *conv)
++{
++	if (!conv->worker_started)
++		return;
++
++	pthread_mutex_lock(&conv->job_lock);
++	conv->worker_stop = true;
++	pthread_cond_broadcast(&conv->job_cond);
++	pthread_mutex_unlock(&conv->job_lock);
++
++	pthread_join(conv->worker, NULL);
++	conv->worker_started = false;
++}
++
++static bool detile_worker_start(struct v4l2r_convert *conv)
++{
++	conv->njobs = V4L2R_MAX_CAPTURE_BUFFERS;
++	conv->djobs = calloc(conv->njobs, sizeof(*conv->djobs));
++	if (!conv->djobs) {
++		conv->njobs = 0;
++		return false;
++	}
++	if (pthread_mutex_init(&conv->job_lock, NULL)) {
++		free(conv->djobs);
++		conv->djobs = NULL;
++		conv->njobs = 0;
++		return false;
++	}
++	if (pthread_cond_init(&conv->job_cond, NULL)) {
++		pthread_mutex_destroy(&conv->job_lock);
++		free(conv->djobs);
++		conv->djobs = NULL;
++		conv->njobs = 0;
++		return false;
++	}
++	if (pthread_create(&conv->worker, NULL, detile_worker, conv)) {
++		pthread_cond_destroy(&conv->job_cond);
++		pthread_mutex_destroy(&conv->job_lock);
++		free(conv->djobs);
++		conv->djobs = NULL;
++		conv->njobs = 0;
++		return false;
++	}
++	conv->worker_started = true;
++
++	return true;
++}
++
+ VAStatus v4l2r_convert_setup(struct v4l2r_context *ctx)
+ {
+ 	struct v4l2r_driver *drv = ctx->drv;
+@@ -317,11 +564,24 @@
+ 	if (!conv)
+ 		return;
+ 
++	/* Stop the background detile first: a job still running would touch
++	 * a dma-buf we are about to drop. */
++	detile_worker_stop(conv);
++
+ 	/* Abandon in-flight jobs: their frames are never read again. */
+ 	for (unsigned int i = 0; i < V4L2R_CONVERT_SLOTS; i++) {
+ 		if ((conv->busy & (1u << i)) && conv->jobs[i].surface)
+ 			conv->jobs[i].surface->convert_pending = false;
+ 	}
++	for (unsigned int i = 0; i < conv->njobs; i++) {
++		if (conv->djobs[i].surface)
++			conv->djobs[i].surface->convert_pending = false;
++	}
++	if (conv->djobs) {
++		pthread_cond_destroy(&conv->job_cond);
++		pthread_mutex_destroy(&conv->job_lock);
++		free(conv->djobs);
++	}
+ 
+ 	/* Closing the fd tears down the m2m context including any queued
+ 	 * jobs; importer-side dma-buf references are dropped with it. */
+@@ -417,9 +677,10 @@
+ 	if (!surface)
+ 		return;
+ 
+-	/* Converted on first read, see v4l2r_convert_wait(). */
++	/* Software: hand the copy to the background thread, see
++	 * v4l2r_convert_wait(). */
+ 	if (conv->software) {
+-		surface->convert_pending = true;
++		detile_kick(ctx, capture_index);
+ 		return;
+ 	}
+ 
+@@ -501,13 +762,15 @@
+ 
+ 	pthread_mutex_lock(&ctx->mutex);
+ 
+-	/* Software: nothing in flight. A frame about to be overwritten that
+-	 * nobody read needs no conversion anymore. */
++	/* Software: cancel (or wait for) the background copy, then drop the
++	 * pending flag - the frame is about to be overwritten and nobody read
++	 * it, so it needs no conversion anymore. */
+ 	if (conv->software) {
+ 		if (capture_index >= 0 && capture_index < (int)ctx->nb_captures &&
+ 		    ctx->captures[capture_index].surface)
+ 			ctx->captures[capture_index].surface->convert_pending =
+ 				false;
++		detile_drain(ctx, capture_index);
+ 		pthread_mutex_unlock(&ctx->mutex);
+ 		return;
+ 	}
+@@ -541,7 +804,7 @@
+ 	if (ctx->conv->software) {
+ 		if (surface->convert_pending &&
+ 		    surface->capture_index >= 0) {
+-			status = convert_software(ctx, surface);
++			status = detile_finish(ctx, surface);
+ 			if (status != VA_STATUS_SUCCESS)
+ 				v4l2r_log("MM21 conversion failed\n");
+ 		}
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -329,6 +329,34 @@
+  * fd is -1, no jobs, the backing is allocated from the system dma-buf heap).
+  * All fields are protected by ctx->mutex.
+  */
++/* One CPU detile job, keyed by decoder CAPTURE buffer index. All the
++ * pointers are resolved under ctx->mutex when the job is queued, so the
++ * worker thread can run the copy without touching any context state. */
++enum v4l2r_detile_state {
++	V4L2R_DETILE_IDLE = 0,
++	V4L2R_DETILE_QUEUED,
++	V4L2R_DETILE_RUNNING,
++	V4L2R_DETILE_DONE,
++};
++
++struct v4l2r_detile_job {
++	struct v4l2r_surface *surface;
++	int capture_index;
++	enum v4l2r_detile_state state;
++	bool cancel;			/* frame being overwritten, skip it */
++	uint64_t serial;		/* queue order */
++	int src_fd[VIDEO_MAX_PLANES];
++	const void *src_map[VIDEO_MAX_PLANES];
++	uint32_t src_pitch;
++	int dst_fd;
++	uint8_t *dst_y;
++	uint8_t *dst_uv;
++	uint32_t dst_pitch;
++	uint32_t width;
++	uint32_t rows;
++	VAStatus status;
++};
++
+ struct v4l2r_convert {
+ 	int fd;
+ 	bool software;				/* CPU detiling, see convert.c */
+@@ -341,6 +369,17 @@
+ 		struct v4l2r_surface *surface;	/* destination surface */
+ 	} jobs[V4L2R_CONVERT_SLOTS];
+ 	bool failed;			/* chain broke (layout/queue error), disabled */
++
++	/* Background detile thread (software path only): the CPU copy runs on
++	 * its own thread so it overlaps the next hardware decode. */
++	pthread_t worker;
++	bool worker_started;
++	bool worker_stop;
++	pthread_mutex_t job_lock;		/* queue state below */
++	pthread_cond_t job_cond;		/* queued work / job finished */
++	struct v4l2r_detile_job *djobs;		/* nb_jobs entries */
++	unsigned int njobs;
++	uint64_t job_serial;
+ };
+ 
+ /*
+--- a/src/context.c
++++ b/src/context.c
+@@ -1025,10 +1025,24 @@
+ 	/* The software converter fills the surface backing on the CPU, which
+ 	 * no dma-buf fence covers. Clients that export a surface once and
+ 	 * never sync it again (Chromium) read the backing right after this
+-	 * call, so finish the decode and the conversion here. */
++	 * call, so finish the decode and the conversion here.
++	 *
++	 * With the background detile thread the copy is left to run while the
++	 * client prepares the next frame: the decode is still finished here,
++	 * and the copy is awaited by the first read (vaSyncSurface, export,
++	 * vaDeriveImage, vaGetImage). A client that never syncs before reading
++	 * would see stale pixels, which is why this only applies to the
++	 * threaded detile (V4L2R_DETILE_ASYNC). */
+ 	if (status == VA_STATUS_SUCCESS && ctx->conv && ctx->conv->software &&
+-	    ctx->pic.target)
+-		status = v4l2r_surface_ready(ctx->pic.target);
++	    ctx->pic.target) {
++		if (ctx->conv->worker_started) {
++			v4l2r_flush_surface(ctx->pic.target);
++			status = v4l2r_sync_capture(ctx,
++					ctx->pic.target->capture_index);
++		} else {
++			status = v4l2r_surface_ready(ctx->pic.target);
++		}
++	}
+ 
+ 	ctx->in_picture = false;
+ 	ctx->pic.output = NULL;

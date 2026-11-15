@@ -273,7 +273,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；九个频点（90.9–91.2、103.8–104.2 MHz）驱动拒绝 |
 | ~~摄像头~~ | ✅ **前摄可抓帧**（2026-11-08）：Hi-556 + mt6797-seninf，`/dev/video2` 2592×1944 Bayer | 未去马赛克（灰度），后摄无模块 |
-| **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）在设备 A 实测：1080p30 300 帧输出 md5 与软解**完全相同**，CPU 从 ~5.7 核降到 ~0.9 核（47 fps，瓶颈是驱动单帧 in-flight + CPU 去瓦片）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可 | 见 `docs/VIDEO-DECODE-CN.md` |
+| **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）实测：1080p 300 帧输出与软解**逐字节一致**，**77 fps**（442 MHz；去瓦片跑在后台线程，与下一帧解码重叠），CPU ~0.9 核（软解 5.7 核）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可。软/硬解可在 `gemini-config` 里切（`gemini-vdec`） | 见 `docs/VIDEO-DECODE-CN.md` |
 | **空闲熄屏** | ✅ `gemini-idle-dim`：logind `IdleHint` 空闲 300 s 后只关背光（不走 DRM DPMS，避免 mtk-drm 面板"背光还亮、画面冻住"），动一下键鼠立刻恢复；有 `idle` 抑制锁（放视频）时不熄；合盖让路给 `gemini-lid-power` | 见 `docs/OPTIMIZE-TODO-CN.md` §37 |
 | **GNSS** | ⚠️ DSP 由**内核**从固件引导（`gnss_dsp_6797.bin`），每秒出测量帧，**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md`、`docs/GNSS-DSP-BOOT-CN.md` |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
@@ -289,7 +289,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | 文档 | 内容 |
 | --- | --- |
 | [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单**：源码来源、为什么不能直接 make、菜单操作、刷机与回滚 |
-| [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：三个真因（vdecpll 338 MHz、dma-heap、ffmpeg 用法）、逐字节对比数据、剩余优化 |
+| [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：三个真因（vdecpll、dma-heap、ffmpeg 用法）、后台去瓦片线程（+48%）、逐字节对比数据、剩余优化 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/OPTIMIZE-TODO-CN.md](docs/OPTIMIZE-TODO-CN.md) | **待优化 / 待移植清单**（11 条 + 基线实测数据 + 逐条状态，做完一项改一项） |
 | [docs/TODO-CN.md](docs/TODO-CN.md) | **待优化清单**：每条待办的数据、根因线索、改法、验收（键盘矩阵轮询 2900 次/秒、音频栈、sugov、shell 定时器、内存、开机前 3 项、未验证改动） |

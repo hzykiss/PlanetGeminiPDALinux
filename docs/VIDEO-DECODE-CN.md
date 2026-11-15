@@ -166,3 +166,48 @@ $ md5sum hw.raw sw.raw
 产出 → `scripts/60-rootfs.sh` 挂进容器 → `scripts/rootfs/build.sh` 装到
 `/usr/lib/dri/v4l2_request_drv_video.so`。
 
+## 2026-11-15 下午：去瓦片放到后台线程（1080p 51 → 77 fps，+48%）
+
+硬件解码每帧 7.3 ms、CPU 去瓦片每帧 4.7 ms，两者本来是**串行**的（去瓦片发生在
+`vaSyncSurface`/`vaEndPicture` 里、也就是解码线程上），所以 1080p 只能到 51 fps。
+libva-v4l2_request 自己不做流水线，我们给它加了一条后台去瓦片线程。
+
+### 改了什么（`tools/libva-patches/0007-mm21-detile-in-a-background-thread.patch`）
+
+- `convert.c`：软件（MM21）转换拆成四段——
+  `detile_prepare()`（在 `ctx->mutex` 下解析 backing / 源视图 / mmap，把指针抄进 job）、
+  `detile_execute()`（只碰 job，不碰 context，因此可以脱离 `ctx->mutex` 跑）、
+  `detile_worker()`（一个线程，按 `serial` 取最早排队的 job；被取消的直接跳过）、
+  `detile_finish()`（等这一个 surface 的 job 完成；万一没排队就原地拷贝兜底）。
+- 每种 decoder CAPTURE buffer 一个 job 槽（`djobs[capture_index]`）：因为该 buffer
+  只有在 `v4l2r_convert_drain_index()` 等完 job 之后才会被内核重新写入，所以工作线程
+  永远不会读到正在被解码器重写的缓冲。
+- `context.c`：`vaEndPicture()` 只在**同步**模式下等待去瓦片；后台模式下它只等解码完成，
+  去瓦片交给线程，第一次读（`vaSyncSurface` / `vaExportSurfaceHandle` / `vaDeriveImage` /
+  `vaGetImage`）时才等。这是能重叠的关键——原来 `vaEndPicture` 就把 4.7 ms 吃掉了。
+- `V4L2R_DETILE_ASYNC=0` 退回老的同步路径（保留做 A/B 和 Chromium 那种"导出一次不再 sync"
+  的客户端）。
+
+### 实测（设备 A，442 MHz，`-f null`，300 帧 1080p）
+
+| 模式 | 墙钟 | fps | user / sys |
+| --- | --- | --- | --- |
+| 后台线程（默认） | 3.85-4.03 s | **约 77** | 3.86 s / 1.62 s |
+| 同步（`V4L2R_DETILE_ASYNC=0`） | 5.63-6.01 s | 约 51 | 4.01 s / 1.67 s |
+
+**CPU 成本一样，吞吐 +48%**：解码与去瓦片真正重叠了（帧时间 18.5 → 13 ms）。
+640x360 无明显差别（去瓦片本来只有 0.3 ms）。
+
+正确性：1080p 300 帧、720p 带 B 帧（`-bf 3`，surface 复用模式不同）两种模式下
+hw 输出与软解**逐字节一致**（1080p `4e6f3ae7db13`、720p `cd3f03e80b77`）。
+
+### 走弯路记下来的三条
+
+1. **不要给工作线程锁大核**：`sched_setaffinity` 到 cpu8-9 反而更慢（92 → 75 fps 那次），
+   自动挑最高频的两个核也一样（83 vs 87），所以最终**不设亲和性**，交给调度器。
+2. **job 槽的边界检查必须用 `ctx->nb_captures`**：一开始写成 `conv->njobs`（只有启动
+   工作线程时才非零），同步模式下 `njobs == 0` → `convert_pending` 根本没置上，
+   于是"同步模式"根本没去瓦片，测出来的 112 fps 是假的（后来靠 `DIAG` 打印才发现）。
+3. **线程数不能解决带宽**：早先试过 2/3 线程按瓦片行切（4.69 / 5.69 / 4.16 ms）都在噪声内，
+   真正的限制是单核频率（A53 1.2 GHz 4.7 ms vs A72 2.6 GHz 约 2 ms）。
+
