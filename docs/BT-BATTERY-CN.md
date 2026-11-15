@@ -638,3 +638,41 @@ ls /sys/bus/iio/devices/iio:device2/in_*               # batt_temp / bat_adc 两
 - `charge_full` 会被"学满充"改写（现在 3.969 Ah），健康度 = charge_full / design。
 - 官方 3.85 V 电芯用 `gemini-battery-profile stock`（`gemini-config` 的
   「副厂 3.7V 电池」开关 **关**，state.conf 里 `bat37=1`）；副厂 3.7 V 电芯才开。
+
+## 2026-11-16：负载下随机重启 = 电芯内阻已经很大（不是内核、不是限流）
+
+两台机器都能复现：起 6 个 `while :` 死循环，**3 秒内电池电压从 4.27 V 掉到
+3.1–3.3 V，然后整机硬复位**（没有 panic、没有 thermal 消息、pstore 只有开机前
+8 s 的内容）。只跑相机预览（`gemini-camera`：numpy 约 1.5 核）也一样，
+2–3 秒就从 3.84 V 掉到 3.10 V。
+
+已排除的原因：
+
+| 猜想 | 反证 |
+| --- | --- |
+| 输入限流太小 | `input_current_limit` 1.5 A → 3 A 照样塌；适配器本来就被 BC1.2 判成 SDP（`usb_type=SDP`），只给 500 mA |
+| 内核/驱动 bug | `gemini-cpufreq eco`（A72 封在 1.677 GHz）跑 6 核 60 s 不重启（63–88 ℃）；`taskset -c 0-7`（只用 A53）满频 60 s 也不重启 → 峰值电流一上来就塌，砍掉峰值就活 |
+| 热保护误动作 | `thermal_zone1` 那套毛刺已由补丁 0114 过滤（见下），且复位前温度只有 41–47 ℃ |
+
+结论：2018 年的原厂电芯内阻约 0.5 Ω（4.27 V 掉到 3.2 V ≈ 1 A 以上负载），
+`battery` 的 `health` 属性不存在、`charge_full == charge_full_design`，
+所以 sysfs 看不出老化，只能一边加负载一边看 `voltage_now`。
+处理：**换电池**；临时手段 `gemini-cpufreq eco`，或者接真正能出 2–3 A 的
+充电器（DCP/PD，不要用电脑 USB 口）。
+
+判据：
+
+```bash
+# 一边加负载一边看，掉到 3.3 V 以下必然复位
+watch -n0.5 cat /sys/class/power_supply/battery/voltage_now
+```
+
+### 同一轮修的：soc-thermal 毛刺（补丁 0114）
+
+`soc-thermal` 偶尔给出假样本：空闲连读 40 次都是 69–70 ℃，负载下却夹着
+82/87/96/103/112/119/127 ℃ 的单点值。DT 的 critical 是 117 ℃，一次假样本就
+`HARDWARE PROTECTION shutdown`。修法在 `mtk_read_temp()` 里做**纯软件**滤波：
+最近 4 个样本取中位数 + 上报值每秒最多升 5 ℃（真实升温 1–2 ℃/s），下降直通。
+
+⚠️ 不要在驱动里"重读几次确认"：实测会再次撞上 bank 切换竞态，把 AHB 挂住，
+mtk-wdt 31 s 复位（无 panic）。

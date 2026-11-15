@@ -26,11 +26,13 @@ need = bpl * h
 if raw.size < need:
     sys.exit(f"{src}: 只有 {raw.size} 字节，{w}x{h} 需要 {need}")
 
-g = raw[:need].reshape(h, bpl // 5, 5).astype(np.uint16)
-px = np.empty((h, bpl // 5 * 4), np.uint16)
-for i in range(4):
-    px[:, i::4] = g[:, :, i] | (((g[:, :, 4] >> (2 * i)) & 0x3) << 8)
-px = px[:, :w]
+g = raw[:need].reshape(h, bpl)
+# MTK packed RAW10：5 字节装 4 个 10-bit 像素，连续位流 LSB 优先
+x = np.arange(w)
+off = (x * 10) // 8
+sh = (x % 4) * 2
+word = g[:, off].astype(np.uint16) | (g[:, off + 1].astype(np.uint16) << 8)
+px = (word >> sh) & 0x3ff
 print(f"{px.shape[1]}x{px.shape[0]} min={px.min()} max={px.max()} "
       f"mean={px.mean():.1f} std={px.std():.1f}", file=sys.stderr)
 

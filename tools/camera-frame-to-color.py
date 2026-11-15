@@ -32,11 +32,15 @@ if raw.size < need:
     sys.exit(f"{src}: 只有 {raw.size} 字节，{w}x{h} 需要 {need}")
 
 # ---- 解包 RAW10 ----
-g = raw[:need].reshape(h, bpl // 5, 5).astype(np.uint16)
-px = np.empty((h, bpl // 5 * 4), np.uint16)
-for i in range(4):
-    px[:, i::4] = g[:, :, i] | (((g[:, :, 4] >> (2 * i)) & 0x3) << 8)
-px = px[:, :w].astype(np.float32)
+g = raw[:need]
+# MTK packed RAW10：5 字节装 4 个 10-bit 像素，**连续位流、LSB 优先**。
+# 不是"4 个高位字节 + 1 个低位字节"（按那种错位解包会满屏条纹 + 彩虹假色）。
+x = np.arange(w)
+off = (x * 10) // 8
+shift = (x % 4) * 2
+line = g.reshape(h, bpl)
+word = line[:, off].astype(np.uint16) | (line[:, off + 1].astype(np.uint16) << 8)
+px = ((word >> shift) & 0x3ff).astype(np.float32)
 print(f"{w}x{h} min={px.min():.0f} max={px.max():.0f} mean={px.mean():.1f}", file=sys.stderr)
 
 # ---- Bayer 相位 ----
@@ -81,20 +85,14 @@ R = demosaic(r_mask)
 G = demosaic(g_mask)
 B = demosaic(b_mask)
 
-# ---- 白平衡：只在比较亮的格点上统计（暗部噪声会把灰世界带偏）----
-def bright_mean(plane, mask):
-    v = plane[mask]
-    v = v[np.isfinite(v)]
-    if v.size == 0:
-        return 0.0
-    thr = np.percentile(v, 80)
-    sel = v[v >= thr]
-    return float(sel.mean()) if sel.size else float(v.mean())
-
-mr, mg, mb = bright_mean(R, r_mask), bright_mean(G, g_mask), bright_mean(B, b_mask)
-if mr > 0 and mb > 0:
-    R *= mg / mr
-    B *= mg / mb
+# ---- 白平衡：灰世界，用**未过曝**像素的中位数（过曝区会把增益拉偏）----
+flat = np.stack([R.ravel(), G.ravel(), B.ravel()], axis=1)
+keep = flat.max(axis=1) < 1000
+if keep.sum() < keep.size // 5:
+    keep = np.ones(flat.shape[0], bool)
+mr, mg, mb = [max(float(np.median(flat[keep, i])), 1.0) for i in range(3)]
+R *= mg / mr
+B *= mg / mb
 print(f"白平衡增益 R×{mg/mr:.2f} B×{mg/mb:.2f}", file=sys.stderr)
 
 # ---- 色度降噪：Y 不动，Cb/Cr 做 5x5 盒式模糊（低光下色噪比亮度噪明显得多）----

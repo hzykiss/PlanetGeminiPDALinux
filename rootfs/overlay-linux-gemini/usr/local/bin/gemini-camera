@@ -2,9 +2,12 @@
 """Gemini 前摄：实时预览 + 拍照（MT6797 SENINF / hi556 的 RAW10 Bayer）。
 
 普通 V4L2 程序不会处理 MBgA/MBRA 这种 10-bit packed Bayer，所以这里：
-  * 用 v4l2-ctl 把 /dev/video3 设成 1296x972 MBgA 并流式输出到 FIFO；
-  * 用户态解包 RAW10、2x2 去马赛克（预览）或双线性去马赛克（拍照）、
-    灰世界白平衡、自动色阶、sRGB gamma；
+  * 按 /sys/class/video4linux/*/name 找到 mt6797-camsv 节点（节点号不固定，
+    会随 jpeg/vdec 模块的 probe 顺序在 video0..video3 之间变），设成
+    1296x972 MBgA 并流式输出到 FIFO；
+  * 用户态解包 RAW10（5 字节里 4 个 10-bit 像素，连续位流 LSB 优先）、
+    2x2 合并 + 色度降噪（预览）或 Malvar-He-Cutler 去马赛克（拍照）、
+    未过曝像素的灰世界中位白平衡、自动色阶、sRGB gamma；
   * 用 GTK3 显示，照片存到 ~/图片/GeminiCamera/。
 
 主界面只使用前摄；后摄（MAIN 口）在这台机器上没有模块。
@@ -13,6 +16,7 @@
   gemini-camera                 # 图形界面
   gemini-camera --capture a.png # 无界面抓一张 1296x972 彩色 PNG
   gemini-camera --capture a.png --full   # 2592x1944（较慢）
+  gemini-camera --device /dev/videoN     # 手工指定采集节点
 """
 import os
 import re
@@ -32,7 +36,31 @@ import gi
 gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
 
-VIDEO_DEV = '/dev/video3'
+def find_capture_dev():
+    """按驱动名找采集节点：/dev/videoN 的编号随 probe 顺序变，不能写死。"""
+    env = os.environ.get('GEMINI_CAMERA_DEV')
+    if env:
+        return env
+    base = '/sys/class/video4linux'
+    try:
+        for name in sorted(os.listdir(base)):
+            # 只要 videoN：/sys/class/video4linux 里还有 radio0 和 v4l-subdevN，
+            # 其中 subdev 的名字就叫 "1a040000.seninf"/"hi556 5-0020"，会被误选。
+            if not name.startswith('video'):
+                continue
+            try:
+                with open(os.path.join(base, name, 'name')) as f:
+                    drv = f.read().strip().lower()
+            except OSError:
+                continue
+            if 'camsv' in drv or 'seninf' in drv:
+                return '/dev/' + name
+    except OSError:
+        pass
+    return '/dev/video3'
+
+
+VIDEO_DEV = find_capture_dev()
 PREVIEW_W, PREVIEW_H = 1296, 972
 FULL_W, FULL_H = 2592, 1944
 V4L2_CTL = shutil.which('v4l2-ctl') or '/usr/bin/v4l2-ctl'
@@ -87,15 +115,38 @@ def one_shot(path, w, h, dev=VIDEO_DEV):
 
 
 def unpack_raw10(buf, w, h):
+    """MTK packed RAW10：5 字节装 4 个 10-bit 像素，**连续位流、LSB 优先**。
+
+    注意不是"4 个高位字节 + 1 个低位字节"那种 MIPI 打包：像素 x 的 10 bit
+    从位流第 x*10 位开始（也即 ipu3/rk 的 raw10 读法）。按错位解包会在
+    每一组 4 像素里串位，表现为整幅图出现细密条纹和彩虹色——像一层油膜。
+    """
     bpl = w * 10 // 8
     need = bpl * h
     if len(buf) < need:
         raise ValueError('raw buffer 太短：%d < %d' % (len(buf), need))
-    g = np.frombuffer(buf, dtype=np.uint8, count=need).reshape(h, bpl // 5, 5).astype(np.uint16)
-    px = np.empty((h, bpl // 5 * 4), np.uint16)
-    for i in range(4):
-        px[:, i::4] = g[:, :, i] | (((g[:, :, 4] >> (2 * i)) & 0x3) << 8)
-    return px[:, :w]
+    line = np.frombuffer(buf, dtype=np.uint8, count=need).reshape(h, bpl)
+    x = np.arange(w)
+    off = (x * 10) // 8
+    shift = (x % 4) * 2
+    word = (line[:, off].astype(np.uint16) |
+            (line[:, off + 1].astype(np.uint16) << 8))
+    return ((word >> shift) & 0x3ff).astype(np.float32)
+
+
+def bayer_masks(shape, rggb=False):
+    h, w = shape
+    er = np.zeros(h, bool)
+    er[0::2] = True
+    ec = np.zeros(w, bool)
+    ec[0::2] = True
+    if rggb:            # 偶行 R G、奇行 G B
+        r_mask = er[:, None] & ec[None, :]
+        b_mask = (~er)[:, None] & (~ec)[None, :]
+    else:               # GRBG（hi556 默认）：偶行 G R、奇行 B G
+        r_mask = er[:, None] & (~ec)[None, :]
+        b_mask = (~er)[:, None] & ec[None, :]
+    return r_mask, b_mask
 
 
 def half_rgb(px, rggb=False):
@@ -103,19 +154,94 @@ def half_rgb(px, rggb=False):
     if rggb:
         R = px[0::2, 0::2]
         B = px[1::2, 1::2]
-        G = (px[0::2, 1::2].astype(np.uint16) + px[1::2, 0::2]) // 2
+        G = (px[0::2, 1::2] + px[1::2, 0::2]) * 0.5
     else:
         R = px[0::2, 1::2]
         B = px[1::2, 0::2]
-        G = (px[0::2, 0::2].astype(np.uint16) + px[1::2, 1::2]) // 2
+        G = (px[0::2, 0::2] + px[1::2, 1::2]) * 0.5
     return np.stack([R, G, B], axis=-1).astype(np.float32)
 
 
-def wb_gains(rgb):
-    means = [max(float(rgb[:, :, i].mean()), 1.0) for i in range(3)]
-    mg = means[1]
-    return (min(max(mg / means[0], 0.35), 2.8),
-            min(max(mg / means[2], 0.35), 2.8))
+def _conv5(a, taps):
+    out = np.zeros_like(a)
+    ap = np.pad(a, 2, mode='reflect')
+    h, w = a.shape
+    for dy, dx, wgt in taps:
+        out += wgt * ap[2 + dy:2 + dy + h, 2 + dx:2 + dx + w]
+    return out
+
+
+# Malvar-He-Cutler 5x5 去马赛克核（线性，比双线性少很多假色，/8）
+_K_G = [(0, 0, 4), (0, -1, -1), (0, 1, -1), (-1, 0, -1), (1, 0, -1),
+        (0, -2, 2), (0, 2, 2), (-2, 0, 2), (2, 0, 2)]
+_K_ROW = [(0, 0, 5), (0, -1, 4), (0, 1, 4), (-1, 0, -2), (1, 0, -2),
+          (-1, -1, -1), (-1, 1, -1), (1, -1, -1), (1, 1, -1),
+          (0, -2, 0.5), (0, 2, 0.5)]
+_K_COL = [(0, 0, 5), (-1, 0, 4), (1, 0, 4), (0, -1, -2), (0, 1, -2),
+          (-1, -1, -1), (1, -1, -1), (-1, 1, -1), (1, 1, -1),
+          (-2, 0, 0.5), (2, 0, 0.5)]
+_K_DIAG = [(0, 0, 6), (-1, 0, -1.5), (1, 0, -1.5), (0, -1, -1.5), (0, 1, -1.5),
+           (-1, -1, 2), (-1, 1, 2), (1, -1, 2), (1, 1, 2)]
+
+
+def full_rgb(px, rggb=False):
+    """全分辨率去马赛克（Malvar-He-Cutler，拍照用）。"""
+    h, w = px.shape
+    r_mask, b_mask = bayer_masks((h, w), rggb)
+    g_mask = ~(r_mask | b_mask)
+    row_has_r = np.repeat(r_mask.any(axis=1)[:, None], w, axis=1)
+    row_has_b = np.repeat(b_mask.any(axis=1)[:, None], w, axis=1)
+
+    G = np.where(g_mask, px, _conv5(px, _K_G) / 8.0)
+    row = _conv5(px, _K_ROW) / 8.0      # 同一行两侧同色
+    col = _conv5(px, _K_COL) / 8.0      # 同一列上下同色
+    diag = _conv5(px, _K_DIAG) / 8.0    # 对角同色
+
+    R = np.where(r_mask, px, 0.0)
+    R = np.where(g_mask & row_has_r, row, R)
+    R = np.where(g_mask & ~row_has_r, col, R)
+    R = np.where(b_mask, diag, R)
+
+    B = np.where(b_mask, px, 0.0)
+    B = np.where(g_mask & row_has_b, row, B)
+    B = np.where(g_mask & ~row_has_b, col, B)
+    B = np.where(r_mask, diag, B)
+    return np.stack([R, G, B], axis=-1).astype(np.float32)
+
+
+def box3(a):
+    """3x3 加权（1,2,1）平滑，边缘复制。"""
+    ap = np.pad(a, 1, mode='edge')
+    h, w = a.shape
+    center = ap[1:1 + h, 1:1 + w] * 4
+    cross = (ap[0:h, 1:1 + w] + ap[2:2 + h, 1:1 + w] +
+             ap[1:1 + h, 0:w] + ap[1:1 + h, 2:2 + w])
+    corner = (ap[0:h, 0:w] + ap[0:h, 2:2 + w] +
+              ap[2:2 + h, 0:w] + ap[2:2 + h, 2:2 + w])
+    return (center + cross + corner * 0.5) / 10.0
+
+
+def chroma_denoise(rgb):
+    """只平滑色度（保留亮度细节）：Bayer 之后最显眼的就是彩色噪点。"""
+    g = rgb[:, :, 1]
+    cr = box3(rgb[:, :, 0] - g)
+    cb = box3(rgb[:, :, 2] - g)
+    out = np.empty_like(rgb)
+    out[:, :, 0] = g + cr
+    out[:, :, 1] = g
+    out[:, :, 2] = g + cb
+    return out
+
+
+def wb_gains(rgb, clip=1000.0):
+    """灰世界白平衡，用**未过曝**像素的中位数（过曝区会把增益拉偏）。"""
+    mask = rgb.max(axis=2) < clip
+    if mask.sum() < rgb.shape[0] * rgb.shape[1] // 5:
+        mask = np.ones(rgb.shape[:2], bool)
+    med = [max(float(np.median(rgb[:, :, i][mask])), 1.0) for i in range(3)]
+    mg = med[1]
+    return (min(max(mg / med[0], 0.35), 2.8),
+            min(max(mg / med[2], 0.35), 2.8))
 
 
 def auto_levels(rgb, lo_pct=1.0, hi_pct=99.5):
@@ -133,48 +259,6 @@ def to_u8(rgb, lo=None, hi=None, gamma=2.2):
     return (rgb * 255.0 + 0.5).astype(np.uint8)
 
 
-def shift_nan(a, dy, dx):
-    out = np.full_like(a, np.nan)
-    ys = slice(max(dy, 0), a.shape[0] + min(dy, 0))
-    yd = slice(max(-dy, 0), a.shape[0] + min(-dy, 0))
-    xs = slice(max(dx, 0), a.shape[1] + min(dx, 0))
-    xd = slice(max(-dx, 0), a.shape[1] + min(-dx, 0))
-    out[yd, xd] = a[ys, xs]
-    return out
-
-
-def full_rgb(px, rggb=False):
-    """双线性去马赛克（拍照用，慢一点但保留全分辨率）。"""
-    h, w = px.shape
-    rr, cc = np.mgrid[0:h, 0:w]
-    er, ec = (rr % 2) == 0, (cc % 2) == 0
-    if rggb:
-        r_mask = er & ec
-        b_mask = ~er & ~ec
-    else:
-        r_mask = er & ~ec
-        b_mask = ~er & ec
-    g_mask = ~(r_mask | b_mask)
-
-    def plane(mask):
-        p = np.full((h, w), np.nan, np.float32)
-        p[mask] = px[mask]
-        acc = np.zeros((h, w), np.float32)
-        cnt = np.zeros((h, w), np.float32)
-        for dy, dx in ((-1, -1), (-1, 1), (1, -1), (1, 1),
-                       (-1, 0), (1, 0), (0, -1), (0, 1)):
-            s = shift_nan(p, dy, dx)
-            ok = ~np.isnan(s)
-            acc[ok] += s[ok]
-            cnt[ok] += 1
-        fill = ~mask & (cnt > 0)
-        p[fill] = acc[fill] / cnt[fill]
-        return p
-
-    R, G, B = plane(r_mask), plane(g_mask), plane(b_mask)
-    return np.stack([R, G, B], axis=-1)
-
-
 def make_preview(buf, w, h, gains, levels, mirror=False):
     px = unpack_raw10(buf, w, h)
     rgb = half_rgb(px)
@@ -184,12 +268,11 @@ def make_preview(buf, w, h, gains, levels, mirror=False):
     else:
         gains = (0.75 * gains[0] + 0.25 * g[0],
                  0.75 * gains[1] + 0.25 * g[1])
+    rgb = chroma_denoise(rgb)
     rgb[:, :, 0] *= gains[0]
     rgb[:, :, 2] *= gains[1]
-    if levels is None:
-        lo, hi = auto_levels(rgb)
-    else:
-        lo, hi = auto_levels(rgb)
+    lo, hi = auto_levels(rgb)
+    if levels is not None:
         lo = 0.8 * levels[0] + 0.2 * lo
         hi = 0.8 * levels[1] + 0.2 * hi
     out = to_u8(rgb, lo, hi)
@@ -202,6 +285,7 @@ def make_photo(buf, w, h, mirror=False):
     px = unpack_raw10(buf, w, h)
     rgb = full_rgb(px)
     gains = wb_gains(rgb)
+    rgb = chroma_denoise(rgb)
     rgb[:, :, 0] *= gains[0]
     rgb[:, :, 2] *= gains[1]
     out = to_u8(rgb)
@@ -568,7 +652,7 @@ def main():
     ap = argparse.ArgumentParser(description='Gemini 前摄（hi556 / SENINF）')
     ap.add_argument('--capture', metavar='FILE', help='无界面抓一张彩色 PNG 后退出')
     ap.add_argument('--full', action='store_true', help='--capture 使用 2592x1944')
-    ap.add_argument('--device', default=VIDEO_DEV, help='默认 /dev/video3')
+    ap.add_argument("--device", default=VIDEO_DEV, help="采集节点（默认按驱动名自动找）")
     args = ap.parse_args()
     VIDEO_DEV = args.device
     if args.capture:

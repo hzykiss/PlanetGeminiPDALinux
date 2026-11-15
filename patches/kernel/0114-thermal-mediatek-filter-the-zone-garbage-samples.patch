@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Mainline Project <gemini@example.invalid>
+Date: 2026-11-15
+Subject: [PATCH] thermal: mediatek: filter the MT6797 zone's garbage samples
+
+The MT6797 thermal controller returns garbage while the machine is busy.
+Reads of /sys/class/thermal/thermal_zone1/temp climb from ~65 C to 80-130 C
+for one or a few samples, then drop back by 20 C in a single second, while
+the die cannot follow such a ramp.  The bank read path provokes the race
+itself: retrying a suspicious sample in a tight loop hung the AHB and the
+watchdog reset the board, so the filter has to stay in software.
+
+One bad sample is enough for the thermal core to take the critical trip
+(117 C in the board DTS) and shut the machine down with "HARDWARE
+PROTECTION shutdown (Temperature too high)", which is what has been ending
+the Gemini's sessions with no warning.
+
+Keep the last four raw samples, report their median, and never let the
+reported value climb faster than 5 C per second.  A real ramp on this board
+measures 1-2 C/s, so the limiter is invisible in normal use and the passive
+trips still work, while several seconds of sustained garbage are needed to
+reach the critical trip instead of a single sample.  Downward changes are
+passed through untouched, so cooling is reported immediately.
+--- a/drivers/thermal/mediatek/auxadc_thermal.c
++++ b/drivers/thermal/mediatek/auxadc_thermal.c
+@@ -12,12 +12,14 @@
+ #include <linux/hwmon.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
++#include <linux/ktime.h>
+ #include <linux/module.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
++#include <linux/string.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/thermal.h>
+@@ -388,6 +390,12 @@
+ 	/* lock: for getting and putting banks */
+ 	struct mutex lock;
+ 
++	/* temperature filter state (millicelsius / ktime) */
++	int last_temp;
++	int hist[4];
++	int hist_n;
++	ktime_t last_time;
++
+ 	/* Calibration values */
+ 	s32 adc_ge;
+ 	s32 adc_oe;
+@@ -1410,6 +1418,76 @@
+ }
+ EXPORT_SYMBOL_GPL(mt6797_eem_calibration_build);
+ 
++/*
++ * The MT6797 thermal controller occasionally returns a garbage sample while
++ * the machine is busy: reads of the zone jump from ~65 C to 80-130 C for one
++ * or a few samples and come straight back.  One such sample is enough for the
++ * thermal core to take the critical trip (117 C) and shut the machine down
++ * with "HARDWARE PROTECTION shutdown", which is what has been rebooting the
++ * Gemini under load -- the die cannot change 50 C in a second.
++ *
++ * Filter in software, because reading the banks again in a retry loop just
++ * provokes the same race (it hung the AHB and the watchdog reset the board):
++ * keep the last few raw samples, report their median, and never let the
++ * reported value climb faster than MTK_THERMAL_MAX_RISE_PC per second.  A
++ * real ramp on this board measures 1-1.5 C/s, so the limiter is invisible in
++ * normal use but needs several seconds of sustained garbage to reach the trip.
++ */
++#define MTK_THERMAL_HIST_LEN		4
++#define MTK_THERMAL_MAX_RISE_PC		5
++
++static int mtk_thermal_median(struct mtk_thermal *mt, int sample)
++{
++	int v[MTK_THERMAL_HIST_LEN + 1];
++	int n = 0, i, j;
++
++	for (i = 0; i < mt->hist_n; i++)
++		v[n++] = mt->hist[i];
++	v[n++] = sample;
++
++	for (i = 1; i < n; i++) {
++		int x = v[i];
++
++		for (j = i - 1; j >= 0 && v[j] > x; j--)
++			v[j + 1] = v[j];
++		v[j + 1] = x;
++	}
++
++	return v[n / 2];
++}
++
++static int mtk_thermal_filter(struct mtk_thermal *mt, int sample)
++{
++	ktime_t now = ktime_get();
++	s64 elapsed_ms;
++	int filtered, rise_cap;
++
++	filtered = mtk_thermal_median(mt, sample);
++
++	if (mt->last_temp != INT_MIN) {
++		elapsed_ms = ktime_ms_delta(now, mt->last_time);
++		if (elapsed_ms < 0)
++			elapsed_ms = 0;
++		/* at least one degree of headroom so idle probes can settle */
++		rise_cap = mt->last_temp + 1000 +
++			(int)(elapsed_ms * MTK_THERMAL_MAX_RISE_PC / 1000);
++		if (filtered > rise_cap)
++			filtered = rise_cap;
++	}
++
++	mt->last_temp = filtered;
++	mt->last_time = now;
++	if (mt->hist_n < MTK_THERMAL_HIST_LEN)
++		mt->hist[mt->hist_n++] = sample;
++	else {
++		memmove(mt->hist, mt->hist + 1,
++			sizeof(mt->hist[0]) * (MTK_THERMAL_HIST_LEN - 1));
++		mt->hist[MTK_THERMAL_HIST_LEN - 1] = sample;
++	}
++
++	return filtered;
++}
++
+ static int mtk_read_temp(struct thermal_zone_device *tz, int *temperature)
+ {
+ 	struct mtk_thermal *mt = thermal_zone_device_priv(tz);
+@@ -1430,7 +1508,7 @@
+ 	    !mtk_thermal_temp_is_valid(tempmax))
+ 		return -EAGAIN;
+ 
+-	*temperature = tempmax;
++	*temperature = mtk_thermal_filter(mt, tempmax);
+ 
+ 	return 0;
+ }
+@@ -2258,6 +2336,9 @@
+ 		return PTR_ERR(mt->thermal_base);
+ 
+ 	mutex_init(&mt->lock);
++	mt->last_temp = INT_MIN;
++	mt->hist_n = 0;
++	mt->last_time = ktime_get();
+ 	mt->dev = &pdev->dev;
+ 	platform_set_drvdata(pdev, mt);
+ 	for (i = 0; i < mt->conf->num_banks; i++) {

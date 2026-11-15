@@ -1,7 +1,8 @@
 # 摄像头（MT6797 SENINF → CSI-2 → CAMSV0）
 
 状态（2026-11-15）：**前摄整条链路可用，且 sensor 是真正的 V4L2 subdev**。
-`/dev/video3` 可抓 1296×972 / 2592×1944 Bayer；`/dev/v4l-subdev1` 能设红/蓝平衡、
+CAMSV 采集节点（`/dev/videoN`，**节点号不固定**，2026-11-15 实测三次启动里分别是
+video3/video2/video3）可抓 1296×972 / 2592×1944 Bayer；`/dev/v4l-subdev1` 能设红/蓝平衡、
 模拟增益、曝光、数字增益、测试图案和水平翻转。**后摄 MAIN 口确认没有模块。**
 
 还没做的：ISP（LSC/标定 AWB/降噪/gamma/CCM）、3A、后摄；见文末。
@@ -64,7 +65,19 @@ v4l2-ctl -d /dev/v4l-subdev1 --list-ctrls
 v4l2-ctl -d /dev/video3 --list-formats-ext
 ```
 
-`/dev/video0/1/2` 是 VDEC / JPEG 硬编硬解，**摄像头是 `/dev/video3`**。
+`/dev/video0..3` 的顺序**不固定**：它取决于 jpeg-enc / jpeg-dec / vdec / camsv 四个
+驱动谁先 probe（2026-11-15 三次启动里 camsv 分别是 video3、video2、video3；B 机同一天
+是 video1=vdec、video2=jpeg-dec）。所以**任何脚本都不要写死节点号**，按 sysfs 名字找：
+
+```bash
+for f in /sys/class/video4linux/video*/name; do
+    printf "%s = %s\n" "$(basename $(dirname $f))" "$(cat $f)"
+done | grep -i camsv      # -> video3 = mt6797-camsv0
+```
+
+⚠️ `/sys/class/video4linux` 里还有 `radio0` 和 `v4l-subdevN`，其中 **subdev 的名字就是
+`1a040000.seninf`**，按 "seninf" 关键字搜索会先命中 `/dev/v4l-subdev0`（对它做
+`VIDIOC_S_FMT` 返回 `ENOTTY: Inappropriate ioctl for device`）。只认 `video*` 前缀。
 
 ## 抓帧
 
@@ -84,6 +97,30 @@ ls -l /tmp/full.bin           # 6,298,560 B
 1. 把请求尺寸/颜色编码交给 hi556（sensor 选最近的 mode）；
 2. 用 sensor 返回的尺寸和 Bayer 顺序更新 `seninf` 的 sink/source；
 3. 把 sensor 调整后的尺寸/编码写回 `v4l2_format`。
+
+## RAW10 packed 的位域（解包必须这么写）
+
+`MBgA`/`MBRA` 是 MediaTek 的 "10-bit packed"：**5 字节装 4 个像素，连续位流、LSB 优先**。
+像素 `x` 的 10 个 bit 从字节流第 `x*10` 位开始：
+
+| 像素 | 低 8 位来自 | 高 2 位来自 |
+| --- | --- | --- |
+| p0 | b0 | b1[1:0] |
+| p1 | b1[7:2] | b2[3:0] |
+| p2 | b2[7:4] | b3[5:0] |
+| p3 | b3[7:6] | b4[7:0] |
+
+即 `off = x*10/8; val = ((line[off] | line[off+1] << 8) >> ((x % 4) * 2)) & 0x3ff`
+（与 ixoo 的 `experiments/2026-11-04-gemini-camera-receiver/cam-view.c` 的 `raw10()` 相同）。
+
+**不要**把它当成 "b0..b3 = 4 个像素的高 8 位、b4 = 4 个 2-bit LSB"（`px = b_i | (lsb<<8)`）。
+那样只有每组的第 1 个像素是对的，后 3 个都把相邻像素的高位当成自己的低位，结果：
+整幅图出现细密条纹 + 沿边缘的大片彩色（**看起来像镜头上一层油膜/彩虹纹**），
+但画面几何形状、亮度都对，很容易误判成镜头脏了或白平衡问题。
+2026-11-15 之前 `gemini-camera` 和 `tools/camera-frame-to-{color,png}.py` 都是错的，已修。
+
+判据：正确解包后，**每 4 列的均值应该只有 2 种**（Bayer 的列间差异），
+出现过第 3、4 种（例如 `[533, 505, 512, 174]`）就是串位了。
 
 主机转彩色（需要 numpy）：
 
@@ -160,12 +197,14 @@ v4l2-ctl -d /dev/v4l-subdev1 --list-ctrls
 
 镜像里带一个专门的相机程序（`/usr/local/bin/gemini-camera`），
 因为普通 V4L2 软件（cheese/kamoso/qv4l2…）不会处理 **MBgA/MBRA 10-bit packed Bayer**。
-它用 `v4l2-ctl` 把 `/dev/video3` 设成 1296×972 MBgA 流到 FIFO，用户态解包 RAW10、
-2×2 去马赛克、灰世界白平衡、自动色阶和 sRGB gamma，GTK3 显示。
+它按 sysfs 名字找到 `mt6797-camsv*` 节点（`GEMINI_CAMERA_DEV` 或 `--device` 可覆盖），
+设成 1296×972 MBgA 流到 FIFO，用户态解包 RAW10、2×2 合并 + 色度降噪（预览）或
+Malvar-He-Cutler 去马赛克（拍照）、未过曝像素的灰世界中位白平衡、自动色阶和 sRGB gamma，
+GTK3 显示。
 
 - 应用菜单里叫 **Gemini 摄像头**（`/usr/share/applications/gemini-camera.desktop`，
   图标 `gemini-camera`），也可以命令行 `gemini-camera`。
-- 预览 **1296×972**，约 **15–25 fps**（B 实测 19.6 fps）。
+- 预览 **1296×972**，约 **15–25 fps**（A/B 实测 20–23 fps）。
 - **拍照**（或按空格）保存 **1296×972** 彩色 PNG 到 `~/图片/GeminiCamera/`；
 - **全分辨率拍照** 切到 2592×1944 抓一帧再回到预览，转换约 **10 s**（B 实测）；
 - **镜像预览** 只影响显示，照片按 sensor 方向保存；
@@ -180,6 +219,7 @@ gemini-camera --capture /tmp/photo.png --full
 `v4l2-ctl` 的格式设置/流式输出由程序自己管理；GUI 运行时再跑 `--capture` 会报
 `Device or resource busy`，先关掉 GUI 即可。
 
-如果预览画面像“彩虹/指纹纹路”，先确认镜头没有被手指/油膜挡住；用
-`v4l2-ctl -d /dev/v4l-subdev1 -c test_pattern=2` 再拍一张，应该看到标准的 8 条彩条；
+如果预览画面像“彩虹/指纹纹路/油膜”，先按上面「RAW10 packed 的位域」检查解包顺序
+（历史 bug），再确认镜头是否干净；单纯镜头脏只会是局部雾状、不会有 1–2 像素宽的彩色条纹。
+用 `v4l2-ctl -d /dev/v4l-subdev1 -c test_pattern=2` 再拍一张，应该看到标准的 8 条彩条；
 拍完记得 `-c test_pattern=0`。
