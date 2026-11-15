@@ -21,9 +21,11 @@
 #
 # 这个脚本按"越来越重"的顺序试：
 #   1) 先等几秒（多数情况是驱动还在自愈，40-60 s 内会自己回来）
-#   2) 没有就 `modprobe -r mt6797-wifi` + 重新 gemini-wifi-start（重下固件）
-#   3) 还是没有就连 CONSYS 一起 reload（最后手段，会连蓝牙一起重启）
-#   4) 网卡回来了但没连上 → nmcli radio wifi on + 主动 connect 一次
+#   2) 网卡在但关联不上/扫描不到 → 先让驱动自己重启固件（debugfs hif_fault），
+#      这条路不 unload 模块，比 modprobe -r 可靠（唤醒后 rmmod 常报 -110）
+#   3) 没有才 `modprobe -r mt6797-wifi` + 重新 gemini-wifi-start（重下固件）
+#   4) 还是没有就连 CONSYS 一起 reload（最后手段，会连蓝牙一起重启）
+#   5) 网卡回来了但没连上 → nmcli radio wifi on + 主动 connect 一次
 #
 # 用法：gemini-wifi-recover [-q]        正常不需要手动跑，开盖/唤醒会自动调
 #       gemini-wifi-recover --status    只看现状（不动任何东西）
@@ -31,12 +33,16 @@
 # 配置：/etc/gemini/wifi-recover.conf（都可选）
 #   WAIT=8            网卡缺失时先等多少秒再动手
 #   CONNECT_WAIT=40   网卡回来后等 NM 自己连上的秒数，超时才主动 connect
+#   DRIVER_RESTART=1  先试驱动内部重启（debugfs hif_fault），不 unload 模块
+#   RESTART_WAIT=15   等驱动内部重启完成的秒数
 
 set -u
 
 CONF=/etc/gemini/wifi-recover.conf
 WAIT=8
 CONNECT_WAIT=40
+DRIVER_RESTART=1
+RESTART_WAIT=15
 RECOVER_REBOOT=0        # 1 = 判定成 radio_fence（软件救不回）时自动重启
 QUIET=0
 TAG=gemini-wifi-recover
@@ -123,6 +129,44 @@ nm_connect() { # <iface> —— 等 NM 自己连，连不上就催一次
 	return 1
 }
 
+wifi_debugfs() {
+	# 驱动在 /sys/kernel/debug/<platform-device>/ 下暴露 hif_fault/recovery
+	local d
+	for d in /sys/kernel/debug/*/hif_fault; do
+		[ -e "$d" ] || continue
+		dirname "$d"
+		return 0
+	done
+	return 1
+}
+
+driver_restart() {
+	# 触发驱动自己的 "WLAN restart after HIF fault"：重新下固件、重建 radio，
+	# 不 unload 模块。唤醒后 rmmod + insmod 经常卡在 -110（固件启动超时），
+	# 而这条路在 2026-11-15 实测 4 s 内就把 2.4G 重新连上（restarts=2）。
+	local dbg before after i
+	[ "${DRIVER_RESTART:-1}" = 1 ] || return 1
+	dbg=$(wifi_debugfs) || { log "没有 hif_fault 调试接口，跳过驱动内部重启"; return 1; }
+	before=$(awk '{print $1}' "$dbg/recovery" 2>/dev/null)
+	log "触发驱动内部 WLAN 重启（$dbg/hif_fault）"
+	echo -5 >"$dbg/hif_fault" 2>/dev/null || {
+		log "hif_fault 写入失败（可能已经 fence，只能重载/重启）"
+		return 1
+	}
+	i=0
+	while [ "$i" -lt "${RESTART_WAIT:-15}" ]; do
+		sleep 1
+		i=$((i + 1))
+		after=$(awk '{print $1}' "$dbg/recovery" 2>/dev/null)
+		[ -n "$after" ] && [ "$after" != "$before" ] && {
+			log "驱动内部重启完成（restarts=$after）"
+			return 0
+		}
+	done
+	log "驱动内部重启在 ${RESTART_WAIT:-15}s 内没有完成"
+	return 1
+}
+
 reload_wifi() {
 	# 只重载 WiFi 模块（不动 CONSYS，蓝牙/GNSS 不受影响）
 	log "重新加载 mt6797-wifi 模块"
@@ -171,7 +215,15 @@ if n=$(netdev); then
 	# 网卡在、但一直关联不上：驱动内部 restart 过之后（日志里
 	# "leaving the BSS failed ...; restarting WLAN"）会留下这种状态 ——
 	# 扫描能用、AIS 永远握不上手，只有重载模块才能恢复（实测 A 机 20:37）。
-	log "网卡 $n 在但关联不上（多半是驱动 restart 之后的状态），改为重载驱动"
+	log "网卡 $n 在但关联不上（多半是驱动 restart 之后的状态），先让驱动自己重启固件"
+	if driver_restart; then
+		if wait_netdev 10; then
+			n=$(netdev)
+			nm_on
+			nm_connect "$n" && exit 0
+		fi
+	fi
+	log "驱动内部重启没恢复，改为重载驱动"
 	reload_wifi
 	if wait_netdev 10; then
 		n=$(netdev)
@@ -193,7 +245,17 @@ if wait_netdev "${WAIT:-8}"; then
 	exit $?
 fi
 
-# 第 2 步：只重载 WiFi 模块
+# 第 2 步：先让驱动自己重启固件（不 unload 模块，唤醒后最可靠）
+if driver_restart; then
+	if wait_netdev 10; then
+		n=$(netdev)
+		log "驱动内部重启后网卡回来了：$n"
+		nm_on
+		nm_connect "$n" && exit 0
+	fi
+fi
+
+# 第 3 步：只重载 WiFi 模块
 reload_wifi
 if [ -x /usr/local/bin/gemini-wifi-start ]; then
 	/usr/local/bin/gemini-wifi-start >/dev/null 2>&1 || true

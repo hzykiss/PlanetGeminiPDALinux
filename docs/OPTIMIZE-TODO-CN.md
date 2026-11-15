@@ -1975,3 +1975,69 @@ GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行）
   「2026-11-15：移植上游 SPM mem 挂起」。
 - **注意：`mt6797-spm-sleep` 默认不加载**，所以正常开机的 `mem_sleep` 仍是
   `[s2idle]`，`gemini-suspend` 的 freeze 路径不受影响。
+
+## 39. 2026-11-15：合盖唤醒后 WiFi 掉线（B 机定位 + 用户态恢复改造）
+
+### 现象（B，2026-11-15 14:52→17:25）
+
+14:52:13 进 s2idle（RTC 300 s），14:57:12 醒来；醒来后 wlan0 在、
+NetworkManager 开始连 **BM_WIFI_2.4G**，但驱动把扫描到的每一帧都拒掉：
+
+```
+mt6797-wifi ...: scan: frame rejected band=1 ch=2 len=251 fc=0x80 rcpi=61
+...（ch 2/3/5/7/10/12，持续刷）
+NM: Activation: (wifi) association took too long, failing activation (ssid-not-found)
+```
+
+14:58:00 `gemini-wifi-recover` 按老逻辑 `modprobe -r mt6797-wifi` 重载：
+
+```
+14:58:03 failed to start verified WLAN firmware: -110
+14:58:03 error -ETIMEDOUT: failed WLAN initialization
+14:58:03 probe with driver mt6797-wifi failed with error -110
+```
+
+→ 整场没有 wlan0。17:22 看门狗再试，这次固件启动变成 **-108 ESHUTDOWN**，
+CONSYS 一起 reload 又 `-EALREADY`，`RECOVER_REBOOT=1` 在 17:25 自动重启恢复。
+
+### 复现与根因（2026-11-15 17:28-17:40，B 实测）
+
+| 场景 | 结果 |
+| --- | --- |
+| 连接稳定后 s2idle 20 s / 300 s | 正常：醒来 ~16 s 自动重连 5G，`frame rejected` = 0 |
+| 刚 join 成功 1.4 s 后 sleep 60 s | 醒来正常；后台 2.4G 扫描有 3 条 frame rejected，但链路自己恢复 |
+| **join 还没完成就 sleep 60 s** | 扫描在 suspend 窗口里报 `runtime HIF fault -110`，驱动按设计在 resume 时 `WLAN restarted after HIF fault (restart 1)`，8 s 后连上 2.4G，**0 条 reject** |
+
+结论：
+- **scan/join 正在飞的时候进 suspend** 会留下不一致的 RX/扫描状态；如果这次
+  扫描没有恰好触发 HIF fault（14:57 那次就没有），醒来后 `mt6797_wifi_bss_parse`
+  会持续拒帧（channel/DS/HT 对不上），NM 永远连不上。
+- 醒来后 **rmmod + insmod 的固件启动只有 3 s 超时**，实测直接 -110；再往后
+  重试会升级成 -108/radio_fence，只能重启。所以“重载模块”在唤醒场景是**错误
+  的恢复手段**。
+- 驱动内部自带的重启路径（`debugfs hif_fault` → `WLAN restart after HIF fault`）
+  在 4 s 内完成固件重下 + radio 重建，实测 `restarts=2`、2.4G 4 s 重连，
+  **不 unload 模块、不重启系统**。
+
+### 已改：`gemini-wifi-recover` 优先用驱动内部重启
+
+`rootfs/overlay-linux-gemini/usr/local/bin/gemini-wifi-recover`：
+
+1. 网卡在但 `CONNECT_WAIT`（40 s）内没连上 → 先 `echo -5 > /sys/kernel/debug/<wifi>/hif_fault`
+   让驱动重启固件，等 `RESTART_WAIT`（15 s）看 `recovery` 里的 `restarts=` 是否增加；
+2. 网卡整个不见、等 `WAIT` 无果 → 同样先试驱动内部重启；
+3. 只有内部重启失败/接口不存在才退回 `modprobe -r`/CONSYS reload；
+4. 仍然 fence（-108/`EALREADY`）才按 `RECOVER_REBOOT=1` 重启。
+
+新增可选配置 `DRIVER_RESTART=1`、`RESTART_WAIT=15`（不写就是默认值）。
+B 机已 scp 部署并 `sh -n` 校验；`/etc/gemini/wifi-recover.conf` 恢复为
+`WAIT=8 / CONNECT_WAIT=40 / RECOVER_REBOOT=1`，`gemini-wifi-watch.timer` 重新启用。
+
+### 还没做（真正的内核侧根因）
+
+上面只是把“坏状态”救回来，没有阻止它发生。更彻底的做法是在
+`mt6797_wifi_radio_suspend_prepare()` 里**等正在跑的 scan/join 收尾**再允许 suspend
+（现在是只置 `abort_scan=true` 就放行），或在 resume 时检测到“进 suspend 时
+scan/join 未完成”就主动排一次 `mt6797_wifi_queue_recovery()`。这需要改
+`radio.c` + 刷 boot，等 A 机恢复、有人在场时再做；当前用户态兜底已能避免
+“整晚没网卡、最后靠重启”。
