@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini 摄像头
+Name[en]=Gemini Camera
+Comment=前摄预览与拍照（hi556 / MT6797 SENINF）
+Comment[en]=Front camera preview and stills (hi556 / MT6797 SENINF)
+Exec=gemini-camera
+Icon=gemini-camera
+Terminal=false
+Categories=AudioVideo;Video;Graphics;Photography;
+Keywords=camera;photo;webcam;摄像头;拍照;
+StartupNotify=true

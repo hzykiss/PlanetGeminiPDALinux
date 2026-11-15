@@ -433,6 +433,9 @@ Android 能在室内"定位"，靠的是 EPO/BEE 辅助 + 常常是 WiFi/基站�
     重新设 `MBRA` 可正常流式（不重设会在 STREAMON 返回 `-EPIPE`，这是保护）。
   - `tools/camera-frame-to-color.py` 做双线性去马赛克 + 亮部灰世界白平衡 +
     色度降噪，1296×972 / 2592×1944 都能出彩色 PPM/PNG。
+  - **`gemini-camera`** 图形界面（应用菜单“Gemini 摄像头”）：1296×972 预览
+    （B 实测 19.6 fps）、拍照、全分辨率拍照、镜像预览；照片存
+    `~/图片/GeminiCamera/`，依赖 `python-numpy` + `gtk3` + `v4l-utils`。
 - **还没做**：
   1. **没有 ISP**：LSC、标定 AWB、降噪、gamma/CCM、3A 都没有，低光/逆光画质有限；
   2. **后摄 MAIN 口没有模块**：`camera_main@28` 在 `&i2c2`（运行时 `/dev/i2c-2`）

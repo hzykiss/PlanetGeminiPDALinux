@@ -343,6 +343,7 @@ cmd gemini-audit
 cmd gemini-battery
 cmd gemini-brightness
 cmd gemini-battery-profile
+cmd gemini-camera
 cmd gemini-charge-guard
 cmd gemini-bootlog-push
 cmd gemini-boot-boost

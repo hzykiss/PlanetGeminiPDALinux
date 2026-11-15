@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""Gemini 前摄：实时预览 + 拍照（MT6797 SENINF / hi556 的 RAW10 Bayer）。
+
+普通 V4L2 程序不会处理 MBgA/MBRA 这种 10-bit packed Bayer，所以这里：
+  * 用 v4l2-ctl 把 /dev/video3 设成 1296x972 MBgA 并流式输出到 FIFO；
+  * 用户态解包 RAW10、2x2 去马赛克（预览）或双线性去马赛克（拍照）、
+    灰世界白平衡、自动色阶、sRGB gamma；
+  * 用 GTK3 显示，照片存到 ~/图片/GeminiCamera/。
+
+主界面只使用前摄；后摄（MAIN 口）在这台机器上没有模块。
+
+用法：
+  gemini-camera                 # 图形界面
+  gemini-camera --capture a.png # 无界面抓一张 1296x972 彩色 PNG
+  gemini-camera --capture a.png --full   # 2592x1944（较慢）
+"""
+import os
+import re
+import sys
+import time
+import queue
+import shutil
+import signal
+import atexit
+import argparse
+import subprocess
+import threading
+
+import numpy as np
+
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+
+VIDEO_DEV = '/dev/video3'
+PREVIEW_W, PREVIEW_H = 1296, 972
+FULL_W, FULL_H = 2592, 1944
+V4L2_CTL = shutil.which('v4l2-ctl') or '/usr/bin/v4l2-ctl'
+
+
+def runtime_dir():
+    return os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
+
+
+def frame_bytes(w, h):
+    return (w * 10 // 8) * h
+
+
+def run_ctl(args, timeout=20):
+    return subprocess.run([V4L2_CTL] + args, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=timeout,
+                          text=True)
+
+
+def set_video_format(w, h, dev=VIDEO_DEV):
+    r = run_ctl(['-d', dev, '--set-fmt-video=width=%d,height=%d,pixelformat=MBgA' % (w, h)], 15)
+    if r.returncode:
+        raise RuntimeError('v4l2-ctl 设置格式失败：%s' % (r.stderr.strip() or r.stdout.strip()))
+    r = run_ctl(['-d', dev, '--get-fmt-video'], 10)
+    text = r.stdout + r.stderr
+    mw = re.search(r'Width/Height\s*:\s*(\d+)/(\d+)', text)
+    mi = re.search(r'Size Image\s*:\s*(\d+)', text, re.I)
+    if not mw or not mi:
+        raise RuntimeError('读不到 /dev/video3 的格式：%s' % text.strip())
+    got_w, got_h, size = int(mw.group(1)), int(mw.group(2)), int(mi.group(1))
+    if (got_w, got_h) != (w, h) or size != frame_bytes(w, h):
+        raise RuntimeError('sensor 返回 %dx%d，size=%d（期望 %dx%d，%d）' %
+                           (got_w, got_h, size, w, h, frame_bytes(w, h)))
+    return got_w, got_h, size
+
+
+def one_shot(path, w, h, dev=VIDEO_DEV):
+    set_video_format(w, h, dev)
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    r = run_ctl(['-d', dev, '--stream-mmap', '--stream-count=1',
+                 '--stream-to', path], 30)
+    if r.returncode:
+        raise RuntimeError('抓帧失败：%s' % (r.stderr.strip() or r.stdout.strip()))
+    data = open(path, 'rb').read()
+    want = frame_bytes(w, h)
+    if len(data) < want:
+        raise RuntimeError('抓到 %d 字节，期望 %d' % (len(data), want))
+    return data[:want]
+
+
+def unpack_raw10(buf, w, h):
+    bpl = w * 10 // 8
+    need = bpl * h
+    if len(buf) < need:
+        raise ValueError('raw buffer 太短：%d < %d' % (len(buf), need))
+    g = np.frombuffer(buf, dtype=np.uint8, count=need).reshape(h, bpl // 5, 5).astype(np.uint16)
+    px = np.empty((h, bpl // 5 * 4), np.uint16)
+    for i in range(4):
+        px[:, i::4] = g[:, :, i] | (((g[:, :, 4] >> (2 * i)) & 0x3) << 8)
+    return px[:, :w]
+
+
+def half_rgb(px, rggb=False):
+    """2x2 合并成半分辨率 RGB；GRBG: [G R; B G]，RGGB: [R G; G B]。"""
+    if rggb:
+        R = px[0::2, 0::2]
+        B = px[1::2, 1::2]
+        G = (px[0::2, 1::2].astype(np.uint16) + px[1::2, 0::2]) // 2
+    else:
+        R = px[0::2, 1::2]
+        B = px[1::2, 0::2]
+        G = (px[0::2, 0::2].astype(np.uint16) + px[1::2, 1::2]) // 2
+    return np.stack([R, G, B], axis=-1).astype(np.float32)
+
+
+def wb_gains(rgb):
+    means = [max(float(rgb[:, :, i].mean()), 1.0) for i in range(3)]
+    mg = means[1]
+    return (min(max(mg / means[0], 0.35), 2.8),
+            min(max(mg / means[2], 0.35), 2.8))
+
+
+def auto_levels(rgb, lo_pct=1.0, hi_pct=99.5):
+    lo, hi = np.percentile(rgb, lo_pct), np.percentile(rgb, hi_pct)
+    if hi - lo < 32:
+        hi = lo + 32
+    return lo, hi
+
+
+def to_u8(rgb, lo=None, hi=None, gamma=2.2):
+    if lo is None:
+        lo, hi = auto_levels(rgb)
+    rgb = np.clip((rgb - lo) / max(hi - lo, 1.0), 0.0, 1.0)
+    rgb = rgb ** (1.0 / gamma)
+    return (rgb * 255.0 + 0.5).astype(np.uint8)
+
+
+def shift_nan(a, dy, dx):
+    out = np.full_like(a, np.nan)
+    ys = slice(max(dy, 0), a.shape[0] + min(dy, 0))
+    yd = slice(max(-dy, 0), a.shape[0] + min(-dy, 0))
+    xs = slice(max(dx, 0), a.shape[1] + min(dx, 0))
+    xd = slice(max(-dx, 0), a.shape[1] + min(-dx, 0))
+    out[yd, xd] = a[ys, xs]
+    return out
+
+
+def full_rgb(px, rggb=False):
+    """双线性去马赛克（拍照用，慢一点但保留全分辨率）。"""
+    h, w = px.shape
+    rr, cc = np.mgrid[0:h, 0:w]
+    er, ec = (rr % 2) == 0, (cc % 2) == 0
+    if rggb:
+        r_mask = er & ec
+        b_mask = ~er & ~ec
+    else:
+        r_mask = er & ~ec
+        b_mask = ~er & ec
+    g_mask = ~(r_mask | b_mask)
+
+    def plane(mask):
+        p = np.full((h, w), np.nan, np.float32)
+        p[mask] = px[mask]
+        acc = np.zeros((h, w), np.float32)
+        cnt = np.zeros((h, w), np.float32)
+        for dy, dx in ((-1, -1), (-1, 1), (1, -1), (1, 1),
+                       (-1, 0), (1, 0), (0, -1), (0, 1)):
+            s = shift_nan(p, dy, dx)
+            ok = ~np.isnan(s)
+            acc[ok] += s[ok]
+            cnt[ok] += 1
+        fill = ~mask & (cnt > 0)
+        p[fill] = acc[fill] / cnt[fill]
+        return p
+
+    R, G, B = plane(r_mask), plane(g_mask), plane(b_mask)
+    return np.stack([R, G, B], axis=-1)
+
+
+def make_preview(buf, w, h, gains, levels, mirror=False):
+    px = unpack_raw10(buf, w, h)
+    rgb = half_rgb(px)
+    g = wb_gains(rgb)
+    if gains is None:
+        gains = g
+    else:
+        gains = (0.75 * gains[0] + 0.25 * g[0],
+                 0.75 * gains[1] + 0.25 * g[1])
+    rgb[:, :, 0] *= gains[0]
+    rgb[:, :, 2] *= gains[1]
+    if levels is None:
+        lo, hi = auto_levels(rgb)
+    else:
+        lo, hi = auto_levels(rgb)
+        lo = 0.8 * levels[0] + 0.2 * lo
+        hi = 0.8 * levels[1] + 0.2 * hi
+    out = to_u8(rgb, lo, hi)
+    if mirror:
+        out = out[:, ::-1]
+    return np.ascontiguousarray(out), gains, (lo, hi)
+
+
+def make_photo(buf, w, h, mirror=False):
+    px = unpack_raw10(buf, w, h)
+    rgb = full_rgb(px)
+    gains = wb_gains(rgb)
+    rgb[:, :, 0] *= gains[0]
+    rgb[:, :, 2] *= gains[1]
+    out = to_u8(rgb)
+    if mirror:
+        out = out[:, ::-1]
+    return np.ascontiguousarray(out)
+
+
+def rgb_to_pixbuf(rgb):
+    h, w = rgb.shape[:2]
+    return GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(rgb.tobytes()), GdkPixbuf.Colorspace.RGB, False,
+        8, w, h, w * 3)
+
+
+def save_png(rgb, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pix = rgb_to_pixbuf(rgb)
+    pix.savev(path, 'png', [], [])
+    return path
+
+
+def pictures_dir():
+    home = os.path.expanduser('~')
+    for name in ('图片', 'Pictures'):
+        p = os.path.join(home, name)
+        if os.path.isdir(p):
+            d = os.path.join(p, 'GeminiCamera')
+            os.makedirs(d, exist_ok=True)
+            return d
+    d = os.path.join(home, 'GeminiCamera')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+class FrameSource:
+    """用 v4l2-ctl 把 raw 帧通过 FIFO 送到 UI。"""
+
+    def __init__(self, dev, w, h, on_frame, on_error):
+        self.dev, self.w, self.h = dev, w, h
+        self.on_frame, self.on_error = on_frame, on_error
+        self.size = frame_bytes(w, h)
+        self.proc = None
+        self.fd = None
+        self.watch_id = 0
+        self.fifo = None
+        self.buf = bytearray()
+        self.log = None
+
+    def start(self):
+        self.stop()
+        set_video_format(self.w, self.h, self.dev)
+        self.fifo = os.path.join(runtime_dir(), 'gemini-camera-%d.fifo' % os.getpid())
+        try:
+            os.unlink(self.fifo)
+        except FileNotFoundError:
+            pass
+        os.mkfifo(self.fifo, 0o600)
+        logpath = os.path.join(runtime_dir(), 'gemini-camera-v4l2.log')
+        self.log = open(logpath, 'wb')
+        self.proc = subprocess.Popen(
+            [V4L2_CTL, '-d', self.dev, '--stream-mmap', '--stream-to', self.fifo],
+            stdout=subprocess.DEVNULL, stderr=self.log)
+        # v4l2-ctl 会阻塞在 FIFO 的 open() 上，直到这边打开读端。
+        self.fd = os.open(self.fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.buf.clear()
+        self.watch_id = GLib.io_add_watch(self.fd, GLib.IO_IN | GLib.IO_HUP,
+                                          self._readable)
+        return True
+
+    def _readable(self, fd, cond):
+        if cond & GLib.IO_HUP:
+            self.on_error('摄像头流结束（v4l2-ctl 退出）')
+            return False
+        try:
+            while True:
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    return False
+                self.buf.extend(chunk)
+                while len(self.buf) >= self.size:
+                    frame = bytes(self.buf[:self.size])
+                    del self.buf[:self.size]
+                    self.on_frame(frame)
+        except BlockingIOError:
+            return True
+        except OSError as e:
+            self.on_error('读取摄像头失败：%s' % e)
+            return False
+        return True
+
+    def stop(self):
+        if self.watch_id:
+            GLib.source_remove(self.watch_id)
+            self.watch_id = 0
+        if self.proc:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+        if self.log:
+            try:
+                self.log.close()
+            except Exception:
+                pass
+            self.log = None
+        if self.fifo:
+            try:
+                os.unlink(self.fifo)
+            except OSError:
+                pass
+            self.fifo = None
+        self.buf.clear()
+
+
+class CameraWindow:
+    def __init__(self):
+        self.window = Gtk.Window(title='Gemini 摄像头')
+        self.window.set_default_size(700, 620)
+        self.window.set_position(Gtk.WindowPosition.CENTER)
+        self.window.connect('destroy', self.on_destroy)
+        self.window.connect('key-press-event', self.on_key)
+
+        self.image = Gtk.Image()
+        self.image.set_size_request(648, 486)
+        self.image.set_halign(Gtk.Align.CENTER)
+        self.image.set_valign(Gtk.Align.CENTER)
+
+        self.status = Gtk.Label(label='正在打开前摄…')
+        self.status.set_xalign(0.0)
+
+        self.btn_photo = Gtk.Button(label='拍照')
+        self.btn_full = Gtk.Button(label='全分辨率拍照')
+        self.btn_mirror = Gtk.ToggleButton(label='镜像预览')
+        for b in (self.btn_photo, self.btn_full, self.btn_mirror):
+            b.set_size_request(150, 42)
+        self.btn_photo.connect('clicked', self.on_photo)
+        self.btn_full.connect('clicked', self.on_full_photo)
+        self.btn_mirror.connect('toggled', self.on_mirror)
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        bar.set_border_width(10)
+        bar.pack_start(self.btn_photo, False, False, 0)
+        bar.pack_start(self.btn_full, False, False, 0)
+        bar.pack_start(self.btn_mirror, False, False, 0)
+        bar.pack_end(self.status, True, True, 0)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.pack_start(self.image, True, True, 0)
+        root.pack_start(bar, False, False, 0)
+        self.window.add(root)
+
+        css = b'''
+        window { background: #15171a; }
+        image { background: #000000; }
+        label { color: #d8dde3; }
+        '''
+        prov = Gtk.CssProvider()
+        prov.load_from_data(css)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        self.source = None
+        self.q = queue.Queue(maxsize=1)
+        self.running = True
+        self.busy = False
+        self.mirror = False
+        self.latest = None
+        self.gains = None
+        self.levels = None
+        self.frames = 0
+        self.fps = 0.0
+        self.fps_t = time.monotonic()
+        self.worker = threading.Thread(target=self.preview_worker, daemon=True)
+        self.worker.start()
+        atexit.register(self.cleanup)
+        self.window.show_all()
+        GLib.timeout_add(250, self.start_stream)
+        GLib.timeout_add(1000, self.fps_tick)
+
+    def start_stream(self):
+        if self.busy:
+            return False
+        try:
+            self.source = FrameSource(VIDEO_DEV, PREVIEW_W, PREVIEW_H,
+                                      self.enqueue, self.stream_error)
+            self.source.start()
+            self.status.set_text('预览 %d×%d · 按空格拍照' % (PREVIEW_W, PREVIEW_H))
+        except Exception as e:
+            self.status.set_text('打不开摄像头：%s' % e)
+            self.show_error('打不开摄像头', str(e))
+            self.source = None
+        return False
+
+    def stop_stream(self):
+        if self.source:
+            self.source.stop()
+            self.source = None
+        while not self.q.empty():
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                break
+
+    def enqueue(self, frame):
+        self.frames += 1
+        self.latest = frame
+        try:
+            self.q.put_nowait(frame)
+        except queue.Full:
+            try:
+                self.q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self.q.put_nowait(frame)
+            except queue.Full:
+                pass
+
+    def preview_worker(self):
+        while self.running:
+            try:
+                frame = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                rgb, self.gains, self.levels = make_preview(
+                    frame, PREVIEW_W, PREVIEW_H, self.gains, self.levels, self.mirror)
+                GLib.idle_add(self.show_preview, rgb)
+            except Exception as e:
+                GLib.idle_add(self.stream_error, '预览转换失败：%s' % e)
+
+    def show_preview(self, rgb):
+        if self.window and self.window.get_visible():
+            self.image.set_from_pixbuf(rgb_to_pixbuf(rgb))
+        return False
+
+    def fps_tick(self):
+        now = time.monotonic()
+        dt = now - self.fps_t
+        if dt > 0:
+            self.fps = self.frames / dt
+        self.frames = 0
+        self.fps_t = now
+        if not self.busy and self.source:
+            self.status.set_text('预览 %d×%d · %.1f fps · 按空格拍照' %
+                                 (PREVIEW_W, PREVIEW_H, self.fps))
+        return True
+
+    def stream_error(self, msg):
+        self.status.set_text(msg)
+        return False
+
+    def on_mirror(self, btn):
+        self.mirror = btn.get_active()
+        # 下一帧就会以新方向显示；照片按传感器方向保存。
+
+    def on_photo(self, *_):
+        if self.busy or not self.latest:
+            return
+        frame = self.latest
+        self.busy = True
+        self.btn_photo.set_sensitive(False)
+        self.btn_full.set_sensitive(False)
+        threading.Thread(target=self.photo_worker, args=(frame, PREVIEW_W, PREVIEW_H),
+                         daemon=True).start()
+
+    def photo_worker(self, frame, w, h):
+        try:
+            rgb = make_photo(frame, w, h, mirror=False)
+            path = os.path.join(pictures_dir(), time.strftime('IMG_%Y%m%d_%H%M%S.png'))
+            save_png(rgb, path)
+            GLib.idle_add(self.photo_done, path, None)
+        except Exception as e:
+            GLib.idle_add(self.photo_done, None, str(e))
+
+    def on_full_photo(self, *_):
+        if self.busy:
+            return
+        self.busy = True
+        self.btn_photo.set_sensitive(False)
+        self.btn_full.set_sensitive(False)
+        self.status.set_text('正在切换全分辨率…')
+        self.stop_stream()
+        threading.Thread(target=self.full_worker, daemon=True).start()
+
+    def full_worker(self):
+        try:
+            frame = one_shot(os.path.join(runtime_dir(), 'gemini-camera-full.bin'),
+                             FULL_W, FULL_H)
+            rgb = make_photo(frame, FULL_W, FULL_H, mirror=False)
+            path = os.path.join(pictures_dir(), time.strftime('IMG_%Y%m%d_%H%M%S_full.png'))
+            save_png(rgb, path)
+            GLib.idle_add(self.photo_done, path, None, True)
+        except Exception as e:
+            GLib.idle_add(self.photo_done, None, str(e), True)
+
+    def photo_done(self, path, err, full=False):
+        self.busy = False
+        self.btn_photo.set_sensitive(True)
+        self.btn_full.set_sensitive(True)
+        if err:
+            self.status.set_text('拍照失败：%s' % err)
+            self.show_error('拍照失败', err)
+        else:
+            self.status.set_text('已保存：%s' % path)
+        if full:
+            self.start_stream()
+        return False
+
+    def on_key(self, widget, event):
+        if event.keyval == Gdk.KEY_space:
+            self.on_photo()
+            return True
+        if event.keyval == Gdk.KEY_Escape:
+            self.window.destroy()
+            return True
+        return False
+
+    def show_error(self, title, msg):
+        d = Gtk.MessageDialog(transient_for=self.window, modal=True,
+                              message_type=Gtk.MessageType.ERROR,
+                              buttons=Gtk.ButtonsType.CLOSE, text=title)
+        d.format_secondary_text(msg)
+        d.run()
+        d.destroy()
+
+    def cleanup(self):
+        self.running = False
+        try:
+            self.q.put_nowait(None)
+        except queue.Full:
+            pass
+        self.stop_stream()
+        self.worker.join(timeout=2)
+
+    def on_destroy(self, *_):
+        self.cleanup()
+        Gtk.main_quit()
+
+
+def cli_capture(args):
+    w, h = (FULL_W, FULL_H) if args.full else (PREVIEW_W, PREVIEW_H)
+    tmp = os.path.join(runtime_dir(), 'gemini-camera-cli.bin')
+    frame = one_shot(tmp, w, h)
+    rgb = make_photo(frame, w, h)
+    save_png(rgb, args.capture)
+    print('已保存 %s（%dx%d）' % (args.capture, w, h))
+
+
+def main():
+    global VIDEO_DEV
+    ap = argparse.ArgumentParser(description='Gemini 前摄（hi556 / SENINF）')
+    ap.add_argument('--capture', metavar='FILE', help='无界面抓一张彩色 PNG 后退出')
+    ap.add_argument('--full', action='store_true', help='--capture 使用 2592x1944')
+    ap.add_argument('--device', default=VIDEO_DEV, help='默认 /dev/video3')
+    args = ap.parse_args()
+    VIDEO_DEV = args.device
+    if args.capture:
+        cli_capture(args)
+        return
+    ok, _argv = Gtk.init_check()
+    if not ok:
+        sys.exit('GTK 无法初始化（需要 Wayland/X11 显示）')
+    win = CameraWindow()
+    Gtk.main()
+
+
+if __name__ == '__main__':
+    main()

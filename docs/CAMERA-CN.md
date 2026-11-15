@@ -155,3 +155,31 @@ v4l2-ctl -d /dev/v4l-subdev1 --list-ctrls
   不一致，或改了 `horizontal_flip` 后没把视频格式重设成对应 `MBgA/MBRA`。
 - `camsv status ... dma ...`：CAMSV 报错，先确认 `CAMSV_IMGO_XSIZE/STRIDE`
   与实际宽高匹配（视频 `S_FMT` 已自动算）。
+
+## 图形界面：`gemini-camera`
+
+镜像里带一个专门的相机程序（`/usr/local/bin/gemini-camera`），
+因为普通 V4L2 软件（cheese/kamoso/qv4l2…）不会处理 **MBgA/MBRA 10-bit packed Bayer**。
+它用 `v4l2-ctl` 把 `/dev/video3` 设成 1296×972 MBgA 流到 FIFO，用户态解包 RAW10、
+2×2 去马赛克、灰世界白平衡、自动色阶和 sRGB gamma，GTK3 显示。
+
+- 应用菜单里叫 **Gemini 摄像头**（`/usr/share/applications/gemini-camera.desktop`，
+  图标 `gemini-camera`），也可以命令行 `gemini-camera`。
+- 预览 **1296×972**，约 **15–25 fps**（B 实测 19.6 fps）。
+- **拍照**（或按空格）保存 **1296×972** 彩色 PNG 到 `~/图片/GeminiCamera/`；
+- **全分辨率拍照** 切到 2592×1944 抓一帧再回到预览，转换约 **10 s**（B 实测）；
+- **镜像预览** 只影响显示，照片按 sensor 方向保存；
+- **无界面抓拍**：
+
+```bash
+gemini-camera --capture /tmp/photo.png
+gemini-camera --capture /tmp/photo.png --full
+```
+
+依赖：`gtk3`、`python-gobject`、`python-cairo`、`python-numpy`、`v4l-utils`。
+`v4l2-ctl` 的格式设置/流式输出由程序自己管理；GUI 运行时再跑 `--capture` 会报
+`Device or resource busy`，先关掉 GUI 即可。
+
+如果预览画面像“彩虹/指纹纹路”，先确认镜头没有被手指/油膜挡住；用
+`v4l2-ctl -d /dev/v4l-subdev1 -c test_pattern=2` 再拍一张，应该看到标准的 8 条彩条；
+拍完记得 `-c test_pattern=0`。
