@@ -417,12 +417,20 @@ Android 能在室内"定位"，靠的是 EPO/BEE 辅助 + 常常是 WiFi/基站�
 2. 用 RINEX 预测的多普勒/距离率对标 `0xfe29` 每个字段 → 一次把所有偏移标定完；
 3. 有了正确字段才能生成 `0xFE02` aiding（预测码相位+多普勒），把室内可跟踪星数从 1–2 拉到 4+。
 
-## 8. ⬜ 摄像头（大工程）
+## 8. 🚧 摄像头：前摄链路已通，缺 ISP / subdev / 后摄（大工程）
 
-树里有 `hi556.c` 且 `CONFIG_VIDEO_HI556=m`，DT 里 `camera_main@28` / `camera_sub@20` 电源、时钟、
-reset-GPIO 都齐；但 mainline **没有 MTK CSI/SENINF + ISP 框架**（无 `imgsensor`、无 `mtk-cam`）。
-另外 DT 把主副摄都写成 `hi556`（副摄大概率是 ov5670/imx258，需实物确认）。
-要做就得写 seninf 平台驱动或移植 vendor cam，属独立大项目。
+- **已经通了**：前摄 Hi-556（i2c3@0x20，chip id 0x0556）由 `mt6797-seninf` 绑定，
+  `/dev/video3` 是 CAMSV0 capture 节点，2592×1944 Bayer（MBgA/MBRA）可抓帧；
+  `tools/camera-frame-to-color.py` 做双线性去马赛克 + 亮部灰世界白平衡 + 色度降噪，
+  一帧约 6.8 s 出彩色 PPM/PNG（2026-11-15 实测 36 万色）。
+- **还没做**：
+  1. 没有 ISP（镜头阴影 LSC、标定 AWB、降噪、gamma/CCM），低光画质有限；
+  2. `hi556` 目前不是真正的 V4L2 subdev（`mt6797-seninf` 只对 `sensor->dev` 做
+     pm_runtime），所以补丁 0104 的红/蓝平衡、模拟增益、水平翻转控件**没有用户态入口**；
+  3. 后摄接口（`camera_main@28`）没有模块，DT 里也暂写成 hi556，需实物确认型号；
+  4. mainline 仍没有完整的 imgsensor/mtk-cam/ISP 框架。
+- **下一步**：先把 hi556 注册成真 subdev（让 0104 控件可用），再决定是写 seninf/ISP
+  平台驱动还是移植 vendor cam；后摄先确认硬件型号。
 
 ## 9. ⬜ 蜂窝基带 / 电话短信（大工程）
 
@@ -460,9 +468,9 @@ VBUS 链路也在 DTS 里且归属明确：`usb11_drvvbus`（GPIO94）→ `usb11
 `vbus-supply` 消费；空载时两者都是 `state=disabled`（正确）。存储侧 `exfatprogs`/`ntfs-3g` 已进基础包，
 U 盘/U 盘 exFAT 挂载不需要额外装东西。
 
-**剩下唯一一步**：物理插一个 U 盘到右口，确认 `lsusb`/`dmesg` 出设备、`/dev/sd*` 出现、udisks 自动挂载。
-插测时建议同时看 `journalctl -k | grep -iE "usb 1-1|musb|xhci"` 和 `cat /sys/class/regulator/regulator.*/name` 里
-`usb11-vbus` 是否变 `enabled`（插着设备时应该变）。
+**后续实测（2026-11-07 之后）**：右口插拓展坞 + 读卡器 + SD 卡已实际通过
+（`/dev/sda`、`/dev/sda5`，exFAT/NTFS 挂载正常，dd 约 6.8 MB/s）；
+全速（12 Mbps）设备**直插**右口也正常，但**经 hub 不行**（MUSB split 传输缺陷，见 §25）。
 
 ## 12. ✅ 镜像里的垃圾清理（2026-11-07 12:2x 完成，省 944 MiB）
 
@@ -487,9 +495,9 @@ U 盘/U 盘 exFAT 挂载不需要额外装东西。
 
 | 项 | 原因 |
 | --- | --- |
-| H.264/HEVC 硬解 | `CONFIG_VIDEO_MEDIATEK_VPU` 未开且**无 VPU 固件**；只有 JPEG 两条 M2M。1080p 软解约 10× 实时，能看但费电 |
-| cpuidle / suspend-to-RAM | PSCI 深睡要 SPM 程序；试 vendor `0x0010000` **直接挂死**（`docs/CPUIDLE-CN.md`）；sleep targets 现已 mask |
-| DPMS 息屏 | 面板驱动 DSI generic write 在 CRTC 重编程后不返回，改它要动 mtk-drm，风险大于收益；用"合盖降背光"替代（见第 4 项） |
+| cpuidle / SODI / DeepIdle | PSCI 深睡要 SPM 程序；试 vendor `0x0010000` **直接挂死**（`docs/CPUIDLE-CN.md`）。s2idle 已可用（`gemini-suspend`），但 `mem`/SODI 还没打通；SPM mem 驱动已进仓库（0107），当前卡在 A72 热插拔 + i2c-7/DVFSP（见 §38/§41），不是 PCM |
+| DPMS 息屏 | 面板驱动 DSI generic write 在 CRTC 重编程后不返回，改它要动 mtk-drm，风险大于收益；用 `gemini-idle-dim` 只关背光替代（见 §40） |
+| 500 MHz VDEC / 零拷贝 MM21 | 442 MHz 已到 77 fps；500 MHz 要抬 MMDVFS Vcore（风险），零拷贝要等下接 MDP/VPP 硬件去瓦片（见 §36.3） |
 
 ## 13. ✅ WiFi 每次重启换 IP（2026-11-07 14:4x，已修并进镜像）
 
@@ -1914,10 +1922,13 @@ mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚�
 
 修法：`gemini-idle-dim`（`/usr/local/bin`，系统服务 `gemini-idle-dim.service`，enabled）。
 
-- 判据用 **logind 的 `IdleHint`**（seat0 上那个非 root 会话），不抓输入设备。
+- **（2026-11-15 18:xx 修正：旧判据已废弃）** 原来判据用 **logind 的 `IdleHint`**，
+  但 keyd/TouchpadEmulator 用 `EVIOCGRAB` 抓走物理设备后 `IdleHint` 在本机永远不清零
+  （注入按键实测仍是 yes），会误熄屏且永不恢复；现在改成 `gemini-input-activity`
+  读 `/dev/input/event*` 的真实输入，详见 **§40**。
 - 空闲 `IDLE_SECS`（默认 300 s）后只写 `/sys/class/backlight/backlight/brightness = 0`
-  ——**不走 DRM DPMS**，所以不会出现"背光还亮、画面冻住"。动一下键鼠/触摸，
-  `IdleHint` 变 false，立刻恢复（恢复到熄屏前那次的值；没有记录就退到 60% 最大亮度）。
+  ——**不走 DRM DPMS**，所以不会出现"背光还亮、画面冻住"。按键/触摸立即恢复
+  （恢复到熄屏前那次的值；没有记录就退到 60% 最大亮度）。
 - 有程序拿了 **`idle` 抑制锁**（播放器/浏览器放视频时会拿）就不熄屏，避免看视频时黑屏；
   `gemini-idle-dim status` 会显示"抑制锁：有/无"。
 - 检测到 `/run/gemini-lid-power.state`（合盖）就把亮度还回去再让路，免得 lid-power 把 0
@@ -2144,3 +2155,60 @@ systemctl stop       → after_stop_bright=1023 state=awake 0  # ExecStop 也会
   - `brightness=1023` + 截图正常但仍黑 = 会话空白/DSI（见 0103、`gemini-display-wake`）。
 - 停服务/重启的清理路径必须显式恢复背光（`trap` + `ExecStop`），否则
   “修一个 bug 顺手制造一个黑屏”。
+
+## 41. 2026-11-15 18:xx 当前剩余优化/移植清单（A/B 复核）
+
+### 41.1 当前快照（A 机，192.168.88.137）
+
+```
+systemd-analyze: 1.714s kernel + 11.654s userspace = 13.369s
+multi-user.target 11.648s；systemctl --failed = 0
+blame 前几项：gemini-cpufreq 5.62s、dev-mmcblk0p29 2.51s、
+             gemini-battery-profile 1.91s、systemd-udev-trigger 1.62s、
+             user@1001 1.59s、gemini-config-apply 1.45s
+内存：已用 1638 MB / 可用 2049 MB（zram + 4G swapfile）
+online=0-9；wlan0 5 GHz 已关联；/dev/video0..3、/dev/radio0、/dev/gnss0 都在
+VDEC 已 442 MHz、VA-API 1080p 77 fps（后台去瓦片，见 §36.3）
+```
+
+A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
+`[missing]`，是 2026-11-08 之前写死的文本，已在本轮改成按设备/节点动态判断。
+
+### 41.2 按优先级
+
+| 优先级 | 项 | 现状 / 证据 | 下一步 | 风险 |
+| --- | --- | --- | --- | --- |
+| **P0** | **SPM `mem` 深睡 / cpuidle** | 0107 模块能注册 `[deep]`，但 `.enter` 根本没跑：`disable_nonboot_cpus()` 里 A72 `cpu_kill` 读 DA9213 时 i2c-7 已被 `dpm_suspend` 挂起 → `Transfer while suspended` → `-ESHUTDOWN`；早 offline 绕法能进但唤醒后 i2c-7/DVFSP 不 ready，A72 online `-108`、CPU0 cpufreq `-112`，只能重启。s2idle 本身正常 | 先修 i2c-7/DVFSP 的 resume/retry（或 A72 online 等 handoff ready），再加 `stop_at=1` 验证完整往返，最后才踢 PCM；cpuidle SODI/DeepIdle 排在这之后 | **极高**：失败要长按电源，没有远程恢复；必须在设备旁 |
+| **P0** | **WiFi HIF / 唤醒后关联** | 用户态 `gemini-wifi-recover` 已改成先 `hif_fault` 驱动内重启、fence 直接重启；`scan_guard_ms=10000` 只挡住醒来立刻扫；B 曾出现 resume→beacon 全被 `bss_parse` 拒→netdev 被拆→再 reload 才 `-110/-108`。HIF `-110/-73` 仍会自愈式出现 | 在 `mt6797_wifi_radio_suspend_prepare()` 等 in-flight scan/join 收尾，或 resume 时若 scan/join 未完成就主动排 recovery；继续查 `bss_parse` 的 channel 不匹配（日志已定位到 `radio.c` 的 warn） | 中：主要影响唤醒后联网，最坏要重启；不需要刷机即可改模块 |
+| P1 | **GNSS 定位解算** | DSP 由内核从 `gnss_dsp_6797.bin` 引导，`/dev/gnss0` 每秒有测量帧；`gemini-gnss-nmea` → GeoClue 链路已通；但**没有定位** | 户外强信号抓 5–10 min，标定 `0xFE29` 字段；用 0xFE2A/2B（GPS）、3A/3B（GLONASS）、4A/4B（北斗）星历 + 伪距 + 最小二乘；室内只有 1–2 星，无法定位 | 中：纯用户态/算法，但需要一次开阔天空数据 |
+| P1 | **摄像头 ISP / subdev / 后摄** | 前摄 Hi-556 + `mt6797-seninf`，`/dev/video3` 2592×1944 Bayer 可抓；`camera-frame-to-color.py` 已能出彩色；**无 ISP**，`hi556` 不是真 V4L2 subdev（0104 控件无入口），后摄无模块 | 先把 hi556 注册成 subdev（让红蓝平衡/增益/翻转可用）；再决定写 seninf/ISP 还是移植 vendor cam；后摄先确认型号 | 大：需要 CSI/ISP 框架或 vendor cam |
+| P1 | **蜂窝基带 / 电话短信** | 树里没有 CCCI，`modem@10014000` 只是观察节点；无 RIL/HAL | 移植 CCCI + modem 管理 + RIL；属独立大项目 | 极大 |
+| P1 | **BLE 配对/连接** | 蓝牙适配器正常，BLE 扫描能发现设备；固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 | 用真实 BLE 设备测配对/连接；检查 `btmgmt`/`hcitool` 与固件 command complete；必要时在驱动里补 4.0 事件掩码 | 小–中 |
+| P1 | **WiFi power save** | `iw dev wlan0 get power_save` 返回 `-95`；驱动没有 `set_power_save`/`cfg80211` op | 实现 `set_power_save` 或确认固件 802.11 PS 不支持；这会直接影响合盖/待机功耗 | 中：改 WiFi 驱动，需实测吞吐/延迟 |
+| P1 | **MUSB 全速设备经 hub** | 直插右口正常；经 hub 的 12 Mbps 设备在地址 0 `GET_DESCRIPTOR` 就 `-71 EPROTO`，`musb` PIO+split 没发上总线 | 修 `musb_host.c` 的 split/PIO（或换 USB 1.1 hub 绕过）；短期直插 | 中：USB 调试通道相关，别在只有一条路时盲改 |
+| P1 | **X11 会话** | Xorg 在 `mtk_dsi_host_transfer()` 的 DSI generic write 里卡住（CRTC 重编程后不返回），只能 Wayland | 要支持 X11 得改 mtk-drm 的 DSI 命令路径；当前不做 | 高 |
+| P1 | **键盘行中断 / 扫描开销** | 0049 已把轮询从固定 20 ms 改成空闲 100 ms（i2c ~2900/s → 630–950/s）；EINT10 行中断模式有 `pinctrl-aw9523` regmap 竞态幽灵键 | 想再降一个数量级得改成“整字节读行线”并让 aw9523 的地址/数据两段成为 adapter 级原子事务；否则保持轮询 | 中高：改输入驱动，需真人按键验收 |
+| P2 | **FM 九个频点** | 90.9–91.2、103.8–104.2 MHz 驱动拒绝（要切 64 MHz 公共 SPI 时钟），其余频点/立体声/RDS/软件回环正常 | 实现 64 MHz SPI 时钟切换后再测；否则在 UI 里明确提示 | 低 |
+| P2 | **VDEC 500 MHz / 零拷贝** | 442 MHz 已 77 fps；500 MHz 要抬 MMDVFS Vcore（有 `JOB_BUS_FAULT`/帧时间翻倍风险）；零拷贝 MM21 只有接 MDP/VPP 硬件去瓦片才划算 | 先量 500 MHz 的稳定性/收益；否则保持 442 | 中 |
+| P2 | **开机 13.4 s 再优化** | 见 41.1 blame；`dev-mmcblk0p29` 2.5 s + udev-trigger 1.6 s 是 30 个分区冷插拔；startplasma→KWin 仍有 ~4 s；面板 systemtray 第一帧 8–12 s | 可把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq` 移到 graphical.target 后（省 4–5 s，但桌面头一秒用默认频率）；分区/udev 收益小、风险高 | 低 |
+| P2 | **内存** | A 当前已用 1638/2049 MB（约 44%，比历史 34% 高，含测试/服务）；stock KDE 稳定态约 1.25–1.3 GB；plasmashell 仍有 ~32 MB/h 缓慢增长 | 已做 CJK 裁剪、mem-tune、门户/托盘取舍；再往下只能砍 xdg portals/systemtray 或换轻 shell（需用户点头）；可加 plasmashell 定期重启守卫 | 低 |
+| P2 | **NextKDE 专项** | 见 `docs/TODO-CN.md`：quickshell 空闲 ~4.8%、音频栈 ~3.4%、sugov ~3.5%、shell 定时器；仅 NextKDE 镜像相关 | 若继续维护 NextKDE：逐定时器 A/B，控制中心/glass/window-bridge 三个上游补丁 | 低（默认 KDE 不受影响） |
+| P2 | **上游化** | `patches/kernel/` 106 个补丁文件（编号到 0108）；README 旧写 39 个已过时 | 先把 VDEC/SPM/键盘/电源等整理成可上游的独立系列；NextKDE 三个补丁先提 issue | 长期 |
+
+### 41.3 明确不追 / 已有结论
+
+- **DPMS 关屏**：mtk-drm 面板不响应，改用 `gemini-idle-dim` 只关背光（§40）。
+- **vendor PSCI cpuidle `0x0010000`**：没有 SPM 程序会挂死，不再直接试。
+- **MUSB 全速经 hub**：短期直插；不阻塞日常。
+- **X11**：Wayland-only，改 DSI 收益低风险高。
+- **500 MHz VDEC / 零拷贝**：当前收益/风险不划算，保留 442 MHz。
+- **键盘中断模式**：幽灵键根因在 aw9523 regmap 与扫描的 i2c 事务，当前自适应轮询已够用。
+
+### 41.4 建议动手顺序
+
+1. **WiFi HIF/唤醒关联**（不需要刷机、影响日常联网，先在 B 上做代码级修复和长测）。
+2. **SPM `mem` 的 A72/i2c-7/DVFSP**（需要人在设备旁；先 `stop_at=1`，不要直接踢 PCM）。
+3. **GNSS 户外抓包/解算**（一次强信号数据就能推进，和内核无关）。
+4. **摄像头 subdev / 后摄确认**、**BLE 配对**、**WiFi PS** 这些单点功能。
+5. **蜂窝 CCCI** 作为独立大项目，不混在以上优化里。
+6. 最后才是开机/内存/NextKDE 的 P2 polish。

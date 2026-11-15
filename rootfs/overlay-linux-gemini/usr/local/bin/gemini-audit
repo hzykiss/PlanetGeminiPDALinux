@@ -50,7 +50,13 @@ else
 fi
 [ -d /sys/devices/system/cpu/cpu0/cpufreq ] && ok "cpufreq" "$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null | sort -u | tr '\n' ' ')" || no "cpufreq" "no policy"
 [ -d /sys/devices/system/cpu/cpu0/cpuidle ] && ok "cpuidle" "states=$(ls /sys/devices/system/cpu/cpu0/cpuidle | grep -c state)" || no "cpuidle" "no idle states (needs a mtk SPM cpuidle driver)"
-has /sys/power/state && warn "suspend" "state=[$(cat /sys/power/state)] (not validated)"
+if [ -r /sys/power/mem_sleep ]; then
+	if grep -q 's2idle' /sys/power/mem_sleep 2>/dev/null; then
+		warn "suspend" "s2idle/freeze 已验证；mem/SPM 受 A72+i2c-7 阻塞"
+	else
+		warn "suspend" "state=[$(cat /sys/power/state 2>/dev/null)] (not validated)"
+	fi
+fi
 has /dev/rtc0 && ok "rtc" "$(cat /sys/class/rtc/rtc0/name 2>/dev/null)"
 
 section "audio"
@@ -100,11 +106,38 @@ section "storage"
 lsblk -o NAME,SIZE,TYPE,LABEL 2>/dev/null | sed 's/^/  /'
 [ -d /sys/class/mmc_host/mmc1 ] && ok "microSD (msdc1)" "$(ls /sys/class/mmc_host/mmc1/ | grep -c mmc1)" || no "microSD (msdc1)" "no card/controller"
 
-section "not ported"
-for x in "camera (imgsys)" "cellular modem (CCCI)" "GNSS" "FM radio" \
-	 "BLE (firmware rejects LE event mask)" \
-	 "wifi power save (no cfg80211 op)" \
-	 "cpuidle (no idle-states, needs a MTK SPM driver)" \
-	 "suspend/resume (SPM/clocks/wakeup ownership incomplete)"; do
-	no "$x" "-"
-done
+section "remaining gaps"
+if [ -e /sys/bus/i2c/devices/5-0020 ] || [ -e /dev/video3 ]; then
+	warn "camera (front)" "Bayer capture + color tool; no ISP/rear; hi556 not a subdev"
+else
+	no "camera (front)" "hi556/seninf not bound"
+fi
+if [ -e /dev/gnss0 ]; then
+	warn "GNSS" "DSP frames via /dev/gnss0; no position solver"
+else
+	no "GNSS" "no /dev/gnss0"
+fi
+if [ -e /dev/radio0 ]; then
+	ok "FM radio" "tuner + software bridge; 9 frequencies rejected"
+else
+	no "FM radio" "no /dev/radio0"
+fi
+if [ -d /sys/class/bluetooth ] && [ -n "$(ls /sys/class/bluetooth 2>/dev/null)" ]; then
+	warn "BLE" "adapter up; pairing/connection unverified (LE mask downgrade)"
+else
+	no "BLE" "no hci device"
+fi
+if iw dev wlan0 get power_save >/dev/null 2>&1; then
+	warn "wifi power save" "reported; throughput/latency not validated"
+else
+	no "wifi power save" "driver has no set_power_save (iw returns -95)"
+fi
+if [ -d /sys/bus/platform/drivers/matrix-keypad ]; then
+	warn "keyboard row IRQ" "polling adaptive 100ms; IRQ mode has ghost keys"
+fi
+warn "SPM mem suspend" "A72 hotplug + i2c-7/DVFSP blocker; PCM never entered"
+warn "USB full-speed via hub" "MUSB split transfers broken; plug direct or use 1.1 hub"
+no "cellular modem (CCCI)" "no CCCI/modem/RIL"
+no "X11 session" "Xorg hangs in mtk_dsi_host_transfer; Wayland only"
+no "cpuidle" "no idle-states; needs MTK SPM driver"
+

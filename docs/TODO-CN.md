@@ -4,6 +4,12 @@
 免得下次重新量一遍。已经做完的优化不在这里，见 `docs/NEXTKDE-CN.md`（性能/内存/开机各节）和
 `docs/PROGRESS-CN.md`。
 
+> **2026-11-15 更新**：本文是 **NextKDE 2026-11-05 的基线**，部分数字已被后续改动超越：
+> P0 键盘轮询已由内核补丁 0049 改成自适应（空闲 100 ms，i2c ~630–950/s，不再是 20 ms/2900/s）；
+> `journald` 已收到 32M；`gemini-gpu-freq`/`gemini-cpufreq` 已做 timer/Type=exec 化；
+> `window-bridge` 50 ms 空轮询已修（`patches/nextkde/0001`）。保留原文作为历史数据与验收方法。
+> 当前跨桌面剩余项见 `docs/OPTIMIZE-TODO-CN.md` §41。
+
 基准机器：A 机（`10.15.19.82`），NextKDE 镜像，kernel `7.2.9-gemini #104`，DSI-1 2160×1080
 （57.1 Hz），GPU OPP 238/365/442.5 MHz。空闲基线（10 s 窗口，占**单核**百分比）：
 
