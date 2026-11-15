@@ -353,6 +353,15 @@ fi
 # drivers/gnss/mtk-consys.c 引导 DSP，用户态就不必自己灌镜像。
 # 文件由宿主的 scripts/60-rootfs.sh 用 tools/gnss-dsp-firmware.py 生成（容器里没有
 # python3），经 /out 挂进来，这里只负责装到位。
+# SPM PCM 程序（厂商文件）：pcm_suspend.bin 供 mt6797-spm-sleep 的 mem 挂起，
+# pcm_sodi/deepidle 供 mt6797-spm 的只读诊断；构建机上没有就跳过。
+for f in pcm_suspend.bin pcm_sodi.bin pcm_deepidle.bin; do
+	[ -f "/out/$f" ] || continue
+	install -d -m 755 "$ROOT/lib/firmware/mediatek/mt6797"
+	install -m 644 "/out/$f" "$ROOT/lib/firmware/mediatek/mt6797/$f"
+	say "SPM：$f 已装（$(stat -c %s "$ROOT/lib/firmware/mediatek/mt6797/$f") 字节）"
+done
+
 if [ -f /out/gnss_dsp_6797.bin ]; then
 	install -d -m 755 "$ROOT/lib/firmware/mediatek/mt6797"
 	install -m 644 /out/gnss_dsp_6797.bin \

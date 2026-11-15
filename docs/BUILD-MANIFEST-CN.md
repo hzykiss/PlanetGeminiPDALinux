@@ -574,6 +574,8 @@ patch 0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch
 patch 0104-media-i2c-hi556-add-white-balance-and-flip-controls.patch
 patch 0105-wifi-mt6797-refuse-scans-right-after-resume.patch
 patch 0106-media-mt6797-vdec-allow-overriding-the-clock-rate.patch
+patch 0107-soc-mediatek-add-MT6797-SPM-mem-suspend.patch
+patch 0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch
 
 <!-- MANIFEST-END -->
 

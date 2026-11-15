@@ -77,6 +77,23 @@ else
 	log "FM：宿主没有 ~/gemini-fm 固件，镜像不带 FM 数据面（驱动器会报 -ENOENT）"
 fi
 
+# SPM PCM 程序（厂商固件，不进仓库）：mem 挂起要跑 pcm_suspend.bin，另外两张
+# 只给 mt6797-spm 的只读诊断用。容器里没有这些文件，先在宿主拷到 /out。
+SPM_PCM_DIR="${SPM_PCM_DIR:-$HOME/gemini-spm}"
+mkdir -p "$PWD/$OUT_DIR"
+spm_pcm=0
+for f in pcm_suspend.bin pcm_sodi.bin pcm_deepidle.bin; do
+	if [ -f "$SPM_PCM_DIR/$f" ]; then
+		install -m644 "$SPM_PCM_DIR/$f" "$PWD/$OUT_DIR/$f"
+		spm_pcm=$((spm_pcm + 1))
+	fi
+done
+if [ "$spm_pcm" -gt 0 ]; then
+	log "SPM：把 $SPM_PCM_DIR 里的 $spm_pcm 张 PCM 程序烤进镜像"
+else
+	log "SPM：宿主没有 $SPM_PCM_DIR/pcm_suspend.bin，mem 挂起模块会报 -ENOENT"
+fi
+
 VAPKG_MOUNT=""
 mkdir -p "$PWD/out-gemini/libva"
 if [ -f "$PWD/tools/build-libva-v4l2-request.sh" ]; then

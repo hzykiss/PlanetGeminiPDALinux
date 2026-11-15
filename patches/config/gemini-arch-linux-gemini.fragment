@@ -193,6 +193,11 @@ CONFIG_BATTERY_MT6351=m
 CONFIG_CHARGER_MT6351_USB_TYPE=m
 # 把 loader 留下、没有任何驱动/设备树用户的基础设施门控关掉（SPM 深睡的前提）
 CONFIG_MT6797_GATE_UNUSED=m
+# SPM "mem" 挂起（跑厂商 pcm_suspend.bin，CPU0 保持供电 WFI、PCM 定时器唤醒）。
+# 模块默认不加载：进入前要求 MD1/C2K/CONNSYS 都断电，所以只能由停掉射频的
+# 挂起助手手动 modprobe。固件 mediatek/mt6797/pcm_suspend.bin 是厂商文件，
+# 不进仓库，构建时从构建机的 ~/gemini-spm/ 烤进去。
+CONFIG_MT6797_SPM_SLEEP=m
 # MT6797 视频硬解（stateless V4L2 解码器，输出 MM21 瓦片格式）
 CONFIG_MEDIA_SUPPORT=y
 CONFIG_V4L_MEM2MEM_DRIVERS=y

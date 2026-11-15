@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini project <gemini@localhost>
+Date: Sat, 15 Nov 2026 16:05:00 +0800
+Subject: [PATCH] watchdog: mtk_wdt: let suspend_keep_running be toggled at runtime
+
+The parameter is currently read-only (0400), so a boot that wants to
+keep the boot watchdog armed across a suspend has to bake it into the
+kernel command line.  Make it writable (0644) so an SPM mem suspend test
+can arm the 31 s reset as a safety net immediately before entering
+suspend and disarm it afterwards.  The default is unchanged: the
+watchdog is stopped across suspend.
+---
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -823,7 +823,7 @@
+ MODULE_PARM_DESC(start_at_boot,
+ 		 "Start the watchdog during probe so the core open timeout covers init");
+ 
+-module_param(suspend_keep_running, bool, 0400);
++module_param(suspend_keep_running, bool, 0644);
+ MODULE_PARM_DESC(suspend_keep_running,
+ 		 "Keep watchdog running during system suspend; sleep must end before timeout");
+ 

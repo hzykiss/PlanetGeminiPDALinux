@@ -132,3 +132,59 @@ ping 正常（USB gadget 还在应答），SSH 能建连但用户态不再执行
 - 每次改 boot 前把当前 `gemini-boot.img` 备份成 `/tmp/p22-<改动>.img`，
   回滚时直接用它 + `…_BOOT-ONLY.txt`。
 - 内核增量重编（只改 .c）≈ 20 s；改 `.config` 会触发全量重编 ≈ 36 min。
+
+---
+
+## 2026-11-15：移植上游 SPM `mem` 挂起（Route A S1）——**首次进入挂死，待现场恢复后继续**
+
+上游 `gemini-pda-mainline` 到 0777，其中 0667 + 0679 + 0688 + 0689 把 vendor 的
+`pcm_suspend.bin` 跑起来（CPU0 保持供电、WFI 等 PCM-return 中断、PCM 定时器唤醒），
+在他们的 D3 上实测约 42 mA。我们把这四块合成了一个驱动：
+
+- `patches/kernel/0107-soc-mediatek-add-MT6797-SPM-mem-suspend.patch`
+  （`drivers/soc/mediatek/mt6797-spm-sleep.c`，941 行，`CONFIG_MT6797_SPM_SLEEP=m`）
+- `patches/kernel/0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch`
+  （`suspend_keep_running` 从 0400 改成 0644，测试时可以把 31 s 看门狗当复位保险）
+- 固件：厂商 `pcm_suspend.bin` 不进仓库，构建时从 `~/gemini-spm/` 烤到
+  `/lib/firmware/mediatek/mt6797/`（`scripts/60-rootfs.sh` + `scripts/rootfs/build.sh`）。
+- 模块**默认不加载**：`spm_enter()` 要求 MD1/C2K/CONNSYS 都断电，必须先停射频。
+
+### 设备 A 实测（2026-11-15 16:00）
+
+1. 加载模块成功（旧内核也能 insmod，不需要整套刷机）：
+   ```text
+   mt6797-spm-sleep: program 1822 words at 0x00000000bfdd0000, SPM pointer ffdd0000
+   mt6797-spm-sleep: mem suspend ready: flags 000d02b1, HWCID 5140, timer 20 s
+   /sys/power/mem_sleep → s2idle [deep]
+   ```
+   `flags` 含 `FLAG_EN_SEGMENT2`（chipid `0xca01`），与上游一致；HWCID 5140 走
+   `VSRAM_PROC_CON5` 分支。
+2. 第一次 `echo mem` 在 `mtu3` 上失败（已知：USB 线插着时 `ip sleep failed -16`），
+   安全退出（`PM: Some devices failed to suspend`），没有进入 SPM。
+3. 解除 mtu3 绑定后再进：**没有再回来**。16:00:30 主机侧看到 USB 断开，之后
+   4 分钟既没有 USB 枚举也没有 WiFi（WiFi 模块在测试前已被卸载），
+   31 s 看门狗（`suspend_keep_running=1`）也没有复位 → 整机停在 SPM 状态。
+   **需要长按电源 10 s 冷启动**。
+
+### 下一次必须先做的诊断（别再直接 `echo mem`）
+
+1. **先读 pstore**：`/sys/fs/pstore/console-ramoops-0` 应该有挂死前最后一条
+   内核日志。如果能看到 `PM: suspend entry (deep)` 之后、`spm_enter` 里的
+   分步打印，就能确定停在 S1..S24 的哪一步；如果连 `suspend entry` 都没有，
+   说明卡在更早的设备 suspend。
+2. **给 `spm_enter()` 加 `stop_at=N` 和 `pr_info` 分步打印**（上游 VDEC 调试就用
+   这招）。先 `stop_at=17`（踢 PCM 之前）确认寄存器序列全过、且能干净返回；
+   再逐步放到 18（kick）、20（WFI）。
+3. **怀疑点（按优先级）**：
+   - `spm-reserve-memory` 的分配地址是 **0xbfdd0000**（memblock 顶向下给的），
+     SPM 视角是 `0xffdd0000`。上游只在注释里说 0x40000000–0xbfffffff 加
+     0x40000000，没证明 0xffdd0000 可用。把 `alloc-ranges` 收到低 1 GiB
+     （如 `<0 0x40000000 0 0x40000000>`）可以换一个更保守的地址。
+   - `pmic_modes=0`（默认）与上游 42 mA 那次是否一致；先试 `pmic_modes=1`。
+   - 我们的 `mt6797-dvfsp-handoff` / CSPM 占用与 SPM 程序是否冲突（上游记录里
+     明确说 SPM 只能有一个所有者）。
+   - `S1_WAKE_SRC = BIT(0) | BIT(6)` 是否覆盖了本公司 RTC/EINT 唤醒源；
+     我们另外 armed 了 45 s 的 RTC alarm 也没能唤醒，说明要么 SPM 没在听
+     EINT，要么程序根本没跑到 WFI 循环。
+4. 任何一次进入前都先 `echo 1 > /sys/module/mtk_wdt/parameters/suspend_keep_running`
+   （0108 让它可写），并让在场的人可以长按电源。

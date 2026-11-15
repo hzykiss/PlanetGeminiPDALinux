@@ -1947,3 +1947,31 @@ mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚�
 实测（设备 A）：`off` 后 `vainfo` 没有解码器、`ffmpeg -hwaccel vaapi` 直接失败、
 软解 `ffmpeg -i t1080.mp4 -f null -` 正常 233 fps（≈5.7 核）；`on` 后恢复 442 MHz 硬解。
 
+
+## 38. 2026-11-15：ixoo「未移植」项审计 + SPM mem 挂起首次尝试（挂死，待恢复）
+
+### 38.1 审计：那三项里只有一项真的可移植
+
+| 项 | 结论 | 证据 |
+| --- | --- | --- |
+| **GNSS 8 个补丁**（0419/0422/0432/0435/0439/0451/0452/0453/0454/0636） | **已等价实现，无需移植**。我们的 `drivers/gnss/mtk-consys.c` + 用户态 `gemini-gnssd` 已经做了 LNA（GPIO69 regulator）、DSP 固件引导（0088）、open 才上电、默认关闭、每秒 setup 帧与解扰。上游把 MNL 协议搬进内核，是为了丢掉 `mnld`；我们本来就没有 `mnld`，换过去等于重写解算链路。**上游自己也写着"receiver has produced no fix on mainline"（`docs/hardware/gemini-gnss-driver.md`），移植不会解决"没有定位"**。 | `git ls-tree origin/main drivers/gnss` 为空（补丁打在他们私有的 station 树）；上游文档原文；我们的 DT/驱动对应实现 |
+| **WiFi 0628–0638 那批** | **不可移植**。该范围里只有 0637/0638 是 WiFi，且它们改的是上游**自己重写的**驱动（`drivers/net/wireless/mediatek/mt6797/join.c`、`main.c`、`struct mt6797_mac`）。`origin/main` 里根本没有这个目录，补丁的目标 blob 在仓库里也不存在；我们用的是 vendor `ais_*.c` 驱动。 | `git ls-tree origin/main drivers/net/wireless/mediatek/mt6797` 为空；`git cat-file -t 02febf786` → not a valid object |
+| **typec/fusb301 0595–0631** | 可移植，但已在 0087 做了等价工作（锁、sleep PM、shutdown 留 sink、`typec_set_port_type`）；剩下的角色切换重构风险大于收益（USB gadget 是唯一调试通道）。 | `patches/kernel/0087-…` |
+
+所以本轮实际要做的是 **WiFi 的 HIF fault 根治**（见第 39 节，尚未开始），
+GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行），不是驱动移植。
+
+### 38.2 SPM mem 挂起：驱动已进仓库，首次进入挂死
+
+- 新增 `patches/kernel/0107-soc-mediatek-add-MT6797-SPM-mem-suspend.patch`
+  （上游 0667+0679+0688+0689 合并，`CONFIG_MT6797_SPM_SLEEP=m`）、
+  `0108`（`mtk_wdt.suspend_keep_running` 改 0644，测试时能拿 31 s 看门狗当保险）。
+- 固件 `pcm_suspend.bin` 不进仓库：构建时从 `~/gemini-spm/` 取，装到
+  `/lib/firmware/mediatek/mt6797/`（`scripts/60-rootfs.sh` + `scripts/rootfs/build.sh`）。
+- 设备 A（新 boot，`7.2.9-gemini-da921x-lkro`）实测：模块加载成功、
+  carveout `0xbfdd0000`、`mem_sleep` 出现 `[deep]`；第一次因为 mtu3 拒绝休眠
+  安全退出；解除 mtu3 后再次进入就**没有返回**，看门狗也没复位，需长按电源。
+  详细时间线与下一次诊断顺序写在 `docs/CPUIDLE-CN.md` 的
+  「2026-11-15：移植上游 SPM mem 挂起」。
+- **注意：`mt6797-spm-sleep` 默认不加载**，所以正常开机的 `mem_sleep` 仍是
+  `[s2idle]`，`gemini-suspend` 的 freeze 路径不受影响。
