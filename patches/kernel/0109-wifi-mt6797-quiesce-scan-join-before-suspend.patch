@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 15 Nov 2026 19:30:00 +0800
+Subject: [PATCH] wifi: mt6797: quiesce scan/join before suspend, trust the
+ beacon channel
+
+Two independent causes of the post-resume WiFi failures seen on device B:
+
+1. suspend_prepare() only set abort_scan/suspended and returned.  A scan
+   worker waiting in wait_for_completion_timeout() or a connection worker in
+   auth/assoc could still be in flight when the system froze, leaving the
+   firmware's scan/join transaction half-finished.  The next scan after
+   resume then returned beacons with a stale descriptor channel (band=1
+   ch=2/10, DS=6) and bss_parse() rejected every one with -EPROTO, so
+   NetworkManager never saw the AP and activation timed out "ssid-not-found".
+   Wait for the workers while devices are still usable: a scan is allowed to
+   finish naturally (its own 5 s per-command timeout bounds the wait); an
+   in-progress join is cancelled.  Also refuse a connect while suspended.
+
+2. bss_parse() required the descriptor channel to equal the beacon's DS/HT
+   channel.  Off-channel reception is normal during a scan, and after resume
+   the descriptor can lag a hop, so this dropped valid BSS entries.  Validate
+   the advertised DS/HT channel against the band and move the metadata to it
+   instead.  This preserves the descriptor channel when the beacon advertises
+   neither element and still rejects conflicting/corrupt DS+HT pairs.
+
+The rejected-frame warning now includes the bss_parse() errno, and the
+connect path returns -EBUSY while suspended.  Both changes are in the WiFi
+module; no boot image change is needed.
+---
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -440,16 +440,18 @@
+ 	if (mt6797_wifi_rx_metadata_decode(frame->packet,
+ 					  frame->packet_length, &metadata))
+ 		return 0;
+-	if (mt6797_wifi_bss_parse(&metadata, &view)) {
++	int parse_ret = mt6797_wifi_bss_parse(&metadata, &view);
++
++	if (parse_ret) {
+ 		/* Keep the reason visible: a rejected beacon silently removes the
+ 		 * BSS from scan results (this is how 5 GHz used to vanish). */
+ 		if (radio->armed)
+ 			dev_warn_ratelimited(wiphy_dev(radio->wdev.wiphy),
+-					     "scan: frame rejected band=%d ch=%u len=%u fc=%#x rcpi=%u\n",
++					     "scan: frame rejected band=%d ch=%u len=%u fc=%#x rcpi=%u ret=%d\n",
+ 					     metadata.band, metadata.channel,
+ 					     (unsigned int)metadata.frame_length,
+ 					     get_unaligned_le16(metadata.frame),
+-					     metadata.rcpi);
++					     metadata.rcpi, parse_ret);
+ 		return 0;
+ 	}
+ 	band = metadata.band == MT6797_WIFI_RX_BAND_2GHZ ?
+@@ -725,15 +727,38 @@
+ 	return ret;
+ }
+ 
+-/* 系统挂起前：让在跑的扫描收尾、并暂时拒绝新扫描。 */
++/* 系统挂起前：让在跑的扫描/关联收尾、并暂时拒绝新扫描。
++ *
++ * 只把标志置上还不够：scan_work 可能正卡在 wait_for_completion_timeout()，
++ * connection_work 也可能还在等 auth/assoc 的 HIF 事件。若此时直接冻结，
++ * 固件里的扫描/关联事务就被留在半路；醒来后 NetworkManager 会立刻重新扫描，
++ * 于是拿到一批 channel 与 DS/HT 不一致的 beacon（B 机 2026-11-15 的现象）。
++ * 这里在设备还活着的时候主动叫醒/取消，并 flush 两个 worker。
++ */
+ void mt6797_wifi_radio_suspend_prepare(struct mt6797_wifi_radio *radio)
+ {
+ 	unsigned long flags;
++	bool quiesce;
+ 
+ 	spin_lock_irqsave(&radio->lock, flags);
+ 	radio->suspended = true;
+-	radio->abort_scan = true;
++	quiesce = radio->request ||
++		(radio->connection && !radio->connection->connected);
++	/*
++	 * 扫描不主动 abort：abort 会让 scan_work 以 -ECANCELED 结束，而固件
++	 * 还没交出扫描状态，worker 会把它当 HIF fault 去重启 WLAN。这里让
++	 * 已经在跑的扫描自然收尾（每段有 5 s 超时），并在设备挂起前等它退出。
++	 * 关联则先取消：它可能卡在 auth/assoc 的等待里，等它超时太慢。
++	 */
++	if (radio->connection && !radio->connection->connected)
++		radio->connection->cancel = true;
+ 	spin_unlock_irqrestore(&radio->lock, flags);
++
++	if (!quiesce)
++		return;
++	/* Device PM has not started yet, so both workers can still use the HIF. */
++	flush_work(&radio->scan_work);
++	flush_work(&radio->connection_work);
+ }
+ 
+ void mt6797_wifi_radio_resume_done(struct mt6797_wifi_radio *radio)
+@@ -1747,7 +1772,9 @@
+ 	connection->join.timeout_ms = 1500;
+ 	connection->join.sequence_number = 2;
+ 	spin_lock_irqsave(&radio->lock, flags);
+-	ret = radio->stopping ? -ESHUTDOWN : radio->request || radio->connection ? -EBUSY : 0;
++	ret = radio->stopping ? -ESHUTDOWN :
++		radio->suspended ? -EBUSY :
++		radio->request || radio->connection ? -EBUSY : 0;
+ 	if (!ret) {
+ 		radio->connection = connection;
+ 		radio->tx_diag.connection_generation++;
+--- a/drivers/net/wireless/mediatek/mt6797/rx_metadata.c
++++ b/drivers/net/wireless/mediatek/mt6797/rx_metadata.c
+@@ -194,29 +194,39 @@
+ 	return 0;
+ }
+ 
+-static int mt6797_wifi_bss_channel_check(const struct mt6797_wifi_rx_metadata *metadata,
++/*
++ * The RX descriptor's channel is the channel the radio was tuned to when the
++ * frame arrived, so an off-channel beacon legitimately reports a different
++ * number than the DS/HT element.  Trust the beacon's advertised channel and
++ * move the metadata to it; rejecting the frame loses every BSS heard while the
++ * scan dwells on a neighbouring channel.  This matters after resume, where the
++ * firmware's descriptor channel can lag a hop (B: band=1 ch=2/10, DS=6,
++ * ret=-EPROTO), leaving NetworkManager with no result for the AP it wants.
++ */
++static int mt6797_wifi_bss_channel_check(struct mt6797_wifi_rx_metadata *metadata,
+ 					 bool have_ds, u8 ds, bool have_ht, u8 ht)
+ {
+-	u8 advertised = have_ds ? ds : ht;
++	u8 advertised;
+ 
+ 	if (have_ds && have_ht && ds != ht)
+ 		return -EPROTO;
+ 	if (!have_ds && !have_ht)
+ 		return 0;
+-	if (!advertised || advertised != metadata->channel)
++	advertised = have_ds ? ds : ht;
++	if (!advertised)
+ 		return -EPROTO;
+-	if (metadata->band == MT6797_WIFI_RX_BAND_2GHZ)
+-		return advertised <= 14 ? 0 : -EPROTO;
+-	/*
+-	 * 5 GHz: both sources are already validated against the channel the
+-	 * firmware reported, so accept either.  The previous code rejected every
+-	 * 5 GHz frame that carried a DS Parameter Set - which most real 5 GHz APs
+-	 * do - and therefore dropped all 5 GHz beacons ("bss parse failed").
+-	 */
+-	return advertised >= 36 ? 0 : -EPROTO;
++	if (metadata->band == MT6797_WIFI_RX_BAND_2GHZ) {
++		if (advertised > 14)
++			return -EPROTO;
++	} else if (advertised < 36 ||
++		   advertised > MT6797_WIFI_RX_MAX_REGULAR_5GHZ_CHANNEL) {
++		return -EPROTO;
++	}
++	metadata->channel = advertised;
++	return 0;
+ }
+ 
+-int mt6797_wifi_bss_parse(const struct mt6797_wifi_rx_metadata *metadata,
++int mt6797_wifi_bss_parse(struct mt6797_wifi_rx_metadata *metadata,
+ 			  struct mt6797_wifi_bss_view *bss)
+ {
+ 	struct mt6797_wifi_bss_view parsed = {};
+--- a/drivers/net/wireless/mediatek/mt6797/rx_metadata.h
++++ b/drivers/net/wireless/mediatek/mt6797/rx_metadata.h
+@@ -47,7 +47,7 @@
+  * 0-6, RX_MODE bits 12-14 and the 20/40 MHz frame mode in bit 15.
+  */
+ int mt6797_wifi_rx_vector_word(const u8 *packet, size_t available, u32 *word);
+-int mt6797_wifi_bss_parse(const struct mt6797_wifi_rx_metadata *metadata,
++int mt6797_wifi_bss_parse(struct mt6797_wifi_rx_metadata *metadata,
+ 			  struct mt6797_wifi_bss_view *bss);
+ 
+ #endif /* __MT6797_WIFI_RX_METADATA_H */

@@ -247,3 +247,45 @@ ping 正常（USB gadget 还在应答），SSH 能建连但用户态不再执行
    这条完整往返，再谈 `PCM_KICK`。
 3. 只有上面两项都干净后，才值得再冒一次“PCM 真跑”的险；那一步随时可能
    需要长按电源，必须有人在设备旁。
+
+## 2026-11-15 19:xx：再进一步——先 fence 的是 CCI/DVFSP，不是 i2c
+
+用 `stop_at=1`（A72 预 offline，不踢 PCM）在 A 上重跑，拿到了更完整的 abort 日志。
+入口通过，但唤醒时 A72 还没走到 DA9213 读，**CCI 先把 CPU DVFS fence 了**：
+
+```
+CPU1 is up / CPU2 is up / CPU3 is up
+clk-mt6797-cpu ...: CPUCLK_OBSERVE ... status=-112
+cpufreq: cpufreq_policy_online: ->get() failed
+mt6797-cci cci: fencing CPU DVFS: CCI state 234000000 Hz/800000 uV no longer matches hardware
+mt6797-dvfsp-handoff ...: state=faulted reason=cpu-rail-transition-failed
+mt6797-dvfsp-handoff ...: PM: ... resume_early returns -112
+i2c-mt65xx ...: PM: ... mtk_i2c_resume_early returns -112
+i2c i2c-7: Transfer while suspended
+... CPU8 online after suspend failed: -108
+... CPU9 online after suspend failed: -11
+```
+
+因果链：
+
+1. `pm_sleep_enable_secondary_cpus()` 在 `dpm_resume_end()` **之前**就把 CPU1-7 拉起来；
+   此时 CCI devfreq 还处于 `suspended`（它的 `resume` 是普通 PM 回调，在最后）。
+2. CPU4-7 上线时 `CPUCLK_OBSERVE` / `cpufreq ->get` 失败（`-112`），CCI 发现
+   自己缓存的 234 MHz/800 mV 与硬件不一致 → `mt6797_cci_fence()`。
+3. `mt6797_cci_fence()` 调 `mt6797_dvfsp_handoff_rail_fault()`，handoff 进入
+   `FAULTED`（`cpu-rail-transition-failed`），**没有恢复 API**。
+4. handoff `resume_early` 看到 FAULTED 返回 `-112`；i2c-7 的
+   `mtk_i2c_resume_early()` 因 `handoff_is_ready_atomic()` 为假也返回 `-112`，
+   adapter 保持 suspended；A72 online 再读 DA9213 就是 `-ESHUTDOWN`。
+
+所以问题不是“i2c 顺序加一个 retry”，而是 **A72/CCI/handoff 与 suspend 的协作**：
+pre-offline A72 会让 CCI 在 CPU 重新上线时判定状态不一致并永久 fence handoff。
+在 handoff 没有恢复路径的前提下，当前没有安全办法跑完 `mem`。
+
+**结论**：SPM `mem` 继续停在“模块可加载、但不用于生产”的状态；日常用 `gemini-suspend`
+的 s2idle。真要继续，下一步必须先设计：
+- CCI devfreq 在 `pm_sleep_enable_secondary_cpus()` 之前 resume（或 CPU online 时
+  不要 `devfreq_update_target`），以及
+- handoff 在 suspend 期间的 rail transition 要么允许恢复、要么不要被 CCI fence。
+
+这已经是独立的电源管理项目，不是 SPM 驱动里的一个补丁。

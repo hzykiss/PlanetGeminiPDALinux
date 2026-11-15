@@ -1959,7 +1959,7 @@ mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚�
 软解 `ffmpeg -i t1080.mp4 -f null -` 正常 233 fps（≈5.7 核）；`on` 后恢复 442 MHz 硬解。
 
 
-## 38. 2026-11-15：ixoo「未移植」项审计 + SPM mem 挂起首次尝试（已定位：A72 热插拔/i2c，不是 PCM）
+## 38. 2026-11-15：ixoo「未移植」项审计 + SPM mem 挂起首次尝试（已定位：A72/CCI/DVFSP，不是 PCM）
 
 ### 38.1 审计：那三项里只有一项真的可移植
 
@@ -1998,6 +1998,18 @@ GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行）
 - **该绕法已从树里回退**（0107 恢复为原样，941 行），A 已重启恢复
   （`online=0-9`、policy0/4/8 schedutil、0 err）。详细证据与下一步写在
   `docs/CPUIDLE-CN.md` 的「2026-11-15 18:00：挂起失败的真因」。
+- **2026-11-15 19:xx 再进一步（stop_at=1 实测，关键）**：用 A72 预 offline 的绕法
+  过了入口，但唤醒后的失败不是单纯 i2c 顺序，而是 **CCI/DVFSP 先被 fence**：
+  `CPU1..7` 重新上线时 `CPUCLK_OBSERVE ... -112`、`CPUFREQ policy ->get failed`，
+  接着 `mt6797-cci: fencing CPU DVFS: CCI state 234000000 Hz/800000 uV no longer
+  matches hardware` → `mt6797-dvfsp-handoff: state=faulted
+  reason=cpu-rail-transition-failed` → handoff `resume_early returns -112` →
+  i2c-7 `resume_early -112` → A72 online 读到 `-ESHUTDOWN`，CPU0 cpufreq 连刷 `-112`。
+  也就是说 **A72 预 offline 会让 DVFSP handoff 永久 fault，而 handoff 没有恢复路径**；
+  这不是加一个 `flush_work`/重试就能解决的，得重新设计 A72/CCI/handoff 与 suspend
+  的协作（或先绕开 handoff 做 SPM 实验）。
+- **当前决定**：SPM `mem` 保持“可加载但不默认加载、不用于生产”，继续用 s2idle；
+  在 A72/CCI/DVFSP 方案确定前不再做真机 `mem` 进入（失败需长按电源，且会留坏状态）。
 - **注意：`mt6797-spm-sleep` 默认不加载**，所以正常开机的 `mem_sleep` 仍是
   `[s2idle]`，`gemini-suspend` 的 freeze 路径不受影响。
 
@@ -2058,14 +2070,36 @@ CONSYS 一起 reload 又 `-EALREADY`，`RECOVER_REBOOT=1` 在 17:25 自动重启
 B 机已 scp 部署并 `sh -n` 校验；`/etc/gemini/wifi-recover.conf` 恢复为
 `WAIT=8 / CONNECT_WAIT=40 / RECOVER_REBOOT=1`，`gemini-wifi-watch.timer` 重新启用。
 
-### 还没做（真正的内核侧根因）
+### 内核侧修复（2026-11-15 晚，补丁 0109，B 实测）
 
-上面只是把“坏状态”救回来，没有阻止它发生。更彻底的做法是在
-`mt6797_wifi_radio_suspend_prepare()` 里**等正在跑的 scan/join 收尾**再允许 suspend
-（现在是只置 `abort_scan=true` 就放行），或在 resume 时检测到“进 suspend 时
-scan/join 未完成”就主动排一次 `mt6797_wifi_queue_recovery()`。这需要改
-`radio.c` + 刷 boot，等 A 机恢复、有人在场时再做；当前用户态兜底已能避免
-“整晚没网卡、最后靠重启”。
+用户态兜底只能救回来，根因还是“scan/join 跨 suspend 留下脏状态”。补丁 0109
+（`patches/kernel/0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch`）改了三处：
+
+1. **`mt6797_wifi_radio_suspend_prepare()` 真正等 scan/join 收尾**：
+   - 置 `suspended` 拒绝新扫描；已连接的扫描**不 abort**，让 `scan_work` 按自己的
+     每段 5 s 超时自然结束，然后 `flush_work(&radio->scan_work)`；
+   - 未完成的关联先置 `connection->cancel`，再 `flush_work(&radio->connection_work)`；
+   - 这一切发生在 `dpm_suspend` 之前，HIF/设备还活着。
+   - 不能在 suspend 里 `abort_scan`：worker 会以 `-ECANCELED` 结束，固件还没交出
+     scan 状态，worker 会把它当 HIF fault 去重启 WLAN（实测会打出 `-125` 并重启）。
+2. **`mt6797_wifi_bss_parse()` 信任 beacon 自己广播的 DS/HT 信道**：
+   RX descriptor 里的 channel 是“扫描时驻留的信道”，听到邻道 beacon 本来就不同；
+   原来要求两者相等，于是 `band=1 ch=2/10, DS=6` 全部 `-EPROTO`，NM 拿不到目标 AP。
+   现在按 DS/HT 校验 1–14 / 36–199，并把 metadata 的 channel 改成广播信道；
+   DS/HT 冲突、非法值仍然拒绝，没有 DS/HT 时保留 descriptor 值。
+3. **`connect` 在 `suspended` 时返回 `-EBUSY`**，避免 suspend 窗口里又起一个新 join；
+   拒绝扫描的 warning 增加 `ret=`，以后能直接看出是哪个校验失败。
+
+**实测（B，19:26）**：连着 5 GHz 时 `iw scan` + 立即 `gemini-suspend test 25`：
+`suspend entry/exit` 前后 WiFi 一直 UP、IP 不变；`scan: frame rejected` **0 条**；
+`iw scan` 正常返回 74 个 BSS；没有 `HIF fault`/`WLAN restarted`。
+`dmesg` 里不再出现 `unfinished scan/join`（该自动 recovery 方案已放弃：
+resume 时 HIF 还没恢复，强推 recovery 会得到 `firmware state unknown` 并 fence，
+比原来更糟）。
+
+**仍未解决**：HIF fault 本身（`mt6797_radio_scan_work` 在坏 HIF 上仍可能报 -110/-125）
+和 `bss_parse` 之外的上层重连策略；但“合盖后 scan/join 脏状态导致整晚没网卡”
+这条已经不会再发生。
 
 ## 40. 2026-11-15：黑屏无法唤醒 = idle-dim 误判（logind IdleHint 永远 yes）
 
@@ -2178,8 +2212,8 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 
 | 优先级 | 项 | 现状 / 证据 | 下一步 | 风险 |
 | --- | --- | --- | --- | --- |
-| **P0** | **SPM `mem` 深睡 / cpuidle** | 0107 模块能注册 `[deep]`，但 `.enter` 根本没跑：`disable_nonboot_cpus()` 里 A72 `cpu_kill` 读 DA9213 时 i2c-7 已被 `dpm_suspend` 挂起 → `Transfer while suspended` → `-ESHUTDOWN`；早 offline 绕法能进但唤醒后 i2c-7/DVFSP 不 ready，A72 online `-108`、CPU0 cpufreq `-112`，只能重启。s2idle 本身正常 | 先修 i2c-7/DVFSP 的 resume/retry（或 A72 online 等 handoff ready），再加 `stop_at=1` 验证完整往返，最后才踢 PCM；cpuidle SODI/DeepIdle 排在这之后 | **极高**：失败要长按电源，没有远程恢复；必须在设备旁 |
-| **P0** | **WiFi HIF / 唤醒后关联** | 用户态 `gemini-wifi-recover` 已改成先 `hif_fault` 驱动内重启、fence 直接重启；`scan_guard_ms=10000` 只挡住醒来立刻扫；B 曾出现 resume→beacon 全被 `bss_parse` 拒→netdev 被拆→再 reload 才 `-110/-108`。HIF `-110/-73` 仍会自愈式出现 | 在 `mt6797_wifi_radio_suspend_prepare()` 等 in-flight scan/join 收尾，或 resume 时若 scan/join 未完成就主动排 recovery；继续查 `bss_parse` 的 channel 不匹配（日志已定位到 `radio.c` 的 warn） | 中：主要影响唤醒后联网，最坏要重启；不需要刷机即可改模块 |
+| **P0** | **SPM `mem` 深睡 / cpuidle** | 0107 模块能注册 `[deep]`，但 `.enter` 没跑。19:xx 的 `stop_at=1` 证明是 **A72/CCI/DVFSP**：A72 预 offline 后，CPU1-7 上线时 CCI 发现状态不匹配 → `handoff_rail_fault`（`cpu-rail-transition-failed`，无恢复 API）→ handoff/i2c `resume_early -112` → A72 online `-108`、CPU0 cpufreq `-112`。s2idle 正常 | 这是独立电源管理项目：需让 CCI devfreq 在 CPU online 前 resume（或 online 时不 update target），并给 handoff 一条 suspend 期间 rail transition 的可恢复路径；在此之前不再真机 `mem` | **极高**：失败要长按电源，没有远程恢复；必须在设备旁 |
+| **P0** | **WiFi HIF / 唤醒后关联** | **已修（0109，B 实测）**：suspend 前等 scan/join 收尾（扫描自然结束、join 取消），bss_parse 信任 beacon 的 DS/HT 信道；连着 5G 时 scan+suspend 25 s，WiFi IP 不变、0 frame rejected、74 BSS。HIF fault 本身仍会自愈出现 | 继续观察 HIF `-110/-125`；上层重连策略可再优化。用户态 `gemini-wifi-recover` 保留作兜底 | 已落地；不再需要刷 boot（模块） |
 | P1 | **GNSS 定位解算** | DSP 由内核从 `gnss_dsp_6797.bin` 引导，`/dev/gnss0` 每秒有测量帧；`gemini-gnss-nmea` → GeoClue 链路已通；但**没有定位** | 户外强信号抓 5–10 min，标定 `0xFE29` 字段；用 0xFE2A/2B（GPS）、3A/3B（GLONASS）、4A/4B（北斗）星历 + 伪距 + 最小二乘；室内只有 1–2 星，无法定位 | 中：纯用户态/算法，但需要一次开阔天空数据 |
 | P1 | **摄像头 ISP / subdev / 后摄** | 前摄 Hi-556 + `mt6797-seninf`，`/dev/video3` 2592×1944 Bayer 可抓；`camera-frame-to-color.py` 已能出彩色；**无 ISP**，`hi556` 不是真 V4L2 subdev（0104 控件无入口），后摄无模块 | 先把 hi556 注册成 subdev（让红蓝平衡/增益/翻转可用）；再决定写 seninf/ISP 还是移植 vendor cam；后摄先确认型号 | 大：需要 CSI/ISP 框架或 vendor cam |
 | P1 | **蜂窝基带 / 电话短信** | 树里没有 CCCI，`modem@10014000` 只是观察节点；无 RIL/HAL | 移植 CCCI + modem 管理 + RIL；属独立大项目 | 极大 |

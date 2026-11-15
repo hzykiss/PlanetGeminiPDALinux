@@ -230,7 +230,8 @@ for p in \
 	patches/kernel/0106-media-mt6797-vdec-allow-overriding-the-clock-rate.patch \
 	patches/kernel/0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch \
 	patches/kernel/0107-soc-mediatek-add-MT6797-SPM-mem-suspend.patch \
-	patches/kernel/0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch; do
+	patches/kernel/0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch \
+	patches/kernel/0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -257,6 +258,7 @@ for p in \
 		 sound/soc/mediatek/mt6797/mt6797-dai-adda.c \
 		 sound/soc/mediatek/mt6797/mt6797-mt6351.c \
 		 drivers/net/wireless/mediatek/mt6797/rx_metadata.c \
+		 drivers/net/wireless/mediatek/mt6797/rx_metadata.h \
 		 drivers/gpu/drm/panel/panel-novatek-nt36672e.c \
 		 drivers/gpu/drm/mediatek/mtk_dsi.c \
 		 include/linux/font.h \

@@ -221,6 +221,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `0078-0085 从 gemini-pda-mainline 移植` | 声卡随系统挂起（0655）、memif HDALIGN（0712）、aw8736（0395）、panel 8bpc（0500）、矩阵键盘一次数组读 + ghost filter（0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、musb/phy 卫生（0607/0616） |
 | `0086-0088 Bluetooth 语音 / fusb301 / GNSS 引导` | btcvsd 声卡（CONSYS SRAM ↔ PCM，含上游 0527/0528/0531/0537/0538/0540）；fusb301 状态更新加锁 + sleep PM ops + shutdown 留在 sink（0595/0597/0623/0624/0631）；GNSS 内核从 gnss_dsp_6797.bin 引导 DSP（0636 的做法） |
 | `0089-0105 mmc / PM:EM / 充电器类型 / 视频硬解 / 门控 / WiFi / 音频域 / 相机` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块、0099 VDEC 电源域不再沿用 loader 状态 ；0100 关掉 loader 留下的基础设施门控（24 道，SPM 深睡前提）；0101 WiFi 固件重下不进挂起窗口（避免终局 -108）；0102 MT6797 `audio` 域补上 infra 26 MHz 总线时钟（挂起时 SRAM 掉电握手才回得来 ack，之前音频域整个 s2idle 期间都带电） ；0104 hi556 白平衡/翻转控件（seninf 还没走 subdev，先备着）；0105 WiFi 醒后头 10 s 拒绝扫描（`scan_guard_ms`，避免 scan work 摸到坏 HIF 打 -110）|
+| `0106-0109 VDEC 时钟 / SPM mem / WiFi 唤醒` | 0106 VDEC `clk_mhz`/`max_clk_mhz` 实验参数；0107 SPM `mem` 驱动（不默认加载）、0108 `mtk_wdt.suspend_keep_running` 可写；0109 WiFi suspend 前等 scan/join 收尾、`bss_parse` 信任 beacon 的 DS/HT 信道（B 实测合盖后 0 frame rejected） |
 | `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
 | `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
 | `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
@@ -246,7 +247,7 @@ Makefile                      # 构建与刷机入口（make help）
 scripts/                      # 00-deps … 99-status，全部可单独运行
 scripts/rootfs/               # 镜像构建分层：build.sh（公共）+ desktops/<flavour>.sh（各桌面）
 initramfs/init                # watchdog / usb0 / netconsole / pstore / 找根分区
-patches/kernel/               # 32 个内核补丁（见上一节）
+patches/kernel/               # 106 个内核补丁（见上一节）
 patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
 patches/config/               # 内核 config fragment（cmdline 也在这里）
 rootfs/overlay-linux-gemini/  # Arch rootfs 的 /etc、/usr/local/bin、固件、asound.state
@@ -264,7 +265,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 
 | 缺口 | 影响 | 状态 |
 | --- | --- | --- |
-| **cpuidle / mem 深睡** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有 cpuidle 省电态；`mem` 深睡也未打通 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md`；2026-11-15 的 0107 SPM mem 驱动能注册 `[deep]`，但当前卡在 A72 热插拔读被挂起的 i2c-7（不是 PCM），见 `docs/OPTIMIZE-TODO-CN.md` §38/§41 |
+| **cpuidle / mem 深睡** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有 cpuidle 省电态；`mem` 深睡也未打通 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md`；2026-11-15 的 0107 SPM mem 驱动能注册 `[deep]`，但当前卡在 A72/CCI/DVFSP：预 offline A72 会让 CCI fence handoff（`cpu-rail-transition-failed`，无恢复 API），不是 PCM，见 `docs/OPTIMIZE-TODO-CN.md` §38/§41 |
 | ~~suspend/resume~~ | ✅ **s2idle 可用**（2026-11-09 打通，2026-11-12 补齐多轮合盖循环）：`echo freeze` 进出正常，RTC 唤醒、硬件看门狗、醒后兜底三道保险；合盖"真休眠"会一直睡到开盖（每轮解绑 mtu3 → 冻 → 绑回，睡醒后等 WiFi 自愈完再睡），**默认开**（"合盖省电"深省电那套 2026-11-12 已整套删除：SoC 停下来以后那些动作多余，且断 WiFi 会偶发丢网卡） | 见 `docs/SUSPEND-CN.md`。**WiFi 在 s2idle 后只能靠驱动自愈，绝不可为了省电 unbind 驱动或 `radio off`**（-108 是终局，只能冷启动）；2026-11-14 晚起音频电源域也能真正断电（补丁 0102，之前每次挂起都报 `Failed to power off domain audio … -110`），并新增 `gemini-wifi-watch` 看门狗兜住"驱动 restart 过之后扫描能用却永远关联不上"的状态；vendor 的 `mem` 深睡当前受 A72/i2c-7/DVFSP 阻塞（`.enter` 未执行），`systemctl suspend` 目标仍 mask，统一走 `gemini-suspend` |
 | ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
 | ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，现测 5 GHz **46 / 29 Mbit/s**（RX/TX）、2.4 GHz **47 / 26** | 硬件原始上限 433 Mbit/s（VHT80），但驱动只到 HT40 且固件每帧一次中断（≈4000 帧/s，空口只用到 1/3）→ 现实上限 ~45–50 Mbit/s，发端 A-MPDU 会让 TCP 崩，未启用；见 `docs/WIFI-RATE-CN.md` §8 |
@@ -280,7 +281,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
 | ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | ~~闲置关屏~~ | ✅ 各桌面都关掉"空闲关屏"：DSI 面板不响应 DPMS 关且不灭背光，关屏后画面停在最后一帧（看着像死机） | `docs/DESKTOPS-CN.md` |
-| **上游化** | `patches/kernel/` 里 106 个补丁文件（编号到 0108，含历史备份/重复编号）仍是树外补丁（2 个纯 DTS 已被权威板级 DTS 取代），只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线；当前剩余项见 `docs/OPTIMIZE-TODO-CN.md` §41 |
+| **上游化** | `patches/kernel/` 里 107 个补丁文件（编号到 0109，含历史备份/重复编号）仍是树外补丁（2 个纯 DTS 已被权威板级 DTS 取代），只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线；当前剩余项见 `docs/OPTIMIZE-TODO-CN.md` §41 |
 
 ---
 
