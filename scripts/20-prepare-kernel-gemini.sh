@@ -233,7 +233,8 @@ for p in \
 	patches/kernel/0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch \
 	patches/kernel/0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch \
 	patches/kernel/0110-devfreq-mt6797-cci-ignore-policy-removal-while-suspended.patch \
-	patches/kernel/0111-soc-mediatek-mt6797-spm-sleep-add-stop-at-debug.patch; do
+	patches/kernel/0111-soc-mediatek-mt6797-spm-sleep-add-stop-at-debug.patch \
+	patches/kernel/0112-soc-mediatek-allow-a-controlled-EMI-MPU-reclaim.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -273,6 +274,7 @@ for p in \
 		 drivers/devfreq/mt6797-cci-devfreq.c \
 		 drivers/soc/mediatek/Kconfig drivers/soc/mediatek/Makefile \
 		 drivers/soc/mediatek/mt6797-spm-sleep.c \
+		 drivers/soc/mediatek/mt6797-consys-emi-mpu.c \
 		 drivers/mmc/host/mtk-sd.c \
 		 drivers/media/platform/mediatek/jpeg/mtk_jpeg_core.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true

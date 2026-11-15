@@ -370,6 +370,7 @@ status)
 check) do_check ;;
 enter) shift; do_enter "${1:-300}" ;;
 test)  shift; do_enter "${1:-30}" ;;
+deep)  shift; exec /usr/local/bin/gemini-deep-suspend "${1:-300}" ;;
 verify) do_verify ;;
 guard) do_guard ;;
 mtu3)

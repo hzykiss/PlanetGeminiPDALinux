@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini Linux <gemini@example.invalid>
+Date: Sun, 15 Nov 2026 20:35:00 +0800
+Subject: [PATCH] soc: mediatek: allow a controlled EMI-MPU reclaim for SPM tests
+
+The CONSYS shared-EMI owner intentionally commits once per boot because the
+vendor SIP transaction has no inverse.  An SPM 'mem' suspend has to unload
+the whole CONNSYS chain to make CONN_PWR_CON report off, and after resume the
+new mt6797_consys probe is rejected with -EALREADY by that one-shot latch.
+
+Add a default-off, writable allow_reclaim parameter.  With it explicitly set,
+a COMMITTED provider may be reset to IDLE so a post-resume probe can run the
+transaction again after the SPM program has power-cycled CONSYS.  The lower
+emi owner state is reset too, and a topckgen remap value that already equals
+the one this driver would write is treated as already applied.  Any other
+state (including FATAL) still returns -EALREADY, and normal boots are
+unchanged.
+--- a/drivers/soc/mediatek/mt6797-consys-emi-mpu.c
++++ b/drivers/soc/mediatek/mt6797-consys-emi-mpu.c
+@@ -76,6 +76,16 @@
+ static enum mt6797_consys_emi_mpu_boot_state mt6797_consys_emi_mpu_boot_state;
+ static bool mt6797_consys_emi_mpu_boot_module_pinned;
+ 
++/*
++ * The vendor SIP transaction has no inverse and a normal boot must never
++ * repeat it.  A controlled deep-suspend test power-cycles CONSYS, so allow
++ * an explicitly enabled reclaim of a COMMITTED provider for that case only.
++ */
++static bool allow_reclaim;
++module_param(allow_reclaim, bool, 0644);
++MODULE_PARM_DESC(allow_reclaim,
++		 "Allow one explicit reclaim after a controlled CONSYS power cycle");
++
+ static void mt6797_consys_emi_mpu_mark_fatal(void)
+ {
+ 	mutex_lock(&mt6797_consys_emi_mpu_boot_lock);
+@@ -172,6 +182,9 @@
+ 	u32 new;
+ 
+ 	old = readl(mpu->topckgen + MT6797_CONSYS_EMI_MAPPING_OFFSET);
++	if ((old & MT6797_CONSYS_EMI_REMAP_FIELD_MASK) ==
++	    layout->remap_value)
++		return 0;
+ 	if (old & MT6797_CONSYS_EMI_REMAP_FIELD_MASK) {
+ 		dev_err(mpu->dev, "CONSYS EMI remap field already owns %#lx\n",
+ 			old & MT6797_CONSYS_EMI_REMAP_FIELD_MASK);
+@@ -247,9 +260,22 @@
+ 	 */
+ 	mutex_lock(&mt6797_consys_emi_mpu_boot_lock);
+ 	if (mt6797_consys_emi_mpu_boot_state != MT6797_CONSYS_EMI_MPU_BOOT_IDLE) {
+-		ret = -EALREADY;
+-		goto unlock_boot_state;
+-	}
++		if (allow_reclaim &&
++		    mt6797_consys_emi_mpu_boot_state ==
++			MT6797_CONSYS_EMI_MPU_BOOT_COMMITTED) {
++			pr_warn("mt6797-consys-emi-mpu: explicit reclaim after a controlled power cycle\n");
++			mt6797_consys_emi_mpu_boot_state =
++				MT6797_CONSYS_EMI_MPU_BOOT_IDLE;
++			/*
++			 * The lower owner has its own ACTIVE state and the topckgen
++			 * remap field is persistent.  A controlled CONSYS power cycle
++			 * is the only caller allowed to re-admit both.
++			 */
++			mpu->owner.state = MT6797_CONSYS_EMI_IDLE;
++		} else {
++			ret = -EALREADY;
++			goto unlock_boot_state;
++		}
+ 	}
+ 	if (!mt6797_consys_emi_mpu_boot_module_pinned) {
+ 		if (!try_module_get(THIS_MODULE)) {

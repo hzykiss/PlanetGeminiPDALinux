@@ -364,3 +364,46 @@ wifi/radio/gnss/hci，然后 `stop_at=2` + `echo mem`。结果在
      重置 latch），并验证 `mt6797_consys` 能重新 `emi_start`；
   3. 继续保留 s2idle 作为日常合盖，`mem` 保持实验模块，不默认加载。
 - 在方向 1/2 验证前，**不要再在没有物理接触的情况下做 `mem`**。
+
+## 2026-11-15 20:26：醒后真正恢复 CONNSYS —— 0112 的受控 reclaim
+
+上一节说深睡醒来后只能重启，是因为 `mt6797-consys-emi-mpu` 的 claim 是一次性
+boot latch，而且 **底层的 `mt6797_consys_emi` owner 也有自己的 ACTIVE 状态**、topckgen
+的 remap 字段还会残留。0112 增加了默认关闭的 `allow_reclaim`：
+
+- 只有 `allow_reclaim=1` 且 boot latch 是 `COMMITTED` 才重置 latch 和 owner 状态；
+- 如果 topckgen remap 已经等于本驱动要写的值，视为已生效（不再 `-EBUSY`）；
+- 其他状态（尤其 `FATAL`）仍拒绝；
+- 用户态只在一次真实 `mem` 醒后把它置 1、重新 `modprobe mt6797_consys`、
+  `modprobe mt6797-btif-pio-platform`，然后立刻置回 0。
+
+B 实测顺序（`gemini-deep-suspend 20`）：
+
+```
+20:26:26 开始：20s，online=0-9 bt=active
+20:26:28 A72 预下线：9 8
+20:26:28 进入 mem（timer=20s）
+20:26:50 mem 返回 rc=0
+20:26:xx mt6797-consys-emi-mpu: explicit reclaim after a controlled power cycle
+20:26:xx mt6797-consys: CONSYS powered; chip 0x279 and firmware patched; radios disabled
+         WLAN firmware ready / HIF startup result=0
+         wlan0 192.168.88.184/24
+20:28:00 完成（BT 也重新 active）
+```
+
+- **不需要重启**；WiFi/BT 都回来了，`/sys/devices/system/cpu/online=0-9`。
+- `allow_reclaim` 随后读回 `N`。
+- 这是“深睡 + 醒后 CONNSYS 重新初始化”的完整闭环。
+
+### 现在可用的入口
+
+- `gemini-deep-suspend [秒]`：默认 300 s，最大 600 s；自动后台化（SSH 会断）。
+  - 停 WiFi/BT/GNSS/FM 服务 → 卸整条 CONNSYS → 装 `mt6797-spm-sleep` →
+    A72 预下线 → 解绑 mtu3 → `echo mem` → 醒后解绑/重绑、重 claim CONNSYS、
+    重新拉 WiFi/BT/GNSS/FM。
+  - 日志 `/var/log/gemini-deep-suspend.log`。
+- `gemini-suspend deep [秒]` 是同一入口。
+- **仍然不是默认合盖路径**：深睡要求卸载 CONNSYS，且 **开盖能否作为 SPM 唤醒源尚未验证**
+  （本次是用 PCM 定时器和 RTC alarm 唤醒）。默认合盖仍用 s2idle；深睡给“明确要长时间
+  低功耗、能接受一定恢复时间”的场景。
+- 失败时（重 claim 或 WiFi 未回来）脚本会记日志；`DEEP_REBOOT_ON_FAIL=1` 可让它自动重启。

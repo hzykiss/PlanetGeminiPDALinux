@@ -2015,18 +2015,19 @@ GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行）
   timer_out=000a0088` 20:05:16 → `PM: suspend exit`，CPU1-7/A72 全部回
   `online=0-9`，**0 CCI fence、0 DVFSP fault、0 i2c-7 报错**。
   所以 A72/CCI 阻塞已经解决；`-112` 的 `CPUCLK_OBSERVE` 仍会出现，但可容忍。
-- **新的唯一阻塞：醒后 CONNSYS 不能重新 claim**。深睡要求卸载
-  `mt6797_consys`，但 `mt6797-consys-emi-mpu` 的 claim 是一次性 boot latch
-  （`IDLE→COMMITTED`，之后 `-EALREADY`，无反向 API）。醒后
-  `modprobe mt6797-btif-pio-platform` → `failed terminal CONSYS/STP bring-up`
-  → `gemini-wifi-start` 30 s 没有 netdev；WiFi/BT/GNSS 只能重启恢复。
+- **醒后 CONNSYS 重新 claim：已由 0112 打通**。`mt6797-consys-emi-mpu` 的 claim 原是一次性
+  boot latch（`IDLE→COMMITTED`，之后 `-EALREADY`）；0112 加了默认关闭的
+  `allow_reclaim`，只在一次真实 `mem` 醒后置 1，重置 boot latch + 底层 owner 状态，
+  topckgen remap 已等于目标值时视为已生效。B 实测 `gemini-deep-suspend 20`
+  醒后 `CONSYS powered`、WiFi 192.168.88.184、BT active、`online=0-9`，
+  **不再需要重启**。
 - **不要**“保留 `mt6797_consys`、只卸载 consumers”去试 `mem`：B 实测在
   `PM: suspend entry (deep)` 后直接不返回（没有 stop_at/PCM 日志），只能长按。
   要试 `mem` 必须把整条 CONNSYS 链全部卸载。
-- **当前决定**：`mem` 仍不默认加载、不用于生产；日常合盖继续 s2idle。
-  可选方向：①“关机式深睡”（醒后自动重启）②给 EMI-MPU 加受控 reclaim 并验证
-  重新 `emi_start` ③继续保留为实验模块。细节见 `docs/CPUIDLE-CN.md`
-  「2026-11-15 20:0x」。
+- **当前决定**：`gemini-deep-suspend [秒]` / `gemini-suspend deep [秒]` 已可用，
+  但**不是默认合盖路径**：深睡需卸载 CONNSYS，开盖作为 SPM 唤醒源尚未验证
+  （目前用 PCM timer/RTC 唤醒）。日常合盖继续 s2idle；要长睡低功耗时手动用 deep。
+  细节和完整实测见 `docs/CPUIDLE-CN.md` 的最后两节。
 - **注意：`mt6797-spm-sleep` 默认不加载**，所以正常开机的 `mem_sleep` 仍是
   `[s2idle]`，`gemini-suspend` 的 freeze 路径不受影响。
 
@@ -2229,7 +2230,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 
 | 优先级 | 项 | 现状 / 证据 | 下一步 | 风险 |
 | --- | --- | --- | --- | --- |
-| **P0** | **SPM `mem` 深睡 / cpuidle** | **0107/0110 已真正跑通**：`mem` 进入 20 s 后由 PCM timer 唤醒，A72/CCI/DVFSP 不再 fault（B 实测 2 次）。**但醒后 CONNSYS/EMI-MPU 不能重新 claim（`-EALREADY`），WiFi/BT/GNSS 只能重启恢复**；保留 consys 再 suspend 会卡在设备 suspend 阶段 | 先决定产品形态：①醒后自动重启（关机式深睡）②给 EMI-MPU 加受控 reclaim 并验证 `emi_start` ③保持实验模块。不要在无人值守时做 `mem` | **极高**：失败要长按电源；且当前恢复需重启 |
+| **P0** | **SPM `mem` 深睡 / cpuidle** | **0107+0110+0112 已闭环**：`mem` 进入/唤醒正常，A72/CCI/DVFSP 不再 fault；醒后 `allow_reclaim` 能重新 claim CONNSYS，B 实测 WiFi/BT 恢复、无需重启。`gemini-deep-suspend [秒]` / `gemini-suspend deep [秒]` 已可用 | 还不是默认合盖：深睡要卸载 CONNSYS，**开盖作为 SPM 唤醒源未验证**（目前靠 PCM timer/RTC）；先验证 lid wake，再决定是否接入 gemini-lid-power | 中高：入口已验证，但唤醒源/无人值守仍需把关 |
 | **P0** | **WiFi HIF / 唤醒后关联** | **已修（0109，B 实测）**：suspend 前等 scan/join 收尾（扫描自然结束、join 取消），bss_parse 信任 beacon 的 DS/HT 信道；连着 5G 时 scan+suspend 25 s，WiFi IP 不变、0 frame rejected、74 BSS。HIF fault 本身仍会自愈出现 | 继续观察 HIF `-110/-125`；上层重连策略可再优化。用户态 `gemini-wifi-recover` 保留作兜底 | 已落地；不再需要刷 boot（模块） |
 | P1 | **GNSS 定位解算** | DSP 由内核从 `gnss_dsp_6797.bin` 引导，`/dev/gnss0` 每秒有测量帧；`gemini-gnss-nmea` → GeoClue 链路已通；但**没有定位** | 户外强信号抓 5–10 min，标定 `0xFE29` 字段；用 0xFE2A/2B（GPS）、3A/3B（GLONASS）、4A/4B（北斗）星历 + 伪距 + 最小二乘；室内只有 1–2 星，无法定位 | 中：纯用户态/算法，但需要一次开阔天空数据 |
 | P1 | **摄像头 ISP / subdev / 后摄** | 前摄 Hi-556 + `mt6797-seninf`，`/dev/video3` 2592×1944 Bayer 可抓；`camera-frame-to-color.py` 已能出彩色；**无 ISP**，`hi556` 不是真 V4L2 subdev（0104 控件无入口），后摄无模块 | 先把 hi556 注册成 subdev（让红蓝平衡/增益/翻转可用）；再决定写 seninf/ISP 还是移植 vendor cam；后摄先确认型号 | 大：需要 CSI/ISP 框架或 vendor cam |
@@ -2244,7 +2245,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 | P2 | **开机 13.4 s 再优化** | 见 41.1 blame；`dev-mmcblk0p29` 2.5 s + udev-trigger 1.6 s 是 30 个分区冷插拔；startplasma→KWin 仍有 ~4 s；面板 systemtray 第一帧 8–12 s | 可把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq` 移到 graphical.target 后（省 4–5 s，但桌面头一秒用默认频率）；分区/udev 收益小、风险高 | 低 |
 | P2 | **内存** | A 当前已用 1638/2049 MB（约 44%，比历史 34% 高，含测试/服务）；stock KDE 稳定态约 1.25–1.3 GB；plasmashell 仍有 ~32 MB/h 缓慢增长 | 已做 CJK 裁剪、mem-tune、门户/托盘取舍；再往下只能砍 xdg portals/systemtray 或换轻 shell（需用户点头）；可加 plasmashell 定期重启守卫 | 低 |
 | P2 | **NextKDE 专项** | 见 `docs/TODO-CN.md`：quickshell 空闲 ~4.8%、音频栈 ~3.4%、sugov ~3.5%、shell 定时器；仅 NextKDE 镜像相关 | 若继续维护 NextKDE：逐定时器 A/B，控制中心/glass/window-bridge 三个上游补丁 | 低（默认 KDE 不受影响） |
-| P2 | **上游化** | `patches/kernel/` 109 个补丁文件（编号到 0111）；README 旧写 39 个已过时 | 先把 VDEC/SPM/键盘/电源等整理成可上游的独立系列；NextKDE 三个补丁先提 issue | 长期 |
+| P2 | **上游化** | `patches/kernel/` 110 个补丁文件（编号到 0112）；README 旧写 39 个已过时 | 先把 VDEC/SPM/键盘/电源等整理成可上游的独立系列；NextKDE 三个补丁先提 issue | 长期 |
 
 ### 41.3 明确不追 / 已有结论
 

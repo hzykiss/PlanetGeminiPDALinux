@@ -1,0 +1,143 @@
+#!/bin/bash
+# gemini-deep-suspend —— 实验性 SPM 'mem' 深睡（会卸载整个 CONNSYS 链）
+#
+# 这不是默认合盖路径。它要求：
+#   - /lib/firmware/mediatek/mt6797/pcm_suspend.bin（构建时从 SPM_PCM_DIR 烤入）
+#   - 内核 mt6797-spm-sleep.ko（0107+0111）和 0110 的 CCI suspend guard
+#   - 0112 的 allow_reclaim（醒后重新 claim CONNSYS 用）
+#
+# 使用：gemini-deep-suspend [秒数]        （默认 300，最大 600）
+#       gemini-suspend deep [秒数]         （同一个入口）
+#
+# 脚本会把自己放到 setsid 后台，因为卸掉 WiFi/mtu3 后 SSH 会断。
+# 日志：/var/log/gemini-deep-suspend.log
+set -u
+
+CONF=/etc/gemini/deep-suspend.conf
+[ -r "$CONF" ] && . "$CONF"
+SEC="${1:-${DEEP_SECS:-300}}"
+case "$SEC" in ''|*[!0-9]*) echo "秒数必须是整数" >&2; exit 2 ;; esac
+[ "$SEC" -ge 1 ] || SEC=1
+[ "$SEC" -le 600 ] || SEC=600
+
+MOD="${SPM_MODULE:-/lib/modules/$(uname -r)/kernel/drivers/soc/mediatek/mt6797-spm-sleep.ko}"
+[ -f "$MOD" ] || MOD=/tmp/mt6797-spm-sleep.ko
+LOG=/var/log/gemini-deep-suspend.log
+mkdir -p /var/log
+
+log() { local m; m="$(date '+%F %T') $*"; printf '%s\n' "$m" >>"$LOG"; logger -t gemini-deep-suspend -- "$*" 2>/dev/null || true; }
+fail() { log "失败：$*"; exit 1; }
+
+# 从交互/SSH 调用时先自后台化；否则 mtu3/NetworkManager 一断，调用链会被 SIGHUP。
+if [ "${GEMINI_DEEP_DETACHED:-0}" != 1 ]; then
+	export GEMINI_DEEP_DETACHED=1
+	setsid nohup "$0" "$@" >>"$LOG" 2>&1 </dev/null &
+	echo "gemini-deep-suspend: 已后台启动 ${SEC}s，日志 $LOG"
+	exit 0
+fi
+
+[ "$(id -u)" = 0 ] || fail "需要 root"
+[ -f "$MOD" ] || fail "缺少 $MOD（先 make kernel-gemini 并把 .ko 装进 /lib/modules）"
+[ -f /lib/firmware/mediatek/mt6797/pcm_suspend.bin ] || fail "缺少 pcm_suspend.bin"
+
+WAS_ONLINE=$(cat /sys/devices/system/cpu/online 2>/dev/null)
+WAS_BT=$(systemctl is-active bluetooth 2>/dev/null || true)
+WAS_GNSS=$(systemctl is-active gemini-gnss.service 2>/dev/null || true)
+WAS_GNSS_NMEA=$(systemctl is-active gemini-gnss-nmea.service 2>/dev/null || true)
+WAS_FM=no
+pgrep -f '^/usr/local/bin/gemini-fm-audio on' >/dev/null 2>&1 && WAS_FM=yes
+log "开始：${SEC}s，online=$WAS_ONLINE bt=$WAS_BT gnss=$WAS_GNSS fm=$WAS_FM"
+
+# 1) 停掉所有持有 CONNSYS/WiFi/BT/GNSS/FM 的用户态服务
+systemctl stop gemini-wifi-watch.timer gemini-wifi-watch.service \
+	gemini-bt-load.timer gemini-bt-load.service bluetooth \
+	gemini-gnss.service gemini-gnss-nmea.service \
+	NetworkManager wpa_supplicant 2>/dev/null || true
+command -v gemini-fm-audio >/dev/null && gemini-fm-audio off >/dev/null 2>&1 || true
+command -v gemini-bt >/dev/null && gemini-bt unload >/dev/null 2>&1 || true
+
+# 2) 卸载整条 CONNSYS 链；spm_enter 要求在 CONN_PWR_CON 上看到 off
+for m in mt6797_wifi radio_mt6797 gnss_mtk_consys hci_mt6797 btmtk \
+	 mt6797_btif_pio_platform mt6797_consys_postpatch \
+	 mt6797_consys_wmt_patch mt6797_consys_postid mt6797_consys \
+	 mt6797_wifi_ahb_hif; do
+	modprobe -r "$m" 2>/dev/null || true
+done
+if lsmod | grep -q '^mt6797_consys '; then
+	log "CONNSYS 仍被占用：$(lsmod | grep -E '^mt6797_consys |^mt6797_wifi |^mt6797_btif' || true)"
+	fail "没有卸掉 CONNSYS，拒绝进入 mem（会挂死）"
+fi
+
+# 3) 加载 SPM 驱动（模块名与只读的 mt6797_spm 不同，不会碰 cmdline 黑名单）
+modprobe -r mt6797_spm_sleep 2>/dev/null || true
+insmod "$MOD" timer_sec="$SEC" gic_mask=1 || fail "insmod $MOD 失败"
+grep -q deep /sys/power/mem_sleep || fail "内核没有注册 deep（检查 0107/0111）"
+echo 1 >/sys/module/mtk_wdt/parameters/suspend_keep_running 2>/dev/null || true
+echo 0 >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+[ "$SEC" -ge 30 ] && echo $(( $(date +%s) + SEC + 30 )) >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+
+# 4) A72 必须在 dpm_suspend 前下线；CCI 的 !suspended guard（0110）保证不会 fence handoff。
+A72_OFF=
+for c in 9 8; do
+	if [ "$(cat "/sys/devices/system/cpu/cpu$c/online" 2>/dev/null)" = 1 ]; then
+		echo 0 >"/sys/devices/system/cpu/cpu$c/online" 2>/dev/null && A72_OFF="$A72_OFF $c"
+	fi
+done
+log "A72 预下线：$A72_OFF"
+
+# 5) USB3 控制器会拒绝休眠（插着线时 platform_pm_suspend 返回 -16）
+MTU3_OFF=0
+if [ -e /sys/bus/platform/drivers/mtu3/11271000.usb ]; then
+	echo 11271000.usb >/sys/bus/platform/drivers/mtu3/unbind 2>/dev/null && MTU3_OFF=1
+fi
+
+# 6) 真正的 SPM mem
+log "进入 mem（timer=${SEC}s）"
+RC=0
+echo mem >/sys/power/state || RC=$?
+log "mem 返回 rc=$RC"
+
+# 7) 醒后恢复：mtu3 / A72 / CONNSYS（0112 的受控 reclaim）
+[ "$MTU3_OFF" = 1 ] && echo 11271000.usb >/sys/bus/platform/drivers/mtu3/bind 2>/dev/null || true
+echo 0 >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+for c in 8 9; do
+	if [[ " $A72_OFF " == *" $c "* ]]; then
+		echo 1 >"/sys/devices/system/cpu/cpu$c/online" 2>/dev/null || true
+	fi
+done
+
+if [ -e /sys/module/mt6797_consys_emi_mpu/parameters/allow_reclaim ]; then
+	echo 1 >/sys/module/mt6797_consys_emi_mpu/parameters/allow_reclaim
+fi
+modprobe mt6797_consys 2>/dev/null || true
+modprobe mt6797_btif_pio_platform 2>/dev/null || true
+if [ -e /sys/module/mt6797_consys_emi_mpu/parameters/allow_reclaim ]; then
+	echo 0 >/sys/module/mt6797_consys_emi_mpu/parameters/allow_reclaim
+fi
+
+# 8) 重新拉起 WiFi / BT / GNSS / FM
+if [ -x /usr/local/bin/gemini-wifi-start ]; then
+	gemini-wifi-start >/dev/null 2>&1 || true
+fi
+systemctl start NetworkManager 2>/dev/null || true
+for i in $(seq 1 30); do
+	if ip -4 -br addr show wlan0 2>/dev/null | grep -q 'inet '; then break; fi
+	sleep 2
+done
+if [ "$WAS_BT" = active ]; then
+	command -v gemini-bt >/dev/null && gemini-bt ensure 12 >/dev/null 2>&1 || true
+	systemctl start bluetooth 2>/dev/null || true
+fi
+[ "$WAS_GNSS" = active ] && systemctl start gemini-gnss.service 2>/dev/null || true
+[ "$WAS_GNSS_NMEA" = active ] && systemctl start gemini-gnss-nmea.service 2>/dev/null || true
+if [ "$WAS_FM" = yes ] && [ -x /usr/local/bin/gemini-fm-audio ]; then
+	gemini-fm-audio restart >/dev/null 2>&1 || true
+fi
+systemctl start gemini-wifi-watch.timer gemini-bt-load.timer 2>/dev/null || true
+
+if ip -4 -br addr show wlan0 2>/dev/null | grep -q 'inet '; then
+	log "完成：wifi=$(ip -4 -br addr show wlan0 | awk '{print $3}')"
+else
+	log "完成但 wlan0 还没有地址；可手动 gemini-wifi-recover"
+	[ "${DEEP_REBOOT_ON_FAIL:-0}" = 1 ] && systemctl reboot
+fi
