@@ -453,3 +453,28 @@ SPM `mem` 的入口、PCM 定时器、开盖 EINT 唤醒、醒后 CONNSYS reclai
 但它仍然**不是默认合盖路径**：深睡要卸载整个 CONNSYS，恢复需要重新下载 WLAN
 固件（约几十秒），且任何一次失败都只能靠长按电源。日常合盖继续 s2idle；
 `gemini-deep-suspend` 只作为“明确要长时间低功耗”的显式入口。
+
+## 2026-11-15 21:xx：`gemini-config` 增加「合盖 SPM 深睡（实验）」开关
+
+开关名 `liddeep`，默认 **关闭**：
+
+- `sudo gemini-config` → 「6 合盖设置」→ 「合盖 SPM 深睡（实验）」
+- `sudo gemini-config nonint do_liddeep 0|1`（0=开，1=关）
+- `gemini-config nonint get_liddeep`（0=开，1=关）
+- 状态在 `/etc/gemini-config/state.conf` 的 `liddeep=1`（默认关）；
+  真正的行为开关是 `/etc/gemini/lid-power.conf` 的 `LID_DEEP=0|1`。
+
+打开后的行为：
+
+- `gemini-lid-power closed` 在锁键盘/背光 0 之后调用 `gemini-deep-suspend`
+  （foreground，`GEMINI_DEEP_NO_DETACH=1`），**优先于 s2idle**；
+- 每轮 PCM 定时器由 `LID_DEEP_SEC` 控制（默认 300 秒，夹在 30..600）；
+- 盖子还合着就按轮继续 deep；开盖 EINT 唤醒后走 `do_opened` 恢复；
+- deep 失败时保持黑屏待机并 arm 冷却定时器，不会无限重试。
+
+仍然要记住：
+
+- 它需要镜像带 `mt6797-spm-sleep.ko` 和 `pcm_suspend.bin`，旧镜像上 `gemini-config`
+  不会显示这个开关；
+- 深睡会卸载 CONNSYS，睡眠中 WiFi/BT/GNSS/FM 全断；醒后重载；
+- **无人值守不要开**：>`31 s` 的 deep 必须停 watchdog，PCM 若失败只能长按电源。

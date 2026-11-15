@@ -2232,7 +2232,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 
 | 优先级 | 项 | 现状 / 证据 | 下一步 | 风险 |
 | --- | --- | --- | --- | --- |
-| **P0** | **SPM `mem` 深睡 / cpuidle** | **0107/0110/0112 已闭环，开盖唤醒已验证**：`mem` 进入/唤醒正常，A72/CCI/DVFSP 不再 fault；醒后 `allow_reclaim` 重新 claim CONNSYS，WiFi/BT 恢复、无需重启；B 实测 25 s deep 在第 22 s 被开盖 EINT 唤醒（`raw=0x40`，早于 PCM timer）。 | 仍不是默认合盖：深睡要卸载 CONNSYS，醒后重新下载 WLAN 固件；若接入 lid-power 需抑制 logind、等 A72 online、处理失败长按。 | 中高：入口/lid 已验证，无人值守策略仍需把关 |
+| **P0** | **SPM `mem` 深睡 / cpuidle** | **0107/0110/0112 已闭环，开盖唤醒已验证**：`mem` 进入/唤醒正常，A72/CCI/DVFSP 不再 fault；醒后 `allow_reclaim` 重新 claim CONNSYS，WiFi/BT 恢复、无需重启；B 实测 25 s deep 在第 22 s 被开盖 EINT 唤醒（`raw=0x40`，早于 PCM timer）。`gemini-config` 已加 **合盖 SPM 深睡（实验）** `liddeep`，默认关。 | 仍不是默认合盖：深睡要卸载 CONNSYS，醒后重新下载 WLAN 固件；打开开关前必须干净启动、A72 online、logind 已 ignore lid；失败只能长按。 | 中高：入口/lid 已验证，无人值守策略仍需把关 |
 | **P0** | **WiFi HIF / 唤醒后关联** | **已修（0109，B 实测）**：suspend 前等 scan/join 收尾（扫描自然结束、join 取消），bss_parse 信任 beacon 的 DS/HT 信道；连着 5G 时 scan+suspend 25 s，WiFi IP 不变、0 frame rejected、74 BSS。HIF fault 本身仍会自愈出现 | 继续观察 HIF `-110/-125`；上层重连策略可再优化。用户态 `gemini-wifi-recover` 保留作兜底 | 已落地；不再需要刷 boot（模块） |
 | P1 | **GNSS 定位解算** | DSP 由内核从 `gnss_dsp_6797.bin` 引导，`/dev/gnss0` 每秒有测量帧；`gemini-gnss-nmea` → GeoClue 链路已通；但**没有定位** | 户外强信号抓 5–10 min，标定 `0xFE29` 字段；用 0xFE2A/2B（GPS）、3A/3B（GLONASS）、4A/4B（北斗）星历 + 伪距 + 最小二乘；室内只有 1–2 星，无法定位 | 中：纯用户态/算法，但需要一次开阔天空数据 |
 | P1 | **摄像头 ISP / subdev / 后摄** | 前摄 Hi-556 + `mt6797-seninf`，`/dev/video3` 2592×1944 Bayer 可抓；`camera-frame-to-color.py` 已能出彩色；**无 ISP**，`hi556` 不是真 V4L2 subdev（0104 控件无入口），后摄无模块 | 先把 hi556 注册成 subdev（让红蓝平衡/增益/翻转可用）；再决定写 seninf/ISP 还是移植 vendor cam；后摄先确认型号 | 大：需要 CSI/ISP 框架或 vendor cam |

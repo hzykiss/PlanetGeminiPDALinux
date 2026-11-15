@@ -29,7 +29,7 @@ log() { local m; m="$(date '+%F %T') $*"; printf '%s\n' "$m" >>"$LOG"; logger -t
 fail() { log "失败：$*"; exit 1; }
 
 # 从交互/SSH 调用时先自后台化；否则 mtu3/NetworkManager 一断，调用链会被 SIGHUP。
-if [ "${GEMINI_DEEP_DETACHED:-0}" != 1 ]; then
+if [ "${GEMINI_DEEP_DETACHED:-0}" != 1 ] && [ "${GEMINI_DEEP_NO_DETACH:-0}" != 1 ]; then
 	export GEMINI_DEEP_DETACHED=1
 	setsid nohup "$0" "$@" >>"$LOG" 2>&1 </dev/null &
 	echo "gemini-deep-suspend: 已后台启动 ${SEC}s，日志 $LOG"
@@ -150,3 +150,5 @@ else
 	log "完成但 wlan0 还没有地址；可手动 gemini-wifi-recover"
 	[ "${DEEP_REBOOT_ON_FAIL:-0}" = 1 ] && systemctl reboot
 fi
+# 让 gemini-lid-power 的深睡循环能区分“mem 成功”和“suspend 被中止”
+[ "${RC:-0}" -eq 0 ] || exit "$RC"

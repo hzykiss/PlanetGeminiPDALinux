@@ -12,7 +12,7 @@
 > **2.4 GHz + 5 GHz WiFi**、经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；
 > 桌面已跑到 **KDE Plasma（中文 + fcitx5）/ Kali XFCE / niri / Hyprland / XFCE /
 > NextKDE（Quickshell shell，主机交叉编译预装）**，
-> 2160×1080 横屏、RDP 与截图可用；**休眠已可用（s2idle，合盖真休眠可选）**，仍缺 cpuidle 深睡、
+> 2160×1080 横屏、RDP 与截图可用；**休眠已可用（s2idle，合盖真休眠；SPM 深睡为实验开关）**，仍缺 cpuidle 深睡、
 > BLE 配对连接、
 > 蜂窝基带/GPS/摄像头。**整块键盘（含 Esc 与 Fn 层）已全部实测通过**。
 >
@@ -265,8 +265,8 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 
 | 缺口 | 影响 | 状态 |
 | --- | --- | --- |
-| **cpuidle / mem 深睡** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有 cpuidle 省电态；`mem` 深睡也未打通 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md`；2026-11-15 的 0107+0110+0112 已让 `mem` 进入/唤醒并在醒后重新 claim CONNSYS（`gemini-deep-suspend`），B 实测 WiFi/BT 恢复、无需重启；开盖作为 SPM 唤醒源尚未验证，日常仍用 s2idle，见 `docs/OPTIMIZE-TODO-CN.md` §38/§41 |
-| ~~suspend/resume~~ | ✅ **s2idle 可用**（2026-11-09 打通，2026-11-12 补齐多轮合盖循环）：`echo freeze` 进出正常，RTC 唤醒、硬件看门狗、醒后兜底三道保险；合盖"真休眠"会一直睡到开盖（每轮解绑 mtu3 → 冻 → 绑回，睡醒后等 WiFi 自愈完再睡），**默认开**（"合盖省电"深省电那套 2026-11-12 已整套删除：SoC 停下来以后那些动作多余，且断 WiFi 会偶发丢网卡） | 见 `docs/SUSPEND-CN.md`。**WiFi 在 s2idle 后只能靠驱动自愈，绝不可为了省电 unbind 驱动或 `radio off`**（-108 是终局，只能冷启动）；2026-11-14 晚起音频电源域也能真正断电（补丁 0102，之前每次挂起都报 `Failed to power off domain audio … -110`），并新增 `gemini-wifi-watch` 看门狗兜住"驱动 restart 过之后扫描能用却永远关联不上"的状态；vendor 的 `mem` 深睡当前受 A72/i2c-7/DVFSP 阻塞（`.enter` 未执行），`systemctl suspend` 目标仍 mask，统一走 `gemini-suspend` |
+| **cpuidle / mem 深睡** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有 cpuidle 省电态；`mem` 深睡也未打通 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md`；2026-11-15 的 0107+0110+0112 已让 `mem` 进入/唤醒并在醒后重新 claim CONNSYS（`gemini-deep-suspend`），B 实测 WiFi/BT 恢复、无需重启；**开盖 EINT 唤醒也已验证**（25 s deep 在 22 s 被唤醒）。`gemini-config` 新增「合盖 SPM 深睡（实验）」`liddeep`，默认关；日常仍用 s2idle，见 `docs/CPUIDLE-CN.md` / `docs/OPTIMIZE-TODO-CN.md` §38/§41 |
+| ~~suspend/resume~~ | ✅ **s2idle 可用**（2026-11-09 打通，2026-11-12 补齐多轮合盖循环）：`echo freeze` 进出正常，RTC 唤醒、硬件看门狗、醒后兜底三道保险；合盖"真休眠"会一直睡到开盖（每轮解绑 mtu3 → 冻 → 绑回，睡醒后等 WiFi 自愈完再睡），**默认开**（"合盖省电"深省电那套 2026-11-12 已整套删除：SoC 停下来以后那些动作多余，且断 WiFi 会偶发丢网卡） | 见 `docs/SUSPEND-CN.md`。**WiFi 在 s2idle 后只能靠驱动自愈，绝不可为了省电 unbind 驱动或 `radio off`**（-108 是终局，只能冷启动）；2026-11-14 晚起音频电源域也能真正断电（补丁 0102，之前每次挂起都报 `Failed to power off domain audio … -110`），并新增 `gemini-wifi-watch` 看门狗兜住"驱动 restart 过之后扫描能用却永远关联不上"的状态；vendor 的 `mem` 深睡已可通过 0107/0110/0112 进入（`gemini-deep-suspend`，实验开关 `liddeep`）；`systemctl suspend` 目标仍 mask，日常统一走 `gemini-suspend` |
 | ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
 | ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，现测 5 GHz **46 / 29 Mbit/s**（RX/TX）、2.4 GHz **47 / 26** | 硬件原始上限 433 Mbit/s（VHT80），但驱动只到 HT40 且固件每帧一次中断（≈4000 帧/s，空口只用到 1/3）→ 现实上限 ~45–50 Mbit/s，发端 A-MPDU 会让 TCP 崩，未启用；见 `docs/WIFI-RATE-CN.md` §8 |
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |

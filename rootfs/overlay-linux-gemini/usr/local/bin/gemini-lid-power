@@ -29,6 +29,10 @@
 # 配置（/etc/gemini/lid-power.conf，由 gemini-config-apply 按 state.conf 重写）：
 #   MAX_DARK_SEC=300    救生定时器：最多黑屏多久（秒），也是真休眠时 RTC 叫醒间隔
 #   LID_SUSPEND=1       合盖时真的进 s2idle（调 gemini-suspend），默认开。
+#   LID_DEEP=0          实验：合盖改走 SPM 'mem' 深睡（gemini-deep-suspend），
+#                       优先于 LID_SUSPEND。要求卸载 CONNSYS，醒后重下 WLAN 固件；
+#                       由 gemini-config「合盖 SPM 深睡」控制，默认关。
+#   LID_DEEP_SEC=300    每轮 SPM 深睡的 PCM 定时器（30..600 秒）。
 #                       关掉（0）就只做"锁键盘 + 背光 0"的黑屏待机。
 #                       异常中断时开机由 gemini-suspend-guard 自动把它改回 0（防反复挂死）。
 #   LID_KB_LOCK=1       合盖时把内置键盘的驱动 unbind（开盖再 bind）——合盖后机身会
@@ -66,6 +70,11 @@ LID_KB_GRACE=1.2
 LID_WIFI_RECOVER=1
 # 真休眠是默认行为：SoC 停下比任何"深省电"都省，而且深省电那套已经从本脚本删除。
 LID_SUSPEND=1
+# 实验：合盖走 SPM 'mem' 深睡（gemini-deep-suspend）。默认关；开着时优先于
+# LID_SUSPEND。它要求卸载整条 CONNSYS，醒后重新下载 WLAN 固件，失败只能长按电源。
+LID_DEEP=0
+# 每轮 SPM 深睡的 PCM 定时器（秒）；会被夹在 30..600。盖子打开时由开盖 EINT 唤醒。
+LID_DEEP_SEC=300
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 
@@ -209,6 +218,39 @@ cancel_restore() {
 	systemctl stop "${RESTORE_UNIT}.timer" "${RESTORE_UNIT}.service" >/dev/null 2>&1 || true
 }
 
+# 合盖走 SPM 深睡（实验）。gemini-deep-suspend 负责卸 CONNSYS / A72 / mtu3 /
+# watchdog，醒后再把 WiFi/BT/GNSS/FM 拉回来；这里只负责“盖还合着就再睡一轮”，
+# 以及盖开了以后走 do_opened。失败（rc!=0）就停下，保持黑屏待机。
+deep_lid_sleep() {
+	local sec=${LID_DEEP_SEC:-300} st rc
+	case "$sec" in ''|*[!0-9]*) sec=300 ;; esac
+	[ "$sec" -lt 30 ] && sec=30
+	[ "$sec" -gt 600 ] && sec=600
+	while :; do
+		st=$(lid_state)
+		[ "$st" = open ] && break
+		[ -f "$STATE" ] || break
+		arm_restore "$MAX_DARK_SEC"
+		log "合盖：进入 SPM 深睡（实验，${sec}s）"
+		GEMINI_DEEP_NO_DETACH=1 DEEP_WDT_KEEP_RUNNING=0 			/usr/local/bin/gemini-deep-suspend "$sec"
+		rc=$?
+		log "合盖：SPM 深睡返回 rc=$rc"
+		st=$(lid_state)
+		[ "$st" = open ] && break
+		[ -f "$STATE" ] || break
+		[ "$rc" -ne 0 ] && break
+		sleep 2
+	done
+	# 事件可能已经由 gemini-lid-watch 处理；这里只做幂等收尾。
+	if [ "$st" = open ] || [ ! -f "$STATE" ]; then
+		do_opened
+	else
+		# 深睡失败/仍在合盖：保持黑屏待机，留一个冷却检查点。
+		arm_restore "$MAX_DARK_SEC"
+	fi
+	return 0
+}
+
 do_closed() {
 	local max_dark=$MAX_DARK_SEC
 	if [ "${1:-}" = "--max-dark" ] && [ -n "${2:-}" ]; then
@@ -247,6 +289,13 @@ do_closed() {
 	else
 		log "合盖：找不到可写背光，跳过亮度"
 	fi
+	# 实验的 SPM 深睡优先于 s2idle。它由 gemini-config 的「合盖 SPM 深睡」开关控制，
+	# 默认关；一次合盖会按 LID_DEEP_SEC 循环（盖子还合着就再睡）。
+	if [ "${LID_DEEP:-0}" = 1 ] && [ -x /usr/local/bin/gemini-deep-suspend ]; then
+		deep_lid_sleep
+		return 0
+	fi
+
 	# 真休眠（s2idle）优先：SoC 整个停下来了，GPU/CPU 变频、关无线电这些深省电动作
 	# 全都没有意义，只保留"背光 0 + 锁键盘"（合着的盖子会压住按键，醒来那一瞬间
 	# 可能往聚焦窗口灌字符）。休眠失败才退回下面的深省电，免得合着盖还全速跑。
@@ -530,6 +579,7 @@ status)
 	echo "守护进程 : $(systemctl is-active gemini-lid-power.service 2>/dev/null)"
 	echo "最长黑屏 : ${MAX_DARK_SEC}s（$CONF）"
 	echo "真休眠   : $([ "${LID_SUSPEND:-0}" = 1 ] && echo "开（合盖进 s2idle）" || echo "关（合盖只黑屏待机）")"
+	echo "SPM 深睡 : $([ "${LID_DEEP:-0}" = 1 ] && echo "实验开（每轮 ${LID_DEEP_SEC:-300}s，优先于 s2idle）" || echo 关)"
 	echo "锁键盘   : $([ "$LID_KB_LOCK" = 1 ] && echo "开（开盖后 ${LID_KB_GRACE}s 解锁）" || echo 关)"
 	echo "唤醒救网 : $([ "${LID_WIFI_RECOVER:-1}" = 1 ] && echo 开 || echo 关)"
 	;;

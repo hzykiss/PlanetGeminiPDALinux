@@ -34,6 +34,8 @@ FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant vdec"
 # （合盖降 GPU/下线大核/断 WiFi/停蓝牙）整套删除——真休眠能用了，SoC 停下来以后
 # 那些动作全是多余的，而且断 WiFi 的拆链本身会偶发把网卡弄丢（只能冷启动）。
 [ -x /usr/local/bin/gemini-lid-power ] && FEATURES="$FEATURES lidkbd lidsuspend"
+# SPM 'mem' 深睡是实验功能，只有镜像里带了 gemini-deep-suspend 才显示
+[ -x /usr/local/bin/gemini-deep-suspend ] && FEATURES="$FEATURES liddeep"
 
 # Wi-Fi power save is driver dependent: mt6797-wifi rejects it with
 # "Operation not supported", so do not offer a switch that can never work.
@@ -71,6 +73,7 @@ default_state() { # 0 = on, 1 = off (raspi-config convention)
 	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37|vdec) echo 0 ;;
 	ant) echo 1 ;;
 	lidkbd|lidsuspend) echo 0 ;;
+	liddeep) echo 1 ;;
 	*)                               echo 1 ;;
 	esac
 }
@@ -139,6 +142,7 @@ feat_name() {
 	touchpad)   echo "触摸板模式（触摸屏当相对指针）" ;;
 	gnss)       echo "GPS 接收机 (CONSYS/BORA DSP)" ;;
 	lidsuspend) echo "合盖时真休眠（s2idle）" ;;
+	liddeep)    echo "合盖 SPM 深睡（实验）" ;;
 	bat37)      echo "副厂 3.7V 电池 (4.2 V 满充)" ;;
 	vdec)       echo "视频硬解 (VDEC 442 MHz)" ;;
 	lidkbd)     echo "合盖时锁住内置键盘" ;;
@@ -167,6 +171,7 @@ feat_short() {
 	bat37)      echo "副厂 3.7V 电池" ;;
 	lidkbd)     echo "合盖锁键盘" ;;
 	lidsuspend) echo "合盖真休眠" ;;
+	liddeep)    echo "合盖 SPM 深睡" ;;
 	*)          echo "$1" ;;
 	esac
 }
@@ -191,6 +196,7 @@ feat_desc() {
 	bat37)      echo "替换电池是 3.7 V 电芯（4.2 V 满充；原厂是 3.85 V / 4.352 V）" ;;
 	lidkbd)     echo "开（默认）=合盖时把内置键盘的驱动 unbind，开盖再 bind。机身合上会压住按键，实测会不停往当前窗口灌字符（2026-11-09）；只动 keyboard-matrix，电源键（mtk-pmic-keys）不受影响，合盖时仍能长按电源关机" ;;
 	lidsuspend) echo "开（默认）=合盖做完锁键盘/背光 0 之后真的进 s2idle（SoC 停机）。合盖省电那套"降 GPU/下线大核/断 WiFi/停蓝牙"已在 2026-11-12 删除——真休眠比它们省得多，且断 WiFi 会偶发丢网卡。关=只做黑屏待机（背光 0 + 锁键盘）。自带四层挂死自恢复：RTC 唤醒、31 秒硬件看门狗、醒后 240 秒兜底重启、开机守卫（发现上次异常退出会自动把这个开关关掉）。测试：gemini-suspend test 30" ;;
+	liddeep) echo "实验：合盖改走 SPM 'mem' 深睡（0107/0110/0112），优先于 s2idle。会卸载整条 CONNSYS，睡眠中 WiFi/BT/GNSS/FM 全断；开盖 EINT 可唤醒，醒后重新下载 WLAN 固件并重载驱动（几十秒）。要求干净启动、A72 在线、DVFSP ready；watchdog 在 >31 秒的深睡中必须停掉，失败只能长按电源。默认关，建议只在明确要长时间离线低功耗时打开。可调 /etc/gemini/lid-power.conf 的 LID_DEEP_SEC（30..600 秒）" ;;
 	*)          echo "" ;;
 	esac
 }
@@ -389,8 +395,16 @@ lid_set() { # <KEY> <value>
 }
 get_lidkbd()  { [ "$(lid_var LID_KB_LOCK 1)" = 1 ]; }
 get_lidsuspend() { [ "$(lid_var LID_SUSPEND 0)" = 1 ]; }
+get_liddeep() { [ "$(lid_var LID_DEEP 0)" = 1 ]; }
 do_lidkbd()   { lid_set LID_KB_LOCK "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
 do_lidsuspend() { lid_set LID_SUSPEND "$([ "${1:-}" = 0 ] && echo 1 || echo 0)"; }
+do_liddeep()  {
+	local v
+	case "${1:-}" in 0) v=1 ;; *) v=0 ;; esac
+	lid_set LID_DEEP "$v" || return 1
+	# nonint do_liddeep 也要持久化到 state.conf，否则下次 apply 会按默认关掉
+	set_config_var liddeep "$([ "$v" = 1 ] && echo 0 || echo 1)"
+}
 
 do_als()     { sensor_set sensortek,stk3310 "$1"; }
 do_accel()   { sensor_set bosch,bmi160 "$1"; }
@@ -544,7 +558,8 @@ do_group() { # <title>
 		# 合盖组：没有总开关（守护进程由镜像默认启用），只有两个开关
 		[ "$gt_title" = "合盖" ] && \
 			grp_help="$grp_help
-※ 合盖固定做 锁键盘 + 背光 0（真休眠开着时再进 s2idle）；GPU/WiFi/蓝牙不动
+※ 合盖固定做 锁键盘 + 背光 0；真休眠=s2idle，SPM 深睡=实验且优先
+※ SPM 深睡会卸载 CONNSYS、断 WiFi/BT/GNSS/FM，醒后重载；失败需长按电源
 ※ 想彻底停掉合盖处理：systemctl disable --now gemini-lid-power"
 		choice=$($TUI --title "$gt_title" --separate-output --checklist \
 			"$grp_help" \
@@ -915,7 +930,7 @@ do_menu() {
 			"当前状态   列出全部开关与重启提示"
 			"系统信息   内核 / 电池 / 网络"
 			"编译并发数   当前 $(get_jobs) 路（1-$JOBS_MAX，编 C++ 建议 2）"
-			"合盖设置   合盖真休眠 / 合盖锁键盘"
+			"合盖设置   合盖真休眠 / 锁键盘 / SPM 深睡（实验）"
 			"SD 卡速度   当前 $(sd_speed_label "$(sd_speed_effective)")"
 			"TF 卡挂载   当前 $(tfcard_brief)（自动挂载/挂载路径/格式化）"
 		)
@@ -940,7 +955,7 @@ do_menu() {
 		case "${ACT[$idx]}" in
 		services) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
 		hardware) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss vdec"; do_group "硬件开关" ;;
-		lid) GROUP_IDS="lidsuspend lidkbd"; do_group "合盖" ;;
+		lid) GROUP_IDS="lidsuspend lidkbd liddeep"; do_group "合盖" ;;
 		sdspeed) do_sdspeed_menu ;;
 		tfcard) do_tfcard_menu ;;
 		status) do_status ;;
