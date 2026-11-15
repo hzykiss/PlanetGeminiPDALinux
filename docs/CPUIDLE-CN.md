@@ -407,3 +407,49 @@ B 实测顺序（`gemini-deep-suspend 20`）：
   （本次是用 PCM 定时器和 RTC alarm 唤醒）。默认合盖仍用 s2idle；深睡给“明确要长时间
   低功耗、能接受一定恢复时间”的场景。
 - 失败时（重 claim 或 WiFi 未回来）脚本会记日志；`DEEP_REBOOT_ON_FAIL=1` 可让它自动重启。
+
+## 2026-11-15 20:51：开盖能唤醒 SPM `mem`
+
+在干净启动（A72 `0-9`、DVFSP `state=ready`、CCI adopted）后，停掉
+`gemini-lid-power`/`gemini-idle-dim`，并用
+
+```bash
+systemd-inhibit --what=handle-lid-switch --mode=block \
+  --who=gemini-lid-test --why="SPM lid wake test" sleep 600
+```
+
+抑制 `systemd-logind` 的合盖 s2idle，然后合盖、`DEEP_WDT_KEEP_RUNNING=1 gemini-suspend deep 25`。
+
+实测：
+
+```
+20:51:13  PM: suspend entry (deep)
+20:51:35  wake: returned=1 loops=0 ... raw=00000040 ... r12=00000040
+          misc=00000000 timer_out=000a37bb
+20:51:35  PM: suspend exit
+```
+
+- 进入后约 **22 s** 醒来，早于 25 s PCM 定时器；用户约第 15 s 开盖。
+- 纯定时器唤醒的 `wake` 行是 `raw=00000000 ... misc=00080000`；
+  这次是 `raw=0x40 / r12=0x40 / misc=0` → **外部事件（开盖 EINT）**，不是 PCM timer。
+- 醒后 `mt6797-consys-emi-mpu: explicit reclaim...`，CONSYS/WiFi/BT 恢复，屏幕亮。
+
+### 三个必须先满足的前置
+
+1. **不能先被 logind 的 s2idle 抢走**：`gemini-lid-power` 只管它自己的策略；
+   `systemd-logind` 仍会处理合盖。测试/自动深睡时必须
+   `systemd-inhibit --what=handle-lid-switch`（或 logind 配置 `HandleLidSwitch=ignore`）。
+   一次 s2idle 的 `dvfsp resume_early=-112` 会留下 A72/DVFSP 未就绪，后续 `mem` 的
+   `dvfsp suspend_late` 直接返回 -112，**根本进不了 SPM**。
+2. **干净启动后等 A72 online**：`/sys/devices/system/cpu/online` 必须是 `0-9`；
+   否则 `gemini-a72-online` 的 preflight 没绑定，DVFSP 没 ready。
+3. **watchdog 与深睡时长**：`mtk_wdt` 是 31 s nowayout。`SEC > 31` 时脚本默认
+   `suspend_keep_running=0`（停 watchdog），否则 PCM timer 还没到就被复位；
+   只用 25 s 以内的测试时才临时 `DEEP_WDT_KEEP_RUNNING=1`。
+
+### 结论
+
+SPM `mem` 的入口、PCM 定时器、开盖 EINT 唤醒、醒后 CONNSYS reclaim 都已验证。
+但它仍然**不是默认合盖路径**：深睡要卸载整个 CONNSYS，恢复需要重新下载 WLAN
+固件（约几十秒），且任何一次失败都只能靠长按电源。日常合盖继续 s2idle；
+`gemini-deep-suspend` 只作为“明确要长时间低功耗”的显式入口。

@@ -2024,9 +2024,11 @@ GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行）
 - **不要**“保留 `mt6797_consys`、只卸载 consumers”去试 `mem`：B 实测在
   `PM: suspend entry (deep)` 后直接不返回（没有 stop_at/PCM 日志），只能长按。
   要试 `mem` 必须把整条 CONNSYS 链全部卸载。
-- **当前决定**：`gemini-deep-suspend [秒]` / `gemini-suspend deep [秒]` 已可用，
-  但**不是默认合盖路径**：深睡需卸载 CONNSYS，开盖作为 SPM 唤醒源尚未验证
-  （目前用 PCM timer/RTC 唤醒）。日常合盖继续 s2idle；要长睡低功耗时手动用 deep。
+- **2026-11-15 20:51 追加：开盖唤醒 SPM 已验证**（干净启动、A72 0-9、
+  `systemd-inhibit --what=handle-lid-switch` 抑制 logind 后，`mem 25 s` 在第 22 s 被
+  `raw=0x40/r12=0x40/misc=0` 的外部 EINT 唤醒，早于 25 s PCM timer）。
+  仍**不是默认合盖路径**：深睡需卸载整个 CONNSYS，醒后要重新下载 WLAN 固件；
+  日常合盖继续 s2idle，`gemini-deep-suspend` 只作为显式长睡入口。
   细节和完整实测见 `docs/CPUIDLE-CN.md` 的最后两节。
 - **注意：`mt6797-spm-sleep` 默认不加载**，所以正常开机的 `mem_sleep` 仍是
   `[s2idle]`，`gemini-suspend` 的 freeze 路径不受影响。
@@ -2230,7 +2232,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 
 | 优先级 | 项 | 现状 / 证据 | 下一步 | 风险 |
 | --- | --- | --- | --- | --- |
-| **P0** | **SPM `mem` 深睡 / cpuidle** | **0107+0110+0112 已闭环**：`mem` 进入/唤醒正常，A72/CCI/DVFSP 不再 fault；醒后 `allow_reclaim` 能重新 claim CONNSYS，B 实测 WiFi/BT 恢复、无需重启。`gemini-deep-suspend [秒]` / `gemini-suspend deep [秒]` 已可用 | 还不是默认合盖：深睡要卸载 CONNSYS，**开盖作为 SPM 唤醒源未验证**（目前靠 PCM timer/RTC）；先验证 lid wake，再决定是否接入 gemini-lid-power | 中高：入口已验证，但唤醒源/无人值守仍需把关 |
+| **P0** | **SPM `mem` 深睡 / cpuidle** | **0107/0110/0112 已闭环，开盖唤醒已验证**：`mem` 进入/唤醒正常，A72/CCI/DVFSP 不再 fault；醒后 `allow_reclaim` 重新 claim CONNSYS，WiFi/BT 恢复、无需重启；B 实测 25 s deep 在第 22 s 被开盖 EINT 唤醒（`raw=0x40`，早于 PCM timer）。 | 仍不是默认合盖：深睡要卸载 CONNSYS，醒后重新下载 WLAN 固件；若接入 lid-power 需抑制 logind、等 A72 online、处理失败长按。 | 中高：入口/lid 已验证，无人值守策略仍需把关 |
 | **P0** | **WiFi HIF / 唤醒后关联** | **已修（0109，B 实测）**：suspend 前等 scan/join 收尾（扫描自然结束、join 取消），bss_parse 信任 beacon 的 DS/HT 信道；连着 5G 时 scan+suspend 25 s，WiFi IP 不变、0 frame rejected、74 BSS。HIF fault 本身仍会自愈出现 | 继续观察 HIF `-110/-125`；上层重连策略可再优化。用户态 `gemini-wifi-recover` 保留作兜底 | 已落地；不再需要刷 boot（模块） |
 | P1 | **GNSS 定位解算** | DSP 由内核从 `gnss_dsp_6797.bin` 引导，`/dev/gnss0` 每秒有测量帧；`gemini-gnss-nmea` → GeoClue 链路已通；但**没有定位** | 户外强信号抓 5–10 min，标定 `0xFE29` 字段；用 0xFE2A/2B（GPS）、3A/3B（GLONASS）、4A/4B（北斗）星历 + 伪距 + 最小二乘；室内只有 1–2 星，无法定位 | 中：纯用户态/算法，但需要一次开阔天空数据 |
 | P1 | **摄像头 ISP / subdev / 后摄** | 前摄 Hi-556 + `mt6797-seninf`，`/dev/video3` 2592×1944 Bayer 可抓；`camera-frame-to-color.py` 已能出彩色；**无 ISP**，`hi556` 不是真 V4L2 subdev（0104 控件无入口），后摄无模块 | 先把 hi556 注册成 subdev（让红蓝平衡/增益/翻转可用）；再决定写 seninf/ISP 还是移植 vendor cam；后摄先确认型号 | 大：需要 CSI/ISP 框架或 vendor cam |
