@@ -106,7 +106,7 @@ install_bc_if_needed
 #   0101 WiFi 固件重下不进挂起窗口（避免终局 -108 fence）
 #   0102 MT6797 audio 域补上总线时钟（挂起时 SRAM ack 才回得来）
 #   0103 DSI 命令超时后重新拉起 PHY 通道再发一次（s2idle 后的"开盖黑屏"）
-#   0104 hi556 白平衡/翻转控件（0569/0570/0574；seninf 还没暴露 subdev，先备着）
+#   0104 hi556 白平衡/翻转控件（0569/0570/0574；0113 让 seninf 真正协商格式/subdev）
 #   0105 WiFi 醒后静默期：醒来头 10 s 拒绝扫描，别让 scan work 摸到坏 HIF
 #   0106 VDEC 允许用模块参数改时钟（实验用，默认还是 338 MHz）
 #   0088 GNSS：内核从 gnss_dsp_6797.bin 引导 DSP（上游 0636 的做法，接在我们
@@ -234,7 +234,8 @@ for p in \
 	patches/kernel/0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch \
 	patches/kernel/0110-devfreq-mt6797-cci-ignore-policy-removal-while-suspended.patch \
 	patches/kernel/0111-soc-mediatek-mt6797-spm-sleep-add-stop-at-debug.patch \
-	patches/kernel/0112-soc-mediatek-allow-a-controlled-EMI-MPU-reclaim.patch; do
+	patches/kernel/0112-soc-mediatek-allow-a-controlled-EMI-MPU-reclaim.patch \
+	patches/kernel/0113-media-mediatek-seninf-negotiate-formats-with-the-sensor.patch; do
 	[ -f "$PROJECT_ROOT/$p" ] || continue
 	for f in drivers/net/Kconfig \
 		 drivers/net/wireless/mediatek/mt6797/ais_rsn.c \
@@ -276,7 +277,8 @@ for p in \
 		 drivers/soc/mediatek/mt6797-spm-sleep.c \
 		 drivers/soc/mediatek/mt6797-consys-emi-mpu.c \
 		 drivers/mmc/host/mtk-sd.c \
-		 drivers/media/platform/mediatek/jpeg/mtk_jpeg_core.c; do
+		 drivers/media/platform/mediatek/jpeg/mtk_jpeg_core.c \
+		 drivers/media/platform/mediatek/seninf/mt6797-seninf.c; do
 		chmod u+w "$LINUX_DIR/$f" 2>/dev/null || true
 	done
 	if patch -p1 -N --forward --dry-run -d "$LINUX_DIR" < "$PROJECT_ROOT/$p" >/dev/null 2>&1; then

@@ -221,7 +221,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `0078-0085 从 gemini-pda-mainline 移植` | 声卡随系统挂起（0655）、memif HDALIGN（0712）、aw8736（0395）、panel 8bpc（0500）、矩阵键盘一次数组读 + ghost filter（0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、musb/phy 卫生（0607/0616） |
 | `0086-0088 Bluetooth 语音 / fusb301 / GNSS 引导` | btcvsd 声卡（CONSYS SRAM ↔ PCM，含上游 0527/0528/0531/0537/0538/0540）；fusb301 状态更新加锁 + sleep PM ops + shutdown 留在 sink（0595/0597/0623/0624/0631）；GNSS 内核从 gnss_dsp_6797.bin 引导 DSP（0636 的做法） |
 | `0089-0105 mmc / PM:EM / 充电器类型 / 视频硬解 / 门控 / WiFi / 音频域 / 相机` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块、0099 VDEC 电源域不再沿用 loader 状态 ；0100 关掉 loader 留下的基础设施门控（24 道，SPM 深睡前提）；0101 WiFi 固件重下不进挂起窗口（避免终局 -108）；0102 MT6797 `audio` 域补上 infra 26 MHz 总线时钟（挂起时 SRAM 掉电握手才回得来 ack，之前音频域整个 s2idle 期间都带电） ；0104 hi556 白平衡/翻转控件（seninf 还没走 subdev，先备着）；0105 WiFi 醒后头 10 s 拒绝扫描（`scan_guard_ms`，避免 scan work 摸到坏 HIF 打 -110）|
-| `0106-0112 VDEC 时钟 / SPM mem / WiFi 唤醒` | 0106 VDEC `clk_mhz`/`max_clk_mhz` 实验参数；0107 SPM `mem` 驱动（不默认加载）、0108 `mtk_wdt.suspend_keep_running` 可写；0109 WiFi suspend 前等 scan/join 收尾、`bss_parse` 信任 beacon 的 DS/HT 信道；0110 suspend 期间 CCI 不再 fence DVFSP；0111 SPM `stop_at` 分段调试参数；0112 EMI-MPU 受控 reclaim（B 实测深睡醒后 WiFi/BT 恢复、无需重启） |
+| `0106-0113 VDEC 时钟 / SPM mem / WiFi 唤醒 / 摄像头 subdev` | 0106 VDEC `clk_mhz`/`max_clk_mhz` 实验参数；0107 SPM `mem` 驱动（不默认加载）、0108 `mtk_wdt.suspend_keep_running` 可写；0109 WiFi suspend 前等 scan/join 收尾、`bss_parse` 信任 beacon 的 DS/HT 信道；0110 suspend 期间 CCI 不再 fence DVFSP；0111 SPM `stop_at` 分段调试参数；0112 EMI-MPU 受控 reclaim（B 实测深睡醒后 WiFi/BT 恢复、无需重启）；0113 seninf 与 sensor 真正协商格式（1296×972、flip 后 SRGGB10/MBRA 可流） |
 | `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
 | `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
 | `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
@@ -247,7 +247,7 @@ Makefile                      # 构建与刷机入口（make help）
 scripts/                      # 00-deps … 99-status，全部可单独运行
 scripts/rootfs/               # 镜像构建分层：build.sh（公共）+ desktops/<flavour>.sh（各桌面）
 initramfs/init                # watchdog / usb0 / netconsole / pstore / 找根分区
-patches/kernel/               # 106 个内核补丁（见上一节）
+patches/kernel/               # 111 个内核补丁（见上一节）
 patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
 patches/config/               # 内核 config fragment（cmdline 也在这里）
 rootfs/overlay-linux-gemini/  # Arch rootfs 的 /etc、/usr/local/bin、固件、asound.state
@@ -273,7 +273,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；九个频点（90.9–91.2、103.8–104.2 MHz）驱动拒绝 |
-| **摄像头** | 🚧 **前摄可抓帧 + 用户态彩色**（2026-11-08/15）：Hi-556 + mt6797-seninf，`/dev/video3` 2592×1944 Bayer；`tools/camera-frame-to-color.py` 做去马赛克/灰世界白平衡 | **无 ISP（LSC/标定 AWB/降噪）**；`hi556` 尚未注册成真 V4L2 subdev（0104 控件无入口）；后摄无模块 |
+| **摄像头** | 🚧 **前摄 + 真 V4L2 subdev 已通**（2026-11-15）：Hi-556 + mt6797-seninf，`/dev/media1` 里 hi556(`/dev/v4l-subdev1`)→seninf(`/dev/v4l-subdev0`)→camsv0(`/dev/video3`)；1296×972/2592×1944 Bayer、红蓝平衡/增益/曝光/翻转/测试图案可用（0113 协商格式）；`tools/camera-frame-to-color.py` 出彩色。**无 ISP（LSC/标定 AWB/降噪/3A）**；后摄 MAIN 口无模块（i2c2 0x28 无 ACK） |
 | **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）实测：1080p 300 帧输出与软解**逐字节一致**，**77 fps**（442 MHz；去瓦片跑在后台线程，与下一帧解码重叠），CPU ~0.9 核（软解 5.7 核）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可。软/硬解可在 `gemini-config` 里切（`gemini-vdec`） | 见 `docs/VIDEO-DECODE-CN.md` |
 | **空闲熄屏** | ✅ `gemini-idle-dim`：读 `/dev/input/event*` 的**真实输入**（`gemini-input-activity`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB），空闲 300 s 后只关背光（不走 DRM DPMS，避免 mtk-drm 面板"背光还亮、画面冻住"），按键/触摸立即恢复；有 `idle` 抑制锁或 RDP 会话时不熄；合盖让路给 `gemini-lid-power` | 见 `docs/OPTIMIZE-TODO-CN.md` §40（§37 的 IdleHint 判据已废弃） |
 | **GNSS** | ⚠️ DSP 由**内核**从固件引导（`gnss_dsp_6797.bin`），每秒出测量帧，**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md`、`docs/GNSS-DSP-BOOT-CN.md` |
@@ -281,7 +281,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
 | ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | ~~闲置关屏~~ | ✅ 各桌面都关掉"空闲关屏"：DSI 面板不响应 DPMS 关且不灭背光，关屏后画面停在最后一帧（看着像死机） | `docs/DESKTOPS-CN.md` |
-| **上游化** | `patches/kernel/` 里 110 个补丁文件（编号到 0112，含历史备份/重复编号）仍是树外补丁（2 个纯 DTS 已被权威板级 DTS 取代），只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线；当前剩余项见 `docs/OPTIMIZE-TODO-CN.md` §41 |
+| **上游化** | `patches/kernel/` 里 111 个补丁文件（编号到 0113，含历史备份/重复编号）仍是树外补丁（2 个纯 DTS 已被权威板级 DTS 取代），只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线；当前剩余项见 `docs/OPTIMIZE-TODO-CN.md` §41 |
 
 ---
 

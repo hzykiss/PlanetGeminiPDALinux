@@ -417,20 +417,32 @@ Android 能在室内"定位"，靠的是 EPO/BEE 辅助 + 常常是 WiFi/基站�
 2. 用 RINEX 预测的多普勒/距离率对标 `0xfe29` 每个字段 → 一次把所有偏移标定完；
 3. 有了正确字段才能生成 `0xFE02` aiding（预测码相位+多普勒），把室内可跟踪星数从 1–2 拉到 4+。
 
-## 8. 🚧 摄像头：前摄链路已通，缺 ISP / subdev / 后摄（大工程）
+## 8. 🚧 摄像头：前摄 + subdev 已通，缺 ISP / 后摄
 
-- **已经通了**：前摄 Hi-556（i2c3@0x20，chip id 0x0556）由 `mt6797-seninf` 绑定，
-  `/dev/video3` 是 CAMSV0 capture 节点，2592×1944 Bayer（MBgA/MBRA）可抓帧；
-  `tools/camera-frame-to-color.py` 做双线性去马赛克 + 亮部灰世界白平衡 + 色度降噪，
-  一帧约 6.8 s 出彩色 PPM/PNG（2026-11-15 实测 36 万色）。
+- **已经通了**（2026-11-15 复测）：
+  - 前摄 Hi-556 在 **DT `&i2c3`（`i2c@11014000`，运行时 `/dev/i2c-5`）0x20**，
+    chip id `0x0556`；`mt6797-seninf` 绑定成功。
+  - 媒体拓扑：`/dev/media1` = `hi556 5-0020`（`/dev/v4l-subdev1`）→
+    `1a040000.seninf`（`/dev/v4l-subdev0`）→ `mt6797-camsv0`（`/dev/video3`）。
+  - `/dev/video3` 可抓 1296×972（1,574,640 B）和 2592×1944（6,298,560 B）Bayer；
+    `MBgA`=GRBG10、`MBRA`=RGGB10。
+  - **0104 的红/蓝平衡、模拟增益、曝光、数字增益、测试图案、水平翻转控件**
+    通过 `/dev/v4l-subdev1` 真正可见/可设。
+  - **0113** 让 `seninf_set_fmt`/视频 `S_FMT` 真正调用 sensor 的 `set_fmt`，
+    并用 sensor 返回的尺寸和 Bayer 顺序更新接收机；`horizontal_flip=1` 后
+    重新设 `MBRA` 可正常流式（不重设会在 STREAMON 返回 `-EPIPE`，这是保护）。
+  - `tools/camera-frame-to-color.py` 做双线性去马赛克 + 亮部灰世界白平衡 +
+    色度降噪，1296×972 / 2592×1944 都能出彩色 PPM/PNG。
 - **还没做**：
-  1. 没有 ISP（镜头阴影 LSC、标定 AWB、降噪、gamma/CCM），低光画质有限；
-  2. `hi556` 目前不是真正的 V4L2 subdev（`mt6797-seninf` 只对 `sensor->dev` 做
-     pm_runtime），所以补丁 0104 的红/蓝平衡、模拟增益、水平翻转控件**没有用户态入口**；
-  3. 后摄接口（`camera_main@28`）没有模块，DT 里也暂写成 hi556，需实物确认型号；
-  4. mainline 仍没有完整的 imgsensor/mtk-cam/ISP 框架。
-- **下一步**：先把 hi556 注册成真 subdev（让 0104 控件可用），再决定是写 seninf/ISP
-  平台驱动还是移植 vendor cam；后摄先确认硬件型号。
+  1. **没有 ISP**：LSC、标定 AWB、降噪、gamma/CCM、3A 都没有，低光/逆光画质有限；
+  2. **后摄 MAIN 口没有模块**：`camera_main@28` 在 `&i2c2`（运行时 `/dev/i2c-2`）
+     0x28 无 ACK（`i2cdetect -y 2` 只有 0x1c 的 UU），DT 保持 disabled；
+  3. mainline 仍没有完整 imgsensor/mtk-cam/ISP 框架；
+  4. CAMSV 仍用 `vb2_dma_contig`（6.3 MB 连续 DMA）；CMA 已 128 MB，本轮全分辨率
+     抓帧没有再报 page allocation failure，但没换成 DMA-SG / M4U；
+  5. 合盖/s2idle 后摄像头重新打开的回归还没专门做。
+- **下一步**：要 ISP 就得写 seninf/ISP 平台驱动或移植 vendor cam；后摄先拿到实物读
+  chip id 再改 compatible。如果只是“能用摄像头”，当前 subdev + 用户态彩色已经够。
 
 ## 9. ⬜ 蜂窝基带 / 电话短信（大工程）
 
@@ -2235,7 +2247,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 | **P0** | **SPM `mem` 深睡 / cpuidle** | **0107/0110/0112 已闭环，开盖唤醒已验证**：`mem` 进入/唤醒正常，A72/CCI/DVFSP 不再 fault；醒后 `allow_reclaim` 重新 claim CONNSYS，WiFi/BT 恢复、无需重启；B 实测 25 s deep 在第 22 s 被开盖 EINT 唤醒（`raw=0x40`，早于 PCM timer）。`gemini-config` 已加 **合盖 SPM 深睡（实验）** `liddeep`，默认关。 | 仍不是默认合盖：深睡要卸载 CONNSYS，醒后重新下载 WLAN 固件；打开开关前必须干净启动、A72 online、logind 已 ignore lid；失败只能长按。 | 中高：入口/lid 已验证，无人值守策略仍需把关 |
 | **P0** | **WiFi HIF / 唤醒后关联** | **已修（0109，B 实测）**：suspend 前等 scan/join 收尾（扫描自然结束、join 取消），bss_parse 信任 beacon 的 DS/HT 信道；连着 5G 时 scan+suspend 25 s，WiFi IP 不变、0 frame rejected、74 BSS。HIF fault 本身仍会自愈出现 | 继续观察 HIF `-110/-125`；上层重连策略可再优化。用户态 `gemini-wifi-recover` 保留作兜底 | 已落地；不再需要刷 boot（模块） |
 | P1 | **GNSS 定位解算** | DSP 由内核从 `gnss_dsp_6797.bin` 引导，`/dev/gnss0` 每秒有测量帧；`gemini-gnss-nmea` → GeoClue 链路已通；但**没有定位** | 户外强信号抓 5–10 min，标定 `0xFE29` 字段；用 0xFE2A/2B（GPS）、3A/3B（GLONASS）、4A/4B（北斗）星历 + 伪距 + 最小二乘；室内只有 1–2 星，无法定位 | 中：纯用户态/算法，但需要一次开阔天空数据 |
-| P1 | **摄像头 ISP / subdev / 后摄** | 前摄 Hi-556 + `mt6797-seninf`，`/dev/video3` 2592×1944 Bayer 可抓；`camera-frame-to-color.py` 已能出彩色；**无 ISP**，`hi556` 不是真 V4L2 subdev（0104 控件无入口），后摄无模块 | 先把 hi556 注册成 subdev（让红蓝平衡/增益/翻转可用）；再决定写 seninf/ISP 还是移植 vendor cam；后摄先确认型号 | 大：需要 CSI/ISP 框架或 vendor cam |
+| P1 | **摄像头 ISP / 后摄** | **subdev + 格式协商已通（0113）**：`/dev/v4l-subdev1` 的 hi556 控件可用，1296×972/2592×1944、flip 后 `MBRA` 可流；`/dev/video3` 抓帧正常；**无 ISP/3A**，后摄 i2c2 0x28 无 ACK（无模块） | 写 seninf/ISP 或移植 vendor cam；后摄拿到实物确认 chip id 再改 compatible | 大：需要 CSI/ISP 框架或 vendor cam |
 | P1 | **蜂窝基带 / 电话短信** | 树里没有 CCCI，`modem@10014000` 只是观察节点；无 RIL/HAL | 移植 CCCI + modem 管理 + RIL；属独立大项目 | 极大 |
 | P1 | **BLE 配对/连接** | 蓝牙适配器正常，BLE 扫描能发现设备；固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 | 用真实 BLE 设备测配对/连接；检查 `btmgmt`/`hcitool` 与固件 command complete；必要时在驱动里补 4.0 事件掩码 | 小–中 |
 | P1 | **WiFi power save** | `iw dev wlan0 get power_save` 返回 `-95`；驱动没有 `set_power_save`/`cfg80211` op | 实现 `set_power_save` 或确认固件 802.11 PS 不支持；这会直接影响合盖/待机功耗 | 中：改 WiFi 驱动，需实测吞吐/延迟 |
@@ -2247,7 +2259,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 | P2 | **开机 13.4 s 再优化** | 见 41.1 blame；`dev-mmcblk0p29` 2.5 s + udev-trigger 1.6 s 是 30 个分区冷插拔；startplasma→KWin 仍有 ~4 s；面板 systemtray 第一帧 8–12 s | 可把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq` 移到 graphical.target 后（省 4–5 s，但桌面头一秒用默认频率）；分区/udev 收益小、风险高 | 低 |
 | P2 | **内存** | A 当前已用 1638/2049 MB（约 44%，比历史 34% 高，含测试/服务）；stock KDE 稳定态约 1.25–1.3 GB；plasmashell 仍有 ~32 MB/h 缓慢增长 | 已做 CJK 裁剪、mem-tune、门户/托盘取舍；再往下只能砍 xdg portals/systemtray 或换轻 shell（需用户点头）；可加 plasmashell 定期重启守卫 | 低 |
 | P2 | **NextKDE 专项** | 见 `docs/TODO-CN.md`：quickshell 空闲 ~4.8%、音频栈 ~3.4%、sugov ~3.5%、shell 定时器；仅 NextKDE 镜像相关 | 若继续维护 NextKDE：逐定时器 A/B，控制中心/glass/window-bridge 三个上游补丁 | 低（默认 KDE 不受影响） |
-| P2 | **上游化** | `patches/kernel/` 110 个补丁文件（编号到 0112）；README 旧写 39 个已过时 | 先把 VDEC/SPM/键盘/电源等整理成可上游的独立系列；NextKDE 三个补丁先提 issue | 长期 |
+| P2 | **上游化** | `patches/kernel/` 111 个补丁文件（编号到 0113）；README 旧写 39 个已过时 | 先把 VDEC/SPM/键盘/电源等整理成可上游的独立系列；NextKDE 三个补丁先提 issue | 长期 |
 
 ### 41.3 明确不追 / 已有结论
 

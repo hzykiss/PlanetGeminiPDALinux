@@ -1,8 +1,10 @@
 # 摄像头（MT6797 SENINF → CSI-2 → CAMSV0）
 
-状态（2026-11-08）：**真机跑通整条链路**——传感器识别、MIPI 接收、CAMSV 抓帧、
-V4L2 取帧都验证了（抓 3 帧 2592x1944 RAW10，见 `/home/hzy/camera-frame-20261108.png`）。
-还没做的：Bayer 去马赛克/色彩、白平衡、3A、多分辨率、后摄（MAIN 口为空）。
+状态（2026-11-15）：**前摄整条链路可用，且 sensor 是真正的 V4L2 subdev**。
+`/dev/video3` 可抓 1296×972 / 2592×1944 Bayer；`/dev/v4l-subdev1` 能设红/蓝平衡、
+模拟增益、曝光、数字增益、测试图案和水平翻转。**后摄 MAIN 口确认没有模块。**
+
+还没做的：ISP（LSC/标定 AWB/降噪/gamma/CCM）、3A、后摄；见文末。
 
 ## 硬件事实
 
@@ -10,64 +12,146 @@ V4L2 取帧都验证了（抓 3 帧 2592x1944 RAW10，见 `/home/hzy/camera-fram
 | --- | --- |
 | 内置摄像头 | **SUB 口**（前摄）；MAIN 口是空的配件口 |
 | 模块 | SP5509 SLS，寄存器与 SK Hynix **Hi-556** 一致（`0x0f16` 读 `0x0556`） |
-| 总线 | I2C3（`0x11014000`），300 kHz，7 位地址 `0x20` |
+| 设备树总线 | `&i2c3` = `i2c@11014000`，300 kHz，7 位地址 `0x20` |
+| Linux 运行时 | 这条总线枚举成 **`/dev/i2c-5`**，所以 dmesg 里是 `hi556 5-0020`；`i2cdetect -y 5` 的 0x20 是 `UU`（已绑定） |
 | 电源 | AVDD VCAMA 2.8 V、DVDD VCAMD 1.21 V、DOVDD VCAMIO 1.8 V（MT6351） |
 | 控制脚 | reset GPIO33、powerdown GPIO29 |
 | MCLK | **24 MHz**（CMMCLK1 = SENINF TG1，CAMTG 48 MHz 二分频） |
 | 链路 | 两 lane MIPI CSI-2，一路到 SENINF interface 1 |
 
-## 内核侧（补丁 0058-0060）
+> 后摄 `camera_main@28` 在 `&i2c2`（运行时 `/dev/i2c-2`）。实测 `i2cdetect -y 2`
+> 在 0x28 **没有 ACK**（只有 0x1c 的 UU），DT 里也保持 `status = "disabled"`；
+> 结论：**MAIN 口没有模块**，不是驱动没 probe。
+
+## 内核侧补丁
 
 | 补丁 | 内容 |
 | --- | --- |
-| `0058-media-mediatek-add-the-MT6797-sensor-interface.patch` | `drivers/media/platform/mediatek/seninf/`：master clock 的 provider、两 lane CSI-2 接收机、CAMSV0 抓帧（走 larb2 并关掉该端口的 M4U 转换）、V4L2 capture 节点；UAPI 加 `V4L2_PIX_FMT_MTISP_SGRBG10/SRGGB10` 两个 packed 10-bit Bayer fourcc |
-| `0059-media-i2c-hi556-stream-at-24-MHz.patch` | Hi-556 驱动把 24 MHz 也当成可流式的时钟（`0x0f30` 写 24 MHz 的 PLL 值），否则只识别不流 |
-| `0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch` | `mt6797.dtsi` 里的 SENINF 节点（寄存器窗口、CAMSV0 中断、六个时钟、24 MHz CAMTG 父时钟） |
+| `0058-media-mediatek-add-the-MT6797-sensor-interface.patch` | `drivers/media/platform/mediatek/seninf/`：master clock provider、两 lane CSI-2 接收机、CAMSV0 抓帧（走 larb2、关掉该端口的 M4U 转换）、V4L2 capture；UAPI 加 `MTISP_SGRBG10/SRGGB10` packed 10-bit Bayer fourcc |
+| `0059-media-i2c-hi556-stream-at-24-MHz.patch` | Hi-556 驱动把 24 MHz 也当成可流式时钟（`0x0f30` 写 24 MHz 的 PLL 值） |
+| `0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch` | `mt6797.dtsi` 的 SENINF 节点（寄存器、CAMSV0 中断、时钟、24 MHz CAMTG） |
+| `0104-media-i2c-hi556-add-white-balance-and-flip-controls.patch` | hi556 的 `RED/BLUE_BALANCE`、`HFLIP` 控件（寄存器 `0x78/0x7a/0x7c/0x7e`、`0x000e`） |
+| `0113-media-mediatek-seninf-negotiate-formats-with-the-sensor.patch` | **本轮新增**：`seninf_set_fmt` / capture `S_FMT` 真正调用 sensor 的 `set_fmt`；`STREAMON` 校验 sensor 格式；1296×972 / 1296×722 与 flip 后的 Bayer 顺序才能通过 link validation |
 
 设备树（`patches/dts/…gemini.dts`）：
 - `&seninf` 打开，`port@1` 端点 `remote-endpoint = <&camera_sub_ep>`、`data-lanes = <1 2>`、
-  `link-frequencies = <437000000>`（正是驱动支持的 437 MHz）；
-- 前摄 `camera@20` 用 `<&seninf 1>` 当时钟源，端点回连 `seninf_in`；
-- 后摄 `camera@28`（MAIN 口）保留描述但 `status = "disabled"`；
-- 早先那个只提供 CMMCLK 的 `clk-mt6797-seninf-mclk` 节点已删除（seninf 自己就是 provider），
-  驱动 `drivers/clk/mediatek/clk-mt6797-seninf-mclk.c` 留在树里但不再有用户。
+  `link-frequencies = <437000000>`；
+- `camera_sub@20` 用 `<&seninf 1>` 当时钟源，端点回连 `seninf_in`；
+- 后摄 `camera_main@28` 保留描述但 `disabled`。
 
-`patches/config/gemini-arch-linux-gemini.fragment` 另外做了两件事：
-- 打开 `CONFIG_VIDEO_MT6797_SENINF=m`、`CONFIG_VIDEO_HI556=m`；
-- 从 `CONFIG_CMDLINE` 的 `modprobe.blacklist=` 里去掉
-  `clk_mt6797_cam,clk_mt6797_seninf_mclk,hi556`（摄像头原来是被 cmdline 拉黑的），
-  只留 `mt6797_spm,hci_mt6797,btmtk`。
+`patches/config/gemini-arch-linux-gemini.fragment` 打开
+`CONFIG_VIDEO_MT6797_SENINF=m`、`CONFIG_VIDEO_HI556=m`，并从 cmdline 的
+`modprobe.blacklist=` 去掉了摄像头相关模块。
 
-## 怎么用
+## 媒体拓扑（实测）
 
-```bash
-# 传感器识别（开机就该有这行）
-dmesg | grep -E "hi556|seninf"     # Hi-556 chip id 0x0556 … / bound hi556 5-0020
+`/dev/media0` 是 VDEC；**摄像头在 `/dev/media1`**：
 
-# 抓帧：/dev/video2 是 seninf 的 capture 节点（video0/1 是 JPEG 硬编硬解）
-v4l2-ctl -d /dev/video2 --list-formats-ext
-v4l2-ctl -d /dev/video2 --set-fmt-video=width=2592,height=1944,pixelformat=MBgA \
-         --stream-mmap --stream-count=3 --stream-to=/tmp/frame.bin
-ls -l /tmp/frame.bin    # 每帧 6298560 字节 = 2592*1944*10/8
-
-# 转成能看的图（在主机上做，需要 numpy）
-scp root@<ip>:/tmp/frame.bin .
-tools/camera-frame-to-png.py frame.bin frame.pgm
-magick frame.pgm frame.png
+```text
+hi556 5-0020 (/dev/v4l-subdev1, Sensor)
+  pad0 SOURCE  SGRBG10_1X10/2592x1944
+    -> 1a040000.seninf:0  (/dev/v4l-subdev0)
+         pad0 SINK (MUST_CONNECT)
+         pad1 SOURCE
+           -> mt6797-camsv0:0 (/dev/video3)
 ```
 
-`/sys/kernel/debug/mt6797-seninf/status` 有驱动状态；`/dev/media0` 是 media controller
-（`media-ctl -p -d /dev/media0` 能看到 hi556 → seninf → CAMSV 的连接）。
+查看：
+
+```bash
+media-ctl -d /dev/media1 -p
+v4l2-ctl -d /dev/v4l-subdev1 --list-ctrls
+v4l2-ctl -d /dev/video3 --list-formats-ext
+```
+
+`/dev/video0/1/2` 是 VDEC / JPEG 硬编硬解，**摄像头是 `/dev/video3`**。
+
+## 抓帧
+
+```bash
+# 1296x972（sensor 的 binned 模式）
+v4l2-ctl -d /dev/video3 --set-fmt-video=width=1296,height=972,pixelformat=MBgA
+v4l2-ctl -d /dev/video3 --stream-mmap --stream-count=1 --stream-to=/tmp/frame.bin
+ls -l /tmp/frame.bin          # 1,574,640 B = 1296*972*10/8
+
+# 全分辨率
+v4l2-ctl -d /dev/video3 --set-fmt-video=width=2592,height=1944,pixelformat=MBgA
+v4l2-ctl -d /dev/video3 --stream-mmap --stream-count=1 --stream-to=/tmp/full.bin
+ls -l /tmp/full.bin           # 6,298,560 B
+```
+
+`MBgA` 是 GRBG10，`MBRA` 是 RGGB10。视频节点的 `S_FMT` 现在会：
+1. 把请求尺寸/颜色编码交给 hi556（sensor 选最近的 mode）；
+2. 用 sensor 返回的尺寸和 Bayer 顺序更新 `seninf` 的 sink/source；
+3. 把 sensor 调整后的尺寸/编码写回 `v4l2_format`。
+
+主机转彩色（需要 numpy）：
+
+```bash
+scp root@<ip>:/tmp/frame.bin .
+python3 tools/camera-frame-to-color.py frame.bin frame.ppm 1296 972
+magick frame.ppm frame.png
+# 翻转时 sensor 报 RGGB，用 --rggb
+python3 tools/camera-frame-to-color.py frame.bin frame.ppm 1296 972 --rggb
+```
+
+## subdev 控件
+
+`/dev/v4l-subdev1` 上的控件是真实可用的（0104 + 0113）：
+
+```bash
+v4l2-ctl -d /dev/v4l-subdev1 --list-ctrls
+v4l2-ctl -d /dev/v4l-subdev1 -c red_balance=512,blue_balance=384
+v4l2-ctl -d /dev/v4l-subdev1 -c analogue_gain=64,exposure=1000
+v4l2-ctl -d /dev/v4l-subdev1 -c test_pattern=2   # 100% colour bars
+v4l2-ctl -d /dev/v4l-subdev1 -c horizontal_flip=1
+```
+
+- 控件在**未流式**时只更新控制值；开始流式时 `__v4l2_ctrl_handler_setup()` 才会把
+  红/蓝平衡、增益、曝光等写进 sensor。
+- **翻转会改变 Bayer 顺序**：`horizontal_flip=1` 时 sensor 报 `SRGGB10`，必须把视频
+  格式设成 `MBRA`；只翻 control 不重设视频格式会在 `STREAMON` 返回 `-EPIPE`
+  （这是 0113 故意做的保护，避免写出颜色顺序错误的帧）。
+- `horizontal_flip` 在流式期间被 grab，不能中途改。
+
+实测（B 机）：
+
+```text
+1296x972 MBgA -> 1574640 B
+2592x1944 MBgA -> 6298560 B
+horizontal_flip=1 + MBRA -> sensor SRGGB10/1296x972，抓帧成功
+red_balance=512 / blue_balance=384、test_pattern 均可读写
+```
 
 ## 已知问题 / 待办
 
-- **6.3 MB 连续 DMA 分配会报 page allocation failure 警告**（`dma_alloc of size 6299648
-  failed` + 一堆回溯），随后重试成功、抓帧正常。要彻底干净得换成非连续分配
-  （`VIDEOBUF2_DMA_SG`）或者把 CAMSV 端口接回 M4U。
-- **未去马赛克**：抓到的就是 Bayer（GRBG/RGGB，跟随传感器 flip），只有灰度图。
-  要出彩色图得写个去马赛克（或者接 ISP），目前只用于"能看到画面"。
-- 抓到的第一张图看起来是镜头前的亮面/反光（可能是传感器对着桌面或反光片），
-  还需要一次对着真实场景的采样来确认对焦/曝光正常。
-- 只验证了 2592x1944；驱动支持 4x2 步进的其它尺寸（`v4l2-ctl --list-formats-ext`）。
-- 后摄（MAIN 口，i2c2 0x28）没有模块，节点保持 disabled。
-- 摄像头模组在 SUSPEND/合盖省电时没有专门处理（现在只在打开设备时才起 MCLK/上电）。
+- **没有 ISP**：LSC、标定 AWB、降噪、gamma/CCM 都没有；`camera-frame-to-color.py`
+  只是双线性去马赛克 + 亮部灰世界白平衡 + 色度盒式降噪，低光画质有限。
+- **后摄没有模块**：`camera_main@28` 在 i2c2 无 ACK，保持 disabled；以后拿到实物先读
+  chip id 再决定 compatible（目前 DT 暂写 hi556 只是占位）。
+- **6.3 MB 连续 DMA**：CAMSV 走 larb2 且关掉该端口 M4U，所以用 `vb2_dma_contig`。
+  CMA 已从 64 MB 加到 128 MB，本轮 2592×1944 抓帧没有再出现 page allocation failure；
+  要彻底干净仍可改 `VIDEOBUF2_DMA_SG` 或把 CAMSV 端口接回 M4U。
+- **没有 3A/自动曝光**：曝光/增益目前是手动控件；室内/逆光需要自己调。
+- **suspend**：hi556 有 runtime PM，seninf 有 runtime PM；但合盖/s2idle 后的摄像头
+  重新打开还没有专门回归测试（本项未动）。
+- 只验证了 2592×1944、1296×972；hi556 还支持 2592×1444、1296×722，视频节点
+  会按 sensor 的最近 mode 返回实际尺寸。
+- mainline 仍没有完整的 imgsensor / mtk-cam / ISP 框架；再往上做要么写 seninf/ISP，
+  要么移植 vendor camera。
+
+## 快速排查
+
+```bash
+dmesg | grep -E "hi556|seninf"       # Hi-556 chip id 0x0556 / bound hi556 5-0020
+media-ctl -d /dev/media1 -p           # 必须是 hi556 -> seninf -> camsv0
+v4l2-ctl -d /dev/video3 --list-formats-ext
+v4l2-ctl -d /dev/v4l-subdev1 --list-ctrls
+```
+
+- 没有 `/dev/v4l-subdev1`：先看 `media-ctl -d /dev/media1 -p` 和 dmesg 的
+  async bind；`mt6797-seninf` 只在 async complete 后才注册视频节点。
+- `STREAMON` 返回 `-EPIPE`：`media-ctl` 里 sensor 和 seninf 的格式/尺寸/Bayer 编码
+  不一致，或改了 `horizontal_flip` 后没把视频格式重设成对应 `MBgA/MBRA`。
+- `camsv status ... dma ...`：CAMSV 报错，先确认 `CAMSV_IMGO_XSIZE/STRIDE`
+  与实际宽高匹配（视频 `S_FMT` 已自动算）。

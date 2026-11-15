@@ -583,6 +583,7 @@ patch 0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch
 patch 0110-devfreq-mt6797-cci-ignore-policy-removal-while-suspended.patch
 patch 0111-soc-mediatek-mt6797-spm-sleep-add-stop-at-debug.patch
 patch 0112-soc-mediatek-allow-a-controlled-EMI-MPU-reclaim.patch
+patch 0113-media-mediatek-seninf-negotiate-formats-with-the-sensor.patch
 
 <!-- MANIFEST-END -->
 

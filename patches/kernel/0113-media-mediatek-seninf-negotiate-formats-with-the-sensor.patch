@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Mainline Project <gemini@example.invalid>
+Date: 2026-11-15
+Subject: [PATCH] media: mediatek: seninf: negotiate formats with the sensor
+
+The MT6797 sensor interface cached its own format and never told the
+sensor what to do.  The hi556 therefore stayed in its power-on
+2592x1944 mode, and the flip control could change the sensor's Bayer
+order without the receiver noticing.  A different size or a flip then
+failed link validation at STREAMON with -EPIPE.
+
+Ask the sensor for the format on an active set_fmt and program the
+receiver with the format the sensor actually produces.  S_FMT on the
+capture node does the same for both blocks and writes the sensor's
+adjusted size and Bayer order back to the video format.  STREAMON also
+checks the sensor's current format, so a flip made after the video
+format was chosen is refused instead of silently writing the wrong
+colour order.
+
+This makes the existing V4L2 subdev node useful: red/blue balance,
+analogue gain, exposure, test pattern and horizontal flip are now
+reachable through /dev/v4l-subdev1, and the 1296x972 / 1296x722 modes
+can be streamed.
+
+Tested on a Gemini PDA: 1296x972 MBgA captures 1574640 bytes, 2592x1944
+still captures 6298560 bytes, and horizontal_flip=1 with MBRA reports
+SRGGB10 through the pipeline and streams.
+
+Signed-off-by: Gemini PDA Mainline Project <gemini@example.invalid>
+---
+--- a/drivers/media/platform/mediatek/seninf/mt6797-seninf.c
++++ b/drivers/media/platform/mediatek/seninf/mt6797-seninf.c
+@@ -227,6 +227,32 @@
+ 	{ MEDIA_BUS_FMT_SRGGB10_1X10, V4L2_PIX_FMT_MTISP_SRGGB10 },
+ };
+ 
++static int seninf_fourcc_to_mbus(u32 fourcc, u32 *code)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++) {
++		if (seninf_formats[i].fourcc == fourcc) {
++			*code = seninf_formats[i].code;
++			return 0;
++		}
++	}
++	return -EINVAL;
++}
++
++static int seninf_mbus_to_fourcc(u32 code, u32 *fourcc)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++) {
++		if (seninf_formats[i].code == code) {
++			*fourcc = seninf_formats[i].fourcc;
++			return 0;
++		}
++	}
++	return -EINVAL;
++}
++
+ static const char * const seninf_clk_names[] = { "camsys", "seninf" };
+ 
+ struct seninf_mclk {
+@@ -534,13 +560,33 @@
+ static int seninf_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *state,
+ 			  struct v4l2_subdev_format *fmt)
+ {
++	struct mt6797_seninf *seninf = v4l2_get_subdevdata(sd);
++	struct v4l2_subdev_format sensor_fmt = *fmt;
+ 	struct v4l2_mbus_framefmt *format = &fmt->format;
+ 	unsigned int i;
++	int ret;
+ 
+ 	/* The source follows the sink. */
+ 	if (fmt->pad == SENINF_PAD_SOURCE)
+ 		return v4l2_subdev_get_fmt(sd, state, fmt);
+ 
++	/*
++	 * The sensor owns the real mode table and it also decides the Bayer
++	 * order when the flip control changes.  Ask it first, then program the
++	 * receiver with the format it actually produces.  Without this the
++	 * sensor stayed in its power-on 2592x1944 mode and any other size (or a
++	 * flip) failed link validation with -EPIPE.
++	 */
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE && seninf->sensor) {
++		sensor_fmt.pad = 0;
++		ret = v4l2_subdev_call(seninf->sensor, pad, set_fmt, NULL,
++				       &sensor_fmt);
++		if (ret)
++			return ret;
++		fmt->format = sensor_fmt.format;
++		format = &fmt->format;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++)
+ 		if (format->code == seninf_formats[i].code)
+ 			break;
+@@ -808,6 +854,10 @@
+ 		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+ 		.pad = SENINF_PAD_SOURCE,
+ 	};
++	struct v4l2_subdev_format sensor_fmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = 0,
++	};
+ 	unsigned int i;
+ 	int ret;
+ 
+@@ -816,6 +866,24 @@
+ 		return ret;
+ 	if (fmt.format.width != seninf->fmt.width || fmt.format.height != seninf->fmt.height)
+ 		return -EPIPE;
++
++	/*
++	 * The flip control changes the sensor's Bayer order independently of
++	 * the receiver's cached format.  Refuse to stream instead of writing a
++	 * frame with the wrong colour order; the caller has to set the video
++	 * format again (MBgA/MBRA) after changing the flip.
++	 */
++	if (seninf->sensor) {
++		ret = v4l2_subdev_call(seninf->sensor, pad, get_fmt, NULL,
++				       &sensor_fmt);
++		if (ret)
++			return ret;
++		if (sensor_fmt.format.width != seninf->fmt.width ||
++		    sensor_fmt.format.height != seninf->fmt.height ||
++		    sensor_fmt.format.code != fmt.format.code)
++			return -EPIPE;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(seninf_formats); i++)
+ 		if (fmt.format.code == seninf_formats[i].code)
+ 			return seninf_formats[i].fourcc == seninf->fmt.pixelformat ? 0 : -EPIPE;
+@@ -967,10 +1035,34 @@
+ static int seninf_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+ {
+ 	struct mt6797_seninf *seninf = video_drvdata(file);
++	struct v4l2_subdev_format subfmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = SENINF_PAD_SINK,
++	};
++	u32 code, fourcc;
++	int ret;
+ 
+ 	if (vb2_is_busy(&seninf->queue))
+ 		return -EBUSY;
+ 	seninf_fill_fmt(&f->fmt.pix);
++	ret = seninf_fourcc_to_mbus(f->fmt.pix.pixelformat, &code);
++	if (ret)
++		return ret;
++	subfmt.format.code = code;
++	subfmt.format.width = f->fmt.pix.width;
++	subfmt.format.height = f->fmt.pix.height;
++	subfmt.format.field = V4L2_FIELD_NONE;
++	ret = v4l2_subdev_call_state_active(&seninf->sd, pad, set_fmt,
++					    &subfmt);
++	if (ret)
++		return ret;
++	ret = seninf_mbus_to_fourcc(subfmt.format.code, &fourcc);
++	if (ret)
++		return ret;
++	f->fmt.pix.width = subfmt.format.width;
++	f->fmt.pix.height = subfmt.format.height;
++	f->fmt.pix.pixelformat = fourcc;
++	seninf_fill_fmt(&f->fmt.pix);
+ 	seninf->fmt = f->fmt.pix;
+ 	return 0;
+ }
