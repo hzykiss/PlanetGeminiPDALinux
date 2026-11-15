@@ -33,7 +33,7 @@
 | 显示 | 1080×2160（DRM/DSI + PWM 背光），fbcon `rotate:3`；两种面板自动识别：NT36672 / SSD2092，见 [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) |
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351`；两台设备刷 `#99`（2026-10-30）后 PipeWire 走 `s24-32le`，扬声器不再爆音；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 用 S24_LE（S32 采集/播放都是坏的，见 patch 0028/0029），Speaker+Mic 端点 |
-| 媒体 | 只有 JPEG 硬解/硬编（`mtk-jpeg`，patch 0030 修好 M2M drain）；H.264/HEVC/VP8/VP9 无驱动+无固件，软件解码 1080p H.264 ≈10x 实时；`tools/gemini-media-check.sh` 可复测 |
+| 媒体 | JPEG 硬解/硬编（`mtk-jpeg`，patch 0030 修好 M2M drain）+ **H.264/HEVC/VP9 硬解已跑通**（`mt6797-vdec` + VA-API，1080p 输出与软解逐字节相同，CPU 5.7 核→0.9 核）；`tools/gemini-media-check.sh` 可复测 |
 | 电池 | `bq25890` 充电器 + `mt6351-fuel-gauge` 电量（gemini-pda-mainline 的方案：counter + OCV、学满充/学内阻，power supply 名 `battery`） |
 | WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
@@ -273,7 +273,8 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；九个频点（90.9–91.2、103.8–104.2 MHz）驱动拒绝 |
 | ~~摄像头~~ | ✅ **前摄可抓帧**（2026-11-08）：Hi-556 + mt6797-seninf，`/dev/video2` 2592×1944 Bayer | 未去马赛克（灰度），后摄无模块 |
-| **视频硬解** | ⚠️ 驱动 + VA-API 后端就位（`vainfo` 认 H.264/HEVC/VP9）；已修"引擎时钟/m门控缺失"和"电源域沿用 loader 状态"两个真因，**但 VDECSYS 寄存器读恒 0、写门控挂死整机**，DT 里默认关闭 | 见 `docs/VIDEO-DECODE-CN.md` 的"剩下什么" |
+| **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）在设备 A 实测：1080p30 300 帧输出 md5 与软解**完全相同**，CPU 从 ~5.7 核降到 ~0.9 核（47 fps，瓶颈是驱动单帧 in-flight + CPU 去瓦片）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可 | 见 `docs/VIDEO-DECODE-CN.md` |
+| **空闲熄屏** | ✅ `gemini-idle-dim`：logind `IdleHint` 空闲 300 s 后只关背光（不走 DRM DPMS，避免 mtk-drm 面板"背光还亮、画面冻住"），动一下键鼠立刻恢复；有 `idle` 抑制锁（放视频）时不熄；合盖让路给 `gemini-lid-power` | 见 `docs/OPTIMIZE-TODO-CN.md` §37 |
 | **GNSS** | ⚠️ DSP 由**内核**从固件引导（`gnss_dsp_6797.bin`），每秒出测量帧，**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md`、`docs/GNSS-DSP-BOOT-CN.md` |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
@@ -288,7 +289,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | 文档 | 内容 |
 | --- | --- |
 | [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单**：源码来源、为什么不能直接 make、菜单操作、刷机与回滚 |
-| [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：已搬的驱动/VA-API、卡死在复位序列的现场证据与下一步 |
+| [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：三个真因（vdecpll 338 MHz、dma-heap、ffmpeg 用法）、逐字节对比数据、剩余优化 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/OPTIMIZE-TODO-CN.md](docs/OPTIMIZE-TODO-CN.md) | **待优化 / 待移植清单**（11 条 + 基线实测数据 + 逐条状态，做完一项改一项） |
 | [docs/TODO-CN.md](docs/TODO-CN.md) | **待优化清单**：每条待办的数据、根因线索、改法、验收（键盘矩阵轮询 2900 次/秒、音频栈、sugov、shell 定时器、内存、开机前 3 项、未验证改动） |

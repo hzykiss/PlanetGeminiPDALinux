@@ -126,3 +126,43 @@ LIBVA_DRIVER_NAME=v4l2_request vainfo
 3. **eFuse 能力位**：ixoo 的记录里 Gemian 的解码能力还受 `dev_info` eFuse 位门控，
    值得确认这颗芯片的 VDEC 能力位没被 fuse 关掉。
 4. 若最终能用，再去接 `libva-v4l2_request` 做端到端（`vainfo` 已经能列出三件套）。
+
+## 2026-11-15：硬解跑通（逐字节和软解一致）
+
+三个真因，缺一不可：
+
+1. **时钟**：`&vdecsys` 的父钟必须是 `CLK_TOP_VDECPLL_CK`（338 MHz），用 `UNIVPLL_D5`
+   （249.6 MHz）会硬挂整机——无 panic、无 pstore，靠 `mtk-wdt`（31 s, nowayout）复位。
+2. **dma-heap**：`CONFIG_DMABUF_HEAPS=y` + `_SYSTEM=y` + `_CMA=y`。libva-v4l2request 的
+   MM21→NV12 只能走 CPU 去瓦片（MT6797 没有能读 MM21 的硬件），目标缓冲来自
+   `/dev/dma_heap/system`；缺了就是 `cannot open /dev/dma_heap/system` + `MM21 conversion failed`。
+3. **ffmpeg 用法**：`-hwaccel vaapi` 默认就把帧下载回系统内存，**不要再叠
+   `-vf hwdownload,format=nv12`**，否则会插入 `auto_scale` 并报
+   `Impossible to convert … src: nv12 dst: nv12` 与 `-38`。
+
+验证（设备 A，内核 7.2.9-gemini-da921x-lkro，`LIBVA_DRIVER_NAME=v4l2_request`）：
+
+```
+$ ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i t1080.mp4 -f rawvideo -pix_fmt nv12 hw.raw
+$ ffmpeg -i t1080.mp4 -f rawvideo -pix_fmt nv12 sw.raw
+$ md5sum hw.raw sw.raw
+4e6f3ae7db13fcfd797e2a35b17380b5  hw.raw
+4e6f3ae7db13fcfd797e2a35b17380b5  sw.raw        ← 300 帧逐字节相同
+```
+
+| 素材 | 软解 | 硬解 | CPU |
+| --- | --- | --- | --- |
+| 640x360 90 帧 | 362 ms | 560 ms | — |
+| 1920x1080 300 帧 | 1.60 s | 6.33 s | 9.1 s（≈5.7 核）→ 5.7 s（≈0.9 核） |
+
+**收益是省电（5.7 核→0.9 核），不是提速**。slow wall-clock 的两个原因：
+
+1. 驱动一次只挂 1 帧（`LIBVA_V4L2_TRACE=1` 里始终 `1 in flight`），吞吐被单帧延迟卡在 ~47 fps@1080p；
+   上游的 m2m 是多帧并行，值得查 `mvdec_job_ready`/`device_run` 是否在等 IRQ。
+2. 去瓦片在 CPU 上做（1080p 约 0.6-0.8 ms/帧）；`LIBVA_V4L2_REQUEST_MM21_EXPORT=1` 能零拷贝
+   导出带瓦片的 MM21，但下游（ffmpeg/mpv）不会去瓦片，只有将来接 MDP/VPP 硬件去瓦片才有用。
+
+部署：DTS 的 `vdec` 节点默认 `okay`；VA-API 驱动由 `tools/build-libva-v4l2-request.sh --stage`
+产出 → `scripts/60-rootfs.sh` 挂进容器 → `scripts/rootfs/build.sh` 装到
+`/usr/lib/dri/v4l2_request_drv_video.so`。
+

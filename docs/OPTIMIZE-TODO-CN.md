@@ -1846,24 +1846,72 @@ s2idle 期间 WLAN 芯片驱动不了，醒来时 HIF 还是坏的；NetworkMana
 再触发一次**，能保证的只是"不变成只能重启的 -108"。要根治得让扫描路径本身健壮
 （上游 0638/0669/0709 那批是针对他们自己驱动的 join/scan 架构，我们是 `ais_*`，不能照搬）。
 
-### 36.3 VDEC：把"卡死"变成"解码失败"，时钟是关键
+### 36.3 VDEC：硬解跑通，逐字节和软解一致（2026-11-15 上午定案）
 
-**换时钟解决了挂死**：`&vdecsys` 的 `assigned-clock-parents` 从 `CLK_TOP_UNIVPLL_D5`
-（249.6 MHz）改成 `CLK_TOP_VDECPLL_CK`（**338 MHz**，vendor/上游用的那个）之后，
-ffmpeg VA-API 解码不再硬挂整机，而是干净地失败：
+**三个真因，缺一不可**：
 
+1. `vdec_sel` 的父钟必须是 **vdecpll(338 MHz)**，用 univpll_d5(249.6 MHz) 会硬挂整机
+   （无 panic、靠 mtk-wdt 31 s 复位）。这一点是 2026-11-15 凌晨发现的。
+2. 内核要开 **dma-heap**：`CONFIG_DMABUF_HEAPS/_SYSTEM/_CMA=y`。libva-v4l2request 的
+   MM21→NV12 只能走 CPU 去瓦片（MT6797 没有能读 MM21 的硬件），去瓦片的目标缓冲就是
+   `/dev/dma_heap/system`；没有它日志是 `cannot open /dev/dma_heap/system` +
+   `MM21 conversion failed`。
+3. **ffmpeg 命令别写 `-vf hwdownload,format=nv12`**：`-hwaccel vaapi` 默认就会把帧下载回
+   系统内存，再叠一个 hwdownload 会插出 `auto_scale` 然后报
+   `Impossible to convert … src: nv12 dst: nv12` + `-38`。正确用法：
+
+```bash
+LIBVA_DRIVER_NAME=v4l2_request ffmpeg -hwaccel vaapi \
+    -vaapi_device /dev/dri/renderD128 -i in.mp4 -f rawvideo -pix_fmt nv12 out.raw
 ```
-libva-v4l2request: decoding h264 via /dev/video2 [MT6797 VDEC] (media /dev/media0)
-libva-v4l2request: using CAPTURE format MM21 (640x368)
-90 packets read; 0 frames decoded; 90 decode errors      ← 0 帧，但不再挂机器
-```
 
-驱动侧证据：`/proc/interrupts` 里 `mt6797-vdec`（irq 239）**有中断计数**（180 次），
-说明硬件真的在跑；内核也没有 `decode timed out`。打开 `module mt6797_vdec +p` 动态调试后
-仍然连 `decode not started` / `unsupported H.264 stream` 都没打印，所以问题在更前面：
-`VIDIOC_QBUF`/request 协商就失败了（ffmpeg 报 `-22 Invalid argument`），
-下一步该抓 ioctl（libva 的 0003 补丁"传完整 plane 数组"、MM21 的 640x368 尺寸、
-capture buffer 数量都值得先查）。
+**实测（设备 A，内核 7.2.9-gemini-da921x-lkro）**：
 
-板级 DTS 里 `vdec` 节点目前**开着**（调试用），要收工就改回 `status = "disabled"`。
+| 素材 | 软解 | 硬解 | 帧数据 |
+| --- | --- | --- | --- |
+| 640x360 90 帧 | 362 ms | 560 ms | md5 `8b69b64a…` **完全相同** |
+| 1920x1080 300 帧 | 1.60 s（9.1 s CPU ≈5.7 核） | 6.33 s（5.7 s CPU ≈0.9 核） | md5 `4e6f3ae7…` **完全相同** |
+
+也就是说：**硬解是 bit-exact 的**，代价从 5.7 核掉到 0.9 核（省电是主要收益），
+但当前 wall-clock 反而更慢——瓶颈有两个，都在下面写着。libva 侧的 trace
+（`LIBVA_V4L2_TRACE=1`）显示每帧：`QBUF → DQBUF decode done → export sync → detile`，
+去瓦片 1080p 约 0.6-0.8 ms/帧。
+
+**还没做的优化**（按性价比排序）：
+
+1. 驱动**一次只挂 1 帧**（trace 里始终 `1 in flight`），吞吐被单帧延迟卡在 ~47 fps@1080p。
+   上游是 m2m 多帧并行，值得看 `mt6797-vdec-core.c` 的 `mvdec_job_ready`/`device_run` 是否
+   在等 IRQ。
+2. 零拷贝：`LIBVA_V4L2_REQUEST_MM21_EXPORT=1` 可以导出**带瓦片**的 MM21，但下游
+   （ffmpeg/mpv）不会去瓦片，所以只对将来接 MDP/VPP 硬件去瓦片有用。
+3. 100 ms 的软件看门狗（`timeout_ms`）在 338 MHz 下够用，先不动。
+
+**部署状态**：板级 DTS 的 `vdec: video-decoder@16020000` 已默认 `status = "okay"`；
+VA-API 驱动由 `tools/build-libva-v4l2-request.sh --stage` 产出、`scripts/60-rootfs.sh`
+挂进容器、`scripts/rootfs/build.sh` 装到 `/usr/lib/dri/v4l2_request_drv_video.so`
+（用 `LIBVA_DRIVER_NAME=v4l2_request` 选中）。
+
+## 37. 亮一晚上：空闲熄屏（2026-11-15 上午，B 上实测）
+
+用户反馈：B 放了一晚上**屏幕一直亮着**。查下来不是漏事件——`gemini-lid-watch` 正常
+（`/dev/input/event5` 一直开着），`/run/gemini-lid-power.*` 一个都没有，本轮 7 小时
+0 次 `进入 s2idle`，`gemini-lid-state` 现在读 `open`，所以**盖子本来就是开着的**。
+而镜像策略是"永不调暗、永不关屏"（2026-11-05 因为 PowerDevil 走 DPMS 关屏会把
+mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚就是整晚亮屏。
+
+修法：`gemini-idle-dim`（`/usr/local/bin`，系统服务 `gemini-idle-dim.service`，enabled）。
+
+- 判据用 **logind 的 `IdleHint`**（seat0 上那个非 root 会话），不抓输入设备。
+- 空闲 `IDLE_SECS`（默认 300 s）后只写 `/sys/class/backlight/backlight/brightness = 0`
+  ——**不走 DRM DPMS**，所以不会出现"背光还亮、画面冻住"。动一下键鼠/触摸，
+  `IdleHint` 变 false，立刻恢复（恢复到熄屏前那次的值；没有记录就退到 60% 最大亮度）。
+- 有程序拿了 **`idle` 抑制锁**（播放器/浏览器放视频时会拿）就不熄屏，避免看视频时黑屏；
+  `gemini-idle-dim status` 会显示"抑制锁：有/无"。
+- 检测到 `/run/gemini-lid-power.state`（合盖）就把亮度还回去再让路，免得 lid-power 把 0
+  记成"原本亮度"。
+- 配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），
+  `touch /etc/gemini/no-idle-dim` 或 `systemctl disable --now gemini-idle-dim` 关闭。
+- B 上实测：临时把阈值改成 20 s → `空闲 30s：背光 1023→0`，恢复分支
+  `有活动：背光恢复为 1023`；正式配置 300 s 已 enable + active，空闲 15 s 的位置显示
+  `空闲判定 true / 熄屏阈值 300s / 抑制锁 无`。
 

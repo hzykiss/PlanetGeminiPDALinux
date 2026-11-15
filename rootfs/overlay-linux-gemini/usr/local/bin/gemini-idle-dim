@@ -1,0 +1,176 @@
+#!/bin/bash
+# gemini-idle-dim：空闲一段时间后把背光关掉（"软熄屏"）。
+#
+# 为什么不用 KDE 的"闲置关屏"：PowerDevil 走的是 DRM DPMS，mtk-drm 的 DSI 面板
+# 不响应 DPMS 关，结果是"背光还亮着、画面冻在最后一帧"（2026-11-05 实测）。
+# 这里只写 /sys/class/backlight 的 brightness，合成器照常画，动一下鼠标/键盘
+# 立刻恢复，既不冻结也不影响 ssh/RDP。
+#
+# 判据用 logind 的 IdleHint（seat0 那个非 root 会话），所以不需要抓输入设备。
+#
+#   gemini-idle-dim status            看一眼（空闲多少秒、是否已熄屏）
+#   gemini-idle-dim once              跑一轮判定（调试用）
+#   gemini-idle-dim loop              常驻（systemd 服务用）
+#
+# 配置 /etc/gemini/idle-dim.conf：
+#   IDLE_SECS=300     空闲多少秒后熄屏（0=关掉熄屏，但服务仍在）
+#   POLL=15           轮询间隔秒
+# 关闭：touch /etc/gemini/no-idle-dim 或 systemctl disable --now gemini-idle-dim
+set -u
+
+CONF=/etc/gemini/idle-dim.conf
+KILL=/etc/gemini/no-idle-dim
+STATE=/run/gemini-idle-dim.state      # "dimmed <saved>" 或 "awake <idle_secs>"
+LID_STATE=/run/gemini-lid-power.state
+BL=/sys/class/backlight/backlight
+LOG_TAG=gemini-idle-dim
+
+IDLE_SECS=300
+POLL=15
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+log() { logger -t "$LOG_TAG" -- "$*"; [ -t 2 ] && echo "$*" >&2; }
+
+max_b() { cat "$BL/max_brightness" 2>/dev/null || echo 1023; }
+cur_b() { cat "$BL/brightness" 2>/dev/null || echo 0; }
+
+set_b() {  # 写背光并读回校验，跟 gemini-lid-power 一样的做法
+	local want=${1:-0} got i
+	[ -w "$BL/brightness" ] || return 1
+	for i in 1 2 3; do
+		printf '%s\n' "$want" > "$BL/brightness" 2>/dev/null
+		got=$(cur_b)
+		[ "$got" = "$want" ] && return 0
+		sleep 0.15
+	done
+	return 1
+}
+
+session_path() {  # seat0 上那个非 root 会话的对象路径
+	busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+		org.freedesktop.login1.Manager ListSessions 2>/dev/null |
+		tr ' ' '\n' | grep -a '^"/org/freedesktop/login1/session/' |
+		while read -r p; do
+			p=${p//\"/}
+			# session/_31 = seat0、session/_31260 = 另一个终端；seat 用属性判断
+			seat=$(busctl get-property org.freedesktop.login1 "$p" \
+				org.freedesktop.login1.Session Seat 2>/dev/null | awk '{print $2}' | tr -d '"')
+			name=$(busctl get-property org.freedesktop.login1 "$p" \
+				org.freedesktop.login1.Session Name 2>/dev/null | awk '{print $2}' | tr -d '"')
+			[ "$seat" = seat0 ] && [ "$name" != root ] && { echo "$p"; break; }
+		done
+}
+
+# 有没有程序声明"别把我算空闲"（播放器/浏览器放视频时会拿 logind 的 idle 抑制锁）
+idle_inhibited() {
+	[ "${SKIP_INHIBITORS:-1}" = 1 ] || return 1
+	busctl call org.freedesktop.login1 /org/freedesktop/login1 \
+		org.freedesktop.login1.Manager ListInhibitors 2>/dev/null |
+		grep -aq '"idle:[^"]*"\|:idle"' && return 0
+	return 1
+}
+
+idle_hint() {  # true/false/空
+	local p
+	p=$(session_path)
+	[ -n "$p" ] || { echo ""; return; }
+	busctl get-property org.freedesktop.login1 "$p" \
+		org.freedesktop.login1.Session IdleHint 2>/dev/null | awk '{print $2}'
+}
+
+dimmed() { [ -r "$STATE" ] && [ "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" = dimmed ]; }
+saved() { cut -d' ' -f2 "$STATE" 2>/dev/null; }
+idle_secs() { cut -d' ' -f2 "$STATE" 2>/dev/null || echo 0; }
+
+do_dim() {
+	local cur; cur=$(cur_b)
+	if [ "$cur" -le 0 ] 2>/dev/null; then
+		echo "dimmed 0" > "$STATE"
+		log "空闲 ${1}s：背光本来就是 0，不再动"
+		return 0
+	fi
+	if set_b 0; then
+		echo "dimmed $cur" > "$STATE"
+		log "空闲 ${1}s：背光 ${cur}→0（动一下键鼠立刻恢复）"
+	else
+		log "写背光失败，本轮不熄屏"
+	fi
+}
+
+do_restore() {
+	local s; s=$(saved); [ -n "$s" ] || s=0
+	[ "$s" -gt 0 ] 2>/dev/null || s=$(( $(max_b) * 60 / 100 ))
+	if set_b "$s"; then
+		echo "awake 0" > "$STATE"
+		log "有活动：背光恢复为 ${s}"
+	else
+		echo "awake 0" > "$STATE"
+		log "有活动，但写背光 ${s} 失败"
+	fi
+}
+
+one_round() {
+	[ -e "$KILL" ] && { dimmed && do_restore; return; }
+	if [ "$IDLE_SECS" -le 0 ] 2>/dev/null; then
+		dimmed && do_restore
+		return
+	fi
+	# 合盖（真休眠或黑屏待机）由 gemini-lid-power 负责，这里让路
+	if [ -e "$LID_STATE" ]; then
+		if dimmed; then
+			do_restore   # 把亮度还回去，免得 lid-power 记下 0 当"原本亮度"
+			log "检测到合盖状态，交接给 gemini-lid-power"
+		fi
+		return
+	fi
+	local hint; hint=$(idle_hint)
+	if idle_inhibited; then
+		# 有程序在放视频/做演示：不算空闲，等于一直"有活动"
+		dimmed && do_restore
+		echo "awake 0" > "$STATE"
+		return
+	fi
+	case "$hint" in
+	true)
+		local n; n=$(( $(idle_secs) + POLL ))
+		if [ "$n" -ge "$IDLE_SECS" ] && ! dimmed; then
+			do_dim "$n"
+			echo "dimmed $(saved)" > "$STATE"
+		else
+			dimmed || echo "awake $n" > "$STATE"
+		fi
+		;;
+	false)
+		if dimmed; then do_restore; else echo "awake 0" > "$STATE"; fi
+		;;
+	*)
+		# 读不到会话（还没登录/会话正在重建）：别乱动
+		;;
+	esac
+}
+
+case "${1:-status}" in
+status)
+	hint=$(idle_hint)
+	echo "空闲判定 : ${hint:-读不到会话}"
+	echo "空闲秒数 : $(idle_secs)"
+	echo "熄屏阈值 : ${IDLE_SECS}s（0=不熄屏）"
+	echo "当前背光 : $(cur_b)/$(max_b)"
+	echo "状态     : $(cat "$STATE" 2>/dev/null || echo 无)"
+	echo "开关     : $([ -e "$KILL" ] && echo '已关闭（存在 /etc/gemini/no-idle-dim）' || echo 开)"
+	echo "抑制锁   : $(idle_inhibited && echo '有（播放器声明别算空闲）' || echo 无)"
+	;;
+once) one_round ;;
+loop)
+	log "启动：空闲 ${IDLE_SECS}s 后熄屏（每 ${POLL}s 判一次；kill switch $KILL）"
+	while :; do
+		one_round
+		sleep "$POLL"
+	done
+	;;
+*)
+	sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+	exit 2
+	;;
+esac

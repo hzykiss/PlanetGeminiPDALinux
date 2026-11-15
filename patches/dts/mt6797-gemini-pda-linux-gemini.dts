@@ -3116,9 +3116,13 @@
 		 * 改成干净失败：0 帧 / 90 decode errors，ffmpeg 报 -22。
 		 * 驱动侧 irq 239 有中断计数、无 "decode timed out"、动态调试下也没有
 		 * "decode not started"，说明失败前移到 QBUF/request 协商。
-		 * 默认仍关：等解码真的出图再打开（打开只是把这行改成 okay）。
+		 * 2026-11-15 上午：**已经能硬解，且逐字节和软解一致**——1080p30 300 帧
+		 * 输出 md5 与软解完全相同（4e6f3ae7…），CPU 从 ~5.7 核降到 ~0.9 核
+		 * （47 fps，瓶颈是驱动的"1 frame in flight"+ CPU 去瓦片）。
+		 * 所以默认打开（DMA_HEAP 三个 CONFIG 也一起开了：CPU 去瓦片要
+		 * /dev/dma_heap/system）。
 		 */
-		status = "disabled";
+		status = "okay";
 	};
 };
 

@@ -1,0 +1,15 @@
+[Unit]
+Description=Gemini：空闲一段时间后关背光（软熄屏，不动 DPMS）
+Documentation=file:/usr/local/bin/gemini-idle-dim
+ConditionPathExists=!/etc/gemini/no-idle-dim
+After=systemd-logind.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-idle-dim loop
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
