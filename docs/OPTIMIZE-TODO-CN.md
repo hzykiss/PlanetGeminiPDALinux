@@ -2055,3 +2055,92 @@ B 机已 scp 部署并 `sh -n` 校验；`/etc/gemini/wifi-recover.conf` 恢复�
 scan/join 未完成”就主动排一次 `mt6797_wifi_queue_recovery()`。这需要改
 `radio.c` + 刷 boot，等 A 机恢复、有人在场时再做；当前用户态兜底已能避免
 “整晚没网卡、最后靠重启”。
+
+## 40. 2026-11-15：黑屏无法唤醒 = idle-dim 误判（logind IdleHint 永远 yes）
+
+### 现象（B，18:24）
+
+用户报“黑屏又没办法唤醒”。SSH/gadget 都通，`uptime 59 min`、`systemctl is-system-running=running`；
+`/sys/class/backlight/backlight/brightness=0`、`card0-DSI-1/dpms=On`、DSI `connected`，
+`org.kde.screensaver GetActive=false`，`kwin_wayland` 正常。用 spectacle 截屏得到
+**150564 色 2160x1080** 的正常桌面，说明合成器/DSI 都没问题，**只是背光被关到 0**。
+
+`gemini-idle-dim` 的日志正好在 18:00:22：
+
+```
+空闲 300s：背光 1023→0（动一下键鼠立刻恢复）
+```
+
+但用户按键/触摸没有恢复。`loginctl show-session 1 -p IdleHint` 一直是 `yes`，
+`IdleSinceHint` 从 17:25:29（开机）开始就没变过；用 `tools/keymap-inject.py a`
+注入按键（keyd 会正常转发）之后，`IdleHint` **仍然是 yes**。
+
+### 根因
+
+这台机器的输入被两层 grab：
+
+- keyd 用 `EVIOCGRAB` 抓物理键盘/电源键（`event2`/`event0`），自己出
+  `keyd virtual keyboard`（`event6`）/`keyd virtual pointer`（`event7`）；
+- TouchpadEmulator 抓触摸屏（`event4`），出 `Touchpad Emulator`（`event9`）
+  和 `Buttons`（`event8`）。
+
+`systemd-logind` 的 `IdleHint` 在这些设备上**不会清零**（实测注入按键也不变），
+所以旧 `gemini-idle-dim` 的判据 `IdleHint=true` 等于“永远空闲”：
+
+1. 用户明明在按键，它照样在 300 s 后把背光写成 0；
+2. 之后 `IdleHint` 还是 true，`do_restore()` 永远不会被触发，屏幕再也亮不回来。
+3. 这也能解释为什么“动一下键鼠立刻恢复”在真机上不成立——旧版只在
+   `IdleHint` 变 false 时才恢复。
+
+### 修复
+
+不再依赖 `IdleHint`，改成读真实输入事件：
+
+- 新增 `gemini-input-activity`（Python，`/usr/local/bin/`）：
+  - `gemini-input-activity [秒数]`：等 N 秒，`EV_KEY/EV_REL/EV_ABS` 任意事件
+    exit 0，超时 exit 1；
+  - `--watch FIFO`：常驻，打开所有 `/dev/input/event*`（每秒重扫热插拔），
+    有输入就往 FIFO 写 `x\n`，最多 5 次/秒；
+  - 物理设备被 keyd/TouchpadEmulator grab 不影响——读的是它们产生的
+    virtual device；`EV_SYN/EV_MSC/EV_SW` 不算用户活动。
+- `gemini-idle-dim` 改写：
+  - `loop` 用 `gemini-input-activity --watch` + FIFO，`read -t POLL` 一有数据就
+    立刻恢复（不再等 15 s）；`LAST=/run/gemini-idle-dim.last` 记最后活动；
+  - **`read -t` 读到数据但没换行时返回码是 >128**，旧写法只看 `rc=0` 会漏掉
+    活动；现在同时检查 `[ -n "$x" ]`，helper 也改成写 `x\n`；
+  - `trap TERM/INT` 和 systemd `ExecStop=/usr/local/bin/gemini-idle-dim restore`
+    都会在停服务/重启时把背光恢复，避免“服务停了但屏幕黑着”；
+  - 启动时如果状态文件说 `dimmed` 但背光已经亮着（有人手动改过），清掉状态；
+  - 新增 `SKIP_RDP=1`：`ss` 看到 3389 有 established 会话时不熄屏
+    （RDP 输入走 libei，不产生 `/dev/input` 事件）；
+  - `status` 显示输入活动秒数/监听进程，`restore` 可手动救回。
+- `gemini-idle-dim.service` 增加 `ExecStop=... restore`。
+- 清单：`docs/BUILD-MANIFEST-CN.md` 增加 `cmd gemini-input-activity`，
+  人读表把 idle-dim 判据从 `IdleHint` 改成真实输入，`make manifest-check` 通过。
+
+### 实测（B）
+
+临时 `IDLE_SECS=5 / POLL=2` 跑一个新实例（不改系统配置）：
+
+```
+after8s=0            state=dimmed 1023   # 5 s 后确实熄屏
+注入按键 a
+afterkey=1023        state=awake 0       # 立即恢复
+systemctl stop       → after_stop_bright=1023 state=awake 0  # ExecStop 也会恢复
+```
+
+恢复系统配置 `IDLE_SECS=300 / POLL=15` 后重启服务，`status` 显示
+“输入监听 : 运行中”、背光 1023。A/B 两台都已部署同一份脚本（A 的
+`gemini-idle-dim`/`gemini-input-activity` md5 分别为
+`c1998d3002737a4ccc92863b721336ce` / `cb3b1d2d6811b0909f70a573921e68a3`）。
+
+### 教训
+
+- **不要用 logind `IdleHint` 判断这台机器的用户活动**：keyd + TouchpadEmulator
+  的 grab 组合下它不可靠；以后任何“空闲/熄屏/锁屏”逻辑都应读 evdev 或
+  KWin 的真实输入。
+- 屏幕黑但 SSH 通时，先看 `brightness` 和 `IdleHint`，再截一张图：
+  - `brightness=0` + `dpms=On` + 截图有几万色 = 软熄屏/背光，不是 DSI/合成器；
+  - `brightness=1023` + 截图正常但仍黑 = 会话空白/DSI（见 0103、`gemini-display-wake`）。
+- 停服务/重启的清理路径必须显式恢复背光（`trap` + `ExecStop`），否则
+  “修一个 bug 顺手制造一个黑屏”。

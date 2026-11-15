@@ -7,6 +7,7 @@ After=systemd-logind.service
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/gemini-idle-dim loop
+ExecStop=/usr/local/bin/gemini-idle-dim restore
 Restart=always
 RestartSec=5
 Nice=10

@@ -6,27 +6,37 @@
 # 这里只写 /sys/class/backlight 的 brightness，合成器照常画，动一下鼠标/键盘
 # 立刻恢复，既不冻结也不影响 ssh/RDP。
 #
-# 判据用 logind 的 IdleHint（seat0 那个非 root 会话），所以不需要抓输入设备。
+# 判据是**真实输入事件**，不是 logind 的 IdleHint：这台机器的键盘被 keyd
+# EVIOCGRAB 抓走、触摸被 TouchpadEmulator 抓走，logind 的 IdleHint 在
+# 2026-11-15 实测中永远停在 yes（注入按键也不清零），于是会在用户正在按键时
+# 把背光关掉、并且再也不恢复。现在由 gemini-input-activity 常驻读
+# /dev/input/event*（物理设备被 grab 也没关系，keyd/TouchpadEmulator 的
+# virtual device 会出事件），一有按键/移动/触摸就通过 FIFO 唤醒这里。
 #
 #   gemini-idle-dim status            看一眼（空闲多少秒、是否已熄屏）
 #   gemini-idle-dim once              跑一轮判定（调试用）
+#   gemini-idle-dim restore           立即恢复背光（systemd ExecStop 用）
 #   gemini-idle-dim loop              常驻（systemd 服务用）
 #
 # 配置 /etc/gemini/idle-dim.conf：
 #   IDLE_SECS=300     空闲多少秒后熄屏（0=关掉熄屏，但服务仍在）
-#   POLL=15           轮询间隔秒
+#   POLL=15           没有输入时最多睡多少秒再检查一次
 # 关闭：touch /etc/gemini/no-idle-dim 或 systemctl disable --now gemini-idle-dim
 set -u
 
-CONF=/etc/gemini/idle-dim.conf
+CONF=${GEMINI_IDLE_CONF:-/etc/gemini/idle-dim.conf}
 KILL=/etc/gemini/no-idle-dim
 STATE=/run/gemini-idle-dim.state      # "dimmed <saved>" 或 "awake <idle_secs>"
+LAST=/run/gemini-idle-dim.last        # 最后一次输入事件的 epoch 秒
+PIPE=/run/gemini-idle-dim.pipe        # gemini-input-activity --watch 写这里
 LID_STATE=/run/gemini-lid-power.state
 BL=/sys/class/backlight/backlight
+ACT=/usr/local/bin/gemini-input-activity
 LOG_TAG=gemini-idle-dim
 
 IDLE_SECS=300
 POLL=15
+SKIP_RDP=1          # 有 RDP 会话时不熄屏（远程输入不经过 /dev/input）
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 
@@ -47,21 +57,6 @@ set_b() {  # 写背光并读回校验，跟 gemini-lid-power 一样的做法
 	return 1
 }
 
-session_path() {  # seat0 上那个非 root 会话的对象路径
-	busctl call org.freedesktop.login1 /org/freedesktop/login1 \
-		org.freedesktop.login1.Manager ListSessions 2>/dev/null |
-		tr ' ' '\n' | grep -a '^"/org/freedesktop/login1/session/' |
-		while read -r p; do
-			p=${p//\"/}
-			# session/_31 = seat0、session/_31260 = 另一个终端；seat 用属性判断
-			seat=$(busctl get-property org.freedesktop.login1 "$p" \
-				org.freedesktop.login1.Session Seat 2>/dev/null | awk '{print $2}' | tr -d '"')
-			name=$(busctl get-property org.freedesktop.login1 "$p" \
-				org.freedesktop.login1.Session Name 2>/dev/null | awk '{print $2}' | tr -d '"')
-			[ "$seat" = seat0 ] && [ "$name" != root ] && { echo "$p"; break; }
-		done
-}
-
 # 有没有程序声明"别把我算空闲"（播放器/浏览器放视频时会拿 logind 的 idle 抑制锁）
 idle_inhibited() {
 	[ "${SKIP_INHIBITORS:-1}" = 1 ] || return 1
@@ -71,17 +66,17 @@ idle_inhibited() {
 	return 1
 }
 
-idle_hint() {  # true/false/空
-	local p
-	p=$(session_path)
-	[ -n "$p" ] || { echo ""; return; }
-	busctl get-property org.freedesktop.login1 "$p" \
-		org.freedesktop.login1.Session IdleHint 2>/dev/null | awk '{print $2}'
-}
-
 dimmed() { [ -r "$STATE" ] && [ "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" = dimmed ]; }
+
+# 远程桌面（krdpserver，3389）的输入走 libei，不产生 /dev/input 事件；
+# 有活动会话时不要因为"没有物理输入"就把屏幕关掉。
+rdp_active() {
+	[ "${SKIP_RDP:-1}" = 1 ] || return 1
+	ss -tnH state established '( sport = :3389 )' 2>/dev/null | grep -q . && return 0
+	return 1
+}
 saved() { cut -d' ' -f2 "$STATE" 2>/dev/null; }
-idle_secs() { cut -d' ' -f2 "$STATE" 2>/dev/null || echo 0; }
+last_activity() { cat "$LAST" 2>/dev/null || echo 0; }
 
 do_dim() {
 	local cur; cur=$(cur_b)
@@ -94,7 +89,7 @@ do_dim() {
 		echo "dimmed $cur" > "$STATE"
 		# 告诉 gemini-lid-power"开盖该恢复到多少"：熄屏期间合盖，它会把这个值当原本亮度
 		[ -d /var/lib/gemini ] && printf '%s\n' "$cur" > /var/lib/gemini/lid-brightness 2>/dev/null
-		log "空闲 ${1}s：背光 ${cur}→0（动一下键鼠立刻恢复）"
+		log "空闲 ${1}s：背光 ${cur}→0（按键/触摸立刻恢复）"
 	else
 		log "写背光失败，本轮不熄屏"
 	fi
@@ -112,7 +107,40 @@ do_restore() {
 	fi
 }
 
+# ---------------------------------------------------------------------------
+# 常驻输入监听：gemini-input-activity --watch 往 FIFO 写字节
+# ---------------------------------------------------------------------------
+ACT_PID=
+start_watcher() {
+	[ -x "$ACT" ] || { log "缺 $ACT，无法判断输入活动"; return 1; }
+	rm -f "$PIPE"
+	mkfifo "$PIPE" || { log "无法创建 $PIPE"; return 1; }
+	# 读写打开，避免 watcher 尚未启动时 open 阻塞；同时保留一个写端，
+	# watcher 意外死掉时 read 只会超时而不是无限 EOF（用 kill -0 兜底）。
+	exec 3<>"$PIPE" || { log "无法打开 $PIPE"; return 1; }
+	"$ACT" --watch "$PIPE" &
+	ACT_PID=$!
+	log "输入监听已启动（pid $ACT_PID，设备 /dev/input/event*）"
+	return 0
+}
+
+stop_watcher() {
+	[ -n "${ACT_PID:-}" ] && kill "$ACT_PID" 2>/dev/null
+	[ -n "${ACT_PID:-}" ] && wait "$ACT_PID" 2>/dev/null
+	ACT_PID=
+	exec 3>&- 2>/dev/null
+	rm -f "$PIPE"
+}
+
+trap 'stop_watcher; dimmed && do_restore; exit 0' TERM INT
+
+# 等一次输入：$1 秒内有事件返回 0，否则返回 1
+wait_activity() {
+	"$ACT" "${1:-1}" >/dev/null 2>&1
+}
+
 one_round() {
+	local wait=${1:-1} acted=0 now last idle
 	[ -e "$KILL" ] && { dimmed && do_restore; return; }
 	if [ "$IDLE_SECS" -le 0 ] 2>/dev/null; then
 		dimmed && do_restore
@@ -126,53 +154,106 @@ one_round() {
 		fi
 		return
 	fi
-	local hint; hint=$(idle_hint)
-	if idle_inhibited; then
-		# 有程序在放视频/做演示：不算空闲，等于一直"有活动"
+	if wait_activity "$wait"; then
+		acted=1
+		echo "$(date +%s)" > "$LAST"
+	fi
+	if idle_inhibited || rdp_active; then
+		# 有程序在放视频/做演示，或有人通过 RDP 在操作：不算空闲
 		dimmed && do_restore
-		echo "awake 0" > "$STATE"
+		echo "$(date +%s)" > "$LAST"
 		return
 	fi
-	case "$hint" in
-	true)
-		local n; n=$(( $(idle_secs) + POLL ))
-		if [ "$n" -ge "$IDLE_SECS" ] && ! dimmed; then
-			do_dim "$n"
-			echo "dimmed $(saved)" > "$STATE"
-		else
-			dimmed || echo "awake $n" > "$STATE"
+	now=$(date +%s)
+	last=$(last_activity)
+	[ "$last" -gt 0 ] 2>/dev/null || last=$now
+	idle=$((now - last))
+	if [ "$idle" -ge "$IDLE_SECS" ] && ! dimmed; then
+		do_dim "$idle"
+	fi
+	if [ "$acted" = 1 ] && dimmed; then
+		do_restore
+	fi
+}
+
+loop() {
+	start_watcher || exit 1
+	# 状态说"已熄屏"但背光已经亮着：说明有人手动改过背光/上次没来得及恢复，
+	# 把状态作废，否则会一直以为自己已经 dim、再也不熄屏。
+	if dimmed && [ "$(cur_b)" -gt 0 ] 2>/dev/null; then
+		echo "awake 0" > "$STATE"
+	fi
+	echo "$(date +%s)" > "$LAST"
+	log "启动：空闲 ${IDLE_SECS}s 后熄屏（每 ${POLL}s 检查一次；kill switch $KILL）"
+	local acted rc now last idle
+	while :; do
+		if [ -e "$KILL" ] || [ "$IDLE_SECS" -le 0 ] 2>/dev/null || [ -e "$LID_STATE" ]; then
+			dimmed && do_restore
+			sleep 1
+			continue
 		fi
-		;;
-	false)
-		if dimmed; then do_restore; else echo "awake 0" > "$STATE"; fi
-		;;
-	*)
-		# 读不到会话（还没登录/会话正在重建）：别乱动
-		;;
-	esac
+		if ! kill -0 "${ACT_PID:-0}" 2>/dev/null; then
+			log "输入监听不在了，重启"
+			stop_watcher
+			start_watcher || { sleep 5; continue; }
+		fi
+
+		acted=0
+		local x=
+		read -r -t "$POLL" -u 3 x; rc=$?
+		if [ -n "$x" ]; then
+			# read -t 在"读到了数据但没读到换行"时也会返回 >128，
+			# 所以不能只看 rc；helper 现在写 "x\n"，正常情况下 rc=0。
+			acted=1
+			echo "$(date +%s)" > "$LAST"
+		elif [ "$rc" = 1 ]; then
+			log "输入监听退出，重启"
+			stop_watcher
+			start_watcher || { sleep 5; continue; }
+		fi
+
+		if idle_inhibited || rdp_active; then
+			dimmed && do_restore
+			echo "$(date +%s)" > "$LAST"
+			continue
+		fi
+		now=$(date +%s)
+		last=$(last_activity)
+		[ "$last" -gt 0 ] 2>/dev/null || last=$now
+		idle=$((now - last))
+		if [ "$idle" -ge "$IDLE_SECS" ] && ! dimmed; then
+			do_dim "$idle"
+		fi
+		if [ "$acted" = 1 ] && dimmed; then
+			do_restore
+		fi
+	done
 }
 
 case "${1:-status}" in
 status)
-	hint=$(idle_hint)
-	echo "空闲判定 : ${hint:-读不到会话}"
-	echo "空闲秒数 : $(idle_secs)"
+	last=$(last_activity)
+	now=$(date +%s)
+	[ "$last" -gt 0 ] 2>/dev/null || last=$now
+	echo "输入活动 : $((now - last))s 前（$LAST）"
 	echo "熄屏阈值 : ${IDLE_SECS}s（0=不熄屏）"
 	echo "当前背光 : $(cur_b)/$(max_b)"
 	echo "状态     : $(cat "$STATE" 2>/dev/null || echo 无)"
 	echo "开关     : $([ -e "$KILL" ] && echo '已关闭（存在 /etc/gemini/no-idle-dim）' || echo 开)"
 	echo "抑制锁   : $(idle_inhibited && echo '有（播放器声明别算空闲）' || echo 无)"
+	if pgrep -f "[g]emini-input-activity --watch" >/dev/null 2>&1; then
+		echo "输入监听 : 运行中"
+	else
+		echo "输入监听 : 未运行"
+	fi
 	;;
-once) one_round ;;
-loop)
-	log "启动：空闲 ${IDLE_SECS}s 后熄屏（每 ${POLL}s 判一次；kill switch $KILL）"
-	while :; do
-		one_round
-		sleep "$POLL"
-	done
+once) one_round "${2:-1}" ;;
+restore)
+	if dimmed; then do_restore; else echo "awake 0" > "$STATE"; fi
 	;;
+loop) loop ;;
 *)
-	sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 	;;
 esac
