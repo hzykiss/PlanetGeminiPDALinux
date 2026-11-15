@@ -225,6 +225,7 @@
 | `gemini-display-wake` | 唤醒/开盖后调 `org.freedesktop.ScreenSaver.SimulateUserActivity`，清掉"屏幕已空白"的会话状态（长睡后背光 1023、DPMS On、无 DSI 报错却全黑、点触摸不亮的那一类）；`-q` 静默 |
 | `gemini-display-watch` | 每次 s2idle 唤醒后给显示子系统拍"体检照"（背光/DPMS/连接器/DSI 寄存器/会话状态 + 一张 spectacle 截图），存 `/var/log/gemini-display/`（保留最近 12 次），用于区分"开盖黑屏"是 do_opened 没跑 / 面板没初始化 / 合成器没画；`--now` 立刻拍一次 |
 | `gemini-idle-dim` | 空闲一段时间后把背光关掉（"软熄屏"）：判据用 logind 的 `IdleHint`，只写 `/sys/class/backlight`、不动 DRM DPMS（mtk-drm 面板不响应 DPMS 关，会"背光还亮、画面冻住"）；有 `idle` 抑制锁（播放器放视频）时不熄；合盖时让路给 gemini-lid-power。`status`/`once`/`loop`；配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），`/etc/gemini/no-idle-dim` 关闭 |
+| `gemini-vdec` | 视频解码走硬件（VDEC，默认）还是软件：`on` = 删掉 modprobe 黑名单 + 加载模块 + bind 平台设备；`off` = unbind + 卸载模块 + 写 `/etc/modprobe.d/50-gemini-vdec.conf` 黑名单（重启也不加载），VA-API 随之没有解码器、ffmpeg/mpv 自动退回软解；`status` 看模式/模块/VA-API/开机是否加载 |
 | `gemini-wifi-watch` | WiFi 看门狗（timer 每 90 s）：网卡在、但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；覆盖"s2idle 返回后驱动 restart 过、扫描能用却永远关联不上"的状态（A 机 2026-11-14 20:37 实测，重载驱动即恢复）。`touch /etc/gemini/no-wifi-watch` 可关 |
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
 
@@ -398,6 +399,7 @@ cmd gemini-wifi-watch
 cmd gemini-display-watch
 cmd gemini-display-wake
 cmd gemini-idle-dim
+cmd gemini-vdec
 cmd gemini-wifi-start
 cmd gemini-fstrim
 cmd gemini-usb-addr
@@ -571,6 +573,7 @@ patch 0102-pmdomain-mediatek-give-the-MT6797-AUDIO-domain-its-bus-clock.patch
 patch 0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch
 patch 0104-media-i2c-hi556-add-white-balance-and-flip-controls.patch
 patch 0105-wifi-mt6797-refuse-scans-right-after-resume.patch
+patch 0106-media-mt6797-vdec-allow-overriding-the-clock-rate.patch
 
 <!-- MANIFEST-END -->
 

@@ -21,7 +21,7 @@
 set -u
 
 CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
-FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant"
+FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant vdec"
 # the touchpad (relative mouse) mode needs TouchpadEmulator + its unit; that pair
 # is only installed in the Kali image, so do not offer a switch that cannot work
 [ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
@@ -68,7 +68,7 @@ known_feature() {
 
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
-	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37) echo 0 ;;
+	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37|vdec) echo 0 ;;
 	ant) echo 1 ;;
 	lidkbd|lidsuspend) echo 0 ;;
 	*)                               echo 1 ;;
@@ -140,6 +140,7 @@ feat_name() {
 	gnss)       echo "GPS 接收机 (CONSYS/BORA DSP)" ;;
 	lidsuspend) echo "合盖时真休眠（s2idle）" ;;
 	bat37)      echo "副厂 3.7V 电池 (4.2 V 满充)" ;;
+	vdec)       echo "视频硬解 (VDEC 442 MHz)" ;;
 	lidkbd)     echo "合盖时锁住内置键盘" ;;
 	*)          echo "$1" ;;
 	esac
@@ -285,6 +286,8 @@ get_gpu()        {
 	[ -n "$hi" ] && [ "$(cat "$d/max_freq" 2>/dev/null)" = "$hi" ]
 }
 get_gnss()       { systemctl is-enabled --quiet gemini-gnss.service 2>/dev/null; }
+# 视频硬解：16020000.video-decoder 是否绑定到 mt6797-vdec 驱动
+get_vdec()       { [ -e /sys/bus/platform/drivers/mt6797-vdec/16020000.video-decoder ]; }
 get_touchpad()   {
 	# 默认开（相对/触摸板模式）：没有模式文件时也当 rel，否则 default_state=0
 	# 会跟真实状态打架，apply_all 每次开机都要多跑一次 do_touchpad。
@@ -447,6 +450,14 @@ do_ant() {
 	if [ "$1" = 0 ]; then echo 1 > /etc/gemini/antenna-mode; else echo 0 > /etc/gemini/antenna-mode; fi
 	# 立刻按新配置重排一次路由（插着插头时能马上听到变化）
 	/usr/local/bin/gemini-audio auto >/dev/null 2>&1
+}
+do_vdec() {
+	# 0 = 硬解（默认），1 = 软解
+	if [ "$1" = 0 ]; then
+		/usr/local/bin/gemini-vdec on >/dev/null 2>&1
+	else
+		/usr/local/bin/gemini-vdec off >/dev/null 2>&1
+	fi
 }
 do_audioawake() {
 	if [ "$1" = 0 ]; then
@@ -928,7 +939,7 @@ do_menu() {
 		[ "$idx" -ge 0 ] && [ "$idx" -lt "$n" ] || continue
 		case "${ACT[$idx]}" in
 		services) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
-		hardware) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss"; do_group "硬件开关" ;;
+		hardware) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss vdec"; do_group "硬件开关" ;;
 		lid) GROUP_IDS="lidsuspend lidkbd"; do_group "合盖" ;;
 		sdspeed) do_sdspeed_menu ;;
 		tfcard) do_tfcard_menu ;;

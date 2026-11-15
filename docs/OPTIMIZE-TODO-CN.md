@@ -1877,14 +1877,26 @@ LIBVA_DRIVER_NAME=v4l2_request ffmpeg -hwaccel vaapi \
 （`LIBVA_V4L2_TRACE=1`）显示每帧：`QBUF → DQBUF decode done → export sync → detile`，
 去瓦片 1080p 约 0.6-0.8 ms/帧。
 
+**2026-11-15 中午的优化与结论**：
+
+| 项 | 结果 |
+| --- | --- |
+| VDEC 时钟 338 → **442 MHz**（vdecpll，`assigned-clock-rates`） | 1080p 51 → **54 fps**；6000 帧长测 0 失败、0 挂死、soc 42 °C |
+| 去瓦片"一次搬 4 个瓦片"（64 B/行） | **错的**：MM21 是 tile-major（每瓦片 16×tile_h 连续），跨瓦片的 64 B 不是同一行 → 输出全错。已回退 |
+| 去瓦片多线程（2/3 线程按瓦片行切） | 2 线程 5.69 ms、3 线程 4.16 ms、1 线程 4.51 ms —— **在噪声内，没有收益**（SoC 内存带宽才是瓶颈） |
+| 逐帧耗时拆解（442 MHz，1080p） | 硬件解码 **7.3 ms** + CPU 去瓦片 **4.7 ms** + 其它 ~5 ms ≈ 18.5 ms/帧（54 fps） |
+
+时钟参数留了 `clk_mhz` / `max_clk_mhz`（内核补丁 0106），不重刷设备树就能试更高频；
+442 MHz 已定进板级 DTS。**500 MHz 需要同时抬 MMDVFS 的 Vcore**，没试（怕不稳）。
+
 **还没做的优化**（按性价比排序）：
 
-1. 驱动**一次只挂 1 帧**（trace 里始终 `1 in flight`），吞吐被单帧延迟卡在 ~47 fps@1080p。
-   上游是 m2m 多帧并行，值得看 `mt6797-vdec-core.c` 的 `mvdec_job_ready`/`device_run` 是否
-   在等 IRQ。
+1. **解码与去瓦片串行**：`-threads 2/4` 实测 52-55 fps，没有提升（libva 的请求管线是串的）。
+   真要把 7.3 ms 硬件和 4.7 ms 去瓦片重叠起来，得在 libva 里加"后台转换线程"——收益上限约
+   18.5 → 12 ms（54 → 80 fps），属独立项目。
 2. 零拷贝：`LIBVA_V4L2_REQUEST_MM21_EXPORT=1` 可以导出**带瓦片**的 MM21，但下游
    （ffmpeg/mpv）不会去瓦片，所以只对将来接 MDP/VPP 硬件去瓦片有用。
-3. 100 ms 的软件看门狗（`timeout_ms`）在 338 MHz 下够用，先不动。
+3. 500 MHz：要配 MMDVFS 抬 Vcore，风险大收益 ~13%。
 
 **部署状态**：板级 DTS 的 `vdec: video-decoder@16020000` 已默认 `status = "okay"`；
 VA-API 驱动由 `tools/build-libva-v4l2-request.sh --stage` 产出、`scripts/60-rootfs.sh`
@@ -1916,4 +1928,21 @@ mtk-drm 的 DSI 面板冻在最后一帧，索性全关），插着电放一晚�
 - 实测（两台）：临时把阈值改成 20 s → `空闲 30s：背光 1023→0`，恢复分支
   `有活动：背光恢复为 1023`；正式配置 300 s 已 enable + active。放 5 分钟不动后两台都是
   `背光=0 / 状态=dimmed 1023`、日志 `空闲 300s：背光 1023→0` —— "放一晚上亮屏"这条修掉了。
+
+### 36.4 `gemini-config` 里的「视频硬解」开关（2026-11-15 加）
+
+用户要能自己选软解/硬解。做法是控制**内核模块与平台设备**，不碰设备树：
+
+- `gemini-vdec on`：删掉 `/etc/modprobe.d/50-gemini-vdec.conf` 黑名单 → `modprobe mt6797-vdec` →
+  必要时往 `/sys/bus/platform/drivers/mt6797-vdec/bind` 写设备名；
+- `gemini-vdec off`：先 `unbind`（立刻没有 VDEC 节点、VA-API 也没有解码器，ffmpeg/mpv 自动退回软解），
+  再 `modprobe -r`，并写黑名单保证重启后也不加载；
+- `gemini-vdec status` 打印 模式/模块/平台设备/VA-API profile 数/开机是否加载。
+
+`gemini-config` 里叫 **视频硬解 (VDEC 442 MHz)**（硬件开关组，默认开），
+`gemini-config nonint do_vdec 0|1`（0=开）写进 `/etc/gemini-config/state.conf` 的 `vdec=`，
+开机 `gemini-config-apply` 重放。
+
+实测（设备 A）：`off` 后 `vainfo` 没有解码器、`ffmpeg -hwaccel vaapi` 直接失败、
+软解 `ffmpeg -i t1080.mp4 -f null -` 正常 233 fps（≈5.7 核）；`on` 后恢复 442 MHz 硬解。
 

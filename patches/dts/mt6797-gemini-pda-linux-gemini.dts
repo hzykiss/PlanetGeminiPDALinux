@@ -3064,6 +3064,9 @@
 	 * 先用厂商的父钟试一次。
 	 */
 	assigned-clock-parents = <&topckgen CLK_TOP_VDECPLL_CK>;
+	/* 442 MHz（vdecpll 可编程到 442 且实测稳定；规格 500 MHz 要配 MMDVFS 抬 Vcore，
+	 * 先不碰）。实测 1080p 硬解 51 fps@338 → 54 fps@442。 */
+	assigned-clock-rates = <442000000>;
 	status = "okay";
 };
 

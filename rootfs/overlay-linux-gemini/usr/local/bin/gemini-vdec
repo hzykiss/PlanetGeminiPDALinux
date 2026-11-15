@@ -1,0 +1,89 @@
+#!/bin/bash
+# gemini-vdec：视频解码走硬件（VDEC）还是软件。
+#
+#   gemini-vdec status        看当前是硬解还是软解
+#   gemini-vdec on            用硬件解码（默认）
+#   gemini-vdec off           只用软件解码（不加载 mt6797-vdec，VA-API 也就没有解码器，
+#                             ffmpeg/mpv 自动退回软解）
+#
+# 实现：硬解需要内核模块 mt6797-vdec 绑定 16020000.video-decoder。
+#   off → 先 unbind（立刻生效，正在解码时别切换），再写 /etc/modprobe.d 黑名单，
+#         这样重启后也不会加载；
+#   on  → 删黑名单，modprobe 并把平台设备 bind 回来。
+# 为什么用"模块/绑定"而不是改设备树：设备树是编译进 boot 分区的，切一次要刷机。
+# 注意：切到软解后 CPU 占用会从 ~0.9 核涨到 ~5.7 核（1080p），续航会明显变短；
+# 反过来硬解 1080p 只有 ~54 fps（引擎吞吐 + CPU 去瓦片），60 fps 素材会掉帧。
+# 硬解时钟默认 442 MHz（vdecpll，见内核补丁 0106 的 clk_mhz/max_clk_mhz 参数）。
+set -u
+
+DEV=16020000.video-decoder
+DRV=/sys/bus/platform/drivers/mt6797-vdec
+BLACK=/etc/modprobe.d/50-gemini-vdec.conf
+LOG_TAG=gemini-vdec
+
+log() { logger -t "$LOG_TAG" -- "$*"; [ -t 2 ] && echo "$*" >&2; }
+
+bound() { [ -e "$DRV/$DEV" ]; }
+loaded() { lsmod 2>/dev/null | grep -aq '^mt6797_vdec'; }
+has_dev() { [ -d /sys/devices/platform/$DEV ]; }
+vaapi_count() {
+	# 有 VA-API 解码器 = 硬解可用
+	if command -v vainfo >/dev/null 2>&1; then
+		LIBVA_DRIVER_NAME=v4l2_request vainfo 2>/dev/null | grep -ac "VLD" || true
+	else
+		echo 0
+	fi
+}
+
+do_on() {
+	rm -f "$BLACK"
+	modprobe mt6797-vdec 2>/dev/null
+	if has_dev && ! bound; then
+		echo "$DEV" > "$DRV/bind" 2>/dev/null ||
+			log "bind $DEV 失败（设备不存在？）"
+	fi
+	sleep 0.3
+	if bound; then
+		log "已切换为硬解（VDEC 已绑定，VA-API 后端 v4l2_request）"
+		return 0
+	fi
+	log "硬解没起来：$DEV 未绑定（内核不支持或模块缺失）"
+	return 1
+}
+
+do_off() {
+	if bound; then
+		echo "$DEV" > "$DRV/unbind" 2>/dev/null || log "unbind 失败"
+	fi
+	modprobe -r mt6797-vdec 2>/dev/null ||
+		log "模块正在使用（有程序在解码？）——已 unbind，重启后彻底不加载"
+	printf '# gemini-vdec off：视频解码只用软件（gemini-config → 视频硬解 关）\nblacklist mt6797-vdec\n' > "$BLACK"
+	log "已切换为软解（VDEC 未绑定 + 开机不加载模块）"
+	return 0
+}
+
+case "${1:-status}" in
+on) do_on ;;
+off) do_off ;;
+status)
+	if bound && loaded; then
+		mode="硬解（VDEC 已绑定）"
+	elif bound; then
+		mode="硬解（内建，无模块）"
+	elif has_dev; then
+		mode="软解（设备在但未绑定）"
+	else
+		mode="软解（没有 VDEC 平台设备）"
+	fi
+	echo "模式     : $mode"
+	echo "模块     : $(loaded && echo 已加载 || echo 未加载)"
+	echo "平台设备 : $([ -d /sys/devices/platform/$DEV ] && echo 有 || echo 无；$DEV)"
+	echo "VA-API   : $(n=$(vaapi_count); [ "${n:-0}" -gt 0 ] 2>/dev/null && echo "有解码器（$n 个 profile）" || echo 无/未装 vainfo)"
+	echo "开机     : $([ -e "$BLACK" ] && echo '不加载（黑名单在）' || echo 加载)"
+	[ -r "$DRV/$DEV/vdec_clk_mhz" ] && echo "时钟     : $(cat "$DRV/$DEV/vdec_clk_mhz" 2>/dev/null) MHz"
+	;;
+*)
+	sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+	exit 2
+	;;
+esac
