@@ -3512,6 +3512,10 @@ policy 的 possible CPU 返回 `-EPROBE_DEFER`。A72 开机离线/晚上线时�
   换句话说：这个守护**只可能把上限压得更低**，不会把别的机制设的上限抬上去。
 - `gemini-power-guard.service`（`Type=simple`、`Restart=always`、`Nice=-5`）：
   cpufreq-dt 是开机 ~50 s 才 modprobe 的，policy 还没出现时程序自己退出并由 Restart 重试。
+- 每 2 s **重扫** cpufreq policy：A72（policy8）是 `gemini-a72-online` 在开机几十秒后
+  才 bring up 的（也会被 eco/热插拔下线），只在启动时扫一次的话真正吃电的两个核
+  永远进不了表；重扫时同一个 policy 沿用原来的 `base/capped`，否则会把刚压下来的值
+  误当成"用户上限"。
 - `gemini-config` 硬件开关组新增 **「满载时按电池电压自动限频（防重启）」**（`powguard`，默认开），
   关掉写 `/etc/gemini/no-power-guard` 标记（`do_powguard 0/1`）。
 
@@ -3574,3 +3578,37 @@ get_touchpad/get_a72` 全部改成 bash 内建读（原来每个都 fork `cat`/`
 重新探测一次 → 开机头两秒就打了 6 条 `card powered off for 100 ms`，每次还在 rescan
 worker 里 `msleep(100)`。现在 3 s 内只允许脉冲一次（卡死恢复走的是 unbind/bind，
 第一次就会立即脉冲，不受影响）。
+
+### 6. 「充电器贡献 85 % 输入限流」被误判的 DCP 撑开（B 机 2026-11-16 23:0x~23:24）
+
+B 机（`0x5b3ff93b`）当晚用 yay 编 wiliwili 时连续硬断电 **5 次**
+（23:05/23:09/23:12/23:18/23:23，`last -x` 里能对上 `zsh_history` 里 23:00/23:07/23:16 三次
+`yay -S wiliwili`；每次都在编译开始 2-4 分钟内），日志同样停在半路、无 shutdown/panic。
+定位到内核 headroom 报的是 `headroom 4563249 uA / CPU budget 3863249 uA /
+caps 2587000/2002000/1547000` —— **等于完全没压**：
+
+- `50-battery-headroom.conf` 里有 `charger=bq25890-charger-0`，模块把充电器
+  `input_current_limit` 的 85 % 加进预算；
+- `mt6351-usb-type` 把那个 USB 口判成 **DCP → 3 A**，于是凭空多出 2.55 A；
+- 而实际电源根本供不动：`bq25890-charger-0/voltage_now` 只有 **4.28-4.36 V**（正常 5 V），
+  并且反复掉线（`online` 在 1/0 之间跳），电池 5 分钟里从 98 % 放到 82 %。
+  也就是"插着电"其实一直在放电，预算却被虚高的 2.5 A 撑开了。
+
+坐实这一点（B 机，临时卸载 `battery-headroom`、A72 放回 2587 MHz、2 个线程）：
+**300 ms 内 4.06 V → 3.69 V**（3.75 V 阈值中止），折算内阻 0.3-0.4 Ω；同一状态下再叠
+`gemini-camera` 预览，28 s 后整机掉电 —— 与 A 机的结论完全一致（电压塌穿，不是软件 crush）。
+
+处置：`/etc/modprobe.d/50-battery-headroom.conf` **去掉 `charger=`**（只留 `reserve_ua`），
+预算只按电芯的 `CURRENT_MAX` 算。改完 B 机：`headroom 2.10 A → 预算 1.40 A →
+caps 338/962/1547 MHz`。接真 5 V/2 A 电源、并确认能持续供流时才把那行加回来。
+
+顺带修了 `gemini-power-guard` 的一个硬伤：原来只在启动时扫一次 cpufreq policy，而
+**A72（policy8）是 `gemini-a72-online` 在开机几十秒后才 bring up 的**（也能被 eco/热插拔
+下线），于是真正吃电的两个核永远进不了表、永远不被压。现在每 2 s 重扫，同一个 policy
+沿用原来的 `base/capped`。B 机实测：启动时 2 个 policy，`echo 1 > cpu8/online` 之后日志
+`policy 数量 2 → 3` 并立刻按当前档位压上；假电压自测 3.400 V → 档 5（A53 降到 715 MHz）、
+改回 4.350 V → 每 2 s 一档升回，12 s 到档 0（`policy0` 回到 1547 MHz）。
+
+B 机部署状态（2026-11-16 23:5x，未重刷镜像，直接 scp 二进制 + 单元 + 配置）：
+`gemini-power-guard` active、识别 3 个 policy、假电压自测通过；`battery-headroom` 重新
+modprobe 后不再把充电器算进预算，界面层看到的 `policy8` 上限由内核 qos 决定（338 MHz）。
