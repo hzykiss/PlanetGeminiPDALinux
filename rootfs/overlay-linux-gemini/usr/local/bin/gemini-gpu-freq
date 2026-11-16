@@ -49,6 +49,13 @@ fi
 freqs=$(tr ' ' '\n' < "$DEV/available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
 lo=$(printf '%s\n' "$freqs" | head -1)
 hi=$(printf '%s\n' "$freqs" | tail -1)
+# 7.3.4 起这块板的 speed-bin 读成 hw 0x1000，OPP 表里多出 520/610/780/900 MHz；
+# 但 GPU 时钟父频只到 500.5 MHz，实测 520 MHz 掉帧翻倍并触发 GPU bus fault。
+# OPP 节点不能删（mtk-scpsys 的白名单要逐点命中），所以在这里夹上限。
+GPU_CEILING=${GPU_CEILING:-442500000}
+if [ -n "$hi" ] && [ "$hi" -gt "$GPU_CEILING" ] 2>/dev/null; then
+	hi=$GPU_CEILING
+fi
 
 show_status() {
 	printf '可用频率: %s\n' "$(printf '%s' "$freqs" | tr '\n' ' ' | sed 's/ $//')"

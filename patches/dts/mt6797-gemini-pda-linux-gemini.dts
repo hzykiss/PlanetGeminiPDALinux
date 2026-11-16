@@ -93,6 +93,16 @@
 			opp-supported-hw = <0x200>;
 		};
 
+		/*
+		 * 2026-11-16（7.3.4）：本机的 speed-bin 读出来变成 hw 0x1000
+		 * （panfrost 打印 "DVFS table type 12, supported-hw 0x1000"，
+		 * 7.2.9 上是 type 9 / 0x200），于是表里 0x1000 的 520/610/780/900 MHz
+		 * 也会暴露给 devfreq。这块板 GPU 时钟父频只有 500.5 MHz
+		 * （panfrost: clock rate = 500500000），超过 442.5 的档位到不了，
+		 * 而且实测 520 MHz 会让掉帧率翻倍并触发 GPU bus fault。
+		 * 所以由 userspace 的 gemini-gpu-freq 把 max_freq 夹在 442.5 MHz；
+		 * OPP 节点本身**不能删**（mtk-scpsys 的 GPU-OPP 白名单要求逐点命中）。
+		 */
 		opp-365000000 {
 			opp-hz = /bits/ 64 <365000000>;
 			opp-microvolt = <910800 910800 912500>;
@@ -105,6 +115,12 @@
 			opp-supported-hw = <0x1000>;
 		};
 
+		/*
+		 * 高于 442.5 MHz 的点位由 userspace 的 gemini-gpu-freq 夹掉
+		 * （见下面 gpufreq 说明）：删掉这些节点会让 mtk-scpsys 的
+		 * GPU-OPP 白名单校验对不上，整个 power controller 拒绝注册 →
+		 * GPU 只剩背光。
+		 */
 		opp-520000000 {
 			opp-hz = /bits/ 64 <520000000>;
 			opp-microvolt = <975000 975000 975000>;
@@ -128,6 +144,7 @@
 			opp-microvolt = <1154500 1154500 1156250>;
 			opp-supported-hw = <0x1000>;
 		};
+
 	};
 
 	firmware {

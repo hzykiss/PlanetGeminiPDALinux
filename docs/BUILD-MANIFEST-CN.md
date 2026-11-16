@@ -5,11 +5,11 @@
 > 这份表是"镜像里到底应该有什么"的唯一权威，专门对付 2026-11-05 那种
 > "改了源码但镜像没重建 / 默认值没打开"的静默缺失。
 
-## 1. 内核（`patches/kernel/` + 权威 DTS）
+## 1. 内核（`sources/linux-gemini` 移植树 + 权威 DTS）
 | 类别 | 内容 |
 | --- | --- |
 | **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.4**（gregkh 标签，`d50d994bffa3`）+ linux-gemini 7.2.9 的 Gemini 支持，2026-11-16 移植（`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**版本名带 HEAD 提交号**：`7.3.4-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`） |
-| 补丁 | `scripts/20-prepare-kernel-gemini.sh` 按序套用 `patches/kernel/`（105 个在用；`0001-clk-*`、0036/0037/0039/0044/0046/0050 旧电量计、**0052 CPU PMU（fork 自带 PPI 分区写法）** 已停用）。移植到 7.3.4 时有 16 个补丁不再适用（上游已实现/已删除对应符号），清单见 `docs/KERNEL-STATUS.md`；移植本身的步骤与修正补丁见 `docs/KERNEL-7.3.4-PORT-CN.md` + `patches/kernel-7.3.4/` |
+| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名 = 它的 HEAD）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，移植期的修正补丁在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.4-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
 | **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0042 EMI 窗口开关、0027 bq25890、0044 电量计的 ADC=0/3.0V 下限 → 改了必须重跑 `make bootimg-gemini` |
 | **内建**补丁 | 0035 ASoC、0038 mtk-scpsys、0040 mtk-wmt → 随 Image 走 |
@@ -300,7 +300,7 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 
 ## 8. 机器可读清单
 `tools/check-manifest.sh`（`make manifest-check` / `make manifest-check-rootfs`）解析下面这段：`cmd` = overlay 里的命令，`unit` = 单元文件，
-`patch` = `patches/kernel/` 里的补丁，`cfg` = 必须随镜像一起进设备的 overlay 配置（drop-in / D-Bus 服务覆盖），
+`patch` = 内核补丁（2026-11-16 起归档在 `patches/kernel-archive/`，构建不再套用，见第 1 节），`cfg` = 必须随镜像一起进设备的 overlay 配置（drop-in / D-Bus 服务覆盖），
 `cbuild` = **构建时用镜像里的 gcc 编出来的 C 工具**（`<命令名> <tools/ 下的源码>`）：它们在 overlay 里没有文件，
 所以不能登记成 `cmd`，但必须能被查——2026-11-08 就有 FM 工具因为 qemu 下 `collect2` 崩溃而静默缺失，只有镜像侧检查能抓到。
 
@@ -485,119 +485,6 @@ unit gemini-wifi-bestap.timer
 unit gemini-wifi.service
 unit gemini-usb-addr.service
 unit gemini-usb-addr.timer
-patch 0001-clk-mediatek-mt6797-infracfg-reset.patch
-patch 0001-netconsole-move-outside-net-core.patch
-patch 0002-mt6797-wifi-accept-multi-akm-sta-rsn.patch
-patch 0003-mt6797-wifi-wpa-supplicant-2.12-assoc-ies.patch
-patch 0004-mt6797-dvfsp-do-not-block-probe-on-late-sample.patch
-patch 0005-i2c6-defer-until-dvfsp-ready.patch
-patch 0006-gemini-dts-register-drm-at-boot-for-the-logo.patch
-patch 0007-defer-cpu-clock-and-sram-probe-until-handoff-ready.patch
-patch 0008-mt6797-wifi-report-signal-from-data-frames.patch
-patch 0009-afe-register-one-component-with-dais.patch
-patch 0010-mt6797-wifi-accept-5ghz-beacons-with-ds-params.patch
-patch 0011-mt6797-wifi-rx-continuation.patch
-patch 0012-mt6797-wifi-wmm-ht-aggregation.patch
-patch 0013-panel-add-the-gemini-ssd2092-lcm-variant.patch
-patch 0014-mtk-dsi-restart-the-video-stream-once-after-enable.patch
-patch 0015-console-add-terminus-12x24-as-a-built-in-font.patch
-patch 0017-touch-add-solomon-ssd20xx-for-the-ssd2092-lcm.patch
-patch 0018-dts-disable-the-accelerometer-keep-a-fixed-landscape.patch
-patch 0019-dts-disable-the-ambient-light-sensor.patch
-patch 0020-dts-emmc-use-ddr52-hs200-instead-of-high-speed.patch
-patch 0021-dts-give-the-cpu-clusters-their-real-capacity.patch
-patch 0022-touch-skip-the-absent-touch-controller.patch
-patch 0023-dts-microsd-run-at-sd-high-speed.patch
-patch 0024-mmc-mtk-sd-board-sampling-setup-and-tuning-knob.patch
-patch 0025-dts-emmc-run-in-hs400-with-the-data-strobe-pin.patch
-patch 0026-dts-complete-the-microsd-pad-setup.patch
-patch 0027-power-battery-health-and-charger-restart.patch
-patch 0028-afe-do-not-advertise-s32-capture.patch
-patch 0029-afe-do-not-advertise-s32-playback.patch
-patch 0030-mtk-jpeg-finish-m2m-drain.patch
-patch 0031-dts-keep-sensors-enabled-for-userspace.patch
-patch 0032-dts-give-the-unmapped-matrix-cells-key-esc.patch
-patch 0033-mt6797-wifi-cqm-roaming.patch
-patch 0034-pstore-checkpoint-at-notice-level.patch
-patch 0035-asoc-unrouted-fe-probe-is-not-an-error.patch
-patch 0036-power-fgadc-robust-samples.patch
-patch 0037-power-fgadc-current-scale.patch
-patch 0038-pmdomain-admit-a-365mhz-gpu-point-for-the-hw9-bin.patch
-patch 0039-power-fgadc-bound-ir-correction.patch
-patch 0040-gnss-keep-a-wmt-transaction-alive-and-enable-the-gps.patch
-patch 0041-gnss-give-the-receiver-its-shared-emi-window.patch
-patch 0042-gnss-emi-window-module-params.patch
-patch 0043-wifi-mt6797-mac-override-param.patch
-patch 0044-power-gauge-ignore-charger-adc-zero.patch
-patch 0045-power-charger-log-empty-adc.patch
-patch 0046-power-publish-filtered-current.patch
-patch 0047-power-clamp-input-current-to-port-type.patch
-patch 0048-power-sdp-default-1p5a.patch
-patch 0049-power-allow-a-bigger-ir-correction.patch
-patch 0050-power-select-the-installed-cell-chemistry.patch
-patch 0051-power-give-the-gauge-the-current-direction.patch
-patch 0061-power-charge-from-a-2A-source.patch
-patch 0065-input-matrix-keypad-adaptive-poll.patch
-patch 0066-ASoC-mediatek-mt6797-give-headphones-their-own-sink.patch
-patch 0067-ASoC-mediatek-mt6797-let-UL2-record-the-CONSYS-I2S-input.patch
-patch 0068-clk-mediatek-mt6797-dont-register-clk13m-twice.patch
-patch 0069-mmc-mtk-sd-let-userspace-cap-the-sd-slot-speed.patch
-patch 0070-ASoC-mt6351-add-antenna-mode-jack-ignore.patch
-patch 0062-drm-mediatek-mt6797-small-framebuffer.patch
-patch 0063-input-matrix-keypad-poll-override.patch
-patch 0052-arm64-dts-mediatek-mt6797-describe-cpu-pmu.patch
-patch 0053-pinctrl-mediatek-mt6797-describe-msdc1-pad-fields.patch
-patch 0054-pinctrl-aw9523-no-default-irq-trigger.patch
-patch 0055-soc-mediatek-mt6797-consys-let-the-FM-receiver-use-the-STP-link.patch
-patch 0056-media-radio-add-the-MT6797-CONSYS-FM-receiver.patch
-patch 0057-ASoC-mediatek-mt6797-add-the-CONSYS-I2S-input-and-FM-path.patch
-patch 0058-media-mediatek-add-the-MT6797-sensor-interface.patch
-patch 0059-media-i2c-hi556-stream-at-24-MHz.patch
-patch 0060-arm64-dts-mediatek-mt6797-describe-the-sensor-interface.patch
-patch 0064-ASoC-mediatek-mt6797-allow-speakers-with-headphones.patch
-patch 0071-ASoC-mediatek-mt6797-keep-open-streams-across-system-suspend.patch
-patch 0073-iio-adc-mt6359-auxadc-add-the-MT6351-channels.patch
-patch 0074-dt-bindings-iio-adc-add-the-MT6351-AUXADC-channels.patch
-patch 0075-dt-bindings-iio-adc-mt6359-auxadc-allow-the-MT6351.patch
-patch 0076-mfd-mt6397-add-the-MT6351-AUXADC-and-fuel-gauge-cells.patch
-patch 0077-power-supply-add-the-MT6351-fuel-gauge-from-mainline.patch
-patch 0078-ASoC-mt6797-suspend-the-sound-card-with-the-system.patch
-patch 0079-ASoC-mt6797-describe-the-memif-HD-alignment.patch
-patch 0080-ASoC-aw8738-add-the-AW8736-compatible.patch
-patch 0081-drm-panel-nt36672e-declare-8-bpc-so-the-dither-stays.patch
-patch 0082-Input-matrix_keypad-one-array-read-and-the-ghost-filter.patch
-patch 0082-dt-bindings-input-document-needs-ghost-filter.patch
-patch 0083-mmc-mtk-sd-power-the-card-off-for-real.patch
-patch 0084-usb-mtu3-let-a-suspended-bus-suspend-the-system.patch
-patch 0085-usb-musb-and-phy-small-MT6797-USB-hygiene.patch
-patch 0086-ASoC-mediatek-add-the-MT6797-Bluetooth-voice-path.patch
-patch 0087-usb-typec-fusb301-lock-and-stop-the-status-reader.patch
-patch 0088-gnss-boot-the-MT6797-DSP-from-its-firmware-file.patch
-patch 0089-mmc-core-start-each-request-in-multi-block-mode.patch
-patch 0090-PM-EM-retry-the-capacity-update-only-for-CPUs-with-a-perf-domain.patch
-patch 0091-mfd-mt6397-give-the-MT6351-fuel-gauge-the-charger-detect-irq.patch
-patch 0092-power-supply-add-MT6351-BC1.1-USB-charger-type-detection.patch
-patch 0093-power-supply-mt6351-usb-type-detect-at-the-charger-detect-irq.patch
-patch 0095-clk-mediatek-mt6797-power-VDECSYS-through-runtime-PM.patch
-patch 0097-media-mediatek-add-the-MT6797-stateless-video-decoder.patch
-patch 0098-soc-mediatek-add-the-MT6797-VDEC-bring-up-probes.patch
-patch 0099-pmdomain-mediatek-do-not-adopt-the-loader-VDEC-power-state.patch
-patch 0100-soc-mediatek-gate-the-MT6797-infra-clocks-nothing-uses.patch
-patch 0101-wifi-mt6797-keep-the-firmware-restart-out-of-the-suspend-window.patch
-patch 0102-pmdomain-mediatek-give-the-MT6797-AUDIO-domain-its-bus-clock.patch
-patch 0103-drm-mediatek-retry-a-DSI-command-after-re-arming-the-PHY-lanes.patch
-patch 0104-media-i2c-hi556-add-white-balance-and-flip-controls.patch
-patch 0105-wifi-mt6797-refuse-scans-right-after-resume.patch
-patch 0106-media-mt6797-vdec-allow-overriding-the-clock-rate.patch
-patch 0107-soc-mediatek-add-MT6797-SPM-mem-suspend.patch
-patch 0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch
-patch 0109-wifi-mt6797-quiesce-scan-join-before-suspend.patch
-patch 0110-devfreq-mt6797-cci-ignore-policy-removal-while-suspended.patch
-patch 0111-soc-mediatek-mt6797-spm-sleep-add-stop-at-debug.patch
-patch 0112-soc-mediatek-allow-a-controlled-EMI-MPU-reclaim.patch
-patch 0113-media-mediatek-seninf-negotiate-formats-with-the-sensor.patch
-patch 0114-thermal-mediatek-filter-the-zone-garbage-samples.patch
-patch 0115-dts-mediatek-mt6797-leave-the-a72-pmu-disabled.patch
 
 <!-- MANIFEST-END -->
 

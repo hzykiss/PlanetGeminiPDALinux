@@ -150,3 +150,16 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
 | `armv8-pmu pmu-a72: failed to probe PMU!` + `pmu: no irqs for PMU` | ① fork 自带的 `pmu-a53`/`pmu-a72` 用 PPI 分区（gic `#interrupt-cells=<4>`），而 0052 补丁又加了一个 3-cell 的通用 `pmu` 节点 → 解析不出 irq；② A72 两个核**开机时离线**，`armv8pmu_probe_pmu()` 的 `smp_call_function_any(&supported_cpus)` 读不到计数器 | 停用 0052；通用 `pmu` 节点删掉；`pmu-a72` 标 `status="disabled"`（新补丁 **0115**）。结果：`/sys/bus/event_source/devices/armv8_cortex_a53` 正常，0 条报错 |
 | `power_supply battery: driver failed to report ... -110`（约 20 条），容量读不出来、`voltage_now` 恒为 5.4 V 满量程 | 开机几秒 `mt6351-usb-type` 做 BC1.1 检测时把 `TOP_CKPDN` 的 FGADC 时钟位写回去了，而电量计只在 probe 时初始化一次 | `mt6351-fuel-gauge` 的电流/电压两个读路径改成「超时 → `mt6351_fg_init_hw()` → 重试一次」；实测 0 条报错、`capacity=100`、`voltage_now=4.36 V` |
 | 摄像头/JPEG/VDEC 的 `/dev/video*` 全消失、`keyd` 报 `open uinput: No such file or directory` | **不是回归**：换了内核版本名后 `/usr/lib/modules/<新名>` 还没装，开机时所有模块都加载失败 | 装上新模块目录后干净重启：`/dev/video0..3` + `/dev/media0`、hi556、senrec 全部回来 |
+
+### 2026-11-16 深夜：A72 与 GPU 的两个"静默失效"
+
+| 问题 | 真因 | 修法 |
+| --- | --- | --- |
+| **A72（cpu8/9）永远上不了线**，`echo 1 > .../cpu8/online` 返回 EAGAIN，`arm64-late-cpu-profile: mt6797-a53-a72 blocked: required evidence is incomplete (proof mask 0x35008)` | 这棵 fork 树的 A72 admission 是 **fail-closed**：它要求 `mt6797_psci.c` 里的能力清单与内核算出的 `compiled_local_caps` **逐位相同**。7.3.4 新加了两个 `SCOPE_LOCAL_CPU` 能力（`ARM64_HAS_BBML3`、`ARM64_WORKAROUND_NVIDIA_OLYMPUS_1027`），清单少两项 → 权重 39≠41 → 整份规划 -EAGAIN；而且它们在分类 switch 里是 `UNRESOLVED`（`arm64_late_cpu_early_system_cap_state()` 只认 GICV5/ICH_HCR，对 BBML3 直接返回 UNRESOLVED） | 三个数组各补两条 + 分类 switch 加 case：`WORKAROUND_NVIDIA_OLYMPUS_1027` 归 LOCAL_CPU_ERRATUM 走 absent 组；`HAS_BBML3` 直接判 `ABSENT`（FEAT_BBML3 是 ARMv9 的东西，A53/A72 都没有）。实测 A72 上线、policy8 出现（max 2587 MHz）、诊断全 0 |
+| **GPU 可跑到 900 MHz**（devfreq `available_frequencies` 变成 7 档、`panfrost: GPU DVFS table type 12, supported-hw 0x1000`，7.2.9 是 type 9 / 0x200） | speed-bin 在 7.3.4 读出来变成 hw 0x1000，于是表里 0x1000 的 520/610/780/900 MHz 档位也暴露给 devfreq；但这块板 GPU 时钟父频只有 500.5 MHz，实测 520 MHz 掉帧翻倍并触发 GPU bus fault | **不能删 OPP 节点**（mtk-scpsys 的 GPU-OPP 白名单要求逐点命中，删了就整个 power controller 拒绝注册 → 只剩背光）；改为 userspace 夹频：`gemini-gpu-freq` 的 `boost/apply` 把 `max_freq` 夹在 `GPU_CEILING=442500000`。实测 `最大 442500000`、GPU 故障 0 |
+
+顺带：新内核下**电量计**在开机几秒会被 `mt6351-usb-type` 的 BC1.1 检测关掉 FGADC 时钟，导致 20 条
+`driver failed to report ... -110`、容量 0 %、电压恒 5.4 V；已在 `mt6351-fuel-gauge` 的电流/电压
+两条读路径加"超时 → 重新初始化 → 重试一次"，实测 0 条报错。
+
+验收脚本：`tools/device-acceptance-check.sh`（scp 到设备上以 root 跑，127 项 OK / 0 FAIL）。
