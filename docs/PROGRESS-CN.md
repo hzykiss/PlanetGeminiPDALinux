@@ -3612,3 +3612,19 @@ caps 338/962/1547 MHz`。接真 5 V/2 A 电源、并确认能持续供流时才�
 B 机部署状态（2026-11-16 23:5x，未重刷镜像，直接 scp 二进制 + 单元 + 配置）：
 `gemini-power-guard` active、识别 3 个 policy、假电压自测通过；`battery-headroom` 重新
 modprobe 后不再把充电器算进预算，界面层看到的 `policy8` 上限由内核 qos 决定（338 MHz）。
+
+### 6. 踩到的坑：不要把 `cpufreq-dt-order.service` 拉进 multi-user 的单元
+
+第一版 `gemini-power-guard.service` 写了 `Wants=/After=cpufreq-dt-order.service`
+（想让它等 cpufreq 就绪），结果开机从 **11.7 s 变成 47 s**：`cpufreq-dt-order` 是 oneshot，
+里面 `for i in $(seq 1 90); do [ -e /sys/bus/platform/drivers/mt6797-a72-preflight/a72-power ]`
+最多 sleep 90 s，一旦被多用户目标拉进来（而不是被自己的 timer 在 50 s 拉起），
+就整段压在关键路径上（实测 38.8 s）。
+
+正确写法：**只保留 `Restart=always` + `RestartSec=10`**，policy 不存在时程序自己退出，
+由 systemd 循环重试直到 `cpufreq-dt-order.timer` 把 cpufreq-dt 装好（实测重启 4 次后稳定，
+开机 11.65 s 不变）。同理：任何 `Type=oneshot` 且内部会 sleep/等设备的单元都别写进
+`Wants=`，要写就用 timer。
+
+另外 `arm_pmu_device_probe()` 对 `-EPROBE_DEFER` 不再打 `failed to probe PMU!`
+（原来每次延迟探测重试都刷一条 err，开机十几条）。

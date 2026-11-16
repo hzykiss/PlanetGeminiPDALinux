@@ -641,7 +641,7 @@ if [ -d /tools/device ]; then
 	cp -a /tools/device/. "$ROOT/tmp/device-src/"
 	chmod -R a+rX "$ROOT/tmp/device-src"
 else
-	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版 lid-state/input-activity"
+	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版 lid-state/input-activity/power-guard"
 fi
 
 # GUI/皮肤是纯文件拷贝，任何构建（含 REUSE）都必须刷新一次：
@@ -673,7 +673,8 @@ for pair in "gemini-fm-audio.c:/usr/local/bin/gemini-fm-audio" \
 done
 # 设备侧 C 小工具：同样"源文件比装好的二进制新就重编"
 for pair in "gemini-lid-state.c:/usr/local/bin/gemini-lid-state" \
-            "gemini-input-activity.c:/usr/local/bin/gemini-input-activity"; do
+            "gemini-input-activity.c:/usr/local/bin/gemini-input-activity" \
+            "gemini-power-guard.c:/usr/local/bin/gemini-power-guard"; do
 	src=${pair%%:*}; dst=${pair##*:}
 	[ -f "/tmp/device-src/$src" ] || continue
 	[ -x "$dst" ] && [ "$dst" -nt "/tmp/device-src/$src" ] || stale=1
@@ -681,6 +682,7 @@ done
 [ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && [ "$stale" = 0 ] && \
 	[ -x /usr/local/bin/gemini-fm-audio ] && [ -x /usr/local/bin/fm ] && \
 	[ -x /usr/local/bin/gemini-lid-state ] && [ -x /usr/local/bin/gemini-input-activity ] && \
+	[ -x /usr/local/bin/gemini-power-guard ] && \
 	[ -x /usr/local/bin/gemini-radio ] && [ -f /usr/local/bin/gemini-radio-skins.py ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	gcc make pkgconf git dbus-glib >/dev/null
@@ -755,7 +757,7 @@ if [ -d /tmp/device-src ]; then
 		[ -x "/usr/local/bin/$t" ] || echo "warning: $t 编译失败，镜像里没有它" >&2
 	done
 else
-	echo "warning: /tmp/device-src 不存在，跳过 C 版 lid-state/input-activity" >&2
+	echo "warning: /tmp/device-src 不存在，跳过 C 版 lid-state/input-activity/power-guard" >&2
 fi
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
