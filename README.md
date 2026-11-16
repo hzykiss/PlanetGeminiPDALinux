@@ -7,17 +7,16 @@
 而不是研究快照：内核、rootfs、initramfs、刷机包、桌面、调试通道全部可复现，
 并且每一项适配都记录实测证据。
 
-> **一句话状态（2026-11-03）**：内核、显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、
-> 扬声器+麦克风（PipeWire）、电池/充电、SD 卡、8×A53 + 2×A72、cpufreq、热节流、
-> **2.4 GHz + 5 GHz WiFi**、经典蓝牙 + BLE 扫描、SSH/USB 调试通道都已验证可用；
-> 桌面已跑到 **KDE Plasma（中文 + fcitx5）/ Kali XFCE / niri / Hyprland / XFCE /
-> NextKDE（Quickshell shell，主机交叉编译预装）**，
-> 2160×1080 横屏、RDP 与截图可用；**休眠已可用（s2idle，合盖真休眠；SPM 深睡为实验开关）**，仍缺 cpuidle 深睡、
-> BLE 配对连接、
-> 蜂窝基带/GPS/摄像头。**整块键盘（含 Esc 与 Fn 层）已全部实测通过**。
+> **一句话状态（2026-11-16）**：内核已升到主线 **stable v7.3.4**（Gemini 支持整体移植），
+> 显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、扬声器+麦克风、电池/充电、SD 卡、
+> **8×A53 + 2×A72 三簇全开**、cpufreq、热节流、**2.4/5 GHz WiFi**、经典蓝牙 + BLE 扫描、
+> **音频、FM 收音、摄像头、JPEG 与 H.264/HEVC/VP9 硬解**、GNSS（有测量无定位）、
+> **s2idle 合盖休眠**、SSH/USB/RDP 调试通道全部在新内核上复测通过；
+> 桌面跑 **KDE Plasma（中文 + fcitx5）**，另有 Kali XFCE / niri / Hyprland / XFCE / NextKDE。
+> 设备侧适配体检脚本 `tools/device-acceptance-check.sh` 在当前镜像上 **129 项全 OK、0 FAIL**。
 >
-> 两套可刷镜像：`make arch-x25-spflash`（Arch，KDE 桌面）、`make kali-image`（Kali
-> NetHunter + XFCE）。设备侧工具 `gemini-config` 提供 raspi-config 风格的开关界面。
+> 两套可刷镜像：`make rootfs-kde` / `make arch-x25-spflash`（Arch，KDE 桌面）、
+> `make kali-image`（Kali NetHunter + XFCE）。设备侧 `gemini-config` 提供 raspi-config 风格开关。
 
 ---
 
@@ -25,15 +24,17 @@
 
 | 项目 | 实测值 |
 | --- | --- |
-| 内核 | `7.3.4-gemini-g<sha12>`（`linux-gemini` 树 + **32 个本工程补丁**，另有一份权威 DTS） |
-| 启动 | **kernel 1.88 s + userspace 10.5 s ≈ 12.4 s** 到 multi-user |
+| 内核 | `7.3.4-gemini-g<sha12>`：主线 **stable v7.3.4** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5） |
+| 启动 | **kernel 2.07 s + userspace 11.56 s ≈ 13.6 s** 到 multi-user（A 机 7.2.9 同口径 13.7 s） |
+| 适配体检 | `tools/device-acceptance-check.sh`：**129 项 OK / 0 WARN / 0 FAIL**（显示/键盘/音频/FM/相机/硬解/GNSS/电量/CPU 三簇/GPU/休眠/网络/内核配置） |
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
-| 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略） |
+| 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略，`policy0/4/8`；A72 由 fail-closed 的 admission 计划上线，见 §5.1） |
+| GPU | panfrost（Mali-T880），devfreq 238–**442.5 MHz**（`gemini-gpu-freq` 夹上限：本板 GPU 时钟父频只到 500.5 MHz，520 档实测掉帧翻倍并触发 bus fault） |
 | 温度 | 空闲 SOC 46–48 ℃，10 核满载 90 s → 57 ℃，无报错 |
 | 显示 | 1080×2160（DRM/DSI + PWM 背光），fbcon `rotate:3`；两种面板自动识别：NT36672 / SSD2092，见 [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) |
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
-| 音频 | `mt6797-mt6351`；两台设备刷 `#99`（2026-10-30）后 PipeWire 走 `s24-32le`，扬声器不再爆音；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 用 S24_LE（S32 采集/播放都是坏的，见 patch 0028/0029），Speaker+Mic 端点 |
-| 媒体 | JPEG 硬解/硬编（`mtk-jpeg`，patch 0030 修好 M2M drain）+ **H.264/HEVC/VP9 硬解已跑通**（`mt6797-vdec` + VA-API，1080p 输出与软解逐字节相同，CPU 5.7 核→0.9 核）；`tools/gemini-media-check.sh` 可复测 |
+| 音频 | `mt6797-mt6351`；两台设备刷 `#99`（2026-10-30）后 PipeWire 走 `s24-32le`，扬声器不再爆音；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 用 S24_LE（S32 采集/播放都是坏的，相关改动见归档的 0028/0029），Speaker+Mic 端点 |
+| 媒体 | JPEG 硬解/硬编（`mtk-jpeg`，M2M drain 已修）+ **H.264/HEVC/VP9 硬解已跑通**（`mt6797-vdec` + VA-API，1080p 输出与软解逐字节相同，CPU 5.7 核→0.9 核）；`tools/gemini-media-check.sh` 可复测 |
 | 电池 | `bq25890` 充电器 + `mt6351-fuel-gauge` 电量（gemini-pda-mainline 的方案：counter + OCV、学满充/学内阻，power supply 名 `battery`） |
 | WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
@@ -60,10 +61,20 @@ make bootimg-gemini       # → out-gemini/gemini-boot.img
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
 make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland / xfce / nextkde）
 make arch-x25-spflash     # → out-gemini/gemini-archlinux-x25-wifi-spflash.zip
+                          #   ⚠️ 该目标把 p29 缩到 P29_SIZE=3G，而现在的 rootfs 已用约 4.7 GB，
+                          #   要出包得先 P29_SIZE=5G（日常直接用 rootfs 镜像刷机，不必打包）
 make arch-x25-spflash-nextkde  # NextKDE 版本：rootfs + 主机交叉编译 + 打包
 make rootfs-repack        # 只把改过的 rootfs 树重新打成 ext4 镜像（不重建 rootfs）
 make kali-image           # → out-kali/gemini-kali.img（Kali NetHunter + XFCE）
 ```
+
+内核源码树是 **`sources/linux-gemini`**（本地移植树，自带 git 历史，不入库）：
+`make prepare-gemini` 只做"装板级 DTS + 电池 dtsi + DTS 去重 + 生成 config + 断言 CONFIG"，
+**不再逐个套用 `patches/kernel` 里的补丁**（那些已归档，见 §5）。内核版本名取自这棵树的
+HEAD 提交号（`7.3.4-gemini-g<sha12>`），所以**换了提交就要重装 `/usr/lib/modules/<krel>`**，
+否则摄像头/JPEG/VDEC/keyd/WiFi 会表现为"全坏"（其实是模块没装）。
+
+`sources/linux-gemini` 丢了的话照 [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) 重建。
 
 `make kernel-gemini` 每次都会把 `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 整份装进
 内核树——**改 DT 只改这个文件**，不要再去动那些老的 dts 补丁。
@@ -146,31 +157,72 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 
 ---
 
-## 3. 设备上的工具（`/usr/local/bin/gemini-*`）
+## 3. 设备上的工具（`/usr/local/bin/gemini-*`，共 70 个）
+
+**配置与总览**
 
 | 命令 | 作用 |
 | --- | --- |
-| `gemini-health` | 一屏概览：系统/电源/温度/网络/蓝牙/存储/告警 |
-| `gemini-audit` | 逐子系统 `[ok]/[partial]/[missing]` 清单 + "未移植"列表 |
-| `gemini-battery` | 电量摘要；`--watch`；`--limit-voltage/--limit-charge/--limit-input` |
-| `gemini-bt` | `load / unload / power on\|off / scan / status`（经典 + BLE 扫描） |
-| `gemini-audio` | `status / speaker / headphone / test / record` |
-| `gemini-cpufreq` | `show / set <gov> / max <kHz>` |
+| `gemini-config` | raspi-config 风格的 whiptail 界面：SSH / 蓝牙 / WiFi / 校时 / 传感器 / 大核 / CPU 全频段 / GPU 高频 / 视频硬解 / 电池档位 / 天线模式 / 触摸板模式 / 合盖设置 / SD 卡速度 / TF 卡 / 编译并发。**空格切换、回车应用、Esc 返回**；`nonint do_<f> 0\|1` 可脚本化 |
+| `gemini-info` / `gemini-health` / `gemini-audit` | 一屏概览 / 电源温度网络存储告警 / 逐子系统 `[ok]/[partial]/[missing]` 清单 |
+| `gemini-image-patches` | 包内补丁（xkb 四键、portal、KSplash）的幂等重打器，`--check` 给结论；pacman 升级后由 hook 自动调用 |
+
+**电源 / 合盖 / 休眠**
+
+| 命令 | 作用 |
+| --- | --- |
+| `gemini-battery` / `gemini-battery-profile` | 电量摘要（`--watch`）；原厂 3.85 V / 副厂 3.7 V 电芯档位（充电终止电压） |
+| `gemini-charge-guard` | 充电温度闸门：电池 ≥45 ℃ 降输入/充电电流与终止电压，回落自动恢复 |
+| `gemini-cpufreq` | `show / set / max / full / eco / perf / apply`（三簇 schedutil） |
+| `gemini-gpu-freq` | `boost / stock / apply / status`；`boost` 把 devfreq 夹在 **442.5 MHz** 上限 |
+| `gemini-a72-online` | 上线 cpu8/9（fail-closed 计划通过才做；开机自动） |
+| `gemini-suspend` | s2idle：`status / check / enter [秒] / test / verify / guard / bail-cancel`（RTC 唤醒 + 看门狗 + 醒后兜底三道保险） |
+| `gemini-deep-suspend` | vendor SPM `mem` 深睡（实验开关 `liddeep`，默认关） |
+| `gemini-lid-power` / `gemini-lid-watch` | 合盖动作（锁键盘 → 背光 0 → 真休眠循环）与 SW_LID 事件守护（含 5 s 轮询兜底） |
+| `gemini-idle-dim` | 空闲 300 s 只关背光（不走 DPMS，避免 mtk-drm 冻帧），有输入/抑制锁/RDP 立即恢复 |
+| `gemini-display-wake` / `gemini-display-watch` | 唤醒后补一次 `SimulateUserActivity`；每次唤醒存背光/dpms/DSI 日志/截图，黑屏三类一眼可分 |
+| `gemini-mem-tune` / `gemini-swapfile` / `gemini-fstrim` | 冷页压进 zram（目标 34 %）、4 GiB swapfile、避开开机 I/O 的 fstrim 推迟 |
+
+**音频 / 收音 / 媒体 / 摄像头**
+
+| 命令 | 作用 |
+| --- | --- |
+| `gemini-audio` | `status / speaker / headphone / auto / antenna / test / record / verify`（路由走 6 个最小 alsactl state 文件，20–50 ms） |
+| `gemini-audio-jack` | `alsactl monitor` 事件驱动，插拔/被改开关后 ≤2 s 重跑 `gemini-audio auto` |
+| `fm` / `fmscan` / `gemini-fm-audio` / `gemini-radio` / `gemini-fm-tray` | FM 调谐（fmtools）、软件回环桥、GTK 界面、托盘图标 |
+| `gemini-vdec` | 硬解开关：`on/off/status`（卸载后 ffmpeg/mpv 自动退回软解） |
+| `gemini-camera` | 前摄预览/拍照（V4L2 + 去马赛克/白平衡，约 20 fps，存 `~/图片/GeminiCamera/`） |
 | `gemini-brightness` | 背光百分比（`60`、`+10`、`-10`） |
-| `gemini-a72-online` | 上线 cpu8/9（预检就绪才做；开机自动执行） |
-| `gemini-loglevel` | `quiet / verbose / status`：内核日志是否上屏 |
-| `gemini-time-sync` | 校时：HTTP `Date:` 头 + 状态文件/单调时钟兜底（本网络封了 UDP/123、RTC 没电池）；`--status`/`--check`/`--force` |
-| `gemini-wifi-power` | WiFi 省电状态（驱动未实现，仅报告） |
-| `gemini-wifi-recover` | 唤醒/开盖后把消失的 wlan0 逐级救回来：等待自愈 → 重载 `mt6797-wifi` → 连 CONSYS 一起 reload；网卡在却 40 s 连不上也会升级为重载驱动；`--status` 只看现状，配置 `/etc/gemini/wifi-recover.conf` |
-| `gemini-wifi-watch` | WiFi 看门狗（`gemini-wifi-watch.timer`，每 90 s）：网卡在但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；网卡整个不见则直接交给它。`touch /etc/gemini/no-wifi-watch` 可关 |
-| `gemini-keymap` | `gb / us` 控制台键盘切换 |
-| `gemini-config` | raspi-config 风格的 whiptail 界面（ssh/bt/wifi/校时/传感器/大核/CPU 全频段/GPU 高频/音频唤醒/触摸板模式）：**空格**切换、回车应用、Esc 返回；`nonint do_<f> 0\|1` 可脚本化 |
-| `gemini-output-rotate` / `gemini-display-scale` | 面板转 90°（labwc/XFCE 用）与缩放（`1.5` 等），存 `~/.config/gemini-display.conf` |
 | `gemini-screenshot` | 截图（Fn+R 调它）：找 seat0 用户 → Spectacle D-Bus，非 KDE 回落 `grim` |
+
+**网络 / 存储 / GNSS**
+
+| 命令 | 作用 |
+| --- | --- |
+| `gemini-wifi-mac` / `gemini-wifi-start` | 按 eMMC 序列号派生固定 MAC（出厂没烧，否则每次重启都换 IP）；CONSYS 侧起网 |
+| `gemini-wifi-recover` | 唤醒/开盖后逐级救回 wlan0：等待自愈 → 重载驱动 → 连 CONSYS 一起 reload；网卡在却 40 s 连不上也升级；`--status` 诊断 |
+| `gemini-wifi-watch` / `gemini-wifi-bestap` | WiFi 看门狗（每 90 s）与"同 SSID 有更强 AP 就重连"（驱动没有 CQM/漫游） |
+| `gemini-usb-addr` / `gemini-usb-gateway` | 运行期 USB 重新枚举后补 `usb0` 地址与默认路由（否则 SSH 断） |
+| `gemini-rdp` / `gemini-rdp-certgen` | kRDP 服务开关（默认关）与自签证书生成，Windows 客户端要关 NLA |
+| `gemini-sd-speed` / `gemini-tfcard` | microSD 档位（`auto/sdr104/sdr50/hs50/dt`，带卡身份缓存）；TF 卡自动挂载/格式化 |
+| `gemini-gnss` / `gemini-gnssd` / `gemini-gnss-nmea` / `gemini-gnss-tray` | GNSS 上电与 DSP 引导、每秒测量帧、NMEA 喂给 GeoClue、托盘图标 |
+
+**系统 / 会话 / 调试**
+
+| 命令 | 作用 |
+| --- | --- |
+| `gemini-time-sync` | 校时：HTTP `Date:` 头 + 状态文件/单调时钟兜底（本网络封 UDP/123、RTC 没电池）；`--status/--check/--force` |
+| `gemini-bt` | `load / unload / power on\|off / scan / status / ensure`（经典 + BLE） |
+| `gemini-loglevel` / `gemini-keymap` | 内核日志是否上屏；控制台键盘 `us/gb` |
+| `gemini-output-rotate` / `gemini-display-scale` / `gemini-kde-rotation` | 面板转 90°、缩放、KDE 会话内的旋转纠偏；存 `~/.config/gemini-display.conf` |
 | `gemini-touchpad-check` | 触摸屏绝对/相对模式判定（`gemini-touchpad.service` 的 `ExecCondition`） |
+| `gemini-scale-guard` | KDE 分数缩放护栏（坏值会导致黑屏，冷却后自动回退） |
 | `gemini-session-type` / `gemini-session-guard` | X11/Wayland 会话切换与看门狗（X11 目前不可用） |
-| `gemini-usb-gateway` | 给 USB gadget 侧配默认路由（`10.15.x.x → .1`，metric 1000） |
-| `gemini-flash-boot` | 把 `/boot/gemini-boot.img` 写到 `recovery` 槽 |
+| `gemini-lid-state` / `gemini-input-activity` | **C 实现**（原 Python）：读 SW_LID 状态（27 ms/次）与"有真实输入"检测（RSS 1.4 MB） |
+| `gemini-boot-boost` | 开机把三簇钉 `performance` 撑过 plasmashell 启动，随后交回 schedutil |
+| `gemini-libs-preload` / `gemini-bootlog-push` / `gemini-pstore-forward` / `gemini-forward-early-log` | 预热热库、开机日志推送、pstore 转发、早期日志补发 |
+| `gemini-remote-exec` | USB 线侧免 ssh 的救援通道（`2222`，一行一条 `bash -c`） |
+| `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-build-module` / `gemini-kos-wait` / `gemini-nextkde` / `gemini-powermenu` / `gemini-fg-log` / `gemini-bootlog-push` | 首启扩分区、把 boot 镜像写 recovery 槽、编外部模块、NextKDE 会话等待、关机菜单等杂项 |
 
 ---
 
@@ -181,61 +233,47 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 - **pstore**：普通重启后下一轮开机自动把上一轮 `console-ramoops` 发给宿主机
   （`gemini-pstore-forward`），也可在设备上直接 `cat /sys/fs/pstore/console-ramoops-0`；
 - **串口**：`ttyS0,921600n8`（左侧 USB 口切 UART，见 [docs/SERIAL.md](docs/SERIAL.md)）；
-- **initramfs shell**：`nc 10.15.19.82 2323`（A）/ `nc 10.15.20.83 2323`（B），switch_root 后仍可用。
+- **initramfs shell**：`nc 10.15.19.82 2323`（A）/ `nc 10.15.20.83 2323`（B），switch_root 后仍可用；
+- **适配体检**：`tools/device-acceptance-check.sh`（scp 到设备后 `bash /tmp/…` 跑）逐项验证
+  显示/键盘/音频/FM/相机/JPEG/VDEC/GNSS/WiFi 参数/电量计/CPU 三簇/GPU 上限/休眠/网络/内核
+  CONFIG/命令在位，输出 `[OK]/[WARN]/[FAIL]` 与汇总 —— **换内核或重刷镜像后第一件事就是跑它**。
 
 手册：[docs/NETCONSOLE-DEBUG-CN.md](docs/NETCONSOLE-DEBUG-CN.md)。
 
 ---
 
-## 5. 本工程的内核补丁（`patches/kernel/`）
+## 5. 内核改动放在哪（`sources/linux-gemini` + `patches/kernel-archive/`）
 
-| 补丁 | 解决的问题 |
+2026-11-16 内核升级到主线 **stable v7.3.4** 之后，内核改动不再以"构建时逐个 patch"的形式存在：
+
+| 东西 | 位置 |
 | --- | --- |
-| `0001-netconsole` | 把 NETCONSOLE 移出 NET_CORE 菜单守卫，不必编整个网络栈 |
-| `0002-mt6797-wifi RSN` | wpa_supplicant 2.12 的 RSN IE 同时声明 PSK + PSK-SHA256，驱动只接受 1 个 → 连不上任何 WPA2 |
-| `0003-mt6797-wifi assoc IEs` | 容忍但不转发厂商 IE（WMM），否则关联请求被驱动白名单拒绝 |
-| `0004-mt6797-dvfsp probe` | 45 s 的 late 采样不再阻塞 probe，开机 46 s → 1.9 s |
-| `0005-i2c6` | handoff 未就绪时 `-EPROBE_DEFER`，而不是整轮启动都不可用 |
-| `0006-dts: DRM at boot` | 去掉 `mediatek,drm-on-demand`，让 DRM 在 logo 数据释放前注册 → 企鹅可见 |
-| `0007-clk / cpu-sram` | DVFSP 未就绪时改为延迟，配合用户态补探恢复 cpufreq |
-| `0008-mt6797-wifi RSSI` | 固件关联后不再上报 beacon，RSSI 改由数据帧刷新 |
-| `0009-AFE 单组件` | 拆成两个组件注册造成 `CPU DAI DL1 not registered` |
-| `0010-mt6797-wifi 5 GHz` | 带 DS Parameter Set 的 5 GHz beacon 被丢 → 5 GHz 扫描/关联可用 |
-| `0011-mt6797-wifi RX backlog` | 有界 RX 积压续跑（`rx_work` 重挂），吞吐前提 |
-| `0012-mt6797-wifi WMM/HT/A-MPDU` | WMM/QoS + HT20/HT40 + 接收 A-MPDU，速率 46/29 Mbit/s |
-| `0013-panel: SSD2092` | 第二种 LCM（SSD2092），按 `/chosen/atag,videolfb` 运行时选描述符，一个镜像两台机器都出图 |
-| `0014-mtk-dsi 恢复` | PHY 重新武装 + 启用后 300 ms 重启一次视频流，附 `mtk_dsi_regs` |
-| `0015-console 字体` | 把 Terminus 12x24 编进内核（`fbcon=font:TER12x24`），180×45 网格 |
-| `0017-touch: SSD20xx` | Solomon SSD20xx 驱动（第二种 LCM 的触摸），新驱动 + Kconfig/Makefile |
-| `0018-dts: 关加速度计` | 否则 KWin 跟姿态转屏，横屏保不住 |
-| `0019-dts: 关环境光` | 亮度手动（传感器留着给 `gemini-config` 开关，见 0031） |
-| `0020-dts: eMMC DDR52/HS200` | 应用启动快一截 |
-| `0021-dts: 簇容量` | `capacity-dmips-mhz`，调度器才会用 A72 |
-| `0022-touch: 跳过不存在的控制器` | 两块板都带两个触摸节点，按 `/chosen/atag,videolfb` 跳过没有的那颗（否则共享 EINT 被占死） |
-| `0023-dts: microSD 高速` | SD 高速 50 MHz / 3.3 V（UHS 实测不稳，见 0026） |
-| `0024-mtk-sd 采样/调参` | `mediatek,iocon`/`pad-tune` + debugfs 调参口，找这块板的采样延迟 |
-| `0025-dts: eMMC HS400` | 把 data-strobe 引脚 mux 出来跑 HS400 |
-| `0026-dts: microSD pad` | 时钟引脚、驱动强度、上拉补齐 |
-| `0027-power: 电量/充电` | 电池 health/energy 属性；充电器安全定时器 + ICO |
-| `0073-0077 电量计换主线方案` | MT6351 AUXADC（BATADC/BAT_TEMP）+ `mt6351-fuel-gauge`（counter + OCV、学满充 Q、学内阻 R）；自研 fgadc 的 0036/0037/0039/0044/0046/0050 停用 |
-| `0078-0085 从 gemini-pda-mainline 移植` | 声卡随系统挂起（0655）、memif HDALIGN（0712）、aw8736（0395）、panel 8bpc（0500）、矩阵键盘一次数组读 + ghost filter（0362-0365）、mtk-sd 卡断电窗口（0758）、mtu3 总线 suspend（0632）、musb/phy 卫生（0607/0616） |
-| `0086-0088 Bluetooth 语音 / fusb301 / GNSS 引导` | btcvsd 声卡（CONSYS SRAM ↔ PCM，含上游 0527/0528/0531/0537/0538/0540）；fusb301 状态更新加锁 + sleep PM ops + shutdown 留在 sink（0595/0597/0623/0624/0631）；GNSS 内核从 gnss_dsp_6797.bin 引导 DSP（0636 的做法） |
-| `0089-0105 mmc / PM:EM / 充电器类型 / 视频硬解 / 门控 / WiFi / 音频域 / 相机` | 0774 单块标志复位、0766 EM 只给有 perf domain 的核重试、0685+0717+0765 MT6351 BC1.1 充电器类型（chrdet 中断）、0697+0727-0753 MT6797 stateless 视频解码器（DT 默认关）、0698/0716 只读诊断模块、0099 VDEC 电源域不再沿用 loader 状态 ；0100 关掉 loader 留下的基础设施门控（24 道，SPM 深睡前提）；0101 WiFi 固件重下不进挂起窗口（避免终局 -108）；0102 MT6797 `audio` 域补上 infra 26 MHz 总线时钟（挂起时 SRAM 掉电握手才回得来 ack，之前音频域整个 s2idle 期间都带电） ；0104 hi556 白平衡/翻转控件（seninf 还没走 subdev，先备着）；0105 WiFi 醒后头 10 s 拒绝扫描（`scan_guard_ms`，避免 scan work 摸到坏 HIF 打 -110）|
-| `0106-0113 VDEC 时钟 / SPM mem / WiFi 唤醒 / 摄像头 subdev` | 0106 VDEC `clk_mhz`/`max_clk_mhz` 实验参数；0107 SPM `mem` 驱动（不默认加载）、0108 `mtk_wdt.suspend_keep_running` 可写；0109 WiFi suspend 前等 scan/join 收尾、`bss_parse` 信任 beacon 的 DS/HT 信道；0110 suspend 期间 CCI 不再 fence DVFSP；0111 SPM `stop_at` 分段调试参数；0112 EMI-MPU 受控 reclaim（B 实测深睡醒后 WiFi/BT 恢复、无需重启）；0113 seninf 与 sensor 真正协商格式（1296×972、flip 后 SRGGB10/MBRA 可流） |
-| `0028-AFE: S32 capture` | S32 录音只有几 LSB 噪声 → 不再声明，PipeWire 用 S24_LE |
-| `0029-AFE: S32 playback` | AFE `8_24` memif 把 32-bit 采样变成 3/5/7/9 kHz 镜像 → 扬声器嗡嗡声 |
-| `0030-mtk-jpeg m2m drain` | 补齐 EOS/LAST，MJPEG 硬解/硬编不再只出一帧就卡死 |
-| `0031-dts: 保留传感器` | BMI160/STK3310 留在 DT 里，由 `gemini-config` 决定 bind 不 bind |
-| `0032-dts: Esc 的矩阵格子` | row7 col3–6 四个空格子映射成 `KEY_ESC`。**留作保险**：这台机器的 Esc 实际是 PMIC 电源键（keyd 里拆 tap/hold），补丁对当前硬件无作用 |
+| 当前生效的全部内核改动（驱动、DTS、Kconfig） | `sources/linux-gemini` —— 移植树，自带 git 历史；**不入库**（`sources/` 在 `.gitignore` 里） |
+| 从零重建这棵树的配方（下载/套 delta/解 reject/构建） | [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) |
+| 移植期间的 6 个修正提交（`git am` 可重放） | `patches/kernel-7.3.4/0001..0006-*.patch` |
+| **7.2.9 时代的 113 个补丁（历史，构建不再使用）** | `patches/kernel-archive/` |
+| 板级 DTS（唯一权威，整份覆盖进树） | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` |
 
-DTS 的改法变了（2026-11-03）：`patches/dts/mt6797-gemini-pda-linux-gemini.dts` 是**整份权威
-DTS**，`20-prepare-kernel-gemini.sh` 在打完补丁后把它覆盖进内核树。原因是一打补丁
-（0006、0018…0031、0032）都动 DT，其中几份是照着别的基线写的、hunk 早已对不上，
-树里的 DT 才是真正刷进设备的那份。**以后改 DT 只改这个文件**；补丁里残留的 DT hunk
-只作历史记录。同理，0013/0017/0022/0024/0027 都按当前树重新生成过，保证
-「干净源码 + 补丁 + 权威 DTS」逐字节等于刷机用的树。
+为什么归档：那些补丁的效果**已经全部在移植树里**（树的 git 历史 + `patches/kernel-7.3.4/`
+的六个导出提交），构建时再套一遍既没必要，也会因为 7.3.4 的代码变化产生误判
+（批量重套会把"集成树已有"的代码再插一遍，造成重复定义）。归档保留了每条的原始内容与
+历史，查"当初为什么这么改"或要回退到 7.2.9 时直接翻。
 
-补丁由 `scripts/20-prepare-kernel-gemini.sh` 自动、幂等地应用。
+### 5.1 移植到 7.3.4 时踩到并已修好的东西
+
+| 类别 | 具体 |
+| --- | --- |
+| 上游 API 变更 | `mgmt_tx` 的 cookie 改为**传值**且驱动无法回报；`MMSYS_ROUTE` 多出 fsid/tsid 两个参数（我们 75 条表项名里已含实例号，留空）；`of_drm_get_panel_orientation()` 被删 → 自己解析 DT `rotation`（用 DPI 尺寸猜会变竖屏）；`mt6351-fuel-gauge` 需要 `MODULE_IMPORT_NS("IIO_CONSUMER")` |
+| CPUCAPS 变更 | `HAS_BBML2_NOABORT` 被删、`WORKAROUND_2457168` 不再算能力、`REPEAT_TLBI`→`REPEAT_TLBI_SYNC`、新增 `HAS_BBML3` / `WORKAROUND_NVIDIA_OLYMPUS_1027` |
+| **A72 admission（最隐蔽）** | fork 的 late-CPU 计划是 **fail-closed**：`mt6797_psci.c` 的四张能力表必须与内核位图**逐位相同**、每个能力都要有分类 case。7.3.4 新增的两个能力没进表 → 权重 39≠41 → 计划 -EAGAIN → **两颗 A72 永久离线**，日志只有一行 `arm64-late-cpu-profile: blocked: required evidence is incomplete (proof mask 0x35008)`。现已补齐（`HAS_BBML3` 直接判 absent，`NVIDIA_OLYMPUS_1027` 按 erratum 归 absent） |
+| GPU speed-bin | 同一块板 7.2.9 读成 hw 0x200（type 9），7.3.4 读成 hw 0x1000（type 12）→ OPP 表把 520/610/780/900 MHz 也暴露给 devfreq，但父频只到 500.5 MHz。**OPP 节点不能删**（mtk-scpsys 的 GPU-OPP 白名单逐点校验，删了连 power domain 都不注册），改为 `gemini-gpu-freq` 把 `max_freq` 夹在 442.5 MHz |
+| 重复定义污染 | 批量套补丁时"集成树已有"的代码被再插一遍：`mt6397-core.c`、`mt6797-dai-adda.c`、`font_ter12x24.c`、`mt6797-mt6351.c`（整条 DAI link 重复 → 声卡注册失败、`No soundcards found`）、`mt6797-consys.c`、`rx_metadata.c`、`mt6797-spm-sleep.c`、`ais_join.c`、`matrix_keypad.c`、`data_rx.c`、`radio.c`（6 个函数） |
+| 电量计 | `mt6351-usb-type` 的 BC1.1 检测会重写 `TOP_CKPDN` 的 FGADC 时钟位，而电量计只在 probe 初始化一次 → 开机 20 条 `driver failed to report … -110`、容量 0 %、电压恒 5.4 V。已在电流/电压读路径加"超时 → 重新上电 FGADC → 重试一次" |
+| PMU | 7.3.4 的 A72 PMU 必然 probe 失败（probe 时 A72 还没上线，`smp_call_function_any` 无人可调），所以 `pmu-a72` 标 `disabled`，只保留 A53 的 7 个计数器。**这是本次唯一的 perf 回退**：A72 没有硬件计数/采样，`perf record -e cpu-clock --cpu 8` 之类软件事件仍可用，详见 §7 |
+
+规模对照：7.2.9→7.3.4 上游改了 **13626** 个文件；我们这棵 fork 改了 **988** 个（其中 748 个是
+新增文件、0 删除）；两边同时改到的只有 **74** 个文件 —— 所以移植工作量主体是"把新增文件放进去"，
+真正的合并只在 74 个文件里（16 个 hunk 需要手工解）。
 
 ---
 
@@ -247,13 +285,19 @@ Makefile                      # 构建与刷机入口（make help）
 scripts/                      # 00-deps … 99-status，全部可单独运行
 scripts/rootfs/               # 镜像构建分层：build.sh（公共）+ desktops/<flavour>.sh（各桌面）
 initramfs/init                # watchdog / usb0 / netconsole / pstore / 找根分区
-patches/kernel/               # 111 个内核补丁（见上一节）
+patches/kernel/               # 已清空（见 §5）：内核改动在 sources/linux-gemini 里
+patches/kernel-7.3.4/         # 移植期的 6 个修正提交（git am 可重放）
+patches/kernel-archive/       # 7.2.9 时代的 113 个补丁（历史，构建不再使用）
 patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
 patches/config/               # 内核 config fragment（cmdline 也在这里）
 rootfs/overlay-linux-gemini/  # Arch rootfs 的 /etc、/usr/local/bin、固件、asound.state
-rootfs/desktop-configs/       # 桌面模板：kde / niri / hyprland / xfce / kali，                              #   以及 keyd 的键盘映射和 symbols/gemini
+rootfs/desktop-configs/       # 桌面模板：kde / niri / hyprland / xfce / kali / nextkde，
+                              #   以及 keyd 的键盘映射和 symbols/gemini
 rootfs/overlay/               # 主线 7.3-rc7 路径的 overlay
-tools/                        # 键盘测量/注入、mkbootimg、netconsole、usbfs、qemu-test
+tools/                        # 键盘测量/注入、mkbootimg、netconsole、usbfs、qemu-test、
+                              #   gen-audio-route-states.py、device/（两个 C 工具）、
+                              #   device-acceptance-check.sh（设备适配体检）
+sources/linux-gemini          # 内核移植树（自带 git 历史；.gitignore，不入库）
 nixos-adaptation/             # NixOS 侧已验证配置的参考副本
 docs/                         # 见下
 out-gemini/ out-kali/ out/    # 构建产物（不提交）
@@ -267,8 +311,10 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | --- | --- | --- |
 | **cpuidle / mem 深睡** | 空闲只做 WFI（+BL31 的 SPARK2 retention），没有 cpuidle 省电态；`mem` 深睡也未打通 | 2026-10-27 试过 vendor 的 PSCI idle 状态（`0x0010000`）→ **挂死已回滚**；要更深必须走 SPM(SODI/DeepIdle)，见 `docs/CPUIDLE-CN.md`；2026-11-15 的 0107+0110+0112 已让 `mem` 进入/唤醒并在醒后重新 claim CONNSYS（`gemini-deep-suspend`），B 实测 WiFi/BT 恢复、无需重启；**开盖 EINT 唤醒也已验证**（25 s deep 在 22 s 被唤醒）。`gemini-config` 新增「合盖 SPM 深睡（实验）」`liddeep`，默认关；日常仍用 s2idle，见 `docs/CPUIDLE-CN.md` / `docs/OPTIMIZE-TODO-CN.md` §38/§41 |
 | ~~suspend/resume~~ | ✅ **s2idle 可用**（2026-11-09 打通，2026-11-12 补齐多轮合盖循环）：`echo freeze` 进出正常，RTC 唤醒、硬件看门狗、醒后兜底三道保险；合盖"真休眠"会一直睡到开盖（每轮解绑 mtu3 → 冻 → 绑回，睡醒后等 WiFi 自愈完再睡），**默认开**（"合盖省电"深省电那套 2026-11-12 已整套删除：SoC 停下来以后那些动作多余，且断 WiFi 会偶发丢网卡） | 见 `docs/SUSPEND-CN.md`。**WiFi 在 s2idle 后只能靠驱动自愈，绝不可为了省电 unbind 驱动或 `radio off`**（-108 是终局，只能冷启动）；2026-11-14 晚起音频电源域也能真正断电（补丁 0102，之前每次挂起都报 `Failed to power off domain audio … -110`），并新增 `gemini-wifi-watch` 看门狗兜住"驱动 restart 过之后扫描能用却永远关联不上"的状态；vendor 的 `mem` 深睡已可通过 0107/0110/0112 进入（`gemini-deep-suspend`，实验开关 `liddeep`）；`systemctl suspend` 目标仍 mask，日常统一走 `gemini-suspend` |
-| ~~WiFi 5 GHz~~ | ✅ 已修复（补丁 `0010`）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
-| ~~WiFi 吞吐~~ | ✅ 已修复（补丁 `0011`/`0012`）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，现测 5 GHz **46 / 29 Mbit/s**（RX/TX）、2.4 GHz **47 / 26** | 硬件原始上限 433 Mbit/s（VHT80），但驱动只到 HT40 且固件每帧一次中断（≈4000 帧/s，空口只用到 1/3）→ 现实上限 ~45–50 Mbit/s，发端 A-MPDU 会让 TCP 崩，未启用；见 `docs/WIFI-RATE-CN.md` §8 |
+| ~~WiFi 5 GHz~~ | ✅ 已修复（归档补丁 `0010` 的效果已在树里）：过去所有 5 GHz beacon 因带 DS Parameter Set 被丢，现在扫描/关联/数据通路都正常 | 吞吐见下一行 |
+| ~~WiFi 吞吐~~ | ✅ 已修复（归档补丁 `0011`/`0012` 的效果已在树里）：WMM/QoS + HT20/HT40 + 接收 A-MPDU，现测 5 GHz **46 / 29 Mbit/s**（RX/TX）、2.4 GHz **47 / 26** | 硬件原始上限 433 Mbit/s（VHT80），但驱动只到 HT40 且固件每帧一次中断（≈4000 帧/s，空口只用到 1/3）→ 现实上限 ~45–50 Mbit/s，发端 A-MPDU 会让 TCP 崩，未启用；见 `docs/WIFI-RATE-CN.md` §8 |
+| **A72 硬件 PMU** | `pmu-a72` 标 `disabled`（probe 时 A72 还没上线），只有 A53 的 7 个硬件计数器；`perf stat -e cycles --cpu 8` 报 `No supported events found`，但 `task-clock`/`context-switches`/`perf record -e cpu-clock` 在 A72 上正常。设备功能不受影响（内核与桌面都不用 PMU），只影响我们自己调 A72 的 IPC/cache-miss 分析 | 暂不修：修法要么每次开机留一条 `failed to probe PMU!`（err 级），要么把 A72 上线提前到 SMP 阶段（风险高），见 §5.1 |
+| **A72 能力清单耦合** | 上游每新增一个 `SCOPE_LOCAL_CPU` 能力，都可能让 A72 **静默离线**（fail-closed 计划，不报错不 panic） | 升级内核时必须核对 `arch/arm64/tools/cpucaps` 差异并同步 `mt6797_psci.c` 的四张表；`tools/device-acceptance-check.sh` 会检查 `cpu8/online` |
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
@@ -281,7 +327,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
 | ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | ~~闲置关屏~~ | ✅ 各桌面都关掉"空闲关屏"：DSI 面板不响应 DPMS 关且不灭背光，关屏后画面停在最后一帧（看着像死机） | `docs/DESKTOPS-CN.md` |
-| **上游化** | `patches/kernel/` 里 111 个补丁文件（编号到 0113，含历史备份/重复编号）仍是树外补丁（2 个纯 DTS 已被权威板级 DTS 取代），只有显示/USB/WiFi 之外的部分上游早已有 | `docs/KERNEL-STATUS.md` 是主线路径的基线；当前剩余项见 `docs/OPTIMIZE-TODO-CN.md` §41 |
+| **上游化** | 内核基座已经跟上主线 **stable v7.3.4**（不再是被上游甩开 5 个点发布的 7.2.9），Gemini 支持以"整棵 fork 树"的方式维护；113 个树外补丁已归档 | 后续可随 v7.3.y 点发布滚动；升级检查清单见 §5.1 与 `docs/KERNEL-STATUS.md` |
 
 ---
 
@@ -294,7 +340,8 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/OPTIMIZE-TODO-CN.md](docs/OPTIMIZE-TODO-CN.md) | **待优化 / 待移植清单**（41 节 + 基线实测数据 + 逐条状态；当前剩余项汇总在 §41） |
 | [docs/TODO-CN.md](docs/TODO-CN.md) | **NextKDE 专项待优化清单**（2026-11-05 基线）：键盘轮询、音频栈、sugov、shell 定时器、内存、开机前 3 项；部分已被 0049/32M 等后续改动超越，见文首更新说明 |
-| [docs/KERNEL-STATUS.md](docs/KERNEL-STATUS.md) | 主线 7.3-rc7 路径的驱动支持矩阵（历史基线） |
+| [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) | **7.3.4 移植配方**：下载 stable 树、套 988 文件 delta、解 reject、`git am` 修正补丁、构建与部署顺序（含"改了提交号必须重装模块"的坑） |
+| [docs/KERNEL-STATUS.md](docs/KERNEL-STATUS.md) | 内核支持矩阵 + 升级史（7.2.9 → 7.3.4 的移植方法、API 变更、重复定义清单、A72/GPU/PMU/电量计四笔修正、回退路径） |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | 硬件与引导要点（分区、PMIC、键盘、面板） |
 | [docs/BOOT-TIME-CN.md](docs/BOOT-TIME-CN.md) | 46 s → 1.9 s 的完整分析、VT 日志开销、logo/console 细节 |
 | [docs/BTCVSD-CN.md](docs/BTCVSD-CN.md) | 蓝牙语音 btcvsd：CONSYS SRAM ↔ PCM、DT 节点、五个上游修整、声卡验证 |
@@ -348,5 +395,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
   对照笔记见 [docs/IXOO-REFERENCE-CN.md](docs/IXOO-REFERENCE-CN.md)；
 - Gemian / postmarketOS / Planet 社区提供了设备信息与早期引导资料；
 - 本工程新增：Arch/Kali rootfs 与刷机包、桌面与中文输入、键盘逐键实测与 keyd Fn 层、
-  `gemini-config`、触摸板模拟、netconsole/pstore 调试链路，以及 32 个针对
-  wpa_supplicant 2.12 / DVFSP 门控 / AFE 组件 / DSI 恢复 / 启动耗时的修复。
+  `gemini-config`、触摸板模拟、netconsole/pstore 调试链路，以及一整套针对
+  wpa_supplicant 2.12 / DVFSP 门控 / AFE 组件 / DSI 恢复 / 启动耗时 / 视频硬解 / FM /
+  摄像头 / 电量计 / A72 admission 的修复（现在都收在 `sources/linux-gemini` 这棵移植树里，
+  配方与移植期补丁见 §5）。
