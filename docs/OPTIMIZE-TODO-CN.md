@@ -2459,3 +2459,14 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   `mt6797.dtsi` 里 `pmu-a72` 不再是 disabled（PPI7 用 GIC 分区 PPI 区分两簇）。
 - 开机 13.37 → 11.68 s（battery-profile / time-sync 改 `Type=exec`，`gemini-config apply`
   去掉 fork 与重复写文件）。
+- **43.5.1（另一台机器的补充，2026-11-17 00:2x）充电器项已去掉**：两台机器实测
+  `bq25890-charger-0/voltage_now` 都只有 **4.26-4.28 V**（电池 4.27-4.29 V，`ibus`≈0、
+  `Not charging`）——也就是"接着线但根本供不动"。B 机那一口还被 `mt6351-usb-type`
+  判成 **DCP → 3 A**，`50-battery-headroom.conf` 里的 `charger=` 会把 85%×3 A 加进预算，
+  于是 headroom 报 4.56 A、A72 上限被放回 2587 MHz，编译负载一来就硬断电（B 机当晚 5 次）。
+  处置：**两台都去掉了 `charger=`**，预算只按电芯的 `CURRENT_MAX` 算。
+  改后（满电 98-100%）headroom 1.9-2.1 A → 预算 1.2-1.4 A → caps
+  **A 机 338/650/1547、B 机 338/962/1547 MHz**（A72 被钉在最低档）。
+  代价很直白：静态压得很狠，桌面/编译都会慢；真正的第一层现在是 `gemini-power-guard`
+  （看真实电压），所以觉得太慢可以只放松内核这一层（`headroom_uv` 3.6 → 3.5 V、
+  或 `reserve_ua` 700 → 500 mA），**不要**把 `charger=` 加回来（那口电是假的）。

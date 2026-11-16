@@ -3613,7 +3613,16 @@ B 机部署状态（2026-11-16 23:5x，未重刷镜像，直接 scp 二进制 + 
 `gemini-power-guard` active、识别 3 个 policy、假电压自测通过；`battery-headroom` 重新
 modprobe 后不再把充电器算进预算，界面层看到的 `policy8` 上限由内核 qos 决定（338 MHz）。
 
-### 6. 踩到的坑：不要把 `cpufreq-dt-order.service` 拉进 multi-user 的单元
+两台机器都已经对齐到同一份（2026-11-17 00:5x）：A 机���来跑的是**没有重扫**的旧二进制、
+`50-battery-headroom.conf` 里也还留着 `charger=`。实测 A 机的 `VBUS` 也只有 **4.264 V**
+（`usb_type=Unknown [SDP] DCP CDP BrickID`、`limit` 1.5 A、`ibus`≈0、`Not charging`），
+和 B 机同样是"接着线供不动"，所以同样去掉 `charger=`。现在 A：guard（带重扫）active、
+3 个 policy、`headroom 1.91 A → 预算 1.21 A → caps 338/650/1547 MHz`；B：338/962/1547 MHz。
+两台二进制 md5 一致（`b40ebedf…`，对应提交 `61cc678` 的源码）；之后另一台终端在
+中位档（eco）与 base 语义上又做了改进（见 `### 7.` 之前那一节的源码），需重新编译
+后再同步到两台。
+
+### 7. 踩到的坑：不要把 `cpufreq-dt-order.service` 拉进 multi-user 的单元
 
 第一版 `gemini-power-guard.service` 写了 `Wants=/After=cpufreq-dt-order.service`
 （想让它等 cpufreq 就绪），结果开机从 **11.7 s 变成 47 s**：`cpufreq-dt-order` 是 oneshot，
