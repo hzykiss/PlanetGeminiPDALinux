@@ -13,13 +13,16 @@
 | 0016 | `arm_pmu` 对 `-EPROBE_DEFER` 不再打 `failed to probe PMU!` 错误 |
 | 0017 | `battery-headroom` 按当前功耗最大的 policy 降档（不把 A72 砍到 338 MHz） |
 
-重建方法（与 `scripts/20-prepare-kernel-gemini.sh` 一致）：
+重建方法（**两步，缺一不可**）：
 
-```bash
-git -C sources/linux-gemini fetch --tags            # 或从 cdn.kernel.org 取 v7.3.4
-git -C sources/linux-gemini checkout v7.3.4
-git -C sources/linux-gemini am patches/kernel-7.3.4/*.patch
-```
+1. 先按 `docs/KERNEL-7.3.4-PORT-CN.md` 把 `georgewhewell/linux-gemini` 的
+   `gemini-7.2.9` delta（`git diff --binary` 出来的 988 个文件）套到 **v7.3.4**
+   （`GEMINI_KERNEL_BASE=v7.3.4` / `_BASE_SHA=d50d994bffa3`）上，手动合掉 14-16 个
+   `.rej`——**这一步的产物不在本目录里**（它是整棵树的移植，不是补丁）；
+2. 在那棵树上依次 `git am patches/kernel-7.3.4/0001..0017`。
+
+所以本目录的补丁是**相对"已移植树"**的增量，不能直接 `am` 到干净 v7.3.4 上
+（这一点常被误读）。`0001-0017` 全部按顺序 am 完 = 当前 `sources/linux-gemini` 的 HEAD。
 
 刷机用的版本串 = `7.3.4-gemini-g<源码树 HEAD 前 12 位>`，当前是
 `7.3.4-gemini-gb1984488959a`（对应 0017）。
