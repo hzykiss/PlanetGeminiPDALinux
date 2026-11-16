@@ -2448,6 +2448,10 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   新增 `gemini-power-guard`（4 Hz 直接看电压、掉压立即降 A72/A53 上限、回升 2 s 一档），
   与内核 `battery-headroom`（30 s 估算）、`gemini-cpufreq eco`（手动）形成三层。
   A 机实测：8 线程 60 s 最低 3778 mV 不死；真·yay 编 `wiliwili` 全程最低 4084 mV、无 OOM。
+- `gemini-power-guard` 的 base（"用户上限"）**不能取 `scaling_max_freq` 瞬时值**：
+  它是生效值，`freq_qos`（headroom）与 thermal cooling 都会压低，一次热降频就会把上限
+  钉死（实测 338 MHz 且再也不回升）。现在 base 按 `state.conf` 的 `cpu=` 算
+  （full→`cpuinfo_max`，eco→中位档），之后只往上跟到"未压时见过的最大值"。
 - 开关：`gemini-config` 硬件开关组「满载时按电池电压自动限频（防重启）」，
   或 `gemini-config nonint do_powguard 0|1`；彻底不要就 `touch /etc/gemini/no-power-guard`。
 - 换新电芯后：把 `/etc/gemini/power-guard.conf` 的各档电压整体下移（或直接关掉守护），
@@ -2467,6 +2471,11 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   处置：**两台都去掉了 `charger=`**，预算只按电芯的 `CURRENT_MAX` 算。
   改后（满电 98-100%）headroom 1.9-2.1 A → 预算 1.2-1.4 A → caps
   **A 机 338/650/1547、B 机 338/962/1547 MHz**（A72 被钉在最低档）。
+  **2026-11-17 凌晨已修分配顺序**：上游 0785 是"先砍最高容量簇"（=先砍 A72），
+  改成一档一档砍**当前功耗最大**的 policy（同样的预算与最坏值模型）后，A 机满电下是
+  **1131/962/897 MHz**（A72 保住 1.1 GHz，两个 A53 簇各让 5-10%），8 线程 60 s 最低
+  4.22 V、yay 编译最低 4.08 V。想更激进/更保守调 `headroom_uv`（3.6 V）、`reserve_ua`
+  与 `/etc/gemini/power-guard.conf` 的档位表即可，不必改代码。
   代价很直白：静态压得很狠，桌面/编译都会慢；真正的第一层现在是 `gemini-power-guard`
   （看真实电压），所以觉得太慢可以只放松内核这一层（`headroom_uv` 3.6 → 3.5 V、
   或 `reserve_ua` 700 → 500 mA），**不要**把 `charger=` 加回来（那口电是假的）。
