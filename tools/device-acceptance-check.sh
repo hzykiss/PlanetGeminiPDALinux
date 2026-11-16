@@ -61,7 +61,17 @@ chk "plasmashell 在跑" pgrep -x plasmashell
 
 echo
 echo "======== 2. 键盘 / 触摸 / 输入 ========"
-journalctl -k -b -o cat | grep -q "polling mode, interval" && pass "matrix-keypad 轮询模式（自适应）" || warnf "未见矩阵键盘轮询日志"
+journalctl -k -b -o cat | grep -q "row interrupt mode" && pass "matrix-keypad 行中断模式（2026-11-16 起默认）" || {
+	journalctl -k -b -o cat | grep -q "polling mode, interval" && pass "matrix-keypad 轮询模式（自适应；已回退到轮询）" || warnf "未见矩阵键盘模式日志"
+}
+# 2026-11-16：行中断修好之后，空闲时 i2c-6 应该几乎不动（轮询模式是 ~940 次/秒）
+I2C1=$(grep -m1 "1101c000.i2c" /proc/interrupts | awk '{print $2}')
+sleep 5
+I2C2=$(grep -m1 "1101c000.i2c" /proc/interrupts | awk '{print $2}')
+if [ -n "$I2C1" ] && [ -n "$I2C2" ]; then
+	D=$((I2C2 - I2C1))
+	if [ "$D" -lt 20 ]; then pass "空闲 i2c-6 中断 5 s 内 +$D（行中断）"; else warnf "空闲 i2c-6 中断 5 s 内 +$D（轮询？）"; fi
+fi
 [ -e /sys/module/matrix_keypad/parameters/poll_override ] && pass "poll_override 参数可用（$(pval matrix_keypad poll_override)）" || bad "poll_override 参数缺失"
 journalctl -k -b -o cat | grep -q "keyboard-matrix" && pass "键盘设备已注册" || bad "键盘设备未注册"
 chk "keyd 运行" systemctl is-active keyd
