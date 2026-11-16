@@ -3654,6 +3654,13 @@ A72 一路压到 **338 MHz**（两核最小值），而两个 A53 簇照样满�
 （qos/thermal 只会降不会升，所以最终会收敛到用户真正设的上限）。
 同时记住"上次写进 sysfs 的值"，避免 qos 一直压着时每 250 ms 重复写同一个数。
 
+**⑤ 交付物**：内核提交 `b19844889` → 版本串 `7.3.4-gemini-gb1984488959a`
+（`make kernel-gemini` 1m44s，0 错误），`out-gemini/gemini-boot.img` 已刷 A 机，
+`/usr/lib/modules/` 只留这一个目录；`make rootfs-repack` 重出 6.0 GiB linux 分区镜像，
+`make manifest-check` / `manifest-check-rootfs` 都过。A 机实测：开机 11.58 s、
+`running`、0 failed、内核 err 0 条、caps `1131/1092/1014 MHz`、8 线程 60 s 最低 4.22 V、
+真·yay 编 wiliwili（332 目标 / -j4 / 约 40 min）最低 4.08 V 未断电。
+
 **④ 两台设备已对齐**：B 机（另一台终端 2026-11-17 00:5x 做的）与本机在 conf（去掉
 `charger=`）、单元（去掉 `Wants=/After=cpufreq-dt-order`）、`gemini-config` 上同 md5；
 本文第 6 节的 `338/962/1547 MHz` 是"只改 conf"时的扩建值，按 ① 改完顺序后实测
