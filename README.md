@@ -1,7 +1,7 @@
 # plant-gemini-pda-linux
 
 在 **Planet Computers Gemini PDA**（联发科 MT6797 / Helio X27）上运行
-**Arch Linux ARM + `linux-gemini 7.2.9` 内核**的移植工程。
+**Arch Linux ARM + `linux-gemini 7.3.4（本地移植树）` 内核**的移植工程。
 
 本工程的目标是"能日常用的 Linux 设备"（现在是一台跑 KDE Plasma 的中文口袋电脑），
 而不是研究快照：内核、rootfs、initramfs、刷机包、桌面、调试通道全部可复现，
@@ -25,7 +25,7 @@
 
 | 项目 | 实测值 |
 | --- | --- |
-| 内核 | `7.2.9-gemini-da921x-lkro`（`linux-gemini` 树 + **32 个本工程补丁**，另有一份权威 DTS） |
+| 内核 | `7.3.4-gemini-g<sha12>`（`linux-gemini` 树 + **32 个本工程补丁**，另有一份权威 DTS） |
 | 启动 | **kernel 1.88 s + userspace 10.5 s ≈ 12.4 s** 到 multi-user |
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
 | 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略） |
@@ -53,7 +53,7 @@
 
 ```bash
 make deps                 # 主机依赖（clang/lld、cpio、docker…）
-make sources-gemini       # 拉取并锁定 linux-gemini 7.2.9
+make sources-gemini       # 拉取并锁定 linux-gemini 7.3.4（本地移植树）
 make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img

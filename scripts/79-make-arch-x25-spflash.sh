@@ -80,7 +80,7 @@ out = [header.rstrip() + '\n']
 out.append('#\n')
 out.append('# Arch Linux ARM on Gemini x25/x27 LinuxOnly layout.\n')
 out.append('# boot (p22), linux (p29) and userdata/p32 are written.\n')
-out.append('# Boot: gemini-archlinux-p22.img (linux-gemini 7.2.9 + initramfs)\n')
+out.append('# Boot: gemini-archlinux-p22.img (linux-gemini 7.3.4 + initramfs)\n')
 out.append('# Root: gemini-archlinux-p29-rootfs.img (Arch Linux ARM, label GEMINIROOT)\n')
 out.append('#\n')
 for b in blocks:
@@ -122,7 +122,7 @@ cat > "$PKG/README-FLASH-CN.txt" <<'TXT'
 
 生成日期: @PACKAGE_DATE@
 适用设备: Gemini PDA x25 / x27，LinuxOnly 分区布局
-内核:     linux-gemini 7.2.9-gemini-da921x-lkro
+内核:     linux-gemini @KVER@
 系统:     Arch Linux ARM (aarch64)
           NetworkManager / wpa_supplicant / MT6797 WiFi
           Gemini 控制台键盘 (gemini-gb / gemini-us)
@@ -391,7 +391,7 @@ MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH_BOOT-ONLY.txt，只勾选 boot，
   - journalctl -u gemini-wifi.service -b
   - 确认 /usr/lib/firmware 下有 WMT_SOC.cfg、WIFI_RAM_CODE_6797、
     ROMv3_patch_1_0_hdr.bin、ROMv3_patch_1_1_hdr.bin
-  - 确认 /usr/lib/modules/7.2.9-gemini-da921x-lkro 存在
+  - 确认 /usr/lib/modules/@KVER@ 存在
   - dmesg | grep -iE 'mt6797|wifi|wmt|consys'
 
 * 启动不了 / root 找不到
@@ -451,7 +451,7 @@ SP Flash Tool package
 
 Built: @BUILT@
 
-Kernel: 7.2.9-gemini-da921x-lkro (linux-gemini tree, gemini_defconfig)
+Kernel: @KVER@ (linux-gemini 7.3.4 本地移植树, gemini_defconfig)
 Kernel cmdline (CONFIG_CMDLINE_FORCE):
   console=tty0 console=ttyS0,921600n8 earlycon maxcpus=8 nokaslr
   loglevel=7 log_buf_len=1M clk_ignore_unused fbcon=rotate:3
@@ -479,6 +479,8 @@ Images:
 Scatter: MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH.txt
   boot/linux/userdata enabled; set userdata is_download:false to keep p32.
 INFO
+KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || echo unknown)"
+sed -i "s|@KVER@|$KVER|g" "$PKG/BUILD-INFO.txt" "$PKG/README-FLASH-CN.txt"
 sed -i "s/@BUILT@/$(date -u +%Y-%m-%dT%H:%M:%SZ)/" "$PKG/BUILD-INFO.txt"
 sed -i "s/@PACKAGE_DATE@/$(date -u +%Y-%m-%d)/" "$PKG/README-FLASH-CN.txt"
 cp "$PROJECT_ROOT/patches/authorized_keys" "$PKG/authorized_keys.txt"

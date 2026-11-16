@@ -31,10 +31,21 @@ ensure_dirs() {
 		 "$MODULES_DIR" "$INITRAMFS_DIR" "$TOOLCHAIN_DIR/bin"
 }
 
+# 内核源码树对应的 git 提交号（12 位）：有 .git 就用 HEAD，否则用 config.env 里钉的
+# GEMINI_KERNEL_SHA。内核版本名里带它，多个构建之间才能一眼区分（见 20-prepare）。
+kernel_scm_rev() {
+	local rev
+	rev="$(git -C "$LINUX_DIR" rev-parse HEAD 2>/dev/null || true)"
+	[ -n "$rev" ] || rev="${GEMINI_KERNEL_SHA:-}"
+	printf '%s' "${rev:0:12}"
+}
+
 kernel_version() {
 	# Resolve the version of the built kernel (uses the kernel Makefile).
-	make -s -C "$LINUX_DIR" ARCH=arm64 O="$PWD/$KERNEL_OUT" kernelrelease 2>/dev/null \
-		|| make -s -C "$LINUX_DIR" ARCH=arm64 kernelrelease
+	# LOCALVERSION= 显式给空值：setlocalversion 在源码树是 git 仓库且带改动时会追加
+	# 一个 "+"，而版本名里已经有提交号了，不需要它。
+	make -s -C "$LINUX_DIR" ARCH=arm64 O="$PWD/$KERNEL_OUT" LOCALVERSION= kernelrelease 2>/dev/null \
+		|| make -s -C "$LINUX_DIR" ARCH=arm64 LOCALVERSION= kernelrelease
 }
 
 require_kernel_source() {

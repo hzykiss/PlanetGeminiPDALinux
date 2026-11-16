@@ -125,3 +125,20 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
   <https://github.com/Jasu/gemini-pda-buildroot>
 - postmarketOS Gemini 设备包（下游 3.18 内核）：
   `device/testing/device-planet-geminipda`
+
+## 2026-11-16：内核升级到主线 stable v7.3.4（本地移植）
+
+原来的内核是 `linux-gemini 7.2.9`（georgewhewell 的 vendor 血统树，钉在 `26d6aadf1023`）。
+这次把它移植到 **mainline stable v7.3.4**（`gregkh/linux` 的 `v7.3.4` 标签 = `d50d994bffa3`）：
+
+| 项 | 内容 |
+| --- | --- |
+| 做法 | `v7.3.4` 全量源码 + 把 7.2.9 相对 vanilla 7.2.9 的 Gemini 支持（988 文件 / +190915 行）当补丁套上去，再套本工程 `patches/kernel/` 与权威 DTS |
+| 规模 | 移植补丁 7.5 MB；其中 748 个是新增文件，**只有 14 个文件出现 reject**（手工合了 16 处） |
+| 三方冲突 | 双方都改过的文件只有 74 个（纯 `git diff` 统计），实际冲突集中在 cpufeature/smp/mtk-sd/vpu/mipi-dsi/pwm/dma-Kconfig/lib-Makefile/hci_sync/MAINTAINERS 等 |
+| 版本名 | **`7.3.4-gemini-g<12 位提交号>`**，提交号来自 `sources/linux-gemini` 的 HEAD（`config.env` 的 `GEMINI_KERNEL_SHA` 是兜底）。`20-prepare-kernel-gemini.sh` 写 `CONFIG_LOCALVERSION`，`lib.sh:kernel_scm_rev()` 取值；构建时传 `LOCALVERSION=` 防止 `setlocalversion` 再追加 `+` |
+| 编译期适配 | `REPEAT_TLBI`→`REPEAT_TLBI_SYNC`、`WORKAROUND_2457168`→`BROKEN_AMU_CONSTCNT`、BBML2 分支删除（上游已移除该能力）、`cfg80211_ops::mgmt_tx` 的 cookie 改传值、`MMSYS_ROUTE` 多了 fsid/tsid 两个参数、上游删掉 `of_drm_get_panel_orientation()`（panel 改为本地读 DT `rotation`）、`MODULE_IMPORT_NS("IIO_CONSUMER")` |
+| 补丁去重 | 有 10 个文件被"fork 已有 + 我们的补丁又打一遍"搞成重复定义（consys 参数、mfd chrdet、ADDA 格式宏、ais_join、radio、data_rx、rx_metadata、spm-sleep、matrix_keypad、font_ter12x24），已逐个去掉重复体 |
+| 实测（B 机 `0x5b3ff93b`） | `uname -r` = `7.3.4-gemini-gc6b7bd46cebf`；`is-system-running=running`、0 failed；WiFi `wlan0 192.168.88.184`、蓝牙 hci0、键盘 keyd + matrix-keypad（自适应轮询日志正常）、触摸、DSI 面板 1080x2160 背光正常、声卡 `mt6797mt6351` 注册 + `speaker-test` 出声、`/dev/gnss0`、`/dev/radio0`、VDEC 模块注册 `/dev/video0`（442 MHz）、`/dev/dma_heap` 正常；内核 err 级只剩 `armv8-pmu pmu-a72: failed to probe PMU!` 与 `debugfs: '11240000.mmc' already exists`（老熟人） |
+| 已知回归 | ① JPEG 硬编硬解与摄像头（seninf/camsv）没有注册 `/dev/video*`：`17003000.jpeg-encoder`/`17004000.jpeg-decoder` 已进 iommu group 但没出节点，seninf 与 `camera@20` 报 `Fixed dependency cycle(s)`；② `pmu-a72` 探测失败（A53 的 `armv8_pmuv3` 正常，perf 可用）；③ `vdec` 在 7.3.4 需要 `gemini-vdec on` 手动加载模块（镜像里默认开的，重刷后正常） |
+| 回滚 | 旧的 7.2.9 树保留在 `sources/linux-gemini-7.2.9`（含已打补丁的源码）；旧 boot 镜像 `out-gemini/gemini-boot.img` 仍可 `81-spft-flash.sh -p boot` 刷回 |

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Prepare the linux-gemini 7.2.9 kernel for the Arch Linux ARM build.
+# Prepare the linux-gemini kernel (mainline stable v7.3.4 + Gemini support)
+# for the Arch Linux ARM build.
 # Unlike 20-prepare-kernel.sh this does not apply mainline patches or install
 # patches/dts: the linux-gemini tree already contains the Gemini DTS, WiFi,
 # DRM, USB gadget and the rest of the hardware support validated on NixOS.
@@ -331,6 +332,16 @@ for opt in CONFIG_ARCH_MEDIATEK=y CONFIG_MMC_MTK=y CONFIG_MTK_PMIC_WRAP=y \
 done
 if grep -qx 'CONFIG_CMDLINE_EXTEND=y' "$f"; then
 	die "CONFIG_CMDLINE_EXTEND is still enabled; Arch cmdline would be appended"
+fi
+
+# 版本名带源码树提交号：7.3.4-gemini-g<sha12>。gemini_defconfig 里那个
+# "-gemini-da921x-lkro" 是历史遗留，会被这里覆盖（LOCALVERSION_AUTO 保持关闭，
+# 否则树上有补丁时会变成 -dirty）。
+rev="$(kernel_scm_rev)"
+if [ -n "$rev" ]; then
+	"$LINUX_DIR/scripts/config" --file "$f" --set-str LOCALVERSION "-gemini-g$rev"
+	make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" olddefconfig </dev/null
+	log "kernel localversion: -gemini-g$rev (源码树 HEAD)"
 fi
 
 log "kernel configuration ready: $f"
