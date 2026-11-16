@@ -3469,3 +3469,108 @@ policy 的 possible CPU 返回 `-EPROBE_DEFER`。A72 开机离线/晚上线时�
   6 线程满载不再掉电；A72 上限由 headroom 决定（满电 1131-1378 MHz）；
 - Caps Lock 触发器与指示灯联动正常；
 - 亮度 0/1023 往返、GPU、音频、WiFi、蓝牙、VDEC、摄像头均无回归。
+
+## 2026-11-16 深夜：A72 PMU、开机再省 1.7 s、以及「编译时机器重启」的定位与保护
+
+这一节是接了用户两个报障/要求：① A72 簇的 perf 计数器；② **yay 编译时随机重启**。
+
+### 1. 「编译时重启」的真因（实测证据链）
+
+现场是 A 机（`0x22da8f3a`），插在 PC 的 USB 口上（BC1.1 判成 **SDP**，输入限流 1.5 A，
+电池 100%、`Not charging`），用 yay 从源码编 `wiliwili`（C++/SDL2，332 个目标、-j4）。
+每 0.5 s 采样一次电池电压/电流/各簇频率，每行 fsync，掉电后也能看到最后几百毫秒。
+
+结论（三条叠加，缺一不可）：
+
+1. **电芯老化**：内阻 ~0.4 Ω。8 个满载线程 60 s 实测 4.20 V → **3.78 V**；
+   之前没有保护时 3-6 个线程 3 s 就把电压拉到 3.58 V 以下，PMIC 欠压**硬断电**。
+2. **充电器帮不上忙**：PC 的 USB 口（SDP）只给 0.5-1.5 A，编译时负载峰值就要 1.5-2 A；
+   而且电量满时 `bq25890` 已经进入"充满"状态（`charge_type=Fast` 但输入电流≈0），
+   负载基本全压在电芯上——`battery/current_now` 在编译期间在 **-300 mA 与 +25 mA 之间来回跳**，
+   就是"输入限流 + 充满终止"两个原因交替。
+3. **断电是硬断电，不是内核崩**：`journalctl --list-boots` 里上一次启动停在半路
+   （没有 `systemd-shutdow`、没有 panic），`/sys/fs/pstore/console-ramoops-0` 里是**本轮**的
+   开场日志（这台机器没有 RTC，pstore 时间戳永远是 2010-01-01，别拿它判断上一次）。
+
+所以"编译时随机重启"= **老化电芯 + 弱电源 + 满载电流** 的欠压断电，不是软件 bug。
+
+### 2. 第三层保护：`gemini-power-guard`（新增，4 Hz 看电压降频）
+
+内核里的 `battery-headroom`（上一节）靠**内阻模型估算**、30 s 才重算一次，对"编译刚开始
+那一秒"没反应；`gemini-cpufreq eco` 又要用户手动切。所以补一个用户态守护：
+
+- `tools/device/gemini-power-guard.c`（编译进 `/usr/local/bin/gemini-power-guard`，
+  静态、RSS 1.4 MB、4 Hz 读 sysfs，CPU 占用 <0.1% 单核）。
+- 档位表 `/etc/gemini/power-guard.conf`，每行 `电压(µV):A72(kHz):A53(kHz)`，
+  默认 6 档：3960 mV 以上不压、3880 → 1885/1800、3800 → 1677/1547、
+  3740 → 1300/1300、3660 → 1000/1000、3600 → 676/800。
+- 采样用最近 3 次的中位数；**掉压立即降档**，回升要稳定 `HOLD_MS`（默认 2 s）才一档一档
+  升回去，避免在阈值上来回抖。
+- 只写 `scaling_max_freq`，而且**目标 = min(硬件最高, 档位, 用户上限 base)**：
+  base 在"没被压过"时跟随 sysfs，所以 `gemini-cpufreq eco` 会被当成新的上限；
+  内核 `battery-headroom` 的 freq_qos 另外再叠一层（两者取小）。
+  换句话说：这个守护**只可能把上限压得更低**，不会把别的机制设的上限抬上去。
+- `gemini-power-guard.service`（`Type=simple`、`Restart=always`、`Nice=-5`）：
+  cpufreq-dt 是开机 ~50 s 才 modprobe 的，policy 还没出现时程序自己退出并由 Restart 重试。
+- `gemini-config` 硬件开关组新增 **「满载时按电池电压自动限频（防重启）」**（`powguard`，默认开），
+  关掉写 `/etc/gemini/no-power-guard` 标记（`do_powguard 0/1`）。
+
+**实测**：
+- 假电压自测（`POWER_GUARD_VBAT_FILE=`）：3.775 V → A53 立刻降到 1300 MHz（A72 目标 1300，
+  但内核 qos 已经压到 1131，取小 → 保持 1131）；改回 4.23 V → 每 2 s 升一档。
+- 8 个满载线程 60 s：最低 3778 mV，**没有重启**，守护日志能看到降档/升档；
+- **真·yay 编 wiliwili 1.6.0（332 个目标，`-j4`，约 40 分钟）**：**编完并装上**
+  （`pacman -Q wiliwili` = `1.6.0-1`），全程最低 **4084 mV**，无重启、无 OOM、无 panic。
+  期间电池电流在 -300 mA ↔ +25 mA 之间来回（见下面第 2 条），A72 上限被内核
+  headroom 压到 1.0-1.5 GHz。
+- **另一个发现：编译时真正把 CPU 压下来的是热 throttling，不只是电压。**
+  同一场编译里 `soc-thermal` 摸到过 85 °C 的 passive 跳变点，之后 `step_wise`
+  按 `hysteresis = 20 °C` **一直压到 65 °C 才放**，于是 `cpufreq-cpu0/4/8` 的
+  `cur_state` 长期停在 11-13/15，A53 只有 481-832 MHz、A72 845-1001 MHz（在这期间
+  电压一直 4.2 V 以上，和欠压无关）。也就是说这台机器"编译慢"是**热设计**的结果，
+  想快就得接受更热（改 `patches/dts` 里 `cpu_throttle` 的 trip/hysteresis），
+  没有安全上的必要别动。
+
+### 3. A72 簇的 perf 计数器（原来永远 probe 失败）
+
+`pmu-a72` 一直 `status = "disabled"`，因为 `armv8pmu_probe_pmu()` 用
+`smp_call_function_any(&supported_cpus)` 读 PMCNT，而固件把两个 A72 关着、用户态
+（`gemini-a72-online`）十几秒后才拉起 → probe 报 `failed to probe PMU!` 就再也不重试。
+
+修法（3 处）：
+1. `drivers/perf/arm_pmuv3.c`：该簇没有任何在线核时返回 **-EPROBE_DEFER**（原来 -EAGAIN 直接失败）；
+2. `drivers/soc/mediatek/mt6797-a72-power.c`：A72 online 回调里 `schedule_work()` 做一次
+   `bus_rescan_devices(&platform_bus_type)`（`driver_deferred_probe_trigger()` 没有导出，
+   而这个驱动是 built-in、rescan 用的公开 API；放 workqueue 里避免在 CPU 上线回调里阻塞）；
+3. `mt6797.dtsi` 去掉 `pmu-a72` 的 `status = "disabled"`——PPI7 与 A53 共用，靠 GIC 的
+   **partitioned PPI**（`ppi_a53`/`ppi_a72` 分区）区分，实测两簇可以同时注册。
+
+实测（A 机）：`/sys/bus/event_source/devices/` 里出现 `armv8_cortex_a72`，
+内核日志 `hw perfevents: enabled with armv8_cortex_a72 PMU driver, 7 counters available`；
+`perf stat -e armv8_cortex_a72/cycles/ -C 8` 有数。
+
+### 4. 开机时间：13.37 s → 11.68 s（A 机实测）
+
+两个 `Type=oneshot` + `WantedBy=multi-user.target` 的单元原来压在关键路径上，
+改成 `Type=exec`（job 在 execve 就结束，脚本继续在后台跑，`Before=` 的顺序仍然保留）：
+
+- `gemini-battery-profile` 1.99 → 0.42 s（写充电终止电压，晚几百毫秒无所谓）；
+- `gemini-time-sync` 5.9 s（刷机后第一次要 HTTP 探测）→ 后台。
+
+另外 `gemini-config apply` 从 1.26 s 压到 0.90 s：`get_bt/get_cpu/get_gpu/get_spk/get_ant/
+get_touchpad/get_a72` 全部改成 bash 内建读（原来每个都 fork `cat`/`tr`/`sort`），
+`i2c_dev` 的 `tr+basename+dirname` 改成内建，`do_jobs` 内容没变就不重写文件。
+`get_ssh`/`get_time` 改成看 `multi-user.target.wants`/`timers.target.wants` 链接
+（`systemctl is-enabled` 各 ~50 ms）；顺带修掉一个真 bug：Arch 上 `SSH_UNIT` 判成 `ssh`
+而 enable 出来的链接叫 `sshd.service`，于是每次开机都以为 SSH 是关的、白跑一次 `do_ssh`。
+
+`get_cpu` 现在读 **state.conf**（而不是比较 scaling_max 与 cpuinfo_max）：有了
+`battery-headroom` 的 freq_qos 之后，A72 的上限永远低于 `cpuinfo_max`，按 sysfs 比较会
+永远显示"关"，然后每次开机都跑一遍 `do_cpu` 去"恢复满频"——既白花时间又和压频打架。
+
+### 5. 顺手修的：microSD 槽位在"没插卡"时狂踢电源
+
+`cd-supply` 的脉冲原来在每个 `MMC_POWER_OFF` 都执行，而 `broken-cd` 的空槽位每秒都要
+重新探测一次 → 开机头两秒就打了 6 条 `card powered off for 100 ms`，每次还在 rescan
+worker 里 `msleep(100)`。现在 3 s 内只允许脉冲一次（卡死恢复走的是 unbind/bind，
+第一次就会立即脉冲，不受影响）。

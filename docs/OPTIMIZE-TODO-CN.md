@@ -2439,3 +2439,23 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor PSCI cpuidle、
 全速 MUSB 经 hub、X11、VDEC 500 MHz/零拷贝、键盘中断（——这一条**已经被 0381 解决**，
 见 43.1 第 1 项，别再当作"不可能"）。
+
+### 43.5 2026-11-16 深夜：P0 的第 1、2 项进展
+
+- **「编译时随机重启」已定位并加了三层保护**（详见 `docs/PROGRESS-CN.md` 同日那一节）：
+  真因是老化电芯（~0.4 Ω）+ PC 的 USB 口只能给 SDP 电流 + 满电后充电器基本不出力，
+  满载时电压被拉到 PMIC 欠压点 → 硬断电（没有 panic、上一次启动停在半路）。
+  新增 `gemini-power-guard`（4 Hz 直接看电压、掉压立即降 A72/A53 上限、回升 2 s 一档），
+  与内核 `battery-headroom`（30 s 估算）、`gemini-cpufreq eco`（手动）形成三层。
+  A 机实测：8 线程 60 s 最低 3778 mV 不死；真·yay 编 `wiliwili` 全程最低 4084 mV、无 OOM。
+- 开关：`gemini-config` 硬件开关组「满载时按电池电压自动限频（防重启）」，
+  或 `gemini-config nonint do_powguard 0|1`；彻底不要就 `touch /etc/gemini/no-power-guard`。
+- 换新电芯后：把 `/etc/gemini/power-guard.conf` 的各档电压整体下移（或直接关掉守护），
+  并把 `/etc/modprobe.d/50-mt6351-fuel-gauge.conf` 的 `headroom_uv` 改回 `3100000`、
+  `patches/dts/mt6797-gemini-battery.dtsi` 的 `factory-internal-resistance-micro-ohms`
+  改回真实值（新电芯约 100-150 mΩ）。**两块电芯仍然是这台机器最大的可靠性短板。**
+- **键盘**：用户 2026-11-16 真人试过（普通键/Fn/同行组合都正常），P0-1 结案。
+- **A72 簇 perf 计数器**（原 P1-11）已修：`armv8_cortex_a72` PMU 现在会出现，
+  `mt6797.dtsi` 里 `pmu-a72` 不再是 disabled（PPI7 用 GIC 分区 PPI 区分两簇）。
+- 开机 13.37 → 11.68 s（battery-profile / time-sync 改 `Type=exec`，`gemini-config apply`
+  去掉 fork 与重复写文件）。

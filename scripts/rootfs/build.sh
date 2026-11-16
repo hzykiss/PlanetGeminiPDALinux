@@ -736,11 +736,11 @@ else
 	echo "warning: /tmp/fm-src 不存在，跳过 FM 工具" >&2
 fi
 
-# --- 设备侧 C 小工具：gemini-lid-state / gemini-input-activity ---------------
+# --- 设备侧 C 小工具：lid-state / input-activity / power-guard ---------------
 # 源码在 tools/device/（宿主机拷进 /tmp/device-src）。qemu 下 collect2 会偶发
 # internal compiler error，所以和 FM 一样重试 3 次；失败只告警。
 if [ -d /tmp/device-src ]; then
-	for t in gemini-lid-state gemini-input-activity; do
+	for t in gemini-lid-state gemini-input-activity gemini-power-guard; do
 		i=1
 		while [ "$i" -le 3 ]; do
 			if gcc -O2 -s -o "/usr/local/bin/$t" "/tmp/device-src/$t.c"; then

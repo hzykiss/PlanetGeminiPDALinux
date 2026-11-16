@@ -33,6 +33,7 @@ FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant vdec"
 # 合盖的子项（具体值写在 /etc/gemini/lid-power.conf）。2026-11-12 起"深省电"
 # （合盖降 GPU/下线大核/断 WiFi/停蓝牙）整套删除——真休眠能用了，SoC 停下来以后
 # 那些动作全是多余的，而且断 WiFi 的拆链本身会偶发把网卡弄丢（只能冷启动）。
+[ -x /usr/local/bin/gemini-power-guard ] && FEATURES="$FEATURES powguard"
 [ -x /usr/local/bin/gemini-lid-power ] && FEATURES="$FEATURES lidkbd lidsuspend"
 # SPM 'mem' 深睡是实验功能，只有镜像里带了 gemini-deep-suspend 才显示
 [ -x /usr/local/bin/gemini-deep-suspend ] && FEATURES="$FEATURES liddeep"
@@ -70,7 +71,7 @@ known_feature() {
 
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
-	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37|vdec) echo 0 ;;
+	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37|vdec|powguard) echo 0 ;;
 	ant) echo 1 ;;
 	lidkbd|lidsuspend) echo 0 ;;
 	liddeep) echo 1 ;;
@@ -135,6 +136,7 @@ feat_name() {
 	accel)      echo "加速度计/陀螺仪 (BMI160)" ;;
 	a72)        echo "Cortex-A72 大核 (cpu8/9)" ;;
 	cpu)        echo "CPU 全频段 (A72 到 2.587 GHz)" ;;
+	powguard)   echo "满载时按电池电压自动限频（防重启）" ;;
 	gpu)        echo "GPU 高频 (238-442.5 MHz)" ;;
 	audioawake) echo "音频保持唤醒（不挂起 sink）" ;;
 	spk)        echo "插耳机也能外放（耳机线可当天线）" ;;
@@ -220,10 +222,20 @@ needs_restart() { [ -n "$(feat_restart_text "$1")" ]; }
 # ("bosch,bmi160" / "sensortek,stk3310").  The client name is the driver name,
 # not the DT node name, so matching on compatible is the reliable way.
 i2c_dev() { # <compatible>
+	# 只用内建：原来每个设备都 tr + basename + dirname 四个进程，
+	# apply_all 每次开机要调它两次（als/accel，实测合计 ~130 ms）。
+	local c v d
 	for c in /sys/bus/i2c/devices/*/of_node/compatible; do
 		[ -e "$c" ] || continue
-		case " $(tr '\0' ' ' < "$c" 2>/dev/null) " in
-		*" $1 "*) basename "$(dirname "$(dirname "$c")")"; return 0 ;;
+		v=
+		read -r v 2>/dev/null <"$c"
+		v=" ${v//$'\0'/ } "
+		case "$v" in
+		*" $1 "*)
+			d=${c%/of_node/compatible}
+			echo "${d##*/}"
+			return 0
+			;;
 		esac
 	done
 	return 1
@@ -256,8 +268,21 @@ sensor_set() { # <compatible> 0|1
 }
 
 # --- get_<feature>: exit 0 = on -------------------------------------------
-get_ssh()        { systemctl is-enabled --quiet "$SSH_UNIT" 2>/dev/null; }
-get_bt()         { lsmod 2>/dev/null | grep -q '^hci_mt6797'; }
+# is-enabled 的判断结果就等价于"多用户目标下有没有这个 wanted 链接"，
+# 但 systemctl 一次要 ~50 ms（apply_all 每次开机都会问），直接看链接。
+get_ssh() {
+	# Arch 上 SSH_UNIT 会被判成 ssh，但 enable 出来的链接是 sshd.service，
+	# 所以两个名字都要看（否则每次开机都以为 ssh 是关的，白跑一次 do_ssh）。
+	local u d
+	for u in "$SSH_UNIT" sshd ssh; do
+		for d in /etc/systemd/system /usr/lib/systemd/system; do
+			[ -L "$d/multi-user.target.wants/$u.service" ] && return 0
+		done
+	done
+	return 1
+}
+# 用 /sys/module 判断（lsmod|grep 要 fork 两次，开机时 apply_all 会调用它）
+get_bt()         { [ -d /sys/module/hci_mt6797 ]; }
 # NetworkManager 没起来时 nmcli 会走 D-Bus 激活并阻塞好几秒（开机时
 # gemini-config-apply 曾经因此占掉 5.9 s，直接拖慢 multi-user.target）；
 # 所以 NM 不在就直接当作"已启用"跳过，让 NM 按自己的连接档案自己开 radio。
@@ -265,39 +290,78 @@ get_wifi() {
 	systemctl is-active --quiet NetworkManager 2>/dev/null || return 0
 	[ "$(nmcli --wait 2 -t -f WIFI radio 2>/dev/null | cut -d: -f2)" = enabled ]
 }
-get_wifips()     { [ "$(iw dev wlan0 get power_save 2>/dev/null | sed -n 's/.*: //p')" = on ]; }
-get_time()       { systemctl is-enabled --quiet gemini-time-sync.timer 2>/dev/null; }
+get_wifips()     {
+	# iw 一次约 100 ms：网卡不在就别问了（apply_all 每次开机都会走到这里）
+	local o
+	[ -e /sys/class/net/wlan0 ] || return 1
+	o=$(iw dev wlan0 get power_save 2>/dev/null)
+	case "$o" in *": on") return 0 ;; esac
+	return 1
+}
+get_time() {
+	[ -L /etc/systemd/system/timers.target.wants/gemini-time-sync.timer ] ||
+		[ -L /usr/lib/systemd/system/timers.target.wants/gemini-time-sync.timer ]
+}
 # 电池档位的真相在 /etc/gemini/battery-profile 里（gemini-battery-profile 自己写）
-get_bat37()      { [ "$(head -1 /etc/gemini/battery-profile 2>/dev/null)" = aftermarket37 ]; }
+get_bat37()      { local v=; read -r v 2>/dev/null < /etc/gemini/battery-profile; [ "$v" = aftermarket37 ]; }
 get_als()        { sensor_online sensortek,stk3310; }
 get_accel()      { sensor_online bosch,bmi160; }
-get_a72()        { [ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null)" = 1 ]; }
+get_a72()        { local v=; read -r v 2>/dev/null < /sys/devices/system/cpu/cpu8/online; [ "$v" = 1 ]; }
 get_audioawake() { [ -e "$WP_CONF" ]; }
 # 外放覆盖：/etc/gemini/spk-override 里 "1" = 允许插着插头也开外放功放（默认）
-get_spk()        { [ "$(head -1 /etc/gemini/spk-override 2>/dev/null)" != 0 ]; }
+get_spk()        { local v=; read -r v 2>/dev/null < /etc/gemini/spk-override; [ "$v" != 0 ]; }
 # 3.5mm 天线模式：/etc/gemini/antenna-mode 里 "1" = 插头当天线、保持外放（默认关）
-get_ant()        { [ "$(head -1 /etc/gemini/antenna-mode 2>/dev/null)" = 1 ]; }
+get_ant()        { local v=; read -r v 2>/dev/null < /etc/gemini/antenna-mode; [ "$v" = 1 ]; }
 get_cpu()        {
+	# 判断的是**配置**（state.conf 的 cpu=），不是 sysfs 现状：
+	# 2026-11-16 起 battery-headroom 会用 freq_qos 把 scaling_max 压到 cpuinfo_max
+	# 以下（老化电芯保护），拿两者比较就会永远显示"关"，然后每次开机都跑一遍
+	# do_cpu 去"恢复满频"，既白花时间也和压频打架。
+	local v
 	[ -d /sys/devices/system/cpu/cpufreq/policy0 ] || return 1
-	for p in /sys/devices/system/cpu/cpufreq/policy*; do
-		[ "$(cat "$p/scaling_max_freq" 2>/dev/null)" = "$(cat "$p/cpuinfo_max_freq" 2>/dev/null)" ] || return 1
-	done
-	return 0
+	v=$(sed -n 's/^cpu=//p' "$CONF" 2>/dev/null | tail -1)
+	[ -n "$v" ] || v=0
+	[ "$v" = 0 ]
 }
 get_gpu()        {
-	d=
+	# 同样改成内建：原来 tr|grep|sort|tail 是四个进程（实测 ~70 ms）
+	local d x cur hi=0 line
 	for x in /sys/class/devfreq/*.gpu; do [ -d "$x" ] && d=$x; done
 	[ -n "$d" ] || return 1
-	hi=$(tr " " "\n" < "$d/available_frequencies" 2>/dev/null | grep -E "^[0-9]+$" | sort -n | tail -1)
-	[ -n "$hi" ] && [ "$(cat "$d/max_freq" 2>/dev/null)" = "$hi" ]
+	read -r cur 2>/dev/null <"$d/max_freq"
+	read -r line 2>/dev/null <"$d/available_frequencies"
+	for x in $line; do
+		case "$x" in ''|*[!0-9]*) continue ;; esac
+		[ "$x" -gt "$hi" ] && hi=$x
+	done
+	[ -n "$cur" ] && [ "$cur" = "$hi" ]
 }
 get_gnss()       { systemctl is-enabled --quiet gemini-gnss.service 2>/dev/null; }
 # 视频硬解：16020000.video-decoder 是否绑定到 mt6797-vdec 驱动
 get_vdec()       { [ -e /sys/bus/platform/drivers/mt6797-vdec/16020000.video-decoder ]; }
+# 满载自动限频：守护进程看实际电池电压降档（老化电芯 + 编译负载会把电压拉到
+# 欠压点，PMIC 直接断电 = "编译时莫名重启"）。标记文件在 = 关闭。
+get_powguard()   { [ ! -e /etc/gemini/no-power-guard ]; }
+do_powguard() {
+	if [ "$1" = 0 ]; then
+		rm -f /etc/gemini/no-power-guard
+		systemctl enable --now gemini-power-guard.service 2>/dev/null ||
+			echo "gemini-config: 启不动 gemini-power-guard.service" >&2
+	else
+		mkdir -p /etc/gemini
+		: >/etc/gemini/no-power-guard
+		systemctl disable --now gemini-power-guard.service 2>/dev/null || true
+		# 关掉时把可能压着的上限还回去
+		/usr/local/bin/gemini-cpufreq apply 2>/dev/null || true
+	fi
+}
 get_touchpad()   {
 	# 默认开（相对/触摸板模式）：没有模式文件时也当 rel，否则 default_state=0
 	# 会跟真实状态打架，apply_all 每次开机都要多跑一次 do_touchpad。
-	[ "$(cat /etc/gemini/touch-mode 2>/dev/null || echo rel)" = rel ]
+	local v=rel
+	read -r v 2>/dev/null < /etc/gemini/touch-mode || v=rel
+	[ -z "$v" ] && v=rel
+	[ "$v" = rel ]
 }
 
 get_jobs() {
@@ -314,10 +378,14 @@ do_jobs() {
 	if [ -f /etc/makepkg.conf ]; then
 		line="MAKEFLAGS=\"-j$n\""
 		if grep -q '^MAKEFLAGS=' /etc/makepkg.conf; then
-			awk -v v="$line" '/^MAKEFLAGS=/{print v; next} {print}' \
-				/etc/makepkg.conf > /etc/makepkg.conf.gemini
-			cat /etc/makepkg.conf.gemini > /etc/makepkg.conf
-			rm -f /etc/makepkg.conf.gemini
+			# 开机每次 apply 都会走到这里：已经是这个值就什么都别做
+			# （原来无条件 awk 一遍整个 makepkg.conf，实测 ~40 ms + 一次全文件写）
+			if [ "$(sed -n 's/^MAKEFLAGS=//p' /etc/makepkg.conf | head -1)" != "\"-j$n\"" ]; then
+				awk -v v="$line" '/^MAKEFLAGS=/{print v; next} {print}' \
+					/etc/makepkg.conf > /etc/makepkg.conf.gemini
+				cat /etc/makepkg.conf.gemini > /etc/makepkg.conf
+				rm -f /etc/makepkg.conf.gemini
+			fi
 		else
 			{
 				echo ""
@@ -954,7 +1022,7 @@ do_menu() {
 		[ "$idx" -ge 0 ] && [ "$idx" -lt "$n" ] || continue
 		case "${ACT[$idx]}" in
 		services) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
-		hardware) GROUP_IDS="als accel a72 cpu gpu spk ant bat37 touchpad gnss vdec"; do_group "硬件开关" ;;
+		hardware) GROUP_IDS="als accel a72 cpu powguard gpu spk ant bat37 touchpad gnss vdec"; do_group "硬件开关" ;;
 		lid) GROUP_IDS="lidsuspend lidkbd liddeep"; do_group "合盖" ;;
 		sdspeed) do_sdspeed_menu ;;
 		tfcard) do_tfcard_menu ;;

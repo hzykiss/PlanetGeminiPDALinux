@@ -8,8 +8,11 @@ ConditionPathExists=/etc/gemini/battery-profile
 ConditionPathExists=!/etc/gemini/no-battery-profile
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+# Type=exec（不是 oneshot）：这个单元挂在 multi-user.target 上，oneshot 会让
+# multi-user 等它跑完（实测 2026-11-16 在 A 上占 2.0 s 关键路径）。
+# 它只做两件写 sysfs 的事，让它 execve 之后就算"启动完成"，脚本在后台继续跑；
+# Before=NetworkManager 的**顺序**仍然保留，所以充电终止电压还是在 NM 之前写。
+Type=exec
 ExecStart=/usr/local/bin/gemini-battery-profile apply
 # 没有充电器节点（比如换电池时没插线）也不该让开机变 degraded。
 ExecStartPost=-/usr/local/bin/gemini-battery-profile show

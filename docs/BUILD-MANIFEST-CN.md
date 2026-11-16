@@ -338,6 +338,7 @@ cfg etc/modules-load.d/gemini-usb-type.conf
 cfg etc/modules-load.d/gemini-gate-unused.conf
 cfg etc/modprobe.d/50-battery-headroom.conf
 cfg etc/modprobe.d/50-mt6351-fuel-gauge.conf
+cfg etc/gemini/power-guard.conf
 cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
@@ -351,6 +352,7 @@ cfg etc/gemini/audio/route-capture.state
 unit gemini-idle-dim.service
 unit gemini-battery-headroom.service
 unit gemini-capslock-led.service
+unit gemini-power-guard.service
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audio-jack
@@ -420,6 +422,7 @@ cmd gemini-display-wake
 cmd gemini-idle-dim
 cbuild gemini-lid-state tools/device/gemini-lid-state.c
 cbuild gemini-input-activity tools/device/gemini-input-activity.c
+cbuild gemini-power-guard tools/device/gemini-power-guard.c
 cmd gemini-vdec
 cmd gemini-wifi-start
 cmd gemini-fstrim

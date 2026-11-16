@@ -1,0 +1,20 @@
+[Unit]
+Description=Throttle the CPU when the (aged) battery voltage sags
+Documentation=file:/etc/gemini/power-guard.conf
+# cpufreq-dt 是 cpufreq-dt-order.service 在开机 ~50 s 才 modprobe 的（要等 A72
+# preflight）。这里只声明顺序，policy 还没出现时程序自己退出、由 Restart= 重试。
+After=cpufreq-dt-order.service
+Wants=cpufreq-dt-order.service
+ConditionPathExists=!/etc/gemini/no-power-guard
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-power-guard
+Restart=always
+RestartSec=10
+# 4 Hz 读几个 sysfs 值：给一点优先级，掉压时能早一点降频
+Nice=-5
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

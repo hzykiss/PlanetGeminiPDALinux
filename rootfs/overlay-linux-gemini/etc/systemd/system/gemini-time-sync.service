@@ -6,7 +6,10 @@ After=NetworkManager.service
 # network query to INTERVAL_HOURS (6 h by default), so a run is almost free.
 
 [Service]
-Type=oneshot
+# Type=exec：这个单元是 WantedBy=multi-user.target，oneshot 会让 multi-user
+# 等它跑完。刷完机第一次开机时它要做 HTTP 探测（5.9 s），直接把开机拖长；
+# 它只是校时间，晚几秒没有任何影响。
+Type=exec
 # --boot also repairs a clock that went backwards (dead RTC) from the saved
 # "last synced time + monotonic uptime" record before touching the network.
 ExecStart=/usr/local/bin/gemini-time-sync --boot
