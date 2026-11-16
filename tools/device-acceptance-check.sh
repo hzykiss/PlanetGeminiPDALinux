@@ -47,9 +47,11 @@ echo "======== 1. 显示面板与合成器 ========"
 BL=$(val /sys/class/backlight/backlight/brightness)
 [ -n "$BL" ] && pass "背光可读（$BL）" || bad "背光不可读"
 journalctl -k -b -o cat | grep -q "Gemini SSD2092" && pass "面板识别为 Gemini SSD2092" || warnf "未见 SSD2092 面板日志"
-DTROT=$(cd /proc/device-tree && grep -a -o . panel*/rotation 2>/dev/null | tr -d '\0' | head -1)
-for p in /proc/device-tree/soc/dsi*/panel*/rotation /proc/device-tree/dsi*/panel*/rotation; do
-	[ -e "$p" ] && DTROT=$(tr -d '\0' < "$p" | od -An -tu4 | tr -d ' ')
+DTROT=
+for p in /proc/device-tree/soc/*/*panel*/rotation /proc/device-tree/*/panel*/rotation \
+	 /proc/device-tree/soc/dsi*/panel*/rotation; do
+	[ -e "$p" ] || continue
+	DTROT=$(od -An -tu4 --endian=big -N4 < "$p" 2>/dev/null | tr -d ' ')
 done
 [ -n "$DTROT" ] && pass "DT 面板 rotation=$DTROT" || warnf "DT 里没找到 panel rotation"
 DSIT=$(journalctl -k -b -o cat | grep -c "DSI timeout")
@@ -185,8 +187,8 @@ echo "======== 10. 关键内核配置 ========"
 for c in CONFIG_PERF_EVENTS CONFIG_HW_PERF_EVENTS CONFIG_CMA_SIZE_MBYTES CONFIG_SECURITY_LANDLOCK \
 	CONFIG_INPUT_UINPUT CONFIG_UHID CONFIG_BT_RFCOMM CONFIG_CRYPTO_USER CONFIG_DMABUF_HEAPS \
 	CONFIG_VIDEO_MT6797_VDEC CONFIG_VIDEO_MT6797_SENINF CONFIG_VIDEO_HI556 CONFIG_RADIO_MT6797 \
-	CONFIG_USB_CONFIGFS_RNDIS CONFIG_SCSI CONFIG_USB_STORAGE CONFIG_EXFAT_FS CONFIG_NTFS3_FS \
-	CONFIG_NLS_UTF8 CONFIG_MTK_MT6797_WIFI CONFIG_MTK_BTCVSD; do
+	CONFIG_USB_ETH_RNDIS CONFIG_SCSI CONFIG_USB_STORAGE CONFIG_EXFAT_FS CONFIG_NTFS3_FS \
+	CONFIG_NLS_UTF8 CONFIG_MTK_MT6797_WIFI CONFIG_SND_SOC_MTK_BTCVSD; do
 	v=$(cfg "$KREL" "$c=")
 	[ -n "$v" ] && pass "config $v" || warnf "config $c 未见（/boot/config-$KREL 是否存在？）"
 done

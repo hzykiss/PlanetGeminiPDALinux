@@ -241,6 +241,19 @@ mkdir -p "$ROOT/usr/share/doc/gemini"
 cp -a /docs/. "$ROOT/usr/share/doc/gemini/"
 install -d "$ROOT/usr/lib/modules"
 rm -rf "$ROOT/usr/lib/modules/$KVER"
+# 换内核版本时旧目录必须清掉：REUSE 构建是在旧树/baseline 上做增量，
+# 留着 7.2.9 之类的目录会让 depmod/udev 抓到两套模块（版本名带提交号，
+# 每次改内核都会产生新目录），镜像白胖而且容易误导排障。
+for d in "$ROOT"/usr/lib/modules/*; do
+	[ -d "$d" ] || continue
+	case "$(basename "$d")" in
+	"$KVER") continue ;;
+	esac
+	if [ -f "$d/modules.dep" ] || [ -d "$d/kernel" ] || ls "$d"/*.ko >/dev/null 2>&1; then
+		say "removing stale module tree $(basename "$d")"
+		rm -rf "$d"
+	fi
+done
 cp -a "/out/modules/lib/modules/$KVER" "$ROOT/usr/lib/modules/"
 # modules_install 留下的 build/source 指向构建机的源码树（镜像里是悬空链接）。
 # 先删掉，等真正的 headers 树装好后再重建。
