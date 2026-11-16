@@ -336,6 +336,8 @@ cfg etc/gemini/battery-profile
 cfg etc/gemini/charge-guard.conf
 cfg etc/modules-load.d/gemini-usb-type.conf
 cfg etc/modules-load.d/gemini-gate-unused.conf
+cfg etc/modprobe.d/50-battery-headroom.conf
+cfg etc/modprobe.d/50-mt6351-fuel-gauge.conf
 cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
@@ -347,10 +349,14 @@ cfg etc/gemini/audio/route-antenna-nospk.state
 cfg etc/gemini/audio/antenna-off.state
 cfg etc/gemini/audio/route-capture.state
 unit gemini-idle-dim.service
+unit gemini-battery-headroom.service
+unit gemini-capslock-led.service
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audio-jack
 cmd gemini-audit
+cmd gemini-battery-headroom
+cmd gemini-capslock-led
 cmd gemini-battery
 cmd gemini-brightness
 cmd gemini-battery-profile

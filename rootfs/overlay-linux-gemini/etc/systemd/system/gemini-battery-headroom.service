@@ -1,0 +1,15 @@
+[Unit]
+Description=Cap CPU frequencies to the battery's current headroom
+Documentation=file:///usr/local/bin/gemini-battery-headroom
+# 只等 CPU policy（A72 的 policy8 约 46 s 才出现），但不许把 multi-user 吊到
+# 它跑完 —— 所以是 Type=exec，job 在 execve 时就结束（和 gemini-libs-preload
+# 2026-11-08 的教训同一条）。
+After=gemini-a72-online.service cpufreq-dt-order.service
+ConditionPathExists=/sys/devices/system/cpu/cpufreq
+
+[Service]
+Type=exec
+ExecStart=-/usr/local/bin/gemini-battery-headroom
+
+[Install]
+WantedBy=multi-user.target

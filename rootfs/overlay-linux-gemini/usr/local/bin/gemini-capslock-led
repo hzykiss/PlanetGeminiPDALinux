@@ -1,0 +1,35 @@
+#!/bin/sh
+# Point the red indicator LED at the keyboard's Caps Lock trigger.
+#
+# matrix_keypad registers the trigger "<dev>-capslock" when it probes, and the
+# LED driver asks for it (linux,default-trigger in the DTS) when it probes.  The
+# two are separate modules, so whichever probes first wins: if the LED is first
+# it finds no such trigger and keeps "none", and the Caps Lock light never
+# works.  Measured on B, 2026-11-16 — one boot selected it, the next did not.
+#
+# This runs once after boot and sets it if needed; it is a no-op when the
+# default trigger was already applied.
+set -u
+
+[ -e /etc/gemini/no-capslock-led ] && exit 0
+
+name=keyboard-matrix-capslock
+i=0
+while [ "$i" -lt 60 ]; do
+	for t in /sys/class/leds/*/trigger; do
+		[ -e "$t" ] || continue
+		grep -q "\[$name\]" "$t" 2>/dev/null && exit 0
+	done
+	for t in /sys/class/leds/*/trigger; do
+		[ -e "$t" ] || continue
+		# Only touch an LED that offers the trigger and has none selected.
+		grep -qw "$name" "$t" 2>/dev/null || continue
+		grep -q "\[none\]" "$t" 2>/dev/null || continue
+		echo "$name" > "$t" 2>/dev/null && \
+			logger -t gemini-capslock-led "set $name on $t"
+	done
+	grep -rl "\[$name\]" /sys/class/leds/*/trigger 2>/dev/null | grep -q . && exit 0
+	i=$((i + 1))
+	sleep 1
+done
+exit 0

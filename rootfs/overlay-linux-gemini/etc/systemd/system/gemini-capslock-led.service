@@ -1,0 +1,14 @@
+[Unit]
+Description=Attach the Caps Lock trigger to the red indicator LED
+Documentation=file:///usr/local/bin/gemini-capslock-led
+After=systemd-modules-load.service
+ConditionPathExists=/sys/class/leds
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/local/bin/gemini-capslock-led
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

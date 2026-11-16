@@ -25,6 +25,15 @@
 		charge-full-design-microamp-hours = <4268000>;
 		voltage-max-design-microvolt = <4352000>;
 		voltage-min-design-microvolt = <3400000>;
+		/*
+		 * 内阻种子（电量计的 r25）：2026-11-16 实测两台的原厂电芯都已老化到
+		 * ~0.4 Ω（6 个满载线程 3 秒内从 4.2 V 塔到 3.5 V 后硬断电）。
+		 * 不写这个属性时 power_supply 给 0，驱动把它 clamp 到下限 50 mΩ，
+		 * 于是电流 headroom 被估成 10 A 以上（battery-headroom 永远不压频）、
+		 * 负载下的 OCV 补偿也只有 1/8。电量计会在完整充放电循环里自己修正
+		 * （0745/0791），这里只是给它一个接近真实的起点。
+		 */
+		factory-internal-resistance-micro-ohms = <450000>;
 		ocv-capacity-celsius = <(-10) 0 25 50>;
 		ocv-capacity-table-0 =
 				<4372000 100>,

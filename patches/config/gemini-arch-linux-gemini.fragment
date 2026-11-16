@@ -211,3 +211,10 @@ CONFIG_VIDEO_MT6797_VDEC=m
 # Bluetooth 语音：编好的 CVSD 包在 CONSYS SRAM 里（btcvsd），单独一张声卡
 CONFIG_SND_SOC_MTK_BTCVSD=m
 CONFIG_SND_SOC_MT6797_BTCVSD=m
+
+# Cap CPU frequencies to the battery's current headroom (upstream 0784-0794):
+# an aged Gemini cell sags below the PMIC's under-voltage cut-off under a burst
+# of A72 load and the board loses power with nothing logged.  The fuel gauge
+# reports how much current the cell can still deliver (CURRENT_MAX) and this
+# module keeps the CPUs' worst-case current under it.
+CONFIG_CPUFREQ_BATTERY_HEADROOM=m

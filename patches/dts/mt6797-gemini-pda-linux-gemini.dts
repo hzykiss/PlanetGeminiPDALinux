@@ -264,20 +264,26 @@
 		};
 	};
 
-	/* MT6797 CPU_LEVEL_1, 0119 TT: nominal vendor voltages, no PTP offsets. */
+	/*
+	 * MT6797 CPU_LEVEL_1, 0119 TT: nominal vendor voltages, no PTP offsets.
+	 *
+	 * 338 / 676 MHz 用 880 mV（不是 800/850）：两个 A72 都下线时 VPROC2 停在
+	 * 最后一个工作点的电压，而固件的 CPU_ON 是用 **750 MHz** 起这个簇的；
+	 * 880 mV 正好是 845 MHz 点的电压、也是能覆盖 750 MHz 的最低点（上游 0775）。
+	 */
 	cluster2_opp: opp-table-cluster2 {
 		compatible = "operating-points-v2";
 		opp-shared;
 
 		opp-338000000 {
 			opp-hz = /bits/ 64 <338000000>;
-			opp-microvolt = <800000>;
+			opp-microvolt = <880000>;
 			clock-latency-ns = <5000000>;
 		};
 
 		opp-676000000 {
 			opp-hz = /bits/ 64 <676000000>;
-			opp-microvolt = <850000>;
+			opp-microvolt = <880000>;
 			clock-latency-ns = <5000000>;
 		};
 
@@ -771,11 +777,24 @@
 		 */
 		pinctrl-0 = <&keyboard_matrix_row_pins
 				     &keyboard_matrix_col_pins>;
-		/* 轮询 20 ms（驱动会自适应：连续 25 次无键后退到 100 ms）。
-		 * 不能省掉这一行交给 AW9523 行中断——见上面 gpio-expander@5b
-		 * 的注释，本机的中断那条路不通，省掉就是键盘完全失灵。
+		/*
+		 * 行中断模式（2026-11-16）：幽灵键的根因是 pinctrl-aw9523 的 regmap
+		 * 没锁（irq 线程读 IN_STATE、sync_unlock 的 regcache_sync 与扫描并发），
+		 * 已按上游 0381 把两条路径都放进 awi->i2c_lock（irq 线程读完即放，避免
+		 * 嵌套分发时自锁）。所以这里不再要 poll-interval，空闲 i2c 从 ~940 次/秒
+		 * 降到 0。
+		 *
+		 * held-poll-interval：行中断模式下按住的键会让整行持续拉低，同一行再按
+		 * 第二个键不会产生中断（Shift+Z、Ctrl+Alt 都在同一行），所以有键按住时
+		 * 每 20 ms 补扫一次（上游 0382/0383）。
+		 *
+		 * 回退方式（不用刷机）：
+		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override
+		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/unbind
+		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/bind
 		 */
-		poll-interval = <20>;
+		held-poll-interval = <20>;
+		linux,capslock-trigger;
 		row-gpios = <&aw9523 0 GPIO_ACTIVE_HIGH>,
 			    <&aw9523 1 GPIO_ACTIVE_HIGH>,
 			    <&aw9523 2 GPIO_ACTIVE_HIGH>,
@@ -1814,7 +1833,11 @@
 
 			da9214_buckb: BUCKB {
 				regulator-name = "vproc-big";
-				regulator-min-microvolt = <800000>;
+				/*
+				 * 870/800 mV 不够：固件的 CPU_ON 用 750 MHz 起 A72 簇，
+				 * 所以 VPROC2 的下限就是 845 MHz 点的 880 mV（上游 0775）。
+				 */
+				regulator-min-microvolt = <880000>;
 				regulator-max-microvolt = <1200000>;
 				status = "okay";
 			};
@@ -2143,6 +2166,12 @@
 			function = LED_FUNCTION_INDICATOR;
 			function-enumerator = <7>;
 			led-max-microamp = <3500>;
+			/*
+			 * Caps Lock 指示灯：matrix_keypad 声明 LED_CAPSL 并把状态转成
+			 * "<dev>-capslock" 触发器（上游 0771-0773），控制台和 Wayland
+			 * 合成器都走它（kbd-capslock 只在控制台键盘开着时才工作）。
+			 */
+			linux,default-trigger = "keyboard-matrix-capslock";
 		};
 
 		led@13 {
@@ -2305,18 +2334,25 @@
 		 * 手工共用 i2c_lock（整机卡死，要断电）、全改 SMBus 原子读（未完成）。
 		 * 结论：**键盘继续走轮询**，本节点的中断域保留只为将来实验/复现用。
 		 *
-		 * 安全网：keypad 的 poll-interval 仍然保留 20 ms，所以即使中断这条路
-		 * 又不通，开机也是好的（只是多花 ~940 次 i2c/秒）。切换方式是
+		 * 2026-11-16 更新：上面“三种修法都不可用”里的第二种（手工共用 i2c_lock
+		 * 导致整机卡死）是因为锁跨过了 handle_nested_irq 的嵌套分发（被分发的
+		 * matrix_keypad_interrupt 会去 disable_irq_nosync → chip_bus_lock →
+		 * 同一个 awi->i2c_lock，同线程自锁）。上游 0381 的做法是只把锁包住
+		 * 两段 IN_STATE 读、分发之前就释放；bus_lock/bus_sync_unlock 那半段
+		 * （regcache_sync）也成对拿同一把锁。现在走行中断（键盘节点里
+		 * poll-interval 已删、改成 held-poll-interval），实测幽灵键消失。
+		 *
+		 * 安全网：需要回退时不用刷机——
+		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override  # 轮询
 		 *   echo -1 > /sys/module/matrix_keypad/parameters/poll_override  # 行中断
-		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override  # 回轮询
-		 * 再 unbind/bind keyboard-matrix，一次开机内可反复试，不需要重启。
+		 * 再 unbind/bind keyboard-matrix，一次开机内可反复试。
 		 */
-		interrupt-parent = <&pio>;
-		interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
-		interrupt-controller;
-		#interrupt-cells = <2>;
-		reset-gpios = <&pio 58 GPIO_ACTIVE_HIGH>;
-		status = "okay";
+			interrupt-parent = <&pio>;
+			interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			reset-gpios = <&pio 58 GPIO_ACTIVE_HIGH>;
+			status = "okay";
 
 		keyboard_matrix_row_pins: keyboard-matrix-row-pins {
 			pins = "gpio0", "gpio1", "gpio2", "gpio3",
@@ -3046,10 +3082,25 @@
 	sd-uhs-sdr50;
 	sd-uhs-sdr104;
 	gemini,sd-speed-mode;
+	/*
+	 * microSD 的采样点（上游 0778/0779/0780/0781）：主线的默认采样点在
+	 * SDR104 多块读上会出数据 CRC（总线空闲后尤其容易错，调谐块却通过），
+	 * 而 vendor 用的是"读数据晚一级内部时钟锁存 + CKGEN 延迟 0 + 短 pad
+	 * 延迟（tuning 只扫 32 格）"。tuning-step 对 microSD 本来就是默认 32，
+	 * 所以这里只需要前两项。
+	 */
+	mediatek,latch-ck = <1>;
+	mediatek,ckgen-delay = <0>;
 	disable-wp;
 	broken-cd;
 	vmmc-supply = <&mt6351_vmch_reg>;
 	vqmmc-supply = <&mt6351_vmc_reg>;
+	/*
+	 * 槽位自己不 hold VMCH（上面没有 regulator-always-on），由 MMC 在
+	 * 卡上电期间开着；卡死需要真断电时驱动会 disable/mSleep/enable
+	 * 这一路（上游 0759），不用再整机关机。
+	 */
+	cd-supply = <&mt6351_vmch_reg>;
 	status = "okay";
 };
 
@@ -3200,3 +3251,28 @@
 &cpu7 { capacity-dmips-mhz = <512>; };
 &cpu8 { capacity-dmips-mhz = <1024>; };
 &cpu9 { capacity-dmips-mhz = <1024>; };
+
+/*
+ * 能量模型（EM）的功耗系数，单位 uW/MHz/V²（Pdyn = C·V²·f）。
+ *
+ * cpufreq-dt 只有在 CPU 节点有这个属性时才注册 EM（没有它
+ * em_cpu_get() 永远返回 NULL）——而 `battery-headroom` 模块就是靠 EM 的
+ * 最坏功耗去算 CPU 电流预算的（上游 0785），没有 EM 它就只会打印
+ * "cpu0 has no energy model, left uncapped" 并 -ENODEV 退出（2026-11-16 实测）。
+ *
+ * 取值参照主线 mt8173（同样是 2×A53 簇 + 2×A72、28 nm）：A53 = 263、A72 = 530；
+ * MT6797 是 20 nm，略微下调。**这两个数是估计值，还没在本机标定**——要标定就
+ * 固定一核的频率、跑已知负载、用 `gemini-fg-log` 的电流去反推。
+ * battery-headroom 的 leak_pct（默认 +30 %）和 reserve_ua（默认 700 mA）
+ * 就是为了吸收这种误差。
+ */
+&cpu0 { dynamic-power-coefficient = <240>; };
+&cpu1 { dynamic-power-coefficient = <240>; };
+&cpu2 { dynamic-power-coefficient = <240>; };
+&cpu3 { dynamic-power-coefficient = <240>; };
+&cpu4 { dynamic-power-coefficient = <240>; };
+&cpu5 { dynamic-power-coefficient = <240>; };
+&cpu6 { dynamic-power-coefficient = <240>; };
+&cpu7 { dynamic-power-coefficient = <240>; };
+&cpu8 { dynamic-power-coefficient = <490>; };
+&cpu9 { dynamic-power-coefficient = <490>; };

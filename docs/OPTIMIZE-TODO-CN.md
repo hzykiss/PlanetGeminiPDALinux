@@ -2375,3 +2375,67 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
   最初在 B 上看到 "alsactl restore 92 ms / amixer 86 ms" 就是被它撑起来的；在同一个
   `runuser -u gemini -- sh -c '...循环 20 次...'` 里量出来是 **20 ms / 18 ms（与 root 一致）**，
   `/bin/true` 5 ms。以后测"以普通用户身份跑某命令"的耗时，必须把 `runuser` 排除在计时之外。
+
+## 43. 2026-11-16 晚：ixoo 第二批移植做完后剩下的清单
+
+这一节是 §41 的接续：§41 列的三档（A 高价值 / B 低成本 / C 不要做）里，
+**A 类 4 项、B 类 8 项已经全部落地**（详见 `docs/PROGRESS-CN.md` 同日那一节）。
+下面只剩真正没做的。
+
+### 43.1 P0（影响日常使用/数据安全）
+
+1. **键盘行中断的真人按键验证**（唯一没验的一项）
+   - 已确认：`row interrupt mode`、8 条行 IRQ 注册、i2c 空闲 0 次/10 s、
+     Caps Lock 的 EV_LED 可达。**没有人真的按过键**（新锁 + held-poll 的组合）。
+   - 要测：普通字母、Shift+Z（同行）、Ctrl+Alt（同行）、Fn 组合、按住不放、
+     快速连打、合盖锁键盘后开盖。
+   - 出事回退（不用刷机）：`echo 20 > /sys/module/matrix_keypad/parameters/poll_override`
+     → `echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/{unbind,bind}`。
+2. **两块电池都该换了**
+   - 实测（A、B 都一样）：6 个满载线程 3 秒内从满电 4.2-4.3 V 掉到 3.58 V 以下直接断电，
+     无 panic、无日志。3 线程也会掉。
+   - 现在的 `battery-headroom` 是"带病运行"的护栏：满电就把 A72 压到 1.1-1.4 GHz。
+     换新电芯后把 `/etc/modprobe.d/50-mt6351-fuel-gauge.conf` 的 `headroom_uv` 改回
+     `3100000`、`factory-internal-resistance-micro-ohms` 改回真实值（约 100-150 mΩ），
+     并把 `rise_step_ua`/`reserve_ua` 调回默认，就能恢复满频。
+3. **`energy model` 的两个系数是估计值**（A53 240 / A72 490 uW/MHz/V²）。
+   要标定：固定单核频率 + 已知负载，用 `gemini-fg-log` 的库仑计电流反推
+   `C = P / (V²·f)`。标定前 `battery-headroom` 的"最坏情况电流"可能有 30-50% 偏差
+   （leak_pct 30% + reserve 700 mA 就是给这个留的余量）。
+
+### 43.2 P1（功能缺口，按用户价值排序）
+
+4. **GNSS 定位**：内核已经从固件引导 DSP、每秒有测量帧、GeoClue 链路通，但
+   `0xFE29` 的卫星号字段还没标定（记录里全是 2/37，而东莞当时可见的是 16/26/31…）。
+   只差一次**户外强信号 5-10 分钟抓包**（`GEMINI_GNSS_RAW=1` + `tools/gnss-analyze.py`）。
+5. **摄像头 ISP/后摄**：前摄能出 2592×1944 彩色（Malvar 去马赛克 + 灰世界白平衡），
+   但没有 ISP（LSC/3A/降噪），后摄口 `i2c2 0x28` 无 ACK（该口没模块）。
+6. **蜂窝 CCCI/modem**：`drivers/net/wwan` 里没有 MT6797 CCCI，`modem@10014000` 只是
+   观察节点。属独立大工程（上游 ixoo 也没有）。
+7. **BLE 配对**：固件拒绝 LE event mask 的高位，驱动降到 4.0 LE；扫描正常，
+   **配对/连接未验证**（需要真 BLE 设备）。
+8. **WiFi power_save**：驱动没有 `.set_power_save`，`iw dev wlan0 set power_save on`
+   报 `-95`。要么补 cfg80211 op，要么维持现状（合盖已不再断 WiFi）。
+9. **MUSB 全速设备经 hub**：直插右侧口正常，经 hub 在地址 0 `GET_DESCRIPTOR` 就 `-71`
+   （MUSB 的 PIO + split 传输），短期绕开办法就是直插。
+10. **X11 会话**：Xorg 卡在 `mtk_dsi_host_transfer`（DSI generic write 不返回），
+    目前只做 Wayland。
+11. **A72 硬件 PMU**：`pmu-a72` 标 disabled（probe 时核还离线），perf 只有 A53 簇。
+
+### 43.3 P2（性能/省电余量，收益递减）
+
+12. FM 九个频点（90.9–91.2、103.8–104.2 MHz）需要切 64 MHz 公共 SPI 时钟。
+13. VDEC 500 MHz 需要抬 MMDVFS Vcore（目前 442 MHz，1080p 硬解 77 fps）。
+14. 开机 13.4 s 再挤 4-5 s：把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq`
+    挪到 `graphical.target` 之后（代价是头一秒用默认频率）。
+15. 内存：plasmashell 仍以 ~30 MB/h 速度长（`gemini-mem-tune` 每 30 min 回收一次）。
+16. NextKDE 专属：定时器/音频栈/sugov 的 3-5% 单核。
+17. **上游化**：这一批里有几个是可以回馈的（`battery-headroom` 的 DT 内阻语义、
+    `matrix_keypad` 的 held-poll、aw9523 的锁顺序）。要回馈就先在
+    `patches/kernel-7.3.4/` 里按上游风格重整。
+
+### 43.4 仍然不要碰（§41.3 的结论继续有效）
+
+DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor PSCI cpuidle、
+全速 MUSB 经 hub、X11、VDEC 500 MHz/零拷贝、键盘中断（——这一条**已经被 0381 解决**，
+见 43.1 第 1 项，别再当作"不可能"）。

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Load the CPU/battery-headroom module once the CPU policies exist.
+#
+# 老化电芯的内阻大会让"负载一上来电压就塌到 PMIC 欠压点"（现场：两个 A72
+# 满载 3 秒就整机掉电、没有任何日志）。内核模块 battery-headroom 读
+# /sys/class/power_supply/battery 的 CURRENT_MAX（电量计按 OCV-3.1 V / 学到的
+# 内阻算出的可供电电流），再把 CPU 的最坏情况电流压到它减去 reserve 以下。
+#
+# 这里只等 A72 的 policy8 出现（cpufreq-dt 是开机 50 s 的 timer 才加载的，
+# 而 modules-load.d 在用户态 cpufreq 之前，直接写在那里会以 -ENODEV 失败且
+# 不重试），然后 modprobe；模块参数在 /etc/modprobe.d/50-battery-headroom.conf。
+set -u
+
+[ -e /etc/gemini/no-battery-headroom ] && exit 0
+
+i=0
+while [ "$i" -lt "${BH_WAIT_SECS:-120}" ]; do
+	[ -d /sys/devices/system/cpu/cpufreq/policy8 ] && break
+	i=$((i + 1))
+	sleep 1
+done
+
+if ! lsmod | grep -q '^battery_headroom'; then
+	modprobe battery-headroom || exit 0
+fi
+
+# Report what it decided, for journalctl.
+for p in /sys/devices/system/cpu/cpufreq/policy*; do
+	[ -e "$p/cpuinfo_max_freq" ] || continue
+	printf 'bh: %s max=%s kHz\n' "${p##*/}" \
+		"$(cat "$p/cpuinfo_max_freq" 2>/dev/null)"
+done
+exit 0

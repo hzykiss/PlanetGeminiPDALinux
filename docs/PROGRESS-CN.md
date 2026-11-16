@@ -3313,3 +3313,159 @@ MT6797 的 USB2 PHY 可以把数据线交给 MT6351 的 BC1.1 比较器，厂商
   装完必须 `sync` 并核 md5。
 - 因此 DT 节点仍保持 `disabled`，镜像对外没有 `/dev/video` 解码节点。
   下一步清单在 `docs/VIDEO-DECODE-CN.md` 的"剩下什么"。
+
+## 2026-11-16 晚：ixoo 上游第二批移植（A 类 4 项 + B 类 8 项，B 机全程实测）
+
+上游基线从 `c1c3421f`（745 个 proposals）推进到 `68fd96a7`（**776 个**，
+release series 到 **0794**）。这一批把"能直接对上本机痛点"的全部落地，
+内核改动都在 `sources/linux-gemini`（工作树里还是一次提交前的状态，见文末提交信息），
+DT 在 `patches/dts/`，用户态在 `rootfs/overlay-linux-gemini/`。
+
+### A1 电池 headroom → 自动压 CPU 频（上游 0784/0785/0787/0790/0791/0794）
+
+**问题**：老化电芯内阻大，A72 一拉满电压就塌到 PMIC 欠压点，整机掉电、无任何日志。
+**现在**：电量计把"电芯还能供多少电流"（`CURRENT_MAX`）报出来，新模块
+`drivers/cpufreq/battery-headroom.c` 用能量模型的最坏功耗把 CPU 压到该预算以下。
+
+- 内核：`drivers/power/supply/mt6351-fuel-gauge.c` 的 0784/0787/0790/0791/0794 全套
+  （headroom 计算、内阻学习加大步长、headroom 事件去抖 100 mA / 30 s），
+  `drivers/cpufreq/battery-headroom.c` 新模块（`CONFIG_CPUFREQ_BATTERY_HEADROOM=m`
+  加在 `patches/config/gemini-arch-linux-gemini.fragment`）。
+- **本机适配 1：能量模型不存在。** cpufreq-dt 只有在 CPU 节点有
+  `dynamic-power-coefficient` 时才注册 EM，我们和上游的 DTS 都没有，于是模块
+  只会打印 `cpu0 has no energy model, left uncapped` 并 -ENODEV。已给 10 个核补上
+  （A53 240、A72 490，单位 uW/MHz/V²，参照主线 mt8173 的 263/530，20 nm 略降；
+  **尚未在真机标定**）。
+- **本机适配 2：内阻默认值。** 电池节点原来没有
+  `factory-internal-resistance-micro-ohms`，驱动 clamp 到下限 50 mΩ，headroom 被估成
+  >10 A（永远不压频）。按实测（3 线程就能把满电拉到 3.6 V 以下）写 **450 mΩ**。
+- **本机适配 3：不再乘"未知内阻 3 倍"。** 驱动在还没学到内阻时按 DT 值 ×3 保守估算；
+  DT 值一旦是真实测量值（450 mΩ），×3 = 1.35 Ω → headroom 只剩 1.2 A、A72 被压到
+  338 MHz。改成"DT 给了 factory 值就按 1 倍用"，只有没给时才用 3 倍。
+- **本机适配 4：headroom 下限抬到 3.6 V。** 厂家节流点是 3.1 V，但这块板实测
+  3.6 V 以上就断电。做成模块参数 `headroom_uv`（0644，可运行时改），
+  `/etc/modprobe.d/50-mt6351-fuel-gauge.conf` 里设 3600000；换新电芯改回 3100000。
+- **本机适配 5：模块自己轮询 + 上升平滑。** 电量计的 headroom 事件是"有人读属性才
+  发"（0794 的懒通知），没有轮询者就一直不压频 → 模块加 `poll_ms=30000` 自唤醒。
+  另外 headroom 在窗口之间能摆动 >1 A，直接跟会让 CPU 上限每 30 s 跳一次 →
+  下降立刻生效、上升每次最多 +200 mA（`rise_step_ua`）。
+- **用户态**：`/usr/local/bin/gemini-battery-headroom` +
+  `gemini-battery-headroom.service`（`Type=exec`，等 policy8 出现再 modprobe，
+  不吊 multi-user）+ `/etc/modprobe.d/50-battery-headroom.conf`
+  （`charger=bq25890-charger-0 reserve_ua=700000`）。
+- **B 机实测（2026-11-16 21:5x）**：满电、插着 USB，`headroom 3.29 A → CPU 预算
+  2.59 A → caps 1131/2002/1547 MHz`；**6 个满载线程 15 秒，电池电压只掉到
+  4.04 V（之前同样负载 3 秒内掉到 3.58 V 并硬断电）**。
+  代价：满电时 A72 上限从 2587 降到 1131 MHz（这台电芯只能这样；新电芯把
+  `headroom_uv` 改回 3.1 V 即可恢复）。算法本身是"先砍最高容量簇"，预算紧时
+  A72 会先掉到底 —— 上游 0785 就是这么写的。
+
+### A2 microSD：采样点 + 真断电（上游 0778/0779/0780/0781，0759）
+
+- `drivers/mmc/host/mtk-sd.c`：新增 `mediatek,ckgen-delay`（`MSDC_CKGEN_MSDC_DLY_SEL`），
+  原来硬写 1；`tuning-step` 与 `latch-ck` 我们本来就有。
+- DT（`&mmc1`）：`mediatek,latch-ck = <1>`、`mediatek,ckgen-delay = <0>`
+  （vendor 的"晚一级锁存 + 0 延迟"），另外 `cd-supply = <&mt6351_vmch_reg>`：
+  槽位不再 always-on，卡死时驱动能真的断电 100 ms 再上电（`card_off_ms`）。
+- B 机实测：`gemini-sd-speed` 自动档切到 sdr104，日志出现
+  `card powered off for 100 ms` → `new UHS-I speed SDR104`，说明断电重启这条路真的走了。
+
+### A3 键盘改回行中断（上游 0381 + 0382/0383）
+
+**幽灵键的根因就是上游 0381**：aw9523 的 regmap `disable_locking`，irq 线程读
+`IN_STATE` 不拿 `i2c_lock`，与矩阵扫描共用 regmap 的解锁工作缓冲；2026-11-09 我们
+手工加锁把整机弄死，是因为锁**跨过了** `handle_nested_irq` 的嵌套分发（被分发的
+`matrix_keypad_interrupt` 会 `disable_irq_nosync` → `chip_bus_lock` → 同一把锁，
+同线程自锁）。现在的写法：
+
+- `pinctrl-aw9523.c`：irq 线程只把**两段端口读**包进 `i2c_lock`，**分发前释放**；
+  `irq_bus_lock` 里成对拿 `i2c_lock`，`irq_bus_sync_unlock` 里 `regcache_sync` 之后放。
+- `matrix_keypad.c`：新增 `held-poll-interval`（上游 0382/0383）——按住一个键时
+  同一行再按第二个键不产生中断（Shift+Z、Ctrl+Alt 都在同一行），有键按住就每 20 ms
+  补扫一次，全松开再交回中断。顺手删掉了 probe 里重复了一遍的 `poll_override` 块。
+- DT：`&keyboard_matrix` 删 `poll-interval`、加 `held-poll-interval = <20>`。
+- **B 机实测**：`matrix-keypad keyboard-matrix: row interrupt mode`，
+  i2c-6 中断计数 10 秒内 **0 次**（轮询模式是 940 次/秒），8 条行 IRQ 已注册。
+  **真人按键验证待做**（我这边无法按键；回退不用刷机：`echo 20 > poll_override` + unbind/bind）。
+- 没有跟 0385（ghost filter 的驱动扫描）：我们的 `needs-ghost-filter` 只解析不实现
+  （0364/0365 从来没移植），DTS 也没开，所以那条不适用。
+
+### A4 A72 最低两个频点 880 mV（上游 0775）
+
+`cluster2_opp` 的 338/676 MHz 从 800/850 mV 提到 **880 mV**，`vproc-big` 的
+`regulator-min-microvolt` 同样 800 → 880 mV：两核都下线时 VPROC2 停在最后一个
+工作点的电压，而固件的 `CPU_ON` 是用 **750 MHz** 起这个簇的（880 mV 正好是
+845 MHz 点的电压）。实测 `vproc-big = 880000`。
+
+### B5 Caps Lock 指示灯（上游 0771/0772/0773）
+
+- `matrix_keypad.c`：`linux,capslock-trigger` → 注册 `<dev>-capslock` 触发器、
+  声明 `LED_CAPSL`、把 EV_LED 转成 trigger 事件（控制台和 Wayland 合成器都走这条）。
+- DT：`led@12` 加 `linux,default-trigger = "keyboard-matrix-capslock"`。
+- **踩到的坑：默认触发器有竞态**。LED 和 keypad 是两个模块，谁先 probe 谁说了算；
+  LED 先 probe 时找不到触发器就保持 `none`（B 机两次启动一次成功一次失败）。
+  所以加了 `gemini-capslock-led.service`（oneshot，最多重试 60 s，只在触发器存在
+  且当前是 `[none]` 时设置）。
+- 实测：`evtest --query /dev/input/event2 EV_LED LED_CAPSL` rc=0；
+  用例程向 `/dev/input/event2` 写 `EV_LED LED_CAPSL 1/0`，
+  `red:indicator-7` 的 brightness 跟着 255/0 变。
+
+### B6 da9213-legacy：VPROC1 读缓存（上游 0749/0756）
+
+我们的驱动结构比上游新（有事务/回滚），所以按语义重写而不是打补丁：
+
+- `get_voltage_sel`/`is_enabled` 对 BUCKA 直接回答"最后一次已验证的写入"，
+  不再每次走 I2C6（上游实测 schedutil 线程 13 % 时间花在 `is_enabled`）。
+- 写入仍然先读寄存器：新增 `da9213_legacy_update_bits_transaction_ex(..., expect_old)`，
+  读到的值不等于缓存时报 `selector 0x%02x changed behind the driver` 并返回 -EBUSY。
+- BUCKB 一律读芯片（安全固件会写它的 selector）。
+- 实测：`gemini-cpufreq eco/full` 来回切，0 条 "changed behind"，A72 频率正常。
+
+### B7 aw8738 功放 DAPM 顺序（上游 0707）
+
+功放原来比喂它的 codec 输出**早 90 ms** 上电（瞬态会听到"噗"一声）。
+给 aw8738 的 widget 加更晚的 DAPM 子序列（`seq`），跟上游一致。
+
+### B8 panfrost：dma-buf 共享 BO 不许被 purge（上游 0693）
+
+`PANFROST_MADV_DONTNEED` 除了"只有一个用户"之外，再拒掉"已被 export/import"的 BO
+（`base.import_attach || drm_gem_object_is_exported`）。QtWebEngine 每帧导入一次
+dma-buf，原来会刷 1466 条 `panfrost_gem_open` 警告，且 shrinker 可能在别的进程手里
+purge 掉它。
+
+### B9 devfreq passive：跳过没有 policy 的离线核（上游 0715）
+
+我们的 `governor_passive.c` 还是老逻辑：`get_target_freq_with_cpufreq()` 遇到没有
+policy 的在线核返回 `-EINVAL`，`cpufreq_passive_register_notifier()` 对任何没有
+policy 的 possible CPU 返回 `-EPROBE_DEFER`。A72 开机离线/晚上线时，mtk-cci-devfreq
+会反复 defer，每次重试都把 CPU 轨抬到 CCI 的最高电压再掉下来。现在两个地方都跳过
+（`!cpu_online(cpu) → continue`），与上游 0715 等价（我们这版没有 `cpu_without_opps()`）。
+
+### B10 息屏省电三小项
+
+- `leds-aw9120.c`：`LED_CORE_SUSPENDRESUME`（上游 0652）——挂起前由 LED 核心把所有
+  输出清零，醒来恢复亮度（每个点亮的输出是毫安级）。
+- `pwm-mtk-disp.c`：上游 0514 + 0788——duty 0 时把 block 关掉（`off_at_zero`，
+  pwm-backlight 没有别的关屏手段），并释放 `clk_main`/`clk_mm`，下次非 0 duty 再打开；
+  同时把"已经关了"的早退路径补全（`!state->enabled && !mdp->enabled → return 0`）。
+  实测亮度 0 → 1023 → 0 → 700 来回切，`actual_brightness` 每次都跟上，0 条内核报错。
+- `mt6797-gate-unused.c`：上游 0789——只有"DT 节点确实绑定了驱动"才算时钟使用者。
+  本机 ICUSB 有 MUSB 主机驱动绑定，所以仍然保留；实测仍然 gate 了 24 个门控。
+
+### 明确没跟的（以及原因）
+
+- **0786（A72 ≥1885 MHz 标 turbo）**：这是把持续上限降到 1677 MHz 的散热策略，
+  与我们的 `gemini-cpufreq full`（用户明确要满频）+ 0114 的热滤波 + 这次的
+  headroom 压频冲突，属"再压一层"，不做。
+- **0385（ghost filter 的驱动扫描）**：见 A3，我们的 ghost filter 从来没实现。
+- 上游 0769/0777（serial console 关闭后断电）：只省 UART 时钟，优先级低于上面所有项。
+
+### 这一批的验收（B 机，192.168.88.184，7.3.4-gemini-gb3b151f6aafa）
+
+- `systemctl is-system-running` = running，0 failed；
+- 内核 err 只有已知的 `debugfs: '11240000.mmc' already exists`；
+- 键盘行中断模式、i2c 空闲 0 次/10 s；microSD SDR104 + 真断电重启；
+- 电池 headroom 1.9-4.9 A 之间（随温度/窗口摆动，已被平滑），
+  6 线程满载不再掉电；A72 上限由 headroom 决定（满电 1131-1378 MHz）；
+- Caps Lock 触发器与指示灯联动正常；
+- 亮度 0/1023 往返、GPU、音频、WiFi、蓝牙、VDEC、摄像头均无回归。
