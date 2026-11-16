@@ -2365,3 +2365,13 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
   aarch64 ELF、`/etc/gemini/audio/*.state` 六个都在、`make manifest-check[-rootfs]` 都一致；
   装到设备后 `gemini-lid-state` 输出与 python 版逐字节相同、`gemini-audio verify` rc=0、
   `speaker-test -D hw:0,0` 正常出声。
+- 验收（B 机 2026-11-16 12:3x，同一套文件 scp 上去，未刷机）：`gemini-lid-state` / `-q` /
+  `GEMINI_LID_STATE_FAKE` 与 A 一致；`gemini-input-activity 1` rc=1、非法参数 rc=2；
+  `gemini-audio speaker/auto/status` = 57/85/78 ms、`verify` 9 项全 ✓、`speaker-test` 出声、
+  `Lineout` 仍是用户自己的 `8,8`；`gemini-idle-dim` 重启后换成 C watcher（RSS 1400 KB、
+  起始 30 ms CPU），**注入 KEY_A 后 `/run/gemini-idle-dim.last` 从旧值跳到当前时间**
+  （空转 6 s 时不变），`gemini-audio-jack` 用户单元重启后 active。
+- ⚠️ **计时坑：`runuser -u gemini -- <cmd>` 本身要 75-82 ms**（PAM/session 开销）。
+  最初在 B 上看到 "alsactl restore 92 ms / amixer 86 ms" 就是被它撑起来的；在同一个
+  `runuser -u gemini -- sh -c '...循环 20 次...'` 里量出来是 **20 ms / 18 ms（与 root 一致）**，
+  `/bin/true` 5 ms。以后测"以普通用户身份跑某命令"的耗时，必须把 `runuser` 排除在计时之外。
