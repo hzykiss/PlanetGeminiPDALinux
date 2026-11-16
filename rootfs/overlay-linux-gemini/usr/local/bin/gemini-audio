@@ -18,98 +18,217 @@
 #                                  # （开了 /etc/gemini/antenna-mode=1 时，插头当
 #                                  #   3.5mm 天线看待，仍然走外放）
 #   gemini-audio antenna           # 打印/应用"天线模式"当前结论
+#   gemini-audio verify            # 读回关键控件，逐项对照"当前应该是什么"
 #   gemini-audio test              # 2 s 440 Hz tone on the speaker
 #   gemini-audio record FILE [SEC] # capture from the built-in mic
+#
+# 实现要点（2026-11-16 改）：路由不再逐条 `amixer cset`（一次路由 20+ 个进程，
+# 每个 fork+exec 在这颗 A53 上 ~18 ms，一共 140-210 ms），而是 **一次
+# `alsactl restore -f`** 应用 `/etc/gemini/audio/route-*.state` 里那十几个控件
+# （实测 20-30 ms）。state 文件只包含本脚本负责的控件，用户/PipeWire 调过的
+# 音量（Lineout/PGA/Handset…）不会被覆盖；生成方法见
+# `tools/gen-audio-route-states.py`（换内核/控件后重跑并 review diff）。
+#
+# 注：`alsactl restore` 在该 ALSA 版本上只要有一张卡"没有 state"就返回 99
+# （这里的 btcvsd 假声卡），所以**退出码不能当成功判据**——缺失的控件也不会
+# 阻止其余控件生效（实测）。真正的自检用 `gemini-audio verify`。
 set -u
 
-C=0
+C=${GEMINI_AUDIO_CARD:-0}
+CARD=${GEMINI_AUDIO_CARD_NAME:-mt6797mt6351}
+SDIR=${GEMINI_AUDIO_STATES:-/etc/gemini/audio}
 ANTENNA_FILE=/etc/gemini/antenna-mode
+SPK_FILE=/etc/gemini/spk-override
+
 # 3.5 mm 天线模式：本机耳机检测只有"3 段（无麦）/4 段（带麦）"两种结论，
 # 天线和耳机都是 3 段插头，硬件分不出来（MT6351 accdet 不做负载阻抗测量）。
 # 所以由用户显式声明：/etc/gemini/antenna-mode 里 1 = 插头当天线，保持外放。
-antenna_on() { [ "$(head -1 "$ANTENNA_FILE" 2>/dev/null)" = 1 ]; }
 # /etc/gemini/spk-override 为 0 = 回到原厂行为（插头一插入就关外放功放）
-spk_allowed() { [ "$(head -1 /etc/gemini/spk-override 2>/dev/null)" != 0 ]; }
-w() { amixer -c "$C" "$@" >/dev/null 2>&1; }
-cset() { w cset name="$1" "$2"; }
-cget() {
-	raw=$(amixer -c "$C" cget name="$1" 2>/dev/null)
-	val=$(printf '%s\n' "$raw" | sed -n 's/^ *: values=//p' | head -n1)
-	[ -n "$val" ] || { echo "?"; return; }
-	case "$val" in
-	[0-9]*)
-		item=$(printf '%s\n' "$raw" | sed -n "s/^ *; Item #$val '\(.*\)'$/\1/p" | head -n1)
-		[ -n "$item" ] && val="$item"
-		;;
-	esac
-	echo "$val"
+# 两个文件都只用 shell 内建的 read 取第一行，省掉 head/cat 的 fork。
+read_first() { local l=; { read -r l < "$1"; } 2>/dev/null; printf '%s' "$l"; }
+antenna_on()  { [ "$(read_first "$ANTENNA_FILE")" = 1 ]; }
+spk_allowed() { [ "$(read_first "$SPK_FILE")" != 0 ]; }
+
+# --- 路由：一次 alsactl 顶二十多个 amixer ---------------------------------
+legacy_apply() { # 兜底：state 文件缺失时按老办法逐条 cset（慢，但不会没声音）
+	local w
+	w() { amixer -c "$C" cset name="$1" "$2" >/dev/null 2>&1; }
+	w 'DAC In Mux' 'Normal Path'
+	w 'ADDA_DL_CH1 DL1_CH1' 1
+	w 'ADDA_DL_CH2 DL1_CH2' 1
+	w 'HPL Mux' 'Audio Playback'
+	w 'HPR Mux' 'Audio Playback'
+	w 'Headphone Volume' 18,18
+	w 'Speaker Switch' 1
+	if [ "$1" = route-speaker.state ] || [ "$1" = route-antenna.state ]; then
+		w 'Speaker Override' 1
+	else
+		w 'Speaker Override' 0
+	fi
+	if [ "$1" = route-antenna.state ] || [ "$1" = route-antenna-nospk.state ]; then
+		w 'Antenna Mode' 1
+	elif [ "$1" = antenna-off.state ]; then
+		w 'Antenna Mode' 0
+	fi
+	if [ "$1" = route-capture.state ]; then
+		w 'UL1_CH1 ADDA_UL_CH1' 1
+		w 'UL1_CH2 ADDA_UL_CH2' 1
+		w 'AIF Out Mux' 'Normal Path'
+		w 'ADC L Mux' 'Left Preamplifier'
+		w 'ADC R Mux' 'Right Preamplifier'
+		w 'PGA L Mux' AIN0
+		w 'PGA R Mux' AIN0
+	fi
 }
 
-playback_route() {
-	# DL1 -> ADDA -> MT6351 DAC -> HPL/HPR (headphone buffers, then the
-	# external speaker amplifiers when the Speaker switch is on).
-	cset 'DAC In Mux' 'Normal Path'
-	cset 'ADDA_DL_CH1 DL1_CH1' 1
-	cset 'ADDA_DL_CH2 DL1_CH2' 1
-	cset 'HPL Mux' 'Audio Playback'
-	cset 'HPR Mux' 'Audio Playback'
-	# 耳机口自己的输出音量（0..18，出厂/某些 state 里是 0 = 完全静音）。
-	# 放在这里而不是只放在 headphone 分支：否则先走外放、之后插耳机就一点
-	# 声音都没有（2026-11-08 实测踩到，PipeWire/UCM 完全看不到这个控件）。
-	cset 'Headphone Volume' 18,18
-	# Speaker Switch 是机器驱动里 SOC_DAPM_PIN_SWITCH("Speaker") 生成的 DAPM
-	# 引脚开关，关掉它等于切断 DAC -> 输出这一段，**耳机也会一起静音**
-	# （2026-11-08 实测）。所以它必须常开；真正控制外放功放通断的是
-	# Speaker Override + 耳机检测，不是这个开关。
-	cset 'Speaker Switch' 1
+apply_state() { # apply_state <文件名>；缺失时退回逐条 amixer
+	if [ -r "$SDIR/$1" ]; then
+		alsactl restore -f "$SDIR/$1" "$CARD" >/dev/null 2>&1 || true
+		return 0
+	fi
+	if [ -t 2 ]; then echo "gemini-audio: 缺 $SDIR/$1，退回逐条 amixer" >&2; fi
+	legacy_apply "$1"
+	return 0
 }
 
-capture_route() {
-	# Internal microphone AIN0 -> PGA -> ADC -> ADDA -> UL1.
-	cset 'UL1_CH1 ADDA_UL_CH1' 1
-	cset 'UL1_CH2 ADDA_UL_CH2' 1
-	cset 'AIF Out Mux' 'Normal Path'
-	cset 'ADC L Mux' 'Left Preamplifier'
-	cset 'ADC R Mux' 'Right Preamplifier'
-	cset 'PGA L Mux' 'AIN0'
-	cset 'PGA R Mux' 'AIN0'
+playback_route() { # spk | hp
+	if [ "$1" = hp ]; then
+		apply_state route-headphone.state
+	else
+		if spk_allowed; then
+			apply_state route-speaker.state
+		else
+			apply_state route-headphone.state
+		fi
+	fi
+}
+
+capture_route() { apply_state route-capture.state; }
+
+# ---------------------------------------------------------------------------
+# status / verify：整卡控件只读一次（`amixer contents` 22 ms），其余用 awk 处理
+# ---------------------------------------------------------------------------
+# 需要展示的控件与顺序；enum 控件把索引换算回名字。
+CONTROL_LIST='DAC In Mux|ADDA_DL_CH1 DL1_CH1|ADDA_DL_CH2 DL1_CH2|HPL Mux|HPR Mux|Speaker Switch|Speaker Override|Antenna Mode|Headphone Volume|Lineout Volume|PGA Volume|AIF Out Mux|ADC L Mux|ADC R Mux|PGA L Mux|PGA R Mux|Headphone Jack|Headset Mic Jack'
+
+dump_controls() { # 输出 "名字<TAB>值" 若干行，顺序同 CONTROL_LIST
+	amixer -c "$C" contents 2>/dev/null | awk -v list="$CONTROL_LIST" '
+	BEGIN {
+		nw = split(list, want, "|")
+		for (i = 1; i <= nw; i++) rank[want[i]] = i
+	}
+	/^numid=/ {
+		name = $0
+		sub(/^.*name=/, "", name)
+		gsub(/^.|.$/, "", name)          # 去掉两端的单引号
+		nitem = 0
+		next
+	}
+	/^[ \t]*; Item #[0-9]+ / {
+		it = $0
+		sub(/^.*; Item #[0-9]+ /, "", it)
+		gsub(/^.|.$/, "", it)
+		item[nitem++] = it
+		next
+	}
+	/^[ \t]*: values=/ {
+		v = $0
+		sub(/^.*: values=/, "", v)
+		if (v ~ /^[0-9]+$/ && nitem > 0 && v + 0 < nitem) v = item[v + 0]
+		if (name in rank) val[name] = v
+		next
+	}
+	END {
+		for (i = 1; i <= nw; i++)
+			printf "%s\t%s\n", want[i], (want[i] in val ? val[want[i]] : "(无此控件)")
+	}'
+}
+
+jack_state() { # on | off | ?（一次 amixer cget，输出用内建解析，不再 fork sed）
+	local raw l rc
+	raw=$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null) || { echo '?'; return; }
+	while IFS= read -r l; do
+		case "$l" in
+		*": values="*)
+			l=${l#*: values=}
+			echo "${l%% *}"
+			return
+			;;
+		esac
+	done <<EOS
+$raw
+EOS
+	echo '?'
 }
 
 status() {
 	aplay -l 2>/dev/null | sed -n '2,6p'
-	echo "--- playback route ---"
-	for n in 'DAC In Mux' 'HPL Mux' 'HPR Mux' 'Speaker Switch'; do
-		printf '%-20s %s\n' "$n" "$(cget "$n")"
-	done
-	for n in 'Headphone Volume' 'Lineout Volume' 'Handset Volume'; do
-		printf '%-20s %s\n' "$n" "$(cget "$n")"
-	done
-	echo "--- capture route ---"
-	for n in 'AIF Out Mux' 'ADC L Mux' 'ADC R Mux' 'PGA L Mux' 'PGA R Mux' 'PGA Volume'; do
-		printf '%-20s %s\n' "$n" "$(cget "$n")"
-	done
-	echo "--- jacks ---"
-	printf 'Headphone Jack       %s\n' "$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null | sed -n 's/^ *: values=//p')"
-	printf 'Headset Mic Jack     %s\n' "$(amixer -c "$C" cget iface=CARD,name='Headset Mic Jack' 2>/dev/null | sed -n 's/^ *: values=//p')"
+	echo "--- route / levels ---"
+	dump_controls | awk -F'\t' '{ printf "%-22s %s\n", $1, $2 }'
+	if antenna_on; then
+		echo "--- 3.5mm 天线模式：开（插头当天线，仍走外放）"
+	else
+		echo "--- 3.5mm 天线模式：关（插头按耳机处理）"
+	fi
+}
+
+verify() { # verify [auto|speaker|headphone]：读回控件逐项比对（自检用）
+	local want mode=${1:-auto} ovr
+	# 期望值按 `auto` 的结果：天线模式 → 天线档；否则固定 Override=off
+	want=$(printf '%s\n' \
+		'DAC In Mux=Normal Path' \
+		'ADDA_DL_CH1 DL1_CH1=on' \
+		'ADDA_DL_CH2 DL1_CH2=on' \
+		'HPL Mux=Audio Playback' \
+		'HPR Mux=Audio Playback' \
+		'Headphone Volume=18,18' \
+		'Speaker Switch=on')
+	case "$mode" in
+	speaker)   ovr=$(spk_allowed && echo on || echo off) ;;
+	headphone) ovr=off ;;
+	*)         if antenna_on; then ovr=$(spk_allowed && echo on || echo off); else ovr=off; fi ;;
+	esac
+	if antenna_on; then
+		want="$want$(printf '\nAntenna Mode=on\nSpeaker Override=%s' "$ovr")"
+	else
+		want="$want$(printf '\nAntenna Mode=off\nSpeaker Override=%s' "$ovr")"
+	fi
+	dump_controls | awk -F'\t' -v want="$want" '
+	BEGIN {
+		n = split(want, w, "\n")
+		for (i = 1; i <= n; i++) {
+			p = index(w[i], "=")
+			name = substr(w[i], 1, p - 1)
+			expect[name] = substr(w[i], p + 1)
+			order[i] = name
+		}
+	}
+	{ got[$1] = $2 }
+	END {
+		bad = 0
+		for (i = 1; i <= n; i++) {
+			k = order[i]
+			v = (k in got) ? got[k] : "(无此控件)"
+			if (v == expect[k])
+				printf "  ✓ %-22s %s\n", k, v
+			else {
+				printf "  ✗ %-22s %s（期望 %s）\n", k, v, expect[k]
+				bad = 1
+			}
+		}
+		exit bad
+	}'
 }
 
 case "${1:-status}" in
 status) status ;;
+verify) verify "${2:-auto}" ;;
 speaker)
-	playback_route
-	# Speaker Override：插着插头也允许外放功放使能（耳机线/纯线可只当天线）。
-	# 受 gemini-config 的 spk 开关控制：/etc/gemini/spk-override 为 0 时回到
-	# 原厂行为（插头一插入外放功放就禁用）。文件缺失时按"开"处理。
-	if spk_allowed; then
-		cset 'Speaker Override' 1
-	else
-		cset 'Speaker Override' 0
-	fi
+	playback_route spk
 	echo "routed to the internal speakers (even if headphones are plugged in)"
 	;;
 headphone)
-	playback_route
-	cset 'Speaker Override' 0
+	playback_route hp
 	echo "routed to the headphone jack (external amplifiers off)"
 	;;
 auto)
@@ -120,18 +239,20 @@ auto)
 		# 让内核把 3.5mm 插头当"没插东西"：不报耳机、外放照旧、PipeWire 也不会
 		# 切到 Headphones 档位。检测器同时被关掉（不往插头灌偏置电流）。
 		# 收台靠的是导线当天线，跟插头检测无关，所以 FM 功能不受影响。
-		cset 'Antenna Mode' 1
-		playback_route
-		if spk_allowed; then cset 'Speaker Override' 1; else cset 'Speaker Override' 0; fi
+		if spk_allowed; then
+			apply_state route-antenna.state
+		else
+			apply_state route-antenna-nospk.state
+		fi
 		echo "routed to the internal speakers (antenna mode: jack ignored)"
 		exit 0
 	fi
-	# 非天线模式：确保检测器是开着的（旧内核没有这个控件，cset 会静默失败）
-	cset 'Antenna Mode' 0
-	jack=$(amixer -c "$C" cget iface=CARD,name='Headphone Jack' 2>/dev/null |
-		sed -n 's/^ *: values=//p')
-	cset 'Speaker Override' 0
-	playback_route
+	# 非天线模式：确保检测器是开着的（旧内核没有这个控件时该 state 里别的控件
+	# 照样生效，只有这一条被跳过）。
+	apply_state antenna-off.state
+	jack=$(jack_state)
+	# Override=0：插头在位就只走耳机，没插头时内核自己会把外放功放打开。
+	playback_route hp
 	if [ "$jack" = on ]; then
 		echo "routed to the headphone jack (jack on)"
 	else
@@ -143,18 +264,18 @@ antenna)
 	exec "$0" auto
 	;;
 test)
-	playback_route
+	playback_route spk
 	command -v speaker-test >/dev/null 2>&1 || { echo "alsa-utils missing" >&2; exit 1; }
 	timeout 3 speaker-test -D hw:0,0 -c 2 -t sine -f 440 -l 1 >/dev/null 2>&1
 	echo "played a 2 s 440 Hz tone on the speaker"
 	;;
 record)
 	out=${2:-/tmp/gemini-rec.wav}; secs=${3:-3}
-	playback_route
+	playback_route spk
 	capture_route
 	command -v arecord >/dev/null 2>&1 || { echo "alsa-utils missing" >&2; exit 1; }
 	timeout $((secs + 3)) arecord -D hw:0,3 -f S16_LE -r 48000 -c 2 -d "$secs" "$out" && \
 		echo "recorded ${secs}s to $out"
 	;;
-*) echo "usage: gemini-audio {status|speaker|headphone|auto|antenna|test|record [FILE] [SEC]}" >&2; exit 2 ;;
+*) echo "usage: gemini-audio {status|verify [auto|speaker|headphone]|speaker|headphone|auto|antenna|test|record [FILE] [SEC]}" >&2; exit 2 ;;
 esac

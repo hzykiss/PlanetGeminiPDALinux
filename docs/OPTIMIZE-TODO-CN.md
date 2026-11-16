@@ -2281,3 +2281,87 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 4. **摄像头 subdev / 后摄确认**、**BLE 配对**、**WiFi PS** 这些单点功能。
 5. **蜂窝 CCCI** 作为独立大项目，不混在以上优化里。
 6. 最后才是开机/内存/NextKDE 的 P2 polish。
+
+## 42. 2026-11-16：`gemini-audio` 改成一次 alsactl + 两个 python 小工具换成 C（A 实测）
+
+用户问"这些工具是什么语言写的、要不要用 C 重写"。盘点（设备侧 `/usr/local/bin` 共 70 个
+`gemini-*`：63 个 shell 7518 行 + 9 个 python 3152 行，另有 4 个 C 程序）并实测后的结论是
+**绝大多数不该动**——它们合计不到单核 0.5%，真正的 CPU 在 plasmashell/kwin/sugov 和已经
+修过的键盘 i2c 上。只做两处"性价比明确"的：
+
+### 42.1 基线数据（A 机，eco 频率档，所以偏保守）
+
+| 操作 | 成本 |
+| --- | --- |
+| `fork`+`exec` 一个 `/bin/true` | **7.8 ms** |
+| `sh -c true` / `bash -c true` | 24 / 21 ms |
+| `cat` 一个 sysfs 文件 | 25 ms（其中 ~2 ms 是内核侧读） |
+| `amixer` 一次 | 18 ms |
+| `python3 -c pass`（解释器启动） | **103 ms** |
+
+常驻守护实测（60 s 窗口，systemd `CPUUsageNSec`）：charge-guard 2 ms/60 s、
+lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms —— 全部 **<0.05% 单核**。
+所以"为了省 CPU 把 shell 全换成 C"是没有意义的；收益在**调用延迟**和**每次触发的一串 fork**。
+
+### 42.2 `gemini-audio`：路由改成一次 `alsactl restore -f`（不动 C）
+
+原来一次路由 20+ 个 `amixer`（18 ms/个）。改成预生成的最小 state 文件
+`/etc/gemini/audio/route-*.state`（**只含本脚本负责的 7-9 个控件**，整卡恢复会冲掉
+用户/PipeWire 调过的 Lineout/PGA 音量——实测 `Lineout=8,8` 在路由前后保持不变）：
+
+| 命令 | 之前 | 之后 |
+| --- | --- | --- |
+| `speaker` | 165-174 ms | **47-52 ms** |
+| `auto`（含读耳机插孔） | 196 ms | **82-96 ms** |
+| `status`（一次 `amixer contents` + awk） | 778 ms | **70-73 ms** |
+
+- state 文件由 `tools/gen-audio-route-states.py` 从 `alsactl store` 快照裁剪生成
+  （换内核/控件后重跑，`--check` 可只校验）。`et/gemini/audio/*.state` 已登记进清单的 `cfg`。
+- ⚠️ `alsactl restore` 在这台机器上**退出码不可信**：btcvsd 假声卡没有 state 时返回 99，
+  文件里缺控件（旧内核没有 `Antenna Mode`/`Speaker Override`）也是 99，但其余控件照样生效。
+  所以脚本忽略退出码，自检用新增的 `gemini-audio verify [auto|speaker|headphone]`
+  （读回 9 个控件逐项比对，实测三种模式全 ✓）；state 文件缺失时退回逐条 `amixer`（慢但不会没声音）。
+- `gemini-audio-jack` 仍然只是 `alsactl monitor | while read` + 一次 `gemini-audio auto`，
+  插拔响应从 ~200 ms 降到 ~90 ms。
+
+### 42.3 `gemini-lid-state` / `gemini-input-activity`：python → C
+
+两个都是"读一个 ioctl / select 一组 fd"，却要付 103 ms 的解释器启动；而它们被
+`gemini-lid-power` 的救生定时器和 `gemini-idle-dim` 的判定路径**同步**调用。源码在
+`tools/device/`，构建时用镜像里的 gcc 编（`-O2 -s`，qemu 下失败重试 3 次，失败只告警）。
+
+| | python | C |
+| --- | --- | --- |
+| `gemini-lid-state -q`（含 fork） | 161 ms | **27 ms**（其中 6 ms 是 fork/exec 基线，~2 ms/个是 sysfs `capabilities/sw` 读取） |
+| `python3 -c pass` 基线 | 103 ms | — |
+| `--watch` 常驻 RSS | 13.6 MB | **1.4 MB** |
+| `--watch` 60 s CPU | 70 ms | **30 ms** |
+
+行为逐项对照过（输出字符串、`-q`、`GEMINI_LID_STATE_FAKE`、退出码 0/1/2/3、
+只统计 `EV_KEY/EV_REL/EV_ABS`、FIFO 写入节流 5 次/秒、热插拔重扫）：
+在 A 机上用 `tools/keymap-inject.py`（uinput 虚拟键盘）实测——watch 模式注入按键后 FIFO
+收到 `x\n`；wait 模式注入后 `exit 0`；**watcher 运行期间才创建的 uinput 设备**的事件也能收到；
+`gemini-idle-dim` 重启后日志正常（`输入监听已启动`、`有活动：背光恢复为 613`）。
+
+### 42.4 不做的（记下原因，别再重复评估）
+
+- `gemini-config`（1044 行 whiptail TUI，310 处外部命令）：只在用户敲的时候跑，C 重写 = 自己写 TUI，
+  收益 0.8 s → 0.02 s，纯亏。
+- 两个托盘（GTK3 + StatusNotifier，事件驱动，真实开销已为 0%）、`gemini-camera`、`gemini-radio`：
+  换成 C 要重写 GTK 界面，无收益。
+- 周期性 timer（usb-addr 20 s / wifi-watch 90 s / bestap 5 min）合计 **0.3-0.4% 单核**：
+  真要再省就把它们并成一个 netlink 常驻守护，属"待机功耗再压一个量级"时的活，不在本轮。
+- 宿主机 `tools/*.py`（逆向/构建脚本）：与设备运行无关。
+
+### 42.5 构建接线与判据
+
+- `scripts/rootfs/build.sh` 阶段 7 把 `/tools/device` 拷进 chroot 后编译；REUSE 守卫里加了
+  两个二进制，源文件比二进制新时重编（和 FM 工具同一套规则）。
+- 清单新增机器可读类别 **`cbuild <命令> <tools/ 下源码>`**（这类命令 overlay 里没有文件，
+  不能登记成 `cmd`，但必须在 `make manifest-check-rootfs` 里被验证）：
+  `tools/check-manifest.sh` 现在双向核 —— 源码存在、`tools/device/*.c` 都登记了、
+  且镜像里 `-x /usr/local/bin/<命令>`。已用假文件/假路径各自测一次能报错。
+- 验收（A 机）：`make rootfs-kde REUSE=1 ROOTFS_REUSE_FORCE=1`（6m25s）→ 镜像里两个二进制是
+  aarch64 ELF、`/etc/gemini/audio/*.state` 六个都在、`make manifest-check[-rootfs]` 都一致；
+  装到设备后 `gemini-lid-state` 输出与 python 版逐字节相同、`gemini-audio verify` rc=0、
+  `speaker-test -D hw:0,0` 正常出声。

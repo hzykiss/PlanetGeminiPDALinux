@@ -1,0 +1,108 @@
+state.mt6797mt6351 {
+	control.1 {
+		iface MIXER
+		name 'Antenna Mode'
+		value true
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.2 {
+		iface MIXER
+		name 'DAC In Mux'
+		value 'Normal Path'
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 'Normal Path'
+			item.1 Sgen
+		}
+	}
+	control.3 {
+		iface MIXER
+		name 'ADDA_DL_CH1 DL1_CH1'
+		value true
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.4 {
+		iface MIXER
+		name 'ADDA_DL_CH2 DL1_CH2'
+		value true
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.5 {
+		iface MIXER
+		name 'HPL Mux'
+		value 'Audio Playback'
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Open
+			item.1 'LoudSPK Playback'
+			item.2 'Audio Playback'
+			item.3 'Test Mode'
+		}
+	}
+	control.6 {
+		iface MIXER
+		name 'HPR Mux'
+		value 'Audio Playback'
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Open
+			item.1 'LoudSPK Playback'
+			item.2 'Audio Playback'
+			item.3 'Test Mode'
+		}
+	}
+	control.7 {
+		iface MIXER
+		name 'Headphone Volume'
+		value.0 18
+		value.1 18
+		comment {
+			access 'read write'
+			type INTEGER
+			count 2
+			range '0 - 18'
+			dbmin -1000
+			dbmax 800
+			dbvalue.0 800
+			dbvalue.1 800
+		}
+	}
+	control.8 {
+		iface MIXER
+		name 'Speaker Switch'
+		value true
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.9 {
+		iface MIXER
+		name 'Speaker Override'
+		value true
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+}

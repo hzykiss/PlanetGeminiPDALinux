@@ -104,6 +104,12 @@ $SUDO cp -an "$OVERLAY/usr/lib/firmware/." "$FW/" 2>/dev/null || true
 	$SUDO install -d "$KALI_ROOT/etc/environment.d"
 	$SUDO cp -a "$OVERLAY/etc/environment.d/." "$KALI_ROOT/etc/environment.d/"
 }
+# gemini-audio 的路由 state（一次 alsactl restore 顶二十多个 amixer；缺了它会退回
+# 逐条 cset，功能不丢但慢 4 倍），所以 Kali 也一起带上
+[ -d "$OVERLAY/etc/gemini/audio" ] && {
+	$SUDO install -d "$KALI_ROOT/etc/gemini/audio"
+	$SUDO cp -a "$OVERLAY/etc/gemini/audio/." "$KALI_ROOT/etc/gemini/audio/"
+}
 for f in etc/vconsole.conf etc/locale.conf etc/modprobe.d/gemini-wifi-blacklist.conf \
 	etc/modprobe.d/gemini-bluetooth.conf etc/modprobe.d/blacklist-cpufreq-dt.conf \
 	etc/NetworkManager/conf.d/99-gemini.conf etc/NetworkManager/conf.d/00-gemini.conf \

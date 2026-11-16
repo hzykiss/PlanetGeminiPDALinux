@@ -1,0 +1,90 @@
+state.mt6797mt6351 {
+	control.1 {
+		iface MIXER
+		name 'UL1_CH1 ADDA_UL_CH1'
+		value true
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.2 {
+		iface MIXER
+		name 'UL1_CH2 ADDA_UL_CH2'
+		value true
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+	control.3 {
+		iface MIXER
+		name 'AIF Out Mux'
+		value 'Normal Path'
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 'Normal Path'
+			item.1 Sgen
+		}
+	}
+	control.4 {
+		iface MIXER
+		name 'ADC L Mux'
+		value 'Left Preamplifier'
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Idle
+			item.1 AIN0
+			item.2 'Left Preamplifier'
+			item.3 Idle_1
+		}
+	}
+	control.5 {
+		iface MIXER
+		name 'ADC R Mux'
+		value 'Right Preamplifier'
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 Idle
+			item.1 AIN0
+			item.2 'Right Preamplifier'
+			item.3 Idle_1
+		}
+	}
+	control.6 {
+		iface MIXER
+		name 'PGA L Mux'
+		value AIN0
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 None
+			item.1 AIN0
+			item.2 AIN1
+			item.3 AIN2
+		}
+	}
+	control.7 {
+		iface MIXER
+		name 'PGA R Mux'
+		value AIN0
+		comment {
+			access 'read write'
+			type ENUMERATED
+			count 1
+			item.0 None
+			item.1 AIN0
+			item.2 AIN3
+			item.3 AIN2
+		}
+	}
+}

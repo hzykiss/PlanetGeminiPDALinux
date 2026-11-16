@@ -24,12 +24,12 @@
 | `gemini-fstrim` | `fstrim.service` 的包装：开机头 10 分钟内触发就推迟 15 分钟（这块板 RTC 每次开机都是出厂时间，`gemini-time-sync` 一跳时间就把本周的 trim 顶到"刚刚过去"，eMMC 上要跑 18 s，正好和桌面启动抢 I/O） |
 | `gemini-usb-addr` | RNDIS 网卡 `usb0` 的 IPv4 看门狗（`apply`/`status`）：地址平时只在 initramfs 里配一次，USB 重新枚举（拔插线、s2idle 后 fusb301 重探测）后就会丢，丢了主机就 ssh 不进来；由 `gemini-usb-addr.timer` 每 20 s 检查一次，按 eMMC 序列号补回 10.15.19.82 / 10.15.20.83 |
 | `gemini-wifi-mac` | 钉死 WiFi 站地址（固件每次开机给随机 MAC → DHCP 每次发新 IP），由 `gemini-wifi-mac.service` 在 `gemini-wifi.service` 之前执行 |
-| `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单 |
+| `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单。`gemini-audio` 的路由是**一次 `alsactl restore -f /etc/gemini/audio/route-*.state`**（20-50 ms），不再逐条 `amixer cset`（20+ 个 fork，140-210 ms）；`status` 用一次 `amixer contents` + awk（780 → 73 ms），另有 `verify [auto\|speaker\|headphone]` 读回控件自检 |
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
 | `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。**默认是关的**：镜像不建 enable 链接、`krdpserverrc` 里 `Autostart=false`，要远程桌面得显式 `sudo gemini-rdp on`；开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
 | `gemini-rdp-certgen` | 给 krdp 生成自签 TLS 证书（`~/.local/share/krdpserver/krdp.{crt,key}`，幂等）。krdpserver **自己不会生成**，缺证书会直接退出；由用户单元的 `ExecStartPre=-` 和 `gemini-rdp on` 调用 |
 | `gemini-lid-power` | 合盖处理本体：`closed`（锁键盘→记住亮度→写 0→默认进 s2idle 循环）、`opened`（恢复亮度/键盘/WiFi）、`restore`（救生定时器，先确认盖子真开着）、`status`、`test [秒]`、`toggle`。每次合盖 arm 一个 `MAX_DARK_SEC`（默认 900 s）的救生定时器；无记录亮度时用持久化的上次亮度兜底。**深省电（ECO/GPU/大核/WiFi/蓝牙）2026-11-12 已删除** |
-| `gemini-lid-state` | 打印盖子**当前真实状态**（`open`/`closed`/`unknown`，`EVIOCGSW` 读 `SW_LID`，不等事件）：`gemini-lid-state [-q]`。给 `gemini-lid-power` 的救生定时器和休眠循环做判据（合着的盖子绝不能被点亮）；测试可用 `GEMINI_LID_STATE_FAKE=closed\|open` 伪造 |
+| `gemini-lid-state` | **C（`tools/device/gemini-lid-state.c`，构建时编译）**：打印盖子**当前真实状态**（`open`/`closed`/`unknown`，`EVIOCGSW` 读 `SW_LID`，不等事件）：`gemini-lid-state [-q]`。给 `gemini-lid-power` 的救生定时器和休眠循环做判据（合着的盖子绝不能被点亮）；测试可用 `GEMINI_LID_STATE_FAKE=closed\|open` 伪造 |
 | `gemini-lid-watch` | 合盖开关守护（python）：读 `SW_LID`（板上是 `gpio-keys`），闭/开时调 `gemini-lid-power`；开机用 `EVIOCGSW` 对账，设备消失或收到 SIGTERM 时也恢复亮度 |
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
@@ -225,7 +225,7 @@
 | `gemini-display-wake` | 唤醒/开盖后调 `org.freedesktop.ScreenSaver.SimulateUserActivity`，清掉"屏幕已空白"的会话状态（长睡后背光 1023、DPMS On、无 DSI 报错却全黑、点触摸不亮的那一类）；`-q` 静默 |
 | `gemini-display-watch` | 每次 s2idle 唤醒后给显示子系统拍"体检照"（背光/DPMS/连接器/DSI 寄存器/会话状态 + 一张 spectacle 截图），存 `/var/log/gemini-display/`（保留最近 12 次），用于区分"开盖黑屏"是 do_opened 没跑 / 面板没初始化 / 合成器没画；`--now` 立刻拍一次 |
 | `gemini-idle-dim` | 空闲一段时间后把背光关掉（"软熄屏"）：判据是**真实输入事件**（`gemini-input-activity` 读 `/dev/input/event*`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB；logind `IdleHint` 在本机不会清零，2026-11-15 实测会误熄），只写 `/sys/class/backlight`、不动 DRM DPMS（mtk-drm 面板不响应 DPMS 关，会"背光还亮、画面冻住"）；有 `idle` 抑制锁（播放器放视频）时不熄；合盖时让路给 gemini-lid-power。`status`/`once`/`restore`/`loop`；配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），`/etc/gemini/no-idle-dim` 关闭 |
-| `gemini-input-activity` | 读 `/dev/input/event*` 的真实输入活动：`[秒数]` 等一次输入（0=有/1=超时），`--watch FIFO` 常驻并在有输入时写一个字节，供 `gemini-idle-dim` 立即恢复背光；只统计 `EV_KEY/EV_REL/EV_ABS`，忽略 `EV_SYN/EV_MSC/EV_SW` |
+| `gemini-input-activity` | **C（`tools/device/gemini-input-activity.c`，构建时编译）**：读 `/dev/input/event*` 的真实输入活动：`[秒数]` 等一次输入（0=有/1=超时），`--watch FIFO` 常驻并在有输入时写一个字节，供 `gemini-idle-dim` 立即恢复背光；只统计 `EV_KEY/EV_REL/EV_ABS`，忽略 `EV_SYN/EV_MSC/EV_SW` |
 | `gemini-vdec` | 视频解码走硬件（VDEC，默认）还是软件：`on` = 删掉 modprobe 黑名单 + 加载模块 + bind 平台设备；`off` = unbind + 卸载模块 + 写 `/etc/modprobe.d/50-gemini-vdec.conf` 黑名单（重启也不加载），VA-API 随之没有解码器、ffmpeg/mpv 自动退回软解；`status` 看模式/模块/VA-API/开机是否加载 |
 | `gemini-wifi-watch` | WiFi 看门狗（timer 每 90 s）：网卡在、但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；覆盖"s2idle 返回后驱动 restart 过、扫描能用却永远关联不上"的状态（A 机 2026-11-14 20:37 实测，重载驱动即恢复）。`touch /etc/gemini/no-wifi-watch` 可关 |
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
@@ -291,13 +291,17 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 | `usr/local/bin/gemini-powermenu` | 会话菜单（**不绑定按键**，手动运行）：挑**真的在监听**的 wayland socket、清掉卡住的 `plasma-shutdown`、用 `qml6` 起自己的 QML 菜单，按退出码执行关机/重启/注销。电源键仍是 `power = timeout(esc, 1000, power)` |
 | `usr/share/gemini/powermenu.qml` | 上面那个菜单的界面（`关��/重启/注销/取消`，支持触屏 + 方向键/回车/Esc） |
 | `tools/fm/fmtools/{fm,fmscan}.c` + `tools/fm/gemini-fm-audio.c` | FM 工具：构建时用镜像里的 gcc 编成 `/usr/local/bin/{fm,fmscan,gemini-fm-audio}`（fmtools 是上游 GPL-2+ 原样 vendored；音频桥是本仓库代码） |
+| `tools/device/gemini-lid-state.c` / `gemini-input-activity.c` | 设备侧小工具（原来都是 python3，解释器启动 103 ms）：构建时用镜像里的 gcc 编成 `/usr/local/bin/{gemini-lid-state,gemini-input-activity}`。只碰 `EVIOCGSW`/`select`/`read`，启动 <2 ms（lid-state 含 fork 约 27 ms vs python 的 161 ms） |
+| `tools/gen-audio-route-states.py` | **开发机用**（不入镜像）：从 `alsactl store` 全量快照裁剪出 `etc/gemini/audio/route-*.state`（只含 `gemini-audio` 负责的控件，不会冲掉用户/PipeWire 调的音量）；换了内核/控件后重跑一次并 review diff |
 | `tools/fm/gemini-radio-skins.py` | 皮肤定义（界面显示与功能分离：11 套皮肤 + 分区颜色/透明度 + 背景模式），构建时装到 `/usr/local/bin/gemini-radio-skins.py` |
 | `tools/fm/layout-preview.py` | **开发机用**（不入镜像）：假调谐器 + Xvfb 离屏渲染 `gemini-radio` 的排版，抓图并打印每个模块的分配区域；调界面用 |
 | `tools/fm/gemini-radio.py` + `tools/fm/gemini-radio.desktop` | FM 图形界面（python3 + GTK3，装成 `/usr/local/bin/gemini-radio` 与 `/usr/share/applications/gemini-radio.desktop`；启动时自动拉起 gemini-fm-audio） |
 
 ## 8. 机器可读清单
 `tools/check-manifest.sh`（`make manifest-check` / `make manifest-check-rootfs`）解析下面这段：`cmd` = overlay 里的命令，`unit` = 单元文件，
-`patch` = `patches/kernel/` 里的补丁，`cfg` = 必须随镜像一起进设备的 overlay 配置（drop-in / D-Bus 服务覆盖）。
+`patch` = `patches/kernel/` 里的补丁，`cfg` = 必须随镜像一起进设备的 overlay 配置（drop-in / D-Bus 服务覆盖），
+`cbuild` = **构建时用镜像里的 gcc 编出来的 C 工具**（`<命令名> <tools/ 下的源码>`）：它们在 overlay 里没有文件，
+所以不能登记成 `cmd`，但必须能被查——2026-11-08 就有 FM 工具因为 qemu 下 `collect2` 崩溃而静默缺失，只有镜像侧检查能抓到。
 
 <!-- MANIFEST-BEGIN (machine readable; tools/check-manifest.sh parses this) -->
 
@@ -335,6 +339,12 @@ cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
 cfg etc/gemini/idle-dim.conf
+cfg etc/gemini/audio/route-speaker.state
+cfg etc/gemini/audio/route-headphone.state
+cfg etc/gemini/audio/route-antenna.state
+cfg etc/gemini/audio/route-antenna-nospk.state
+cfg etc/gemini/audio/antenna-off.state
+cfg etc/gemini/audio/route-capture.state
 unit gemini-idle-dim.service
 cmd gemini-a72-online
 cmd gemini-audio
@@ -390,7 +400,6 @@ cmd gemini-time-sync
 cmd gemini-touchpad-check
 cmd gemini-rdp
 cmd gemini-lid-power
-cmd gemini-lid-state
 cmd gemini-lid-watch
 cmd gemini-rdp-certgen
 cmd gemini-swapfile
@@ -402,7 +411,8 @@ cmd gemini-wifi-watch
 cmd gemini-display-watch
 cmd gemini-display-wake
 cmd gemini-idle-dim
-cmd gemini-input-activity
+cbuild gemini-lid-state tools/device/gemini-lid-state.c
+cbuild gemini-input-activity tools/device/gemini-input-activity.c
 cmd gemini-vdec
 cmd gemini-wifi-start
 cmd gemini-fstrim

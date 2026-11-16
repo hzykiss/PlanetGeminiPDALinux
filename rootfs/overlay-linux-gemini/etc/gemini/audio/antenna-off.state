@@ -1,0 +1,12 @@
+state.mt6797mt6351 {
+	control.1 {
+		iface MIXER
+		name 'Antenna Mode'
+		value false
+		comment {
+			access 'read write'
+			type BOOLEAN
+			count 1
+		}
+	}
+}

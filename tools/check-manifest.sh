@@ -8,6 +8,10 @@
 # 用法:
 #   tools/check-manifest.sh                 # 只核对仓库输入（fast）
 #   tools/check-manifest.sh --rootfs DIR    # 另核对已构建的 rootfs 树
+#
+# 清单里的四类行：cmd（overlay 里的脚本）/ unit（systemd 单元）/ patch（内核补丁）/
+# cfg（overlay 里的配置与 drop-in）/ cbuild（构建时用镜像里的 gcc 编出来的 C 工具，
+# 源码在本仓库 tools/ 下——它们在 overlay 里没有文件，所以不能用 cmd 登记）。
 #   tools/check-manifest.sh --list          # 打印解析出的清单
 #
 # 退出码: 0 = 全部一致, 1 = 有不一致（详情见输出）, 2 = 用法/环境错误
@@ -29,19 +33,23 @@ done
 [ -f "$MANIFEST" ] || { echo "missing $MANIFEST" >&2; exit 2; }
 
 # --- parse the machine-readable block -------------------------------------
-block=$(sed -n '/MANIFEST-BEGIN/,/MANIFEST-END/p' "$MANIFEST" | grep -E '^(cmd|unit|patch|cfg) ')
+block=$(sed -n '/MANIFEST-BEGIN/,/MANIFEST-END/p' "$MANIFEST" | grep -E '^(cmd|unit|patch|cfg|cbuild) ')
 [ -n "$block" ] || { echo "no machine-readable block in $MANIFEST" >&2; exit 2; }
 
 mapfile -t CMDS  < <(printf '%s\n' "$block" | awk '$1=="cmd"{print $2}')
 mapfile -t UNITS < <(printf '%s\n' "$block" | awk '$1=="unit"{print $2}')
 mapfile -t PATCHES < <(printf '%s\n' "$block" | awk '$1=="patch"{print $2}')
 mapfile -t CFGS   < <(printf '%s\n' "$block" | awk '$1=="cfg"{print $2}')
+mapfile -t CBUILDS < <(printf '%s\n' "$block" | awk '$1=="cbuild"{print $2}')
+# 每个 cbuild 项是 "<命令名> <源码相对路径>"
+cbuild_src() { printf '%s\n' "$block" | awk -v n="$1" '$1=="cbuild" && $2==n {print $3}'; }
 
 if [ "$LIST" = 1 ]; then
 	printf 'cmd (%d): %s\n\n' "${#CMDS[@]}" "${CMDS[*]}"
 	printf 'unit (%d): %s\n\n' "${#UNITS[@]}" "${UNITS[*]}"
 	printf 'patch (%d): %s\n' "${#PATCHES[@]}" "${PATCHES[*]}"
 	printf 'cfg (%d): %s\n' "${#CFGS[@]}" "${CFGS[*]}"
+	printf 'cbuild (%d): %s\n' "${#CBUILDS[@]}" "${CBUILDS[*]}"
 	exit 0
 fi
 
@@ -64,7 +72,11 @@ done
 for c in "${CFGS[@]}"; do
 	[ -f "$OVERLAY/$c" ] || { err "配置缺失: $c"; missing=1; }
 done
-[ "$missing" = 0 ] && ok "cmd ${#CMDS[@]} / unit ${#UNITS[@]} / patch ${#PATCHES[@]} / cfg ${#CFGS[@]} 全部存在"
+for c in "${CBUILDS[@]}"; do
+	src=$(cbuild_src "$c")
+	[ -f "$src" ] || { err "编译型命令 $c 的源码缺失: ${src:-<未写源码路径>}"; missing=1; }
+done
+[ "$missing" = 0 ] && ok "cmd ${#CMDS[@]} / unit ${#UNITS[@]} / patch ${#PATCHES[@]} / cfg ${#CFGS[@]} / cbuild ${#CBUILDS[@]} 全部存在"
 
 # --- 2. repository -> manifest (the "did you register it?" direction) -----
 echo "[2/6] 仓库输入 → 清单（新增项有没有登记）"
@@ -121,6 +133,12 @@ for d in "$OVERLAY/etc/sysctl.d" "$OVERLAY/etc/environment.d"; do
 		printf '%s\n' "${CFGS[@]}" | grep -qx -- "$rel" || { err "未登记的 overlay 配置: $rel"; unregistered=1; }
 	done < <(find "$d" -name '*.conf' -type f 2>/dev/null | sort)
 done
+# 构建时编译的 C 工具（tools/device/*.c）也必须登记，否则"漏编进镜像"没人发现
+# （2026-11-08 就有 FM 工具因 qemu 下 collect2 崩溃而静默缺失）。
+while read -r f; do
+	base=$(basename "$f" .c)
+	printf '%s\n' "${CBUILDS[@]}" | grep -qx -- "$base" || { err "未登记的编译型命令: $base（$f）"; unregistered=1; }
+done < <(find tools/device -maxdepth 1 -name '*.c' -type f 2>/dev/null | sort)
 [ "$unregistered" = 0 ] && ok "overlay / patches 里没有未登记的文件"
 
 # --- 3. optional: verify a built rootfs tree -----------------------------
@@ -136,6 +154,9 @@ if [ -n "$ROOTFS" ]; then
 	done
 	for c in "${CFGS[@]}"; do
 		[ -f "$ROOTFS/$c" ] || { err "镜像缺配置: $c"; bad=1; }
+	done
+	for c in "${CBUILDS[@]}"; do
+		[ -x "$ROOTFS/usr/local/bin/$c" ] || { err "镜像缺编译型命令: $c（构建时 gcc 没编出来？）"; bad=1; }
 	done
 	[ "$bad" = 0 ] && ok "镜像里命令、单元与 overlay 配置齐全"
 	# 包内补丁（xkb 四键 / KWallet 门户）必须真的打在镜像里，否则设备一升级就回默认。

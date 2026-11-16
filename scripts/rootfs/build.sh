@@ -619,6 +619,18 @@ else
 	warn "找不到 /tools/fm（tools 没挂进容器？），镜像里不会有收音机工具"
 fi
 
+# 设备侧 C 小工具（gemini-lid-state / gemini-input-activity，原来都是 python3）：
+# 它们被合盖守护和 idle-dim 的判定路径同步调用，python 的 103 ms 解释器启动
+# 在这条路上纯属浪费（见 docs/OPTIMIZE-TODO-CN.md §41）。
+rm -rf "$ROOT/tmp/device-src"
+if [ -d /tools/device ]; then
+	install -d "$ROOT/tmp/device-src"
+	cp -a /tools/device/. "$ROOT/tmp/device-src/"
+	chmod -R a+rX "$ROOT/tmp/device-src"
+else
+	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版 lid-state/input-activity"
+fi
+
 # GUI/皮肤是纯文件拷贝，任何构建（含 REUSE）都必须刷新一次：
 # 否则 REUSE 时会走进下面的"已装好就跳过"分支，改了 gemini-radio.py 也进不了镜像。
 if in_root <<'EOS'
@@ -646,8 +658,16 @@ for pair in "gemini-fm-audio.c:/usr/local/bin/gemini-fm-audio" \
 	[ -f "/tmp/fm-src/$src" ] || continue
 	[ -x "$dst" ] && [ "$dst" -nt "/tmp/fm-src/$src" ] || stale=1
 done
+# 设备侧 C 小工具：同样"源文件比装好的二进制新就重编"
+for pair in "gemini-lid-state.c:/usr/local/bin/gemini-lid-state" \
+            "gemini-input-activity.c:/usr/local/bin/gemini-input-activity"; do
+	src=${pair%%:*}; dst=${pair##*:}
+	[ -f "/tmp/device-src/$src" ] || continue
+	[ -x "$dst" ] && [ "$dst" -nt "/tmp/device-src/$src" ] || stale=1
+done
 [ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && [ "$stale" = 0 ] && \
 	[ -x /usr/local/bin/gemini-fm-audio ] && [ -x /usr/local/bin/fm ] && \
+	[ -x /usr/local/bin/gemini-lid-state ] && [ -x /usr/local/bin/gemini-input-activity ] && \
 	[ -x /usr/local/bin/gemini-radio ] && [ -f /usr/local/bin/gemini-radio-skins.py ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	gcc make pkgconf git dbus-glib >/dev/null
@@ -702,6 +722,28 @@ if [ -d /tmp/fm-src ]; then
 else
 	echo "warning: /tmp/fm-src 不存在，跳过 FM 工具" >&2
 fi
+
+# --- 设备侧 C 小工具：gemini-lid-state / gemini-input-activity ---------------
+# 源码在 tools/device/（宿主机拷进 /tmp/device-src）。qemu 下 collect2 会偶发
+# internal compiler error，所以和 FM 一样重试 3 次；失败只告警。
+if [ -d /tmp/device-src ]; then
+	for t in gemini-lid-state gemini-input-activity; do
+		i=1
+		while [ "$i" -le 3 ]; do
+			if gcc -O2 -s -o "/usr/local/bin/$t" "/tmp/device-src/$t.c"; then
+				chmod 755 "/usr/local/bin/$t"
+				echo "$t 编译完成" >&2
+				break
+			fi
+			echo "warning: $t 编译失败（第 $i 次），重试" >&2
+			i=$((i + 1))
+			sleep 2
+		done
+		[ -x "/usr/local/bin/$t" ] || echo "warning: $t 编译失败，镜像里没有它" >&2
+	done
+else
+	echo "warning: /tmp/device-src 不存在，跳过 C 版 lid-state/input-activity" >&2
+fi
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
 EOS
@@ -711,6 +753,7 @@ else
 	warn "TouchpadEmulator build failed (touchpad switch will be hidden)"
 fi
 rm -rf "$ROOT/tmp/fm-src"
+rm -rf "$ROOT/tmp/device-src"
 
 # ===========================================================================
 # --- yay + pi coding agent（每个 Arch 镜像默认都带） -----------------------
