@@ -142,3 +142,11 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
 | 实测（B 机 `0x5b3ff93b`） | `uname -r` = `7.3.4-gemini-gc6b7bd46cebf`；`is-system-running=running`、0 failed；WiFi `wlan0 192.168.88.184`、蓝牙 hci0、键盘 keyd + matrix-keypad（自适应轮询日志正常）、触摸、DSI 面板 1080x2160 背光正常、声卡 `mt6797mt6351` 注册 + `speaker-test` 出声、`/dev/gnss0`、`/dev/radio0`、VDEC 模块注册 `/dev/video0`（442 MHz）、`/dev/dma_heap` 正常；内核 err 级只剩 `armv8-pmu pmu-a72: failed to probe PMU!` 与 `debugfs: '11240000.mmc' already exists`（老熟人） |
 | 已知回归 | ① JPEG 硬编硬解与摄像头（seninf/camsv）没有注册 `/dev/video*`：`17003000.jpeg-encoder`/`17004000.jpeg-decoder` 已进 iommu group 但没出节点，seninf 与 `camera@20` 报 `Fixed dependency cycle(s)`；② `pmu-a72` 探测失败（A53 的 `armv8_pmuv3` 正常，perf 可用）；③ `vdec` 在 7.3.4 需要 `gemini-vdec on` 手动加载模块（镜像里默认开的，重刷后正常） |
 | 回滚 | 旧的 7.2.9 树保留在 `sources/linux-gemini-7.2.9`（含已打补丁的源码）；旧 boot 镜像 `out-gemini/gemini-boot.img` 仍可 `81-spft-flash.sh -p boot` 刷回 |
+
+### 后续修正（同日晚，B 机实测通过）
+
+| 问题 | 真因 | 修法 |
+| --- | --- | --- |
+| `armv8-pmu pmu-a72: failed to probe PMU!` + `pmu: no irqs for PMU` | ① fork 自带的 `pmu-a53`/`pmu-a72` 用 PPI 分区（gic `#interrupt-cells=<4>`），而 0052 补丁又加了一个 3-cell 的通用 `pmu` 节点 → 解析不出 irq；② A72 两个核**开机时离线**，`armv8pmu_probe_pmu()` 的 `smp_call_function_any(&supported_cpus)` 读不到计数器 | 停用 0052；通用 `pmu` 节点删掉；`pmu-a72` 标 `status="disabled"`（新补丁 **0115**）。结果：`/sys/bus/event_source/devices/armv8_cortex_a53` 正常，0 条报错 |
+| `power_supply battery: driver failed to report ... -110`（约 20 条），容量读不出来、`voltage_now` 恒为 5.4 V 满量程 | 开机几秒 `mt6351-usb-type` 做 BC1.1 检测时把 `TOP_CKPDN` 的 FGADC 时钟位写回去了，而电量计只在 probe 时初始化一次 | `mt6351-fuel-gauge` 的电流/电压两个读路径改成「超时 → `mt6351_fg_init_hw()` → 重试一次」；实测 0 条报错、`capacity=100`、`voltage_now=4.36 V` |
+| 摄像头/JPEG/VDEC 的 `/dev/video*` 全消失、`keyd` 报 `open uinput: No such file or directory` | **不是回归**：换了内核版本名后 `/usr/lib/modules/<新名>` 还没装，开机时所有模块都加载失败 | 装上新模块目录后干净重启：`/dev/video0..3` + `/dev/media0`、hi556、senrec 全部回来 |

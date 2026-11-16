@@ -9,7 +9,7 @@
 | 类别 | 内容 |
 | --- | --- |
 | **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.4**（gregkh 标签，`d50d994bffa3`）+ linux-gemini 7.2.9 的 Gemini 支持，2026-11-16 移植（`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**版本名带 HEAD 提交号**：`7.3.4-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`） |
-| 补丁 | `scripts/20-prepare-kernel-gemini.sh` 按序套用 `patches/kernel/`（105 个在用；`0001-clk-*`、0036/0037/0039/0044/0046/0050 这些旧电量计补丁已停用）。⚠️ 移植到 7.3.4 时有 16 个补丁不再适用（上游已实现/已删除对应符号），清单见 `docs/KERNEL-STATUS.md` |
+| 补丁 | `scripts/20-prepare-kernel-gemini.sh` 按序套用 `patches/kernel/`（105 个在用；`0001-clk-*`、0036/0037/0039/0044/0046/0050 旧电量计、**0052 CPU PMU（fork 自带 PPI 分区写法）** 已停用）。移植到 7.3.4 时有 16 个补丁不再适用（上游已实现/已删除对应符号），清单见 `docs/KERNEL-STATUS.md`；移植本身的步骤与修正补丁见 `docs/KERNEL-7.3.4-PORT-CN.md` + `patches/kernel-7.3.4/` |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
 | **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0042 EMI 窗口开关、0027 bq25890、0044 电量计的 ADC=0/3.0V 下限 → 改了必须重跑 `make bootimg-gemini` |
 | **内建**补丁 | 0035 ASoC、0038 mtk-scpsys、0040 mtk-wmt → 随 Image 走 |
@@ -597,6 +597,7 @@ patch 0111-soc-mediatek-mt6797-spm-sleep-add-stop-at-debug.patch
 patch 0112-soc-mediatek-allow-a-controlled-EMI-MPU-reclaim.patch
 patch 0113-media-mediatek-seninf-negotiate-formats-with-the-sensor.patch
 patch 0114-thermal-mediatek-filter-the-zone-garbage-samples.patch
+patch 0115-dts-mediatek-mt6797-leave-the-a72-pmu-disabled.patch
 
 <!-- MANIFEST-END -->
 

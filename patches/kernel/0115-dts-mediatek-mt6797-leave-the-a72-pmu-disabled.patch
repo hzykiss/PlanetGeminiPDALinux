@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini PDA Linux <gemini@localhost>
+Date: Sun, 16 Nov 2026 17:40:00 +0800
+Subject: [PATCH] arm64: dts: mediatek: mt6797: leave the A72 PMU disabled
+
+The two A72 cores are offline out of reset and only brought up by
+gemini-a72-online seconds after boot.  armv8pmu_probe_pmu() reads the
+counters via smp_call_function_any(&pmu->supported_cpus), which fails
+while every CPU of the cluster is offline, so the node always ended in
+"failed to probe PMU!" at boot.  Keep the A53 cluster PMU (it has its
+IRQ and drives perf) and describe the A72 one as disabled.
+
+Note: the generic "arm,armv8-pmuv3" node that used to live here is gone
+as well - the GIC now uses #interrupt-cells = <4> (PPI partitions), so a
+3-cell interrupts property could not be parsed and only produced
+"no irqs for PMU, sampling events not supported".
+---
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -167,6 +167,19 @@
+ 		compatible = "arm,cortex-a72-pmu";
+ 		interrupt-parent = <&gic>;
+ 		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW &ppi_a72>;
++		/*
++		 * MT6797 的两个 A72 核出厂就是离线的，由用户态 gemini-a72-online
++		 * 在开机十几秒后才拉起来；而 armv8pmu_probe_pmu() 必须在该簇
++		 * 至少一个核在线时才能读 PMCNT 之类的寄存器
++		 * （smp_call_function_any(&supported_cpus) 会直接失败），
++		 * 于是 probe 永远报 "failed to probe PMU!"。
++		 * 默认关掉：A53 簇的 PMU（pmu-a53）带 IRQ，perf 正常可用。
++		 * 想让 A72 簇也有 PMU 的话，把 A72 改成常在线（gemini-cpufreq 的
++		 * full 档不会下线它们，但 a72-online 仍然晚于 probe），再把这里
++		 * 的 status 去掉。
++		 */
++		status = "disabled";
+ 	};
+ 
+ 	clk26m: oscillator-26m {
