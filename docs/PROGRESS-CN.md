@@ -3637,3 +3637,23 @@ modprobe 后不再把充电器算进预算，界面层看到的 `policy8` 上限
 
 另外 `arm_pmu_device_probe()` 对 `-EPROBE_DEFER` 不再打 `failed to probe PMU!`
 （原来每次延迟探测重试都刷一条 err，开机十几条）。
+
+### 7. headroom 的分配顺序与 base 判定（2026-11-17 凌晨修正）
+
+**① 上游 0785 的"先砍最高容量簇"在这台机器上很糟**：按贡献砍之前，一个 1.4 A 的预算会把
+A72 一路压到 **338 MHz**（两核最小值），而两个 A53 簇照样满速——但电流其实主要花在 A53 上
+（EM 最坏值 2056 mA/3.59 A）。改成**每次从当前功耗最大的 policy 降一档**（同样的预算、同样的
+模型，只是分配顺序），实测 1.165 A 预算下是 `1131/962/897 MHz`，A72 保住了 1.1-1.5 GHz。
+
+**② `gemini-power-guard` 的 base 不能取 `scaling_max_freq` 的瞬时值**：
+那个是**生效值**，内核的 `freq_qos`（battery-headroom）和 thermal cooling 都会把它压低。
+第一版把瞬时值当"用户上限"，结果一次热降频之后 base 被钉在 **338 MHz**，再也升不回去
+（服务重启一次就复现）。现在 base 由 `/etc/gemini-config/state.conf` 的 `cpu=` 决定
+（`0` = 全频 → `cpuinfo_max`；`1` = eco → `scaling_available_frequencies` 的中位档，
+与 `gemini-cpufreq` 的 `median_opp` 同一规则），之后只允许**往上**跟到"未压时见过的最大值"
+（qos/thermal 只会降不会升，所以最终会收敛到用户真正设的上限）。
+同时记住"上次写进 sysfs 的值"，避免 qos 一直压着时每 250 ms 重复写同一个数。
+
+**③ 编译负载下真正压频率的往往是热而不是电压**：`soc-thermal` 摸到 85 °C 后 step_wise
+按 20 °C 回差一直压到 65 °C 才放，期间 A53 只有 481-832 MHz（电压一直 4.2 V 以上）。
+想快就得改 `patches/dts` 的 `cpu_throttle`（trip/hysteresis），属于散热取舍，别当 bug。

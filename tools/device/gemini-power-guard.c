@@ -57,6 +57,7 @@ struct policy {
 	char path[PATH_MAX];
 	unsigned long cpuinfo_min, cpuinfo_max;
 	unsigned long base;	/* 用户/别处设的上限 */
+	unsigned long wrote;	/* 上一次写进 sysfs 的值（避免每 250 ms 重复写） */
 	int capped;		/* 是否正被本程序压着 */
 	int big;		/* 1 = A72 簇 */
 };
@@ -165,6 +166,70 @@ static int cpu_list_has_8_or_9(const char *path)
  * 才 bring up 的，而本服务更早启动；A72 也可能在运行中被下线（eco/热插拔）。
  * 只在启动时扫一次的话，编译真正吃电的那两个核永远不会被压。
  */
+/* 与 gemini-cpufreq 的 median_opp 同一条规则：升序第 (n-1)/2+1 个 = eco 档的上限。
+ * 用 scaling_available_frequencies（驱动给的 OPP 阶梯），只在内建里排序。 */
+static unsigned long median_opp(const char *policy_dir)
+{
+	char path[PATH_MAX], buf[1024];
+	unsigned long v[64];
+	int fd, n, i, j, cnt = 0;
+	const char *q;
+
+	snprintf(path, sizeof(path), "%s/scaling_available_frequencies", policy_dir);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return 0;
+	buf[n] = 0;
+	for (q = buf; *q && cnt < 64; q++) {
+		if (!isdigit((unsigned char)*q))
+			continue;
+		v[cnt++] = strtoul(q, (char **)&q, 10);
+		q--;
+	}
+	if (!cnt)
+		return 0;
+	for (i = 1; i < cnt; i++) {	/* 插入排序，cnt 很小 */
+		unsigned long t = v[i];
+
+		for (j = i - 1; j >= 0 && v[j] > t; j--)
+			v[j + 1] = v[j];
+		v[j + 1] = t;
+	}
+	return v[(cnt - 1) / 2];
+}
+
+/* state.conf 里 cpu=0 表示"全频段"，其它（1=eco）用中位档 */
+static unsigned long user_ceiling(const char *policy_dir, unsigned long cimax)
+{
+	static int state = -1;
+	char buf[64] = "";
+	int fd, n;
+
+	if (state < 0) {
+		state = 0;
+		fd = open("/etc/gemini-config/state.conf", O_RDONLY);
+		if (fd >= 0) {
+			n = read(fd, buf, sizeof(buf) - 1);
+			close(fd);
+			if (n > 0) {
+				char *p;
+
+				buf[n] = 0;
+				p = strstr(buf, "cpu=");
+				if (p && p[4] != '0')
+					state = 1;
+			}
+		}
+	}
+	if (state == 0)
+		return cimax;
+	return median_opp(policy_dir) ? median_opp(policy_dir) : cimax;
+}
+
 static void scan_policies(int merge)
 {
 	DIR *d;
@@ -193,11 +258,17 @@ static void scan_policies(int merge)
 			continue;
 		snprintf(tmp, sizeof(tmp), "%s/affected_cpus", p->path);
 		p->big = cpu_list_has_8_or_9(tmp);
-		p->base = p->cpuinfo_max;
+		/*
+		 * base = "用户想要的上限"，由 state.conf（full/eco）决定，
+		 * **不能**取 scaling_max_freq：那是生效值，内核 freq_qos
+		 * （battery-headroom）和 thermal cooling 都会压低它。
+		 */
+		p->base = user_ceiling(p->path, p->cpuinfo_max);
 		p->capped = 0;
 		snprintf(tmp, sizeof(tmp), "%s/scaling_max_freq", p->path);
-		if (read_long(tmp, &v) == 0 && v > 0)
+		if (read_long(tmp, &v) == 0 && v > 0 && (unsigned long)v > p->base)
 			p->base = (unsigned long)v;
+		p->wrote = 0;
 		for (i = 0; merge && i < nold; i++) {
 			if (!strcmp(old[i].path, p->path)) {
 				p->base = old[i].base;
@@ -306,12 +377,35 @@ static void apply_tier(int idx)
 
 		if (idx == 0) {
 			if (!p->capped) {
-				p->base = cur;	/* 跟随用户/eco 的设置 */
+				/*
+				 * 跟随"用户上限"= 未压时见过的**最大值**，不能直接取当前值：
+				 * scaling_max_freq 是**生效值**，内核的 freq_qos
+				 * （battery-headroom）和 thermal cooling 都会把它压低，
+				 * 直接把瞬时值当上限的话，一次热降频就会把上限锁死在
+				 * 338 MHz（2026-11-17 实测：重启服务后 base 变成 338000，
+				 * 再也升不回去）。qos/thermal 只会降不会升，所以取最大值
+				 * 最终会收敛到用户真正设的上限（full=2587 / eco=1677）。
+				 */
+				if (cur > p->base)
+					p->base = cur;
+				else if (cur < p->base) {
+					/* 上一轮可能留下低上限（或内核 qos/thermal 把它
+					 * 压下去过）：回到用户上限，内核自己会再夹。
+					 * 生效值可能永远低于 base（qos 在压），所以记住
+					 * 上次写过的值，避免每 250 ms 重复写同一个数。 */
+					if (p->wrote != p->base &&
+					    write_ulong(tmp, p->base) == 0)
+						p->wrote = p->base;
+				}
+				continue;
+			}
+			if (p->wrote == p->base) {
+				p->capped = 0;
 				continue;
 			}
 			if (write_ulong(tmp, p->base) == 0) {
+				p->wrote = p->base;
 				p->capped = 0;
-				continue;
 			}
 			continue;
 		}
@@ -329,8 +423,14 @@ static void apply_tier(int idx)
 		}
 		if (want > cur && !p->capped)
 			continue;		/* 现在已经被压得更低（qos/eco），别抬 */
-		if (write_ulong(tmp, want) == 0)
+		if (p->wrote == want) {
 			p->capped = 1;
+			continue;
+		}
+		if (write_ulong(tmp, want) == 0) {
+			p->wrote = want;
+			p->capped = 1;
+		}
 	}
 }
 
