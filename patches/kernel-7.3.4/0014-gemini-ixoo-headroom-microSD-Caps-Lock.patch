@@ -1,0 +1,1697 @@
+From bcf32fc50bc613c1c6f3dd2021438632c2cb9694 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Mon, 16 Nov 2026 22:27:03 +0800
+Subject: [PATCH 14/17] =?UTF-8?q?gemini:=20=E7=A7=BB=E6=A4=8D=20ixoo=20?=
+ =?UTF-8?q?=E7=AC=AC=E4=BA=8C=E6=89=B9=EF=BC=88=E7=94=B5=E6=B1=A0=20headro?=
+ =?UTF-8?q?om=E3=80=81microSD=20=E9=87=87=E6=A0=B7=E3=80=81=E9=94=AE?=
+ =?UTF-8?q?=E7=9B=98=E8=A1=8C=E4=B8=AD=E6=96=AD=E3=80=81Caps=20Lock=20?=
+ =?UTF-8?q?=E7=81=AF=E7=AD=89=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+按上游 68fd96a7（proposals 到 0794）移植，逐项在本机核对过：
+
+A 类（对上本机痛点）
+- 电池 headroom → CPU 压频：mt6351-fuel-gauge 报 CURRENT_MAX（0784/0787/0790/
+  0791/0794），新模块 drivers/cpufreq/battery-headroom.c（0785）按能量模型的
+  最坏功耗把 CPU 压到该预算以下。本机适配：DT 补 dynamic-power-coefficient
+  （否则 cpufreq-dt 不注册 EM，模块直接 -ENODEV）、电池节点补真实内阻
+  （factory-internal-resistance-micro-ohms = 450 mΩ，原来被 clamp 到 50 mΩ）、
+  DT 给了 factory 值就不再乘 3 倍未知内阻、headroom 下限做成模块参数
+  headroom_uv（老化电芯实测 3.6 V 以上就断电）、模块自己 30 s 轮询 + 上升
+  每次最多 +200 mA（电量计的事件是懒通知，headroom 窗口之间摆动 >1 A）。
+- microSD：msdc 新增 mediatek,ckgen-delay（0779/0780），DT 用
+  latch-ck=1 + ckgen-delay=0（0778/0781），槽位加 cd-supply（0759），
+  卡死时可以真的断电 100 ms 再上电。
+- 键盘改回行中断：aw9523 irq 线程只把两段 IN_STATE 读放进 i2c_lock、
+  分发前释放，bus_lock/sync_unlock 成对拿同一把锁（0381，这就是幽灵键的
+  根因）；matrix_keypad 加 held-poll-interval（0382/0383），按住键时每 20 ms
+  补扫，避免同行第二个键（Shift+Z、Ctrl+Alt）丢失。实测空闲 i2c 0 次/10 s。
+- A72 338/676 MHz 与 vproc-big 下限抬到 880 mV（0775）：固件的 CPU_ON 用
+  750 MHz 起簇，880 mV 才覆盖。
+
+B 类（低成本）
+- Caps Lock 指示灯：matrix_keypad 的 linux,capslock-trigger + led@12 的
+  default-trigger（0771-0773）。
+- da9213-legacy：VPROC1 的 selector/使能按最后一次已验证写入回答（0749/0756），
+  写入仍先读并校验（新增 _ex 变体带 expect_old）。
+- aw8738 功放的 DAPM 子序列（0707）、panfrost 拒绝 purge 共享 dma-buf（0693）、
+  devfreq passive 跳过没有 policy 的离线核（0715）、aw9120 挂起关输出（0652）、
+  pwm-mtk-disp 在 duty 0 关块并释放时钟（0514/0788）、gate-unused 只算绑定了
+  驱动的节点（0789）。
+
+没跟：0786（A72 ≥1885 MHz 标 turbo 与我们的满频/热策略冲突）、0385
+（ghost filter 从未实现，本机也没开）。
+---
+ .../bindings/input/gpio-matrix-keypad.yaml    |  17 +
+ .../devicetree/bindings/mmc/mtk-sd.yaml       |  10 +
+ .../dts/mediatek/mt6797-gemini-battery.dtsi   |   9 +
+ .../boot/dts/mediatek/mt6797-gemini-pda.dts   | 129 +++++-
+ drivers/cpufreq/Kconfig                       |  12 +
+ drivers/cpufreq/Makefile                      |   1 +
+ drivers/cpufreq/battery-headroom.c            | 369 ++++++++++++++++++
+ drivers/devfreq/governor_passive.c            |  20 +-
+ drivers/gpu/drm/panfrost/panfrost_drv.c       |   9 +
+ drivers/input/keyboard/matrix_keypad.c        |  86 +++-
+ drivers/leds/leds-aw9120.c                    |   2 +
+ drivers/mmc/host/mtk-sd.c                     |   9 +-
+ drivers/pinctrl/pinctrl-aw9523.c              |  25 +-
+ drivers/power/supply/mt6351-fuel-gauge.c      | 155 +++++++-
+ drivers/pwm/pwm-mtk-disp.c                    |  29 +-
+ drivers/regulator/da9213-legacy-regulator.c   |  93 ++++-
+ drivers/regulator/da9213-legacy-transaction.h |   4 +
+ drivers/soc/mediatek/mt6797-gate-unused.c     |  27 +-
+ sound/soc/codecs/aw8738.c                     |  11 +-
+ 19 files changed, 964 insertions(+), 53 deletions(-)
+ create mode 100644 drivers/cpufreq/battery-headroom.c
+
+diff --git a/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml b/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
+index a9fab526b..d08585053 100644
+--- a/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
++++ b/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
+@@ -76,6 +76,23 @@ properties:
+       interval instead of requesting interrupts for the row GPIOs. Polling
+       cannot wake a suspended system.
+ 
++  held-poll-interval:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    minimum: 1
++    description:
++      With row interrupts, keep scanning the matrix at this interval in
++      milliseconds while any key is held, and return to row interrupts once
++      all keys are released. A held key keeps its row asserted, so a second
++      key in the same row raises no row interrupt and is otherwise missed.
++
++  linux,capslock-trigger:
++    type: boolean
++    description:
++      Declare LED_CAPSL on the input device and pass its state to an LED
++      trigger named "<device>-capslock", which a caps lock indicator can use.
++      The console sends its LED state the same way, so one trigger serves a
++      console and a compositor that keeps the state itself.
++
+   drive-inactive-cols:
+     type: boolean
+     description:
+diff --git a/Documentation/devicetree/bindings/mmc/mtk-sd.yaml b/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
+index 311c6d74d..de63cacd4 100644
+--- a/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
++++ b/Documentation/devicetree/bindings/mmc/mtk-sd.yaml
+@@ -150,6 +150,16 @@ properties:
+     minimum: 0
+     maximum: 7
+ 
++  mediatek,ckgen-delay:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    description:
++      Delay stages of the internal clock generator (MSDC_PATCH_BIT0
++      CKGEN_MSDC_DLY_SEL). Some boards read data reliably only with this
++      set to 0. If not present, default value is 1.
++    minimum: 0
++    maximum: 31
++    default: 1
++
+   mediatek,tuning-step:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description:
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797-gemini-battery.dtsi b/arch/arm64/boot/dts/mediatek/mt6797-gemini-battery.dtsi
+index 80d53b500..fa0981688 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-battery.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-battery.dtsi
+@@ -25,6 +25,15 @@ gemini_battery: battery {
+ 		charge-full-design-microamp-hours = <4268000>;
+ 		voltage-max-design-microvolt = <4352000>;
+ 		voltage-min-design-microvolt = <3400000>;
++		/*
++		 * 内阻种子（电量计的 r25）：2026-11-16 实测两台的原厂电芯都已老化到
++		 * ~0.4 Ω（6 个满载线程 3 秒内从 4.2 V 塔到 3.5 V 后硬断电）。
++		 * 不写这个属性时 power_supply 给 0，驱动把它 clamp 到下限 50 mΩ，
++		 * 于是电流 headroom 被估成 10 A 以上（battery-headroom 永远不压频）、
++		 * 负载下的 OCV 补偿也只有 1/8。电量计会在完整充放电循环里自己修正
++		 * （0745/0791），这里只是给它一个接近真实的起点。
++		 */
++		factory-internal-resistance-micro-ohms = <450000>;
+ 		ocv-capacity-celsius = <(-10) 0 25 50>;
+ 		ocv-capacity-table-0 =
+ 				<4372000 100>,
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+index 0fa732d66..e6bcc5938 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -93,6 +93,16 @@ opp-365000000-hw9 {
+ 			opp-supported-hw = <0x200>;
+ 		};
+ 
++		/*
++		 * 2026-11-16（7.3.4）：本机的 speed-bin 读出来变成 hw 0x1000
++		 * （panfrost 打印 "DVFS table type 12, supported-hw 0x1000"，
++		 * 7.2.9 上是 type 9 / 0x200），于是表里 0x1000 的 520/610/780/900 MHz
++		 * 也会暴露给 devfreq。这块板 GPU 时钟父频只有 500.5 MHz
++		 * （panfrost: clock rate = 500500000），超过 442.5 的档位到不了，
++		 * 而且实测 520 MHz 会让掉帧率翻倍并触发 GPU bus fault。
++		 * 所以由 userspace 的 gemini-gpu-freq 把 max_freq 夹在 442.5 MHz；
++		 * OPP 节点本身**不能删**（mtk-scpsys 的 GPU-OPP 白名单要求逐点命中）。
++		 */
+ 		opp-365000000 {
+ 			opp-hz = /bits/ 64 <365000000>;
+ 			opp-microvolt = <910800 910800 912500>;
+@@ -105,6 +115,12 @@ opp-442500000 {
+ 			opp-supported-hw = <0x1000>;
+ 		};
+ 
++		/*
++		 * 高于 442.5 MHz 的点位由 userspace 的 gemini-gpu-freq 夹掉
++		 * （见下面 gpufreq 说明）：删掉这些节点会让 mtk-scpsys 的
++		 * GPU-OPP 白名单校验对不上，整个 power controller 拒绝注册 →
++		 * GPU 只剩背光。
++		 */
+ 		opp-520000000 {
+ 			opp-hz = /bits/ 64 <520000000>;
+ 			opp-microvolt = <975000 975000 975000>;
+@@ -128,6 +144,7 @@ opp-900000000 {
+ 			opp-microvolt = <1154500 1154500 1156250>;
+ 			opp-supported-hw = <0x1000>;
+ 		};
++
+ 	};
+ 
+ 	firmware {
+@@ -247,20 +264,26 @@ opp-988000000 {
+ 		};
+ 	};
+ 
+-	/* MT6797 CPU_LEVEL_1, 0119 TT: nominal vendor voltages, no PTP offsets. */
++	/*
++	 * MT6797 CPU_LEVEL_1, 0119 TT: nominal vendor voltages, no PTP offsets.
++	 *
++	 * 338 / 676 MHz 用 880 mV（不是 800/850）：两个 A72 都下线时 VPROC2 停在
++	 * 最后一个工作点的电压，而固件的 CPU_ON 是用 **750 MHz** 起这个簇的；
++	 * 880 mV 正好是 845 MHz 点的电压、也是能覆盖 750 MHz 的最低点（上游 0775）。
++	 */
+ 	cluster2_opp: opp-table-cluster2 {
+ 		compatible = "operating-points-v2";
+ 		opp-shared;
+ 
+ 		opp-338000000 {
+ 			opp-hz = /bits/ 64 <338000000>;
+-			opp-microvolt = <800000>;
++			opp-microvolt = <880000>;
+ 			clock-latency-ns = <5000000>;
+ 		};
+ 
+ 		opp-676000000 {
+ 			opp-hz = /bits/ 64 <676000000>;
+-			opp-microvolt = <850000>;
++			opp-microvolt = <880000>;
+ 			clock-latency-ns = <5000000>;
+ 		};
+ 
+@@ -754,11 +777,24 @@ keyboard_matrix: keyboard-matrix {
+ 		 */
+ 		pinctrl-0 = <&keyboard_matrix_row_pins
+ 				     &keyboard_matrix_col_pins>;
+-		/* 轮询 20 ms（驱动会自适应：连续 25 次无键后退到 100 ms）。
+-		 * 不能省掉这一行交给 AW9523 行中断——见上面 gpio-expander@5b
+-		 * 的注释，本机的中断那条路不通，省掉就是键盘完全失灵。
++		/*
++		 * 行中断模式（2026-11-16）：幽灵键的根因是 pinctrl-aw9523 的 regmap
++		 * 没锁（irq 线程读 IN_STATE、sync_unlock 的 regcache_sync 与扫描并发），
++		 * 已按上游 0381 把两条路径都放进 awi->i2c_lock（irq 线程读完即放，避免
++		 * 嵌套分发时自锁）。所以这里不再要 poll-interval，空闲 i2c 从 ~940 次/秒
++		 * 降到 0。
++		 *
++		 * held-poll-interval：行中断模式下按住的键会让整行持续拉低，同一行再按
++		 * 第二个键不会产生中断（Shift+Z、Ctrl+Alt 都在同一行），所以有键按住时
++		 * 每 20 ms 补扫一次（上游 0382/0383）。
++		 *
++		 * 回退方式（不用刷机）：
++		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override
++		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/unbind
++		 *   echo keyboard-matrix > /sys/bus/platform/drivers/matrix-keypad/bind
+ 		 */
+-		poll-interval = <20>;
++		held-poll-interval = <20>;
++		linux,capslock-trigger;
+ 		row-gpios = <&aw9523 0 GPIO_ACTIVE_HIGH>,
+ 			    <&aw9523 1 GPIO_ACTIVE_HIGH>,
+ 			    <&aw9523 2 GPIO_ACTIVE_HIGH>,
+@@ -1797,7 +1833,11 @@ da9214_bucka: BUCKA {
+ 
+ 			da9214_buckb: BUCKB {
+ 				regulator-name = "vproc-big";
+-				regulator-min-microvolt = <800000>;
++				/*
++				 * 870/800 mV 不够：固件的 CPU_ON 用 750 MHz 起 A72 簇，
++				 * 所以 VPROC2 的下限就是 845 MHz 点的 880 mV（上游 0775）。
++				 */
++				regulator-min-microvolt = <880000>;
+ 				regulator-max-microvolt = <1200000>;
+ 				status = "okay";
+ 			};
+@@ -2126,6 +2166,12 @@ led@12 {
+ 			function = LED_FUNCTION_INDICATOR;
+ 			function-enumerator = <7>;
+ 			led-max-microamp = <3500>;
++			/*
++			 * Caps Lock 指示灯：matrix_keypad 声明 LED_CAPSL 并把状态转成
++			 * "<dev>-capslock" 触发器（上游 0771-0773），控制台和 Wayland
++			 * 合成器都走它（kbd-capslock 只在控制台键盘开着时才工作）。
++			 */
++			linux,default-trigger = "keyboard-matrix-capslock";
+ 		};
+ 
+ 		led@13 {
+@@ -2288,18 +2334,25 @@ aw9523: gpio-expander@5b {
+ 		 * 手工共用 i2c_lock（整机卡死，要断电）、全改 SMBus 原子读（未完成）。
+ 		 * 结论：**键盘继续走轮询**，本节点的中断域保留只为将来实验/复现用。
+ 		 *
+-		 * 安全网：keypad 的 poll-interval 仍然保留 20 ms，所以即使中断这条路
+-		 * 又不通，开机也是好的（只是多花 ~940 次 i2c/秒）。切换方式是
++		 * 2026-11-16 更新：上面“三种修法都不可用”里的第二种（手工共用 i2c_lock
++		 * 导致整机卡死）是因为锁跨过了 handle_nested_irq 的嵌套分发（被分发的
++		 * matrix_keypad_interrupt 会去 disable_irq_nosync → chip_bus_lock →
++		 * 同一个 awi->i2c_lock，同线程自锁）。上游 0381 的做法是只把锁包住
++		 * 两段 IN_STATE 读、分发之前就释放；bus_lock/bus_sync_unlock 那半段
++		 * （regcache_sync）也成对拿同一把锁。现在走行中断（键盘节点里
++		 * poll-interval 已删、改成 held-poll-interval），实测幽灵键消失。
++		 *
++		 * 安全网：需要回退时不用刷机——
++		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override  # 轮询
+ 		 *   echo -1 > /sys/module/matrix_keypad/parameters/poll_override  # 行中断
+-		 *   echo 20 > /sys/module/matrix_keypad/parameters/poll_override  # 回轮询
+-		 * 再 unbind/bind keyboard-matrix，一次开机内可反复试，不需要重启。
++		 * 再 unbind/bind keyboard-matrix，一次开机内可反复试。
+ 		 */
+-		interrupt-parent = <&pio>;
+-		interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
+-		interrupt-controller;
+-		#interrupt-cells = <2>;
+-		reset-gpios = <&pio 58 GPIO_ACTIVE_HIGH>;
+-		status = "okay";
++			interrupt-parent = <&pio>;
++			interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++			reset-gpios = <&pio 58 GPIO_ACTIVE_HIGH>;
++			status = "okay";
+ 
+ 		keyboard_matrix_row_pins: keyboard-matrix-row-pins {
+ 			pins = "gpio0", "gpio1", "gpio2", "gpio3",
+@@ -3029,10 +3082,25 @@ &mmc1 {
+ 	sd-uhs-sdr50;
+ 	sd-uhs-sdr104;
+ 	gemini,sd-speed-mode;
++	/*
++	 * microSD 的采样点（上游 0778/0779/0780/0781）：主线的默认采样点在
++	 * SDR104 多块读上会出数据 CRC（总线空闲后尤其容易错，调谐块却通过），
++	 * 而 vendor 用的是"读数据晚一级内部时钟锁存 + CKGEN 延迟 0 + 短 pad
++	 * 延迟（tuning 只扫 32 格）"。tuning-step 对 microSD 本来就是默认 32，
++	 * 所以这里只需要前两项。
++	 */
++	mediatek,latch-ck = <1>;
++	mediatek,ckgen-delay = <0>;
+ 	disable-wp;
+ 	broken-cd;
+ 	vmmc-supply = <&mt6351_vmch_reg>;
+ 	vqmmc-supply = <&mt6351_vmc_reg>;
++	/*
++	 * 槽位自己不 hold VMCH（上面没有 regulator-always-on），由 MMC 在
++	 * 卡上电期间开着；卡死需要真断电时驱动会 disable/mSleep/enable
++	 * 这一路（上游 0759），不用再整机关机。
++	 */
++	cd-supply = <&mt6351_vmch_reg>;
+ 	status = "okay";
+ };
+ 
+@@ -3183,3 +3251,28 @@ &cci_dvfs {
+ &cpu7 { capacity-dmips-mhz = <512>; };
+ &cpu8 { capacity-dmips-mhz = <1024>; };
+ &cpu9 { capacity-dmips-mhz = <1024>; };
++
++/*
++ * 能量模型（EM）的功耗系数，单位 uW/MHz/V²（Pdyn = C·V²·f）。
++ *
++ * cpufreq-dt 只有在 CPU 节点有这个属性时才注册 EM（没有它
++ * em_cpu_get() 永远返回 NULL）——而 `battery-headroom` 模块就是靠 EM 的
++ * 最坏功耗去算 CPU 电流预算的（上游 0785），没有 EM 它就只会打印
++ * "cpu0 has no energy model, left uncapped" 并 -ENODEV 退出（2026-11-16 实测）。
++ *
++ * 取值参照主线 mt8173（同样是 2×A53 簇 + 2×A72、28 nm）：A53 = 263、A72 = 530；
++ * MT6797 是 20 nm，略微下调。**这两个数是估计值，还没在本机标定**——要标定就
++ * 固定一核的频率、跑已知负载、用 `gemini-fg-log` 的电流去反推。
++ * battery-headroom 的 leak_pct（默认 +30 %）和 reserve_ua（默认 700 mA）
++ * 就是为了吸收这种误差。
++ */
++&cpu0 { dynamic-power-coefficient = <240>; };
++&cpu1 { dynamic-power-coefficient = <240>; };
++&cpu2 { dynamic-power-coefficient = <240>; };
++&cpu3 { dynamic-power-coefficient = <240>; };
++&cpu4 { dynamic-power-coefficient = <240>; };
++&cpu5 { dynamic-power-coefficient = <240>; };
++&cpu6 { dynamic-power-coefficient = <240>; };
++&cpu7 { dynamic-power-coefficient = <240>; };
++&cpu8 { dynamic-power-coefficient = <490>; };
++&cpu9 { dynamic-power-coefficient = <490>; };
+diff --git a/drivers/cpufreq/Kconfig b/drivers/cpufreq/Kconfig
+index edc129909..8a0bc660d 100644
+--- a/drivers/cpufreq/Kconfig
++++ b/drivers/cpufreq/Kconfig
+@@ -204,6 +204,18 @@ config CPU_FREQ_GOV_SCHEDUTIL
+ 
+ comment "CPU frequency scaling drivers"
+ 
++config CPUFREQ_BATTERY_HEADROOM
++	tristate "Cap CPU frequencies to the battery's current headroom"
++	depends on ENERGY_MODEL && POWER_SUPPLY
++	help
++	  Keep the CPUs' worst-case current, from the energy model, under the
++	  current a battery reports it can deliver before its terminal falls
++	  to a floor (POWER_SUPPLY_PROP_CURRENT_MAX), less a reserve for the
++	  rest of the system. This guards a battery with a high internal
++	  resistance against an under-voltage cut-off under load.
++
++	  If in doubt, say N.
++
+ config CPUFREQ_DT
+ 	tristate "Generic DT based cpufreq driver"
+ 	depends on HAVE_CLK && OF
+diff --git a/drivers/cpufreq/Makefile b/drivers/cpufreq/Makefile
+index 6c7a39b7f..f2a655f10 100644
+--- a/drivers/cpufreq/Makefile
++++ b/drivers/cpufreq/Makefile
+@@ -14,6 +14,7 @@ obj-$(CONFIG_CPU_FREQ_GOV_CONSERVATIVE)	+= cpufreq_conservative.o
+ obj-$(CONFIG_CPU_FREQ_GOV_COMMON)		+= cpufreq_governor.o
+ obj-$(CONFIG_CPU_FREQ_GOV_ATTR_SET)	+= cpufreq_governor_attr_set.o
+ 
++obj-$(CONFIG_CPUFREQ_BATTERY_HEADROOM)	+= battery-headroom.o
+ obj-$(CONFIG_CPUFREQ_DT)		+= cpufreq-dt.o
+ obj-$(CONFIG_CPUFREQ_DT_RUST)		+= rcpufreq_dt.o
+ obj-$(CONFIG_CPUFREQ_DT_PLATDEV)	+= cpufreq-dt-platdev.o
+diff --git a/drivers/cpufreq/battery-headroom.c b/drivers/cpufreq/battery-headroom.c
+new file mode 100644
+index 000000000..0abe6987e
+--- /dev/null
++++ b/drivers/cpufreq/battery-headroom.c
+@@ -0,0 +1,369 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Cap CPU frequencies to the battery's current headroom.
++ *
++ * A battery with a high internal resistance can sag below its under-voltage
++ * cut-off under a burst of CPU load, and the PMIC then cuts power with no
++ * warning. The battery's power supply reports how much current it can deliver
++ * before its terminal falls to a floor as POWER_SUPPLY_PROP_CURRENT_MAX. This
++ * module keeps the CPUs' worst-case current under that headroom, plus a
++ * charger's input limit while one is online, less a reserve for the rest of
++ * the system.
++ *
++ * Each policy's worst case is every CPU in it busy at its frequency cap. Its
++ * current is the energy model's power for that state, times the CPUs in the
++ * policy, plus a leakage margin, divided by the floor voltage. Policies are cut
++ * from the highest capacity down, one state at a time, until the total fits.
++ * While the battery reports no headroom, fallback_ua stands in for it; with
++ * that left at 0, nothing is capped.
++ */
++
++#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
++
++#include <linux/arch_topology.h>
++#include <linux/cpufreq.h>
++#include <linux/cpumask.h>
++#include <linux/energy_model.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/pm_qos.h>
++#include <linux/power_supply.h>
++#include <linux/rcupdate.h>
++#include <linux/sort.h>
++#include <linux/string.h>
++
++#define MAX_POLICIES	4
++
++static char *battery = "battery";
++module_param(battery, charp, 0444);
++MODULE_PARM_DESC(battery, "power supply that reports the current headroom");
++
++static char *charger = "";
++module_param(charger, charp, 0444);
++MODULE_PARM_DESC(charger, "power supply whose input limit, less 15 %, adds while online");
++
++static unsigned int fallback_ua;
++module_param(fallback_ua, uint, 0444);
++MODULE_PARM_DESC(fallback_ua, "headroom assumed while none is reported (uA, 0: no cap)");
++
++static unsigned int reserve_ua = 700000;
++module_param(reserve_ua, uint, 0444);
++MODULE_PARM_DESC(reserve_ua, "current kept for everything but the CPUs (uA)");
++
++/*
++ * The gauge raises its headroom event lazily, when a property is read, so the
++ * chain from a new headroom to this cap runs through whoever polls the battery
++ * (upower does).  Re-evaluate on our own as well, so a missing poller cannot
++ * leave the CPUs uncapped: the value itself is a property read, which is what
++ * makes the gauge recompute and raise its event.
++ */
++static unsigned int poll_ms = 30000;
++module_param(poll_ms, uint, 0444);
++MODULE_PARM_DESC(poll_ms, "re-evaluate at least this often (ms, 0: only on supply events)");
++
++/*
++ * The gauge's headroom swings by more than an amp between windows on the
++ * Gemini (the resistance and the open-circuit voltage both move), and following
++ * it directly made the CPU caps jump every poll.  A drop is taken at once, a
++ * rise only in steps of rise_step_ua, so the cap settles on the lowest headroom
++ * seen and creeps back up when the battery really is better.
++ */
++static unsigned int rise_step_ua = 200000;
++module_param(rise_step_ua, uint, 0444);
++MODULE_PARM_DESC(rise_step_ua, "largest rise of the headroom taken per evaluation (uA)");
++
++static unsigned int vmin_uv = 3100000;
++module_param(vmin_uv, uint, 0444);
++MODULE_PARM_DESC(vmin_uv, "battery voltage the CPU current is reckoned at (uV)");
++
++static unsigned int leak_pct = 30;
++module_param(leak_pct, uint, 0444);
++MODULE_PARM_DESC(leak_pct, "margin on the energy model's power (percent)");
++
++/* The headroom the caps follow, and when it last moved up. */
++static long bh_headroom_ua = -1;
++static ktime_t bh_rise_time;
++
++static long bh_smooth(long headroom)
++{
++	ktime_t now = ktime_get_boottime();
++
++	if (!rise_step_ua || bh_headroom_ua < 0 || headroom <= bh_headroom_ua) {
++		bh_headroom_ua = headroom;
++		bh_rise_time = now;
++		return headroom;
++	}
++	/* Rise at most one step per evaluation, and not more often than poll_ms. */
++	if (ktime_ms_delta(now, bh_rise_time) < (poll_ms ?: 30000))
++		return bh_headroom_ua;
++	bh_headroom_ua += min_t(long, headroom - bh_headroom_ua, rise_step_ua);
++	bh_rise_time = now;
++	return bh_headroom_ua;
++}
++
++
++struct bh_policy {
++	struct cpufreq_policy *policy;
++	struct em_perf_domain *pd;
++	struct freq_qos_request req;
++	unsigned int ncpus;
++	unsigned long capacity;
++	int cap;			/* index of the capped EM state */
++};
++
++static struct bh_policy bh[MAX_POLICIES];
++static unsigned int nr_bh;
++static DEFINE_MUTEX(bh_lock);
++static unsigned long last_caps[MAX_POLICIES];
++static bool last_capped = true;
++
++/* Worst-case current of @p at EM state @idx, in uA. */
++static u64 bh_current(struct bh_policy *p, int idx)
++{
++	struct em_perf_state *table;
++	u64 uw;
++
++	rcu_read_lock();
++	table = em_perf_state_from_pd(p->pd);
++	uw = (u64)table[idx].power * p->ncpus * (100 + leak_pct) / 100;
++	rcu_read_unlock();
++
++	/* uW / uV = A; scale to uA. */
++	return div_u64(uw * 1000000, vmin_uv);
++}
++
++static unsigned long bh_freq(struct bh_policy *p, int idx)
++{
++	unsigned long khz;
++
++	rcu_read_lock();
++	khz = em_perf_state_from_pd(p->pd)[idx].frequency;
++	rcu_read_unlock();
++	return khz;
++}
++
++static int bh_read(const char *name, enum power_supply_property prop, int *val)
++{
++	union power_supply_propval pv;
++	struct power_supply *psy;
++	int ret;
++
++	if (!name || !*name)
++		return -ENODEV;
++	psy = power_supply_get_by_name(name);
++	if (!psy)
++		return -ENODEV;
++	ret = power_supply_get_property(psy, prop, &pv);
++	power_supply_put(psy);
++	if (!ret)
++		*val = pv.intval;
++	return ret;
++}
++
++/* Headroom in uA, or -1 for no cap. */
++static long bh_headroom(void)
++{
++	int headroom, online, limit;
++
++	if (bh_read(battery, POWER_SUPPLY_PROP_CURRENT_MAX, &headroom) ||
++	    headroom < 0) {
++		if (!fallback_ua)
++			return -1;
++		headroom = fallback_ua;
++	}
++	if (!bh_read(charger, POWER_SUPPLY_PROP_ONLINE, &online) && online &&
++	    !bh_read(charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &limit) &&
++	    limit > 0)
++		/*
++		 * The limit is drawn at the input, ahead of the charger's
++		 * conversion loss; count 85 % of it.
++		 */
++		headroom += limit / 100 * 85;
++	return headroom;
++}
++
++static void bh_update(void)
++{
++	unsigned long caps[MAX_POLICIES];
++	long headroom, budget;
++	bool cut, changed;
++	unsigned int i;
++	u64 total;
++
++	mutex_lock(&bh_lock);
++	headroom = bh_headroom();
++	if (headroom >= 0)
++		headroom = bh_smooth(headroom);
++	else
++		bh_headroom_ua = -1;
++	budget = headroom < 0 ? LONG_MAX : headroom - (long)reserve_ua;
++
++	total = 0;
++	for (i = 0; i < nr_bh; i++) {
++		bh[i].cap = bh[i].pd->nr_perf_states - 1;
++		total += bh_current(&bh[i], bh[i].cap);
++	}
++
++	/* Cut the highest-capacity policy first, one state at a time. */
++	while (budget != LONG_MAX && total > (u64)max(budget, 0L)) {
++		cut = false;
++		for (i = 0; i < nr_bh && !cut; i++) {
++			if (bh[i].cap == 0)
++				continue;
++			total -= bh_current(&bh[i], bh[i].cap);
++			bh[i].cap--;
++			total += bh_current(&bh[i], bh[i].cap);
++			cut = true;
++		}
++		if (!cut)
++			break;
++	}
++
++	/* Update and log only when a cap moves; the headroom moves often. */
++	changed = (budget == LONG_MAX) == last_capped;
++	for (i = 0; i < nr_bh; i++) {
++		caps[i] = budget == LONG_MAX ? 0 : bh_freq(&bh[i], bh[i].cap);
++		if (caps[i] != last_caps[i])
++			changed = true;
++	}
++	if (changed) {
++		for (i = 0; i < nr_bh; i++) {
++			freq_qos_update_request(&bh[i].req, caps[i] ?:
++						FREQ_QOS_MAX_DEFAULT_VALUE);
++			last_caps[i] = caps[i];
++		}
++		last_capped = budget != LONG_MAX;
++		if (!last_capped)
++			pr_info("no headroom reported, no cap\n");
++		else
++			pr_info("headroom %ld uA, CPU budget %ld uA, caps %lu/%lu/%lu/%lu kHz\n",
++				headroom, budget, caps[0],
++				nr_bh > 1 ? caps[1] : 0, nr_bh > 2 ? caps[2] : 0,
++				nr_bh > 3 ? caps[3] : 0);
++	}
++	mutex_unlock(&bh_lock);
++}
++
++static int bh_notify(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct power_supply *psy = data;
++	const char *name = psy->desc->name;
++
++	if (event == PSY_EVENT_PROP_CHANGED &&
++	    (!strcmp(name, battery) || (*charger && !strcmp(name, charger))))
++		bh_update();
++	return NOTIFY_OK;
++}
++
++static struct notifier_block bh_nb = {
++	.notifier_call = bh_notify,
++};
++
++static struct delayed_work bh_work;
++
++static void bh_poll(struct work_struct *work)
++{
++	bh_update();
++	if (poll_ms)
++		schedule_delayed_work(&bh_work, msecs_to_jiffies(poll_ms));
++}
++
++static int bh_cmp(const void *a, const void *b)
++{
++	const struct bh_policy *pa = a, *pb = b;
++
++	return pb->capacity > pa->capacity ? 1 :
++	       pb->capacity < pa->capacity ? -1 : 0;
++}
++
++static void bh_release(void)
++{
++	while (nr_bh) {
++		nr_bh--;
++		freq_qos_remove_request(&bh[nr_bh].req);
++		cpufreq_cpu_put(bh[nr_bh].policy);
++	}
++}
++
++static int __init bh_init(void)
++{
++	struct cpufreq_policy *policy;
++	struct em_perf_domain *pd;
++	unsigned int cpu, i, j, n;
++	int ret = 0;
++
++	if (!vmin_uv)
++		return -EINVAL;
++
++	for_each_online_cpu(cpu) {
++		if (nr_bh == MAX_POLICIES)
++			break;
++		policy = cpufreq_cpu_get(cpu);
++		if (!policy)
++			continue;
++		for (i = 0; i < nr_bh && bh[i].policy != policy; i++)
++			;
++		pd = em_cpu_get(cpu);
++		if (i < nr_bh || !pd) {
++			if (i == nr_bh)
++				pr_info("cpu%u has no energy model, left uncapped\n",
++					cpu);
++			cpufreq_cpu_put(policy);
++			continue;
++		}
++		bh[nr_bh].policy = policy;
++		bh[nr_bh].pd = pd;
++		bh[nr_bh].ncpus = cpumask_weight(policy->related_cpus);
++		bh[nr_bh].capacity = arch_scale_cpu_capacity(cpu);
++		bh[nr_bh].cap = pd->nr_perf_states - 1;
++		nr_bh++;
++	}
++	if (!nr_bh)
++		return -ENODEV;
++
++	sort(bh, nr_bh, sizeof(bh[0]), bh_cmp, NULL);
++	n = nr_bh;
++	for (i = 0; i < n; i++) {
++		ret = freq_qos_add_request(&bh[i].policy->constraints,
++					   &bh[i].req, FREQ_QOS_MAX,
++					   FREQ_QOS_MAX_DEFAULT_VALUE);
++		if (ret < 0) {
++			/* Policies from i on hold a reference but no request. */
++			for (j = i; j < n; j++)
++				cpufreq_cpu_put(bh[j].policy);
++			nr_bh = i;
++			goto fail;
++		}
++		pr_info("policy%u: %u CPUs, %lu mA at its top state\n",
++			bh[i].policy->cpu, bh[i].ncpus,
++			(unsigned long)div_u64(bh_current(&bh[i], bh[i].cap), 1000));
++	}
++
++	ret = power_supply_reg_notifier(&bh_nb);
++	if (ret)
++		goto fail;
++	INIT_DELAYED_WORK(&bh_work, bh_poll);
++	bh_update();
++	if (poll_ms)
++		schedule_delayed_work(&bh_work, msecs_to_jiffies(poll_ms));
++	return 0;
++
++fail:
++	bh_release();
++	return ret;
++}
++
++static void __exit bh_exit(void)
++{
++	power_supply_unreg_notifier(&bh_nb);
++	cancel_delayed_work_sync(&bh_work);
++	mutex_lock(&bh_lock);
++	bh_release();
++	mutex_unlock(&bh_lock);
++}
++
++module_init(bh_init);
++module_exit(bh_exit);
++
++MODULE_DESCRIPTION("Cap CPU frequencies to the battery's current headroom");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/devfreq/governor_passive.c b/drivers/devfreq/governor_passive.c
+index d7feecd90..6d130506c 100644
+--- a/drivers/devfreq/governor_passive.c
++++ b/drivers/devfreq/governor_passive.c
+@@ -112,11 +112,16 @@ static int get_target_freq_with_cpufreq(struct devfreq *devfreq,
+ 	int ret = 0;
+ 
+ 	for_each_online_cpu(cpu) {
++		/*
++		 * A CPU without a policy is not followed: its policy is not
++		 * created yet, or it came up after cpufreq left it out (upstream
++		 * 0715).  Failing every update with -EINVAL held the CCI at its
++		 * last rate on the Gemini, where the A72s come up late from a
++		 * module or not at all.
++		 */
+ 		policy = cpufreq_cpu_get(cpu);
+-		if (!policy) {
+-			ret = -EINVAL;
++		if (!policy)
+ 			continue;
+-		}
+ 
+ 		parent_cpu_data = get_parent_cpu_data(p_data, policy);
+ 		if (!parent_cpu_data) {
+@@ -300,6 +305,15 @@ static int cpufreq_passive_register_notifier(struct devfreq *devfreq)
+ 	for_each_possible_cpu(cpu) {
+ 		policy = cpufreq_cpu_get(cpu);
+ 		if (!policy) {
++			/*
++			 * An offline CPU has no policy until it comes up; a policy
++			 * created later is left out like any unknown one (upstream
++			 * 0715).  Deferring on it left mtk-cci-devfreq raising the
++			 * CPU rail to its top voltage and dropping the request on
++			 * every retry.
++			 */
++			if (!cpu_online(cpu))
++				continue;
+ 			ret = -EPROBE_DEFER;
+ 			goto err;
+ 		}
+diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
+index 810beabb7..eb7fb4498 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -503,6 +503,15 @@ static int panfrost_ioctl_madvise(struct drm_device *dev, void *data,
+ 			ret = -EINVAL;
+ 			goto out_unlock_mappings;
+ 		}
++
++		/*
++		 * A BO shared through dma-buf has users this driver cannot see
++		 * until they import it, so it must never be purged under them.
++		 */
++		if (gem_obj->dma_buf || drm_gem_is_imported(gem_obj)) {
++			ret = -EINVAL;
++			goto out_unlock_mappings;
++		}
+ 	}
+ 
+ 	args->retained = drm_gem_shmem_madvise_locked(&bo->base, args->madv);
+diff --git a/drivers/input/keyboard/matrix_keypad.c b/drivers/input/keyboard/matrix_keypad.c
+index 95f840388..b3e3408ec 100644
+--- a/drivers/input/keyboard/matrix_keypad.c
++++ b/drivers/input/keyboard/matrix_keypad.c
+@@ -18,6 +18,7 @@
+ #include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/input/matrix_keypad.h>
++#include <linux/leds.h>
+ #include <linux/slab.h>
+ #include <linux/of.h>
+ 
+@@ -63,9 +64,11 @@ struct matrix_keypad {
+ 	/* key debounce interval in milli-second */
+ 	unsigned int debounce_ms;
+ 	unsigned int poll_interval_ms;
++	unsigned int held_poll_ms;
+ 	unsigned int idle_scans;
+ 	bool drive_inactive_cols;
+ 	bool needs_ghost_filter;
++	struct led_trigger *capslock_trigger;
+ 
+ 	struct gpio_desc *row_gpios[MATRIX_MAX_ROWS];
+ 	unsigned int num_row_gpios;
+@@ -169,6 +172,7 @@ static void matrix_keypad_scan(struct work_struct *work)
+ 	u32 init_row_state = 0, new_row_state = 0;
+ 	bool scan_failed = false;
+ 	bool active = false;
++	u32 held = 0;
+ 
+ 	/* read initial row state to detect changes between scan */
+ 	if (read_row_state(keypad, &init_row_state))
+@@ -260,6 +264,27 @@ static void matrix_keypad_scan(struct work_struct *work)
+ 		return;
+ 	}
+ 
++	/*
++	 * A held key keeps its row asserted, so a second key in the same row
++	 * raises no row interrupt: on the Gemini, Left Shift then Z (both row
++	 * 3) and Ctrl then Alt (both row 4) went unreported.  While any key is
++	 * held, keep the row interrupts off and the columns inactive, and scan
++	 * again after the held-key interval (upstream 0383).
++	 */
++	for (col = 0; col < keypad->num_col_gpios; col++)
++		held |= new_state[col] | keypad->last_key_state[col];
++
++	if (held && keypad->held_poll_ms) {
++		scoped_guard(spinlock_irq, &keypad->lock) {
++			if (!keypad->stopped) {
++				keypad->scan_pending = true;
++				schedule_delayed_work(&keypad->work,
++						      msecs_to_jiffies(keypad->held_poll_ms));
++				return;
++			}
++		}
++	}
++
+ 	activate_all_cols(keypad, true);
+ 
+ 	/* Enable IRQs again */
+@@ -518,6 +543,54 @@ static int matrix_keypad_setup_interrupts(struct platform_device *pdev,
+ 	return 0;
+ }
+ 
++/*
++ * Caps lock indication (upstream 0771-0773).  The kbd-capslock trigger only
++ * follows the console's lock state, so under a Wayland compositor an indicator
++ * on it never lights: the console keyboard is off and the compositor keeps the
++ * state itself, setting it with EV_LED on keyboards that declare LED_CAPSL.
++ * With linux,capslock-trigger, declare LED_CAPSL and pass its state to an LED
++ * trigger named after the device; the console sends its LED state the same
++ * way, so one trigger serves both.
++ */
++static int matrix_keypad_event(struct input_dev *dev, unsigned int type,
++			       unsigned int code, int value)
++{
++	struct matrix_keypad *keypad = input_get_drvdata(dev);
++
++	if (type == EV_LED && code == LED_CAPSL)
++		led_trigger_event(keypad->capslock_trigger,
++				  value ? LED_FULL : LED_OFF);
++	return 0;
++}
++
++static void matrix_keypad_free_trigger(void *data)
++{
++	struct matrix_keypad *keypad = data;
++
++	led_trigger_unregister_simple(keypad->capslock_trigger);
++}
++
++static int matrix_keypad_setup_capslock(struct platform_device *pdev,
++					struct matrix_keypad *keypad)
++{
++	const char *name;
++
++	if (!device_property_read_bool(&pdev->dev, "linux,capslock-trigger"))
++		return 0;
++
++	name = devm_kasprintf(&pdev->dev, GFP_KERNEL, "%s-capslock",
++			      dev_name(&pdev->dev));
++	if (!name)
++		return -ENOMEM;
++
++	led_trigger_register_simple(name, &keypad->capslock_trigger);
++	input_set_capability(keypad->input_dev, EV_LED, LED_CAPSL);
++	keypad->input_dev->event = matrix_keypad_event;
++
++	return devm_add_action_or_reset(&pdev->dev, matrix_keypad_free_trigger,
++					keypad);
++}
++
+ static int matrix_keypad_probe(struct platform_device *pdev)
+ {
+ 	struct matrix_keypad *keypad;
+@@ -548,6 +621,8 @@ static int matrix_keypad_probe(struct platform_device *pdev)
+ 				 &keypad->all_cols_on_delay_us);
+ 	device_property_read_u32(&pdev->dev, "poll-interval",
+ 				 &keypad->poll_interval_ms);
++	device_property_read_u32(&pdev->dev, "held-poll-interval",
++				 &keypad->held_poll_ms);
+ 	keypad->needs_ghost_filter =
+ 		device_property_read_bool(&pdev->dev, "needs-ghost-filter");
+ 
+@@ -558,13 +633,6 @@ static int matrix_keypad_probe(struct platform_device *pdev)
+ 			keypad->poll_interval_ms = poll_override;
+ 	}
+ 
+-	if (poll_override) {
+-		if (poll_override < 0)
+-			keypad->poll_interval_ms = 0;
+-		else
+-			keypad->poll_interval_ms = poll_override;
+-	}
+-
+ 	err = matrix_keypad_init_gpio(pdev, keypad);
+ 	if (err)
+ 		return err;
+@@ -595,6 +663,10 @@ static int matrix_keypad_probe(struct platform_device *pdev)
+ 	input_set_capability(input_dev, EV_MSC, MSC_SCAN);
+ 	input_set_drvdata(input_dev, keypad);
+ 
++	err = matrix_keypad_setup_capslock(pdev, keypad);
++	if (err)
++		return err;
++
+ 	err = devm_add_action_or_reset(&pdev->dev, matrix_keypad_cancel_work,
+ 				       keypad);
+ 	if (err)
+diff --git a/drivers/leds/leds-aw9120.c b/drivers/leds/leds-aw9120.c
+index 1aab9b807..877d458ec 100644
+--- a/drivers/leds/leds-aw9120.c
++++ b/drivers/leds/leds-aw9120.c
+@@ -334,6 +334,8 @@ static int aw9120_register_led(struct aw9120 *chip, struct fwnode_handle *fwnode
+ 	int ret;
+ 
+ 	cdev->max_brightness = AW9120_MAX_BRIGHTNESS;
++	/* Off while the system sleeps; each lit output costs milliamps */
++	cdev->flags |= LED_CORE_SUSPENDRESUME;
+ 	cdev->brightness_set_blocking = aw9120_brightness_set;
+ 
+ 	if (led->multicolor)
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+index 2c1e48fad..85994269f 100644
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -535,6 +535,7 @@ struct msdc_host {
+ 	struct regulator *cd_supply; /* also holds vmmc on for card detect */
+ 	bool cd_supply_enabled;
+ 	u32 latch_ck;
++	u32 ckgen_dly;
+ 	u32 hs400_ds_delay;
+ 	u32 hs400_ds_dly3;
+ 	u32 hs200_cmd_int_delay; /* cmd internal delay for HS200/SDR104 */
+@@ -2294,8 +2295,8 @@ static int msdc_init_hw(struct msdc_host *host)
+ 	/* Enable CRC phase timeout during data write operation */
+ 	val |= MSDC_PATCH_BIT_DECRCTMO;
+ 
+-	/* Set CKGEN delay to one stage */
+-	val |= FIELD_PREP(MSDC_CKGEN_MSDC_DLY_SEL, 1);
++	/* Set CKGEN delay, one stage unless DT says otherwise */
++	val |= FIELD_PREP(MSDC_CKGEN_MSDC_DLY_SEL, host->ckgen_dly);
+ 
+ 	/* First MSDC_PATCH_BIT setup is done: pull the trigger! */
+ 	writel(val, host->base + MSDC_PATCH_BIT);
+@@ -3384,6 +3385,10 @@ static void msdc_of_property_parse(struct platform_device *pdev,
+ 	of_property_read_u32(pdev->dev.of_node, "mediatek,latch-ck",
+ 			     &host->latch_ck);
+ 
++	host->ckgen_dly = 1;
++	of_property_read_u32(pdev->dev.of_node, "mediatek,ckgen-delay",
++			     &host->ckgen_dly);
++
+ 	of_property_read_u32(pdev->dev.of_node, "hs400-ds-delay",
+ 			     &host->hs400_ds_delay);
+ 
+diff --git a/drivers/pinctrl/pinctrl-aw9523.c b/drivers/pinctrl/pinctrl-aw9523.c
+index b51ae9d91..d8b5151ed 100644
+--- a/drivers/pinctrl/pinctrl-aw9523.c
++++ b/drivers/pinctrl/pinctrl-aw9523.c
+@@ -457,15 +457,31 @@ static irqreturn_t aw9523_irq_thread_func(int irq, void *dev_id)
+ 	unsigned long changed_gpio;
+ 	unsigned int tmp, port_pin, i, ret;
+ 
++	/*
++	 * The regmap is set up with disable_locking and relies on i2c_lock to
++	 * serialize register access, but this thread read both input ports
++	 * without it.  A GPIO consumer reading at the same moment (a matrix
++	 * keypad scanning in the work its row interrupt scheduled) shared
++	 * regmap's unlocked work buffer, and one read returned the other's
++	 * register: the Gemini keyboard reported the key of the wrong row.
++	 *
++	 * Hold i2c_lock for the two reads only and release it before
++	 * dispatching the nested interrupts, whose handlers use the GPIO
++	 * callbacks themselves and would deadlock on it (upstream 0381).
++	 */
++	mutex_lock(&awi->i2c_lock);
+ 	for (i = 0; i < AW9523_NUM_PORTS; i++) {
+ 		port_pin = i * AW9523_PINS_PER_PORT;
+ 		ret = regmap_read(awi->regmap,
+ 				  AW9523_REG_IN_STATE(port_pin),
+ 				  &tmp);
+-		if (ret)
++		if (ret) {
++			mutex_unlock(&awi->i2c_lock);
+ 			return ret;
++		}
+ 		val |= (u8)tmp << (i * 8);
+ 	}
++	mutex_unlock(&awi->i2c_lock);
+ 
+ 	/* Handle GPIO input release interrupt as well */
+ 	changed_gpio = awi->irq->cached_gpio ^ val;
+@@ -496,6 +512,12 @@ static void aw9523_irq_bus_lock(struct irq_data *d)
+ 	struct aw9523 *awi = gpiochip_get_data(irq_data_get_irq_chip_data(d));
+ 
+ 	mutex_lock(&awi->irq->lock);
++	/*
++	 * The mask bits are cached from here and written by the sync below;
++	 * take i2c_lock for the whole window so that the flush cannot interleave
++	 * with a GPIO consumer's register access on the same unlocked regmap.
++	 */
++	mutex_lock(&awi->i2c_lock);
+ 	regcache_cache_only(awi->regmap, true);
+ }
+ 
+@@ -512,6 +534,7 @@ static void aw9523_irq_bus_sync_unlock(struct irq_data *d)
+ 
+ 	regcache_cache_only(awi->regmap, false);
+ 	regcache_sync(awi->regmap);
++	mutex_unlock(&awi->i2c_lock);
+ 	mutex_unlock(&awi->irq->lock);
+ }
+ 
+diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6351-fuel-gauge.c
+index ade1672d3..7501ef8c6 100644
+--- a/drivers/power/supply/mt6351-fuel-gauge.c
++++ b/drivers/power/supply/mt6351-fuel-gauge.c
+@@ -135,8 +135,8 @@
+  * MT6351_FG_RLOAD_UA for MT6351_FG_RLOAD_MS, every window within a tenth of
+  * the first, the OCV at the counted charge less the voltage, over the
+  * current. Only within MT6351_FG_RTRUST_MS of a rest or finished-charge
+- * reading, at 15-35 C, at most every MT6351_FG_RSTEP_MS, moving 1/16 of the
+- * way and at most a tenth, within the bounds. It is kept at 25 C.
++ * reading, at 15-35 C, at most every MT6351_FG_RSTEP_MS, moving a quarter of
++ * the way and at most a quarter, within the bounds. It is kept at 25 C.
+  */
+ #define MT6351_FG_RLOAD_UA		300000
+ #define MT6351_FG_RLOAD_MS		(120 * MSEC_PER_SEC)
+@@ -162,6 +162,47 @@
+ #define MT6351_FG_EMPTY_MS		(60 * MSEC_PER_SEC)
+ #define MT6351_FG_EMPTY_MAX_PCT		80
+ 
++/*
++ * The current the battery can supply before its terminal falls to
++ * MT6351_FG_HEADROOM_UV, the vendor's low-battery throttling point and the
++ * Gemini's backstop, reported as the maximum current. A move of a band from
++ * the last value reported raises a power_supply event, at most one per
++ * MT6351_FG_HEADROOM_EVENT_MS, so a CPU limit can follow it without polling.
++ */
++#define MT6351_FG_HEADROOM_UV		3100000
++
++/*
++ * The terminal voltage the current headroom is reckoned down to.  The vendor
++ * throttles at 3.1 V, but both development units cut power well above that
++ * with their aged cells (2026-11-16: three busy threads took a full battery
++ * from 4.29 V to under 3.6 V and the board was gone).  3.6 V keeps the headroom
++ * honest for those cells; it is a module parameter so it can be tuned on a
++ * unit with a new battery without a new kernel.
++ */
++static unsigned int mt6351_fg_headroom_uv = 3100000;
++module_param_named(headroom_uv, mt6351_fg_headroom_uv, uint, 0644);
++MODULE_PARM_DESC(headroom_uv, "terminal voltage the current headroom is reckoned to (uV)");
++#define MT6351_FG_HEADROOM_BAND_UA	100000
++/* At most one headroom event per this long. */
++#define MT6351_FG_HEADROOM_EVENT_MS	(30 * MSEC_PER_SEC)
++/*
++ * The headroom must not overstate what the battery can supply. It uses the
++ * larger of the learned resistance and the latest accepted estimate, since
++ * the learned value approaches an aged cell's in steps, and a restored value
++ * may have been saved before it got there. Before this boot's first
++ * estimate, it assumes an aged cell at up to this many times the DT's
++ * new-cell value.
++ */
++#define MT6351_FG_R_UNKNOWN_FACTOR	3
++/*
++ * ...unless the battery node carries factory-internal-resistance-micro-ohms.
++ * That value is a measurement of this cell (0.45 ohm for an aged Gemini cell,
++ * 2026-11-16), not the new-cell guess the factor above is for, so it is used
++ * as it stands: tripling it put the headroom at 1.2 A at full charge and had
++ * battery-headroom cut the A72 pair to 338 MHz while the battery was full.
++ */
++#define MT6351_FG_R_FACTORY_FACTOR	1
++
+ /*
+  * The resistance against 25 C, per mille, every 5 C from -10 to 50 C: the
+  * vendor profiles' mid-range resistance at -10, 0, 25 and 50 C, interpolated
+@@ -184,6 +225,12 @@ struct mt6351_fg {
+ 	struct mutex lock;
+ 	u32 sense_mohm;
+ 	u32 car_tune;
++	/* The current the battery can supply, and its band for events. */
++	int headroom_ua;
++	int headroom_notified_ua;
++	ktime_t headroom_notified;
++	bool headroom_valid;
++	bool headroom_changed;
+ 	/* The typical load, and the empty point on the table. */
+ 	s64 ityp_ua;
+ 	int empty_pct;
+@@ -192,6 +239,8 @@ struct mt6351_fg {
+ 	/* The resistance at 25 C: learned or restored, and the DT's starting value. */
+ 	s64 r25_uohm;
+ 	s64 r_design_uohm;
++	/* How far above the DT value to assume an unmeasured resistance. */
++	int r_unknown_factor;
+ 	/* A steady load for the resistance, and the last update. */
+ 	ktime_t rl_start;
+ 	int rl_ua;
+@@ -199,6 +248,9 @@ struct mt6351_fg {
+ 	bool rl_done;
+ 	ktime_t r_time;
+ 	bool r_updated;
++	/* The latest accepted estimate. */
++	s64 r_raw25_uohm;
++	bool r_raw_valid;
+ 	/* The previous window's current and closing voltage, for the step estimate. */
+ 	int win_prev_ua;
+ 	int win_prev_uv;
+@@ -309,7 +361,7 @@ static int mt6351_fg_cap2ocv(struct mt6351_fg *fg, int permille, int mc)
+  */
+ static int mt6351_fg_voltage(struct mt6351_fg *fg, int *uv);
+ 
+-static void mt6351_fg_window(struct mt6351_fg *fg, s64 car, int reg_ua)
++static bool mt6351_fg_window(struct mt6351_fg *fg, s64 car, int reg_ua)
+ {
+ 	ktime_t now = ktime_get_boottime();
+ 	s64 ms, dq_nah;
+@@ -319,12 +371,12 @@ static void mt6351_fg_window(struct mt6351_fg *fg, s64 car, int reg_ua)
+ 		fg->win_start = now;
+ 		fg->win_car = car;
+ 		fg->win_valid = true;
+-		return;
++		return false;
+ 	}
+ 
+ 	ms = ktime_ms_delta(now, fg->win_start);
+ 	if (ms < MT6351_FG_WINDOW_MS)
+-		return;
++		return false;
+ 
+ 	/*
+ 	 * The first window opens at probe and spans the rest of the boot, when
+@@ -334,7 +386,7 @@ static void mt6351_fg_window(struct mt6351_fg *fg, s64 car, int reg_ua)
+ 		fg->win_first_done = true;
+ 		fg->win_start = now;
+ 		fg->win_car = car;
+-		return;
++		return false;
+ 	}
+ 
+ 	/* nAh over ms: x 3600 gives uA. */
+@@ -402,6 +454,60 @@ static void mt6351_fg_window(struct mt6351_fg *fg, s64 car, int reg_ua)
+ 
+ 	dev_dbg(fg->dev, "%lld ms: counter %d uA, FG_CURRENT_OUT %d uA\n",
+ 		ms, fg->win_ua, reg_ua);
++
++	return true;
++}
++
++/*
++ * The current the battery can supply before its terminal reaches the
++ * headroom voltage: the OCV, from the counted charge once there is an OCV
++ * reading or else the voltage less I x R, less that voltage, over the
++ * resistance at the battery's temperature. Called under the lock.
++ */
++static void mt6351_fg_headroom(struct mt6351_fg *fg)
++{
++	ktime_t now = ktime_get_boottime();
++	int mc, uv, ocv;
++	s64 uah, r;
++
++	if (!READ_ONCE(fg->info) || thermal_zone_get_temp(fg->tz, &mc))
++		return;
++
++	if (fg->anchored && fg->full_uah > 0) {
++		uah = fg->anchor_uah +
++		      div_s64(mt6351_fg_car_nah(fg, fg->car - fg->anchor_car), 1000);
++		uah = clamp_t(s64, div64_s64(uah * 1000, fg->full_uah), 0, 1000);
++		ocv = mt6351_fg_cap2ocv(fg, uah, mc);
++	} else if (!mt6351_fg_voltage(fg, &uv)) {
++		ocv = mt6351_fg_ocv(fg, uv, fg->win_ua, mc);
++	} else {
++		return;
++	}
++	if (ocv < 0)
++		return;
++
++	r = max_t(s64, mt6351_fg_r_uohm(fg, mc), 1);
++	if (fg->r_raw_valid)
++		r = max(r, div64_s64(r * fg->r_raw25_uohm, fg->r25_uohm));
++	else
++		r = max(r, div_s64(r * fg->r_unknown_factor * fg->r_design_uohm,
++				   fg->r25_uohm));
++	fg->headroom_ua = clamp_t(s64, div64_s64((s64)(ocv - (int)mt6351_fg_headroom_uv) * 1000000, r),
++				  0, INT_MAX);
++	/*
++	 * An event for a move of a band from the value last reported, not for
++	 * every crossing of a band edge, and no more than one per interval.
++	 */
++	if (!fg->headroom_valid) {
++		fg->headroom_notified_ua = fg->headroom_ua;
++		fg->headroom_notified = now;
++	} else if (abs(fg->headroom_ua - fg->headroom_notified_ua) >= MT6351_FG_HEADROOM_BAND_UA &&
++		   ktime_ms_delta(now, fg->headroom_notified) >= MT6351_FG_HEADROOM_EVENT_MS) {
++		fg->headroom_notified_ua = fg->headroom_ua;
++		fg->headroom_notified = now;
++		fg->headroom_changed = true;
++	}
++	fg->headroom_valid = true;
+ }
+ 
+ /*
+@@ -547,7 +653,9 @@ static int mt6351_fg_read(struct mt6351_fg *fg, int *current_ua, int *charge_uah
+ 		*current_ua = mt6351_fg_charging(fg) ? abs(*current_ua) : -abs(*current_ua);
+ 
+ 	fg->car = car;
+-	mt6351_fg_window(fg, car, *current_ua);
++	/* The headroom follows the windows, not every read. */
++	if (mt6351_fg_window(fg, car, *current_ua))
++		mt6351_fg_headroom(fg);
+ 	if (fg->win_ua_valid)
+ 		*current_ua = fg->win_ua;
+ 
+@@ -744,9 +852,11 @@ static bool mt6351_fg_learn_r(struct mt6351_fg *fg, ktime_t now, int ua, s64 ful
+ 		r, ocv, uv, ua, mc);
+ 	if (r < MT6351_FG_R_MIN_UOHM || r > MT6351_FG_R_MAX_UOHM)
+ 		return false;
++	fg->r_raw25_uohm = r;
++	fg->r_raw_valid = true;
+ 
+-	step = clamp_t(s64, div_s64(r - fg->r25_uohm, 16),
+-		       -div_s64(fg->r25_uohm, 10), div_s64(fg->r25_uohm, 10));
++	step = clamp_t(s64, div_s64(r - fg->r25_uohm, 4),
++		       -div_s64(fg->r25_uohm, 4), div_s64(fg->r25_uohm, 4));
+ 	fg->r25_uohm += step;
+ 	fg->r_time = now;
+ 	fg->r_updated = true;
+@@ -926,13 +1036,25 @@ static int mt6351_fg_get_property(struct power_supply *psy,
+ 	if (ret)
+ 		return ret;
+ 
++	/* A band change of the headroom is reported once, with this read. */
++	scoped_guard(mutex, &fg->lock) {
++		full_changed = fg->headroom_changed;
++		fg->headroom_changed = false;
++	}
++
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+ 		val->intval = ua;
+-		return 0;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_MAX:
++		scoped_guard(mutex, &fg->lock) {
++			ret = fg->headroom_valid ? 0 : -ENODATA;
++			val->intval = fg->headroom_ua;
++		}
++		break;
+ 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+ 		val->intval = uah;
+-		return 0;
++		break;
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		if (ua > MT6351_FG_IDLE_UA)
+ 			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+@@ -940,7 +1062,7 @@ static int mt6351_fg_get_property(struct power_supply *psy,
+ 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+ 		else
+ 			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+-		return 0;
++		break;
+ 	case POWER_SUPPLY_PROP_CAPACITY:
+ 		ret = mt6351_fg_capacity(fg, ua, &val->intval, &uah, &full_changed);
+ 		break;
+@@ -951,7 +1073,10 @@ static int mt6351_fg_get_property(struct power_supply *psy,
+ 		return -EINVAL;
+ 	}
+ 
+-	/* Userspace saves a learned full charge on this event. */
++	/*
++	 * Userspace saves a learned value on this event; a CPU limit follows the
++	 * headroom.
++	 */
+ 	if (full_changed)
+ 		power_supply_changed(psy);
+ 
+@@ -964,6 +1089,7 @@ static const enum power_supply_property mt6351_fg_props[] = {
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CURRENT_MAX,
+ 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_CHARGE_NOW,
+@@ -1055,6 +1181,9 @@ static int mt6351_fg_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, -EINVAL, "monitored battery has no OCV table\n");
+ 	fg->r_design_uohm = clamp(info->factory_internal_resistance_uohm,
+ 				  MT6351_FG_R_MIN_UOHM, MT6351_FG_R_MAX_UOHM);
++	fg->r_unknown_factor = info->factory_internal_resistance_uohm ?
++			       MT6351_FG_R_FACTORY_FACTOR :
++			       MT6351_FG_R_UNKNOWN_FACTOR;
+ 	fg->r25_uohm = fg->r_design_uohm;
+ 	fg->ityp_ua = MT6351_FG_ITYP_INIT_UA;
+ 	fg->full_uah = info->charge_full_design_uah;
+diff --git a/drivers/pwm/pwm-mtk-disp.c b/drivers/pwm/pwm-mtk-disp.c
+index 0ac6e89a4..2aae62da5 100644
+--- a/drivers/pwm/pwm-mtk-disp.c
++++ b/drivers/pwm/pwm-mtk-disp.c
+@@ -34,6 +34,7 @@ struct mtk_pwm_data {
+ 	unsigned int con1;
+ 
+ 	bool has_commit;
++	bool off_at_zero;
+ 	unsigned int commit;
+ 	unsigned int commit_mask;
+ 
+@@ -71,13 +72,18 @@ static int mtk_disp_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
+ {
+ 	struct mtk_disp_pwm *mdp = to_mtk_disp_pwm(chip);
+ 	u32 clk_div, period, high_width, value;
++	bool off;
+ 	u64 div, rate;
+ 	int err;
+ 
+ 	if (state->polarity != PWM_POLARITY_NORMAL)
+ 		return -EINVAL;
+ 
+-	if (!state->enabled && mdp->enabled) {
++	if (!state->enabled) {
++		/* Already off, including the duty-0 case below: no clock. */
++		if (!mdp->enabled)
++			return 0;
++
+ 		mtk_disp_pwm_update_bits(mdp, DISP_PWM_EN,
+ 					 mdp->data->enable_mask, 0x0);
+ 		if (mdp->clk_mm)
+@@ -157,6 +163,18 @@ static int mtk_disp_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
+ 				 PWM_PERIOD_MASK | PWM_HIGH_WIDTH_MASK,
+ 				 value);
+ 
++	/*
++	 * pwm-backlight keeps this PWM enabled at duty 0, since it has no other
++	 * off switch, and a duty change latches on the display mutex's frame
++	 * start.  Turn the block off at level 0 like the vendor driver does, and
++	 * release its clocks: nothing needs them until the next non-zero duty
++	 * (upstream 0514/0788).
++	 */
++	off = mdp->data->off_at_zero && !high_width;
++	if (off)
++		mtk_disp_pwm_update_bits(mdp, DISP_PWM_EN,
++					 mdp->data->enable_mask, 0x0);
++
+ 	if (mdp->data->has_commit) {
+ 		mtk_disp_pwm_update_bits(mdp, mdp->data->commit,
+ 					 mdp->data->commit_mask,
+@@ -166,6 +184,14 @@ static int mtk_disp_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
+ 					 0x0);
+ 	}
+ 
++	if (off) {
++		if (mdp->clk_mm)
++			clk_disable_unprepare(mdp->clk_mm);
++		clk_disable_unprepare(mdp->clk_main);
++		mdp->enabled = false;
++		return 0;
++	}
++
+ 	mtk_disp_pwm_update_bits(mdp, DISP_PWM_EN, mdp->data->enable_mask,
+ 				 mdp->data->enable_mask);
+ 	mdp->enabled = true;
+@@ -301,6 +327,7 @@ static const struct mtk_pwm_data mt6797_pwm_data = {
+ 	.has_commit = true,
+ 	.commit = 0x8,
+ 	.commit_mask = 0x1,
++	.off_at_zero = true,
+ };
+ 
+ static const struct mtk_pwm_data mt8183_pwm_data = {
+diff --git a/drivers/regulator/da9213-legacy-regulator.c b/drivers/regulator/da9213-legacy-regulator.c
+index ad5d2abb3..930e37908 100644
+--- a/drivers/regulator/da9213-legacy-regulator.c
++++ b/drivers/regulator/da9213-legacy-regulator.c
+@@ -48,6 +48,17 @@ struct da9213_legacy {
+ 	const struct da9213_legacy_variant *variant;
+ 	/* Serialize read-modify-write transactions across both buck outputs. */
+ 	struct mutex lock;
++	/*
++	 * BUCKA (VPROC1) is written only by this driver, so once a write has
++	 * been read back its selector and enable state are known and further
++	 * reads need no I2C transfer (upstream 0749/0756).  Every write still
++	 * reads the register first and refuses to go on when it differs, and
++	 * BUCKB is always read from the chip because the secure firmware
++	 * writes its selector.
++	 */
++	u8 vproc1_sel;
++	bool vproc1_known;
++	bool vproc1_enabled;
+ };
+ 
+ static const struct da9213_legacy_variant da9213_legacy_da9213 = {
+@@ -168,6 +179,19 @@ static const struct da9213_legacy_transaction_io da9213_legacy_io = {
+ int da9213_legacy_update_bits_transaction(const struct da9213_legacy_transaction_io *io,
+ 					  void *context, u8 reg, u8 mask,
+ 					  u8 value)
++{
++	return da9213_legacy_update_bits_transaction_ex(io, context, reg, mask,
++						value, NULL);
++}
++
++/*
++ * As above, but also refuses the update when the masked field read from the
++ * chip is not the one the caller expects, without an extra transfer.  Used for
++ * BUCKA, whose selector only this driver changes.
++ */
++int da9213_legacy_update_bits_transaction_ex(const struct da9213_legacy_transaction_io *io,
++					     void *context, u8 reg, u8 mask,
++					     u8 value, const u8 *expect_old)
+ {
+ 	u8 before;
+ 	u8 expected;
+@@ -182,6 +206,12 @@ int da9213_legacy_update_bits_transaction(const struct da9213_legacy_transaction
+ 	if (ret)
+ 		return ret;
+ 
++	if (expect_old && (before & mask) != *expect_old) {
++		pr_err("da9213-legacy: selector 0x%02x changed behind the driver: 0x%02x, last written 0x%02x\n",
++		       reg, before & mask, *expect_old);
++		return -EBUSY;
++	}
++
+ 	expected = (before & ~mask) | value;
+ 	if (expected == before)
+ 		return 0;
+@@ -250,10 +280,18 @@ static int da9213_legacy_get_voltage_sel(struct regulator_dev *rdev)
+ 	u8 value;
+ 	int ret;
+ 
++	if (rdev_get_id(rdev) == DA9213_LEGACY_BUCKA && chip->vproc1_known)
++		return chip->vproc1_sel;
++
+ 	ret = da9213_legacy_read_primary(chip, reg, &value);
+ 	if (ret)
+ 		return ret;
+ 
++	if (rdev_get_id(rdev) == DA9213_LEGACY_BUCKA) {
++		chip->vproc1_sel = value & DA9213_LEGACY_VSEL_MASK;
++		chip->vproc1_known = true;
++	}
++
+ 	return value & DA9213_LEGACY_VSEL_MASK;
+ }
+ 
+@@ -261,15 +299,42 @@ static int da9213_legacy_set_voltage_sel(struct regulator_dev *rdev,
+ 					 unsigned int selector)
+ {
+ 	struct da9213_legacy *chip = rdev_get_drvdata(rdev);
++	u8 expect;
++	int ret;
+ 
+ 	if (selector > DA9213_LEGACY_VSEL_MASK)
+ 		return -EINVAL;
+ 
+-	return da9213_legacy_update_primary(chip,
+-			da9213_legacy_vsel_reg[rdev_get_id(rdev)],
+-			DA9213_LEGACY_VSEL_MASK, selector);
++	if (rdev_get_id(rdev) != DA9213_LEGACY_BUCKA)
++		return da9213_legacy_update_primary(chip,
++				da9213_legacy_vsel_reg[rdev_get_id(rdev)],
++				DA9213_LEGACY_VSEL_MASK, selector);
++
++	expect = selector;
++	mutex_lock(&chip->lock);
++	ret = da9213_legacy_update_bits_transaction_ex(&da9213_legacy_io, chip,
++			da9213_legacy_vsel_reg[DA9213_LEGACY_BUCKA],
++			DA9213_LEGACY_VSEL_MASK, selector,
++			chip->vproc1_known ? &chip->vproc1_sel : NULL);
++	mutex_unlock(&chip->lock);
++
++	/* A successful transaction leaves the rail at this selector. */
++	if (!ret) {
++		chip->vproc1_sel = expect;
++		chip->vproc1_known = true;
++	}
++
++	return ret;
+ }
+ 
++/*
++ * The regulator core asks for the enable state on every voltage request, and
++ * each check would be an I2C6 transfer under the DVFS lease (13 % of the
++ * schedutil thread during 1080p video on the reference unit).  BUCKA feeds the
++ * CCI and the clusters the kernel runs on and only this driver enables or
++ * disables it, so answer from the state it last saw or set.  BUCKB is always
++ * read from the chip.
++ */
+ static int da9213_legacy_is_enabled(struct regulator_dev *rdev)
+ {
+ 	struct da9213_legacy *chip = rdev_get_drvdata(rdev);
+@@ -277,32 +342,50 @@ static int da9213_legacy_is_enabled(struct regulator_dev *rdev)
+ 	u8 value;
+ 	int ret;
+ 
++	if (rdev_get_id(rdev) == DA9213_LEGACY_BUCKA && chip->vproc1_known)
++		return chip->vproc1_enabled;
++
+ 	ret = da9213_legacy_read_primary(chip, reg, &value);
+ 	if (ret)
+ 		return ret;
+ 
++	if (rdev_get_id(rdev) == DA9213_LEGACY_BUCKA)
++		chip->vproc1_enabled = !!(value & DA9213_LEGACY_ENABLE_MASK);
++
+ 	return !!(value & DA9213_LEGACY_ENABLE_MASK);
+ }
+ 
+ static int da9213_legacy_enable(struct regulator_dev *rdev)
+ {
+ 	struct da9213_legacy *chip = rdev_get_drvdata(rdev);
++	int ret;
+ 
+ 	dev_dbg(&chip->client->dev, "enable provider-enter buck=%u\n",
+ 		rdev_get_id(rdev));
+ 
+-	return da9213_legacy_update_primary(chip,
++	ret = da9213_legacy_update_primary(chip,
+ 			da9213_legacy_cont_reg[rdev_get_id(rdev)],
+ 			DA9213_LEGACY_ENABLE_MASK, DA9213_LEGACY_ENABLE_MASK);
++	if (!ret && rdev_get_id(rdev) == DA9213_LEGACY_BUCKA) {
++		chip->vproc1_enabled = true;
++		chip->vproc1_known = true;
++	}
++
++	return ret;
+ }
+ 
+ static int da9213_legacy_disable(struct regulator_dev *rdev)
+ {
+ 	struct da9213_legacy *chip = rdev_get_drvdata(rdev);
++	int ret;
+ 
+-	return da9213_legacy_update_primary(chip,
++	ret = da9213_legacy_update_primary(chip,
+ 			da9213_legacy_cont_reg[rdev_get_id(rdev)],
+ 			DA9213_LEGACY_ENABLE_MASK, 0);
++	if (!ret && rdev_get_id(rdev) == DA9213_LEGACY_BUCKA)
++		chip->vproc1_enabled = false;
++
++	return ret;
+ }
+ 
+ static const struct regulator_ops da9213_legacy_ops = {
+diff --git a/drivers/regulator/da9213-legacy-transaction.h b/drivers/regulator/da9213-legacy-transaction.h
+index ef89de22b..8e8c6c4f1 100644
+--- a/drivers/regulator/da9213-legacy-transaction.h
++++ b/drivers/regulator/da9213-legacy-transaction.h
+@@ -21,4 +21,8 @@ int da9213_legacy_update_bits_transaction(const struct da9213_legacy_transaction
+ 					  void *context, u8 reg, u8 mask,
+ 					  u8 value);
+ 
++int da9213_legacy_update_bits_transaction_ex(const struct da9213_legacy_transaction_io *io,
++					     void *context, u8 reg, u8 mask,
++					     u8 value, const u8 *expect_old);
++
+ #endif /* __DA9213_LEGACY_TRANSACTION_H */
+diff --git a/drivers/soc/mediatek/mt6797-gate-unused.c b/drivers/soc/mediatek/mt6797-gate-unused.c
+index 447c73382..8ad2acc05 100644
+--- a/drivers/soc/mediatek/mt6797-gate-unused.c
++++ b/drivers/soc/mediatek/mt6797-gate-unused.c
+@@ -30,6 +30,8 @@
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ 
+ /* Infra clock-gate registers per group: set (gate), clear (ungate), status */
+@@ -80,7 +82,25 @@ static struct regmap *infra;
+ static struct device_node *infra_np;
+ static u32 gated[ARRAY_SIZE(groups)];
+ 
+-/* Does an enabled device tree node list this infra clock? */
++/*
++ * Is a node that lists the clock a user? Only if a driver is bound to its
++ * platform device: a driver that binds later enables the clock through the
++ * clock framework as usual. A node that is not a platform device counts as
++ * a user, to stay on the safe side.
++ */
++static bool node_in_use(struct device_node *np)
++{
++	struct platform_device *pdev = of_find_device_by_node(np);
++	bool bound;
++
++	if (!pdev)
++		return true;
++	bound = pdev->dev.driver;
++	put_device(&pdev->dev);
++	return bound;
++}
++
++/* Does an enabled device tree node with a bound driver list this clock? */
+ static bool dt_user(unsigned int id, const char *name)
+ {
+ 	struct of_phandle_args args;
+@@ -96,6 +116,11 @@ static bool dt_user(unsigned int id, const char *name)
+ 				   args.args[0] == id;
+ 
+ 			of_node_put(args.np);
++			if (hit && !node_in_use(np)) {
++				pr_info("%s: listed by %pOF, which has no driver bound\n",
++					name, np);
++				break;
++			}
+ 			if (hit) {
+ 				pr_info("%s: used by %pOF, left on\n", name, np);
+ 				of_node_put(np);
+diff --git a/sound/soc/codecs/aw8738.c b/sound/soc/codecs/aw8738.c
+index aa0a48e80..fb4bd4254 100644
+--- a/sound/soc/codecs/aw8738.c
++++ b/sound/soc/codecs/aw8738.c
+@@ -41,8 +41,15 @@ static int aw8738_drv_event(struct snd_soc_dapm_widget *w,
+ 
+ static const struct snd_soc_dapm_widget aw8738_dapm_widgets[] = {
+ 	SND_SOC_DAPM_INPUT("IN"),
+-	SND_SOC_DAPM_OUT_DRV_E("DRV", SND_SOC_NOPM, 0, 0, NULL, 0, aw8738_drv_event,
+-			       SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
++	{
++		.id = snd_soc_dapm_out_drv,
++		.name = "DRV",
++		.reg = SND_SOC_NOPM,
++		.event = aw8738_drv_event,
++		.event_flags = SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD,
++		/* After the outputs that feed it on power-up, before them on power-down */
++		.subseq = 1,
++	},
+ 	SND_SOC_DAPM_OUTPUT("OUT"),
+ };
+ 
+-- 
+2.56.0
+

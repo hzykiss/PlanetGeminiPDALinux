@@ -1,0 +1,47 @@
+From dab4d063f6cb79fc0e2747abb28b6b90371ca91e Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 18:36:10 +0800
+Subject: [PATCH 12/17] =?UTF-8?q?arm64:=20BBML3=20=E7=9B=B4=E6=8E=A5?=
+ =?UTF-8?q?=E5=88=A4=20absent=EF=BC=88early=5Fsystem=5Fcap=5Fstate=20?=
+ =?UTF-8?q?=E8=BE=85=E5=8A=A9=E5=87=BD=E6=95=B0=E4=B8=8D=E8=AE=A4=E8=BF=99?=
+ =?UTF-8?q?=E4=B8=AA=E6=96=B0=E8=83=BD=E5=8A=9B=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ arch/arm64/kernel/mt6797_psci.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/kernel/mt6797_psci.c b/arch/arm64/kernel/mt6797_psci.c
+index a4d113806..2c37f2d34 100644
+--- a/arch/arm64/kernel/mt6797_psci.c
++++ b/arch/arm64/kernel/mt6797_psci.c
+@@ -113,12 +113,22 @@ mt6797_a72_classify_local_cap(const struct arm64_cpu_capabilities *cap,
+ 							   MIDR_CORTEX_A72);
+ 	case ARM64_HAS_GICV5_LEGACY:
+ 	case ARM64_HAS_ICH_HCR_EL2_TDIR:
+-	/* 7.3.4 新增：FEAT_BBML3 是 EARLY_LOCAL_CPU_FEATURE，A53/A72 都没有。 */
+-	case ARM64_HAS_BBML3:
+ 		if (cap->type != ARM64_CPUCAP_EARLY_LOCAL_CPU_FEATURE)
+ 			break;
+ 		return arm64_late_cpu_early_system_cap_state(cap, match,
+ 			&evidence->system_cap);
++	case ARM64_HAS_BBML3:
++		/*
++		 * 7.3.4 新加 EARLY_LOCAL_CPU_FEATURE 家族，但
++		 * arm64_late_cpu_early_system_cap_state() 只认 GICV5/ICH_HCR，
++		 * 对它一律返回 UNRESOLVED → 整份计划 fail-closed，A72 起不来。
++		 * FEAT_BBML3 是 ARMv9 才有的 TLB break-before-make 级别，
++		 * A53/A72 通通没有，所以这里直接判 absent（与 A53 的早期状态一致，
++		 * 不会和 early_has_cap 打架）。
++		 */
++		if (cap->type != ARM64_CPUCAP_EARLY_LOCAL_CPU_FEATURE)
++			break;
++		return ARM64_LATE_CPU_CAP_ABSENT;
+ 	case ARM64_UNMAP_KERNEL_AT_EL0:
+ 		if (cap->type !=
+ 			    ARM64_CPUCAP_BOOT_RESTRICTED_CPU_LOCAL_FEATURE)
+-- 
+2.56.0
+
