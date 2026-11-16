@@ -31,9 +31,14 @@ summary() {
 	online=$(rd "$CHG/online")
 	ctype=$(rd "$CHG/charge_type")
 	printf 'battery : %s%%  %s\n' "$cap" "$status"
-	printf 'voltage : %s V (ocv %s V)\n' \
-		"$(awk -v v="$v" 'BEGIN{printf "%.3f", v/1e6}')" \
-		"$(awk -v v="$ocv" 'BEGIN{printf "%.3f", v/1e6}')"
+	# 不是每个电量计都提供 voltage_ocv（mt6351-fuel-gauge 就没有）。
+	if [ "$ocv" != "?" ] && [ -n "$ocv" ]; then
+		printf 'voltage : %s V (ocv %s V)\n' \
+			"$(awk -v v="$v" 'BEGIN{printf "%.3f", v/1e6}')" \
+			"$(awk -v v="$ocv" 'BEGIN{printf "%.3f", v/1e6}')"
+	else
+		printf 'voltage : %s V\n' "$(awk -v v="$v" 'BEGIN{printf "%.3f", v/1e6}')"
+	fi
 	printf 'current : %s mA\n' "$(awk -v i="$i" 'BEGIN{printf "%.0f", i/1000}')"
 	printf 'temp    : %s C\n' "$(awk -v t="$t" 'BEGIN{printf "%.1f", t/10}')"
 	printf 'charger : online=%s charge_type=%s\n' "$online" "$ctype"
@@ -41,9 +46,28 @@ summary() {
 		"$(awk -v i="$(rd "$CHG/input_current_limit")" 'BEGIN{printf "%.0f", i/1000}')" \
 		"$(awk -v i="$(rd "$CHG/constant_charge_current")" 'BEGIN{printf "%.0f", i/1000}')" \
 		"$(awk -v v="$(rd "$CHG/constant_charge_voltage")" 'BEGIN{printf "%.2f", v/1e6}')"
+	# 这台机器的老化电芯内阻很大：把"还能供多少电流"和当前 CPU 上限也打出来，
+	# 用户一眼能看出是不是被保护机制压着（2026-11-17 加）。
+	h=$(rd "$BAT/current_max")
+	[ "$h" != "?" ] && printf 'headroom: %s mA（电芯还能供，电量计估算）\n' \
+		"$(awk -v i="$h" 'BEGIN{printf "%.0f", i/1000}')"
+	line=""
+	for p in /sys/devices/system/cpu/cpufreq/policy*; do
+		[ -d "$p" ] || continue
+		mx=$(rd "$p/scaling_max_freq")
+		[ "$mx" = "?" ] && continue
+		line="$line ${p##*policy}@$((mx/1000))"
+	done
+	[ -n "$line" ] && printf 'cpufreq :%s MHz\n' "$line"
+	if [ -x /usr/local/bin/gemini-power-guard ] && \
+	   ! systemctl is-active --quiet gemini-power-guard 2>/dev/null; then
+		echo "note    : gemini-power-guard 未运行（/etc/gemini/no-power-guard？）"
+	fi
+	:
 	case "$cap" in
 	[0-9]*) [ "$cap" -le 10 ] && echo "WARNING: battery at or below 10%, charge soon" ;;
 	esac
+	return 0
 }
 
 case "${1:---summary}" in

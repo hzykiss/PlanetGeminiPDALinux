@@ -66,6 +66,71 @@ FULL_W, FULL_H = 2592, 1944
 V4L2_CTL = shutil.which('v4l2-ctl') or '/usr/bin/v4l2-ctl'
 
 
+def find_sensor_dev():
+    """找 sensor 的 subdev（hi556）。/dev/videoN 是采集节点，控制项在 /dev/v4l-subdevN。"""
+    base = '/sys/class/video4linux'
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith('v4l-subdev'):
+            continue
+        try:
+            with open(os.path.join(base, name, 'name')) as f:
+                title = f.read().strip()
+        except OSError:
+            continue
+        if title.startswith('hi556'):
+            return '/dev/' + name
+    return None
+
+
+class SensorCtl:
+    """sensor 的 V4L2 控制项（曝光/模拟增益/红蓝平衡/翻转/测试图）。
+
+    hi556 在这台机器上是真 subdev（/dev/v4l-subdevN），可以用 v4l2-ctl 直接读写；
+    曝光范围 6..2066 行（值越大越亮、也越慢），analogue_gain/digital_gain 0..240/0..2048。
+    """
+
+    def __init__(self, dev=None):
+        self.dev = dev or find_sensor_dev()
+        self.cache = {}
+
+    def get(self, name):
+        if not self.dev:
+            return None
+        r = run_ctl(['-d', self.dev, '--get-ctrl', name], 10)
+        text = (r.stdout or '') + (r.stderr or '')
+        m = re.search(r'%s\s*:\s*(-?\d+)' % re.escape(name), text)
+        if not m:
+            return None
+        self.cache[name] = int(m.group(1))
+        return self.cache[name]
+
+    def set(self, name, value):
+        if not self.dev:
+            raise RuntimeError('没找到 sensor subdev（hi556），无法设置 %s' % name)
+        r = run_ctl(['-d', self.dev, '--set-ctrl', '%s=%d' % (name, int(value))], 10)
+        if r.returncode:
+            raise RuntimeError('设置 %s=%s 失败：%s' %
+                               (name, value, (r.stderr or r.stdout).strip()))
+        self.cache[name] = int(value)
+        return int(value)
+
+    def apply(self, gain=None, exposure=None, red=None, blue=None, flip=None,
+              test_pattern=None):
+        done = []
+        for name, value in (('exposure', exposure), ('analogue_gain', gain),
+                            ('red_balance', red), ('blue_balance', blue),
+                            ('horizontal_flip', flip), ('test_pattern', test_pattern)):
+            if value is None:
+                continue
+            self.set(name, value)
+            done.append('%s=%d' % (name, value))
+        return done
+
+
 def runtime_dir():
     return os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
 
@@ -324,9 +389,13 @@ def pictures_dir():
 class FrameSource:
     """用 v4l2-ctl 把 raw 帧通过 FIFO 送到 UI。"""
 
-    def __init__(self, dev, w, h, on_frame, on_error):
+    def __init__(self, dev, w, h, on_frame, on_error, auto_exposure=True):
         self.dev, self.w, self.h = dev, w, h
         self.on_frame, self.on_error = on_frame, on_error
+        self.sensor = SensorCtl() if auto_exposure else None
+        self.ae_next = 0.0
+        self.ae_exposure = None
+        self.ae_gain = None
         self.size = frame_bytes(w, h)
         self.proc = None
         self.fd = None
@@ -369,6 +438,8 @@ class FrameSource:
                 while len(self.buf) >= self.size:
                     frame = bytes(self.buf[:self.size])
                     del self.buf[:self.size]
+                    if self.sensor:
+                        self._auto_exposure(frame)
                     self.on_frame(frame)
         except BlockingIOError:
             return True
@@ -376,6 +447,40 @@ class FrameSource:
             self.on_error('读取摄像头失败：%s' % e)
             return False
         return True
+
+    def _auto_exposure(self, frame):
+        """每 0.5 s 按帧亮度调一次模拟增益（这台 sensor 的 exposure 寄存器实测无效）。
+
+        hi556 上 exposure 写进去也不改变画面（2026-11-17 实测 6 与 2066 平均亮度
+        59.3 / 60.3），analogue_gain 有效（0 → 240 时 43.0 → 78.3）。所以自动曝光
+        实际调的是增益；到达上下限就不再动。
+        """
+        now = time.monotonic()
+        if now < self.ae_next:
+            return
+        self.ae_next = now + 0.5
+        step = max(1, len(frame) // 4096) * 5          # 下采样，够算均值
+        sample = frame[::step]
+        if not sample:
+            return
+        mean = sum(sample) / len(sample)
+        if self.ae_gain is None:
+            self.ae_gain = self.sensor.get('analogue_gain')
+        gain = self.ae_gain
+        if gain is None:
+            return
+        target, gain_max = 62.0, 240
+        err = target - mean
+        if abs(err) < 4:
+            return
+        nxt = max(0, min(gain_max, int(round(gain + err * 1.6))))
+        if nxt == gain:
+            return
+        try:
+            self.sensor.set('analogue_gain', nxt)
+            self.ae_gain = nxt
+        except Exception:
+            self.sensor = None      # 控制不到就安静退出，别每帧刷错误
 
     def stop(self):
         if self.watch_id:
@@ -413,7 +518,8 @@ class FrameSource:
 
 
 class CameraWindow:
-    def __init__(self):
+    def __init__(self, auto_exposure=True):
+        self.auto_exposure = auto_exposure
         self.window = Gtk.Window(title='Gemini 摄像头')
         self.window.set_default_size(700, 620)
         self.window.set_position(Gtk.WindowPosition.CENTER)
@@ -641,6 +747,25 @@ class CameraWindow:
 def cli_capture(args):
     w, h = (FULL_W, FULL_H) if args.full else (PREVIEW_W, PREVIEW_H)
     tmp = os.path.join(runtime_dir(), 'gemini-camera-cli.bin')
+    sensor = SensorCtl(args.sensor)
+    done = sensor.apply(gain=args.gain, exposure=args.exposure, red=args.red,
+                        blue=args.blue, flip=args.flip,
+                        test_pattern=args.test_pattern)
+    if done:
+        print('sensor: %s' % ' '.join(done))
+    if args.auto_exposure and args.gain is None:
+        # 先抓几张，按帧亮度把模拟增益调到位，再正式拍（exposure 在这台 sensor 上无效）。
+        gain = sensor.get('analogue_gain') or 0
+        mean = 0.0
+        for _ in range(4):
+            frame = one_shot(tmp, w, h)
+            sample = frame[::7]
+            mean = sum(sample) / len(sample)
+            if abs(62.0 - mean) < 5:
+                break
+            gain = max(0, min(240, int(round(gain + (62.0 - mean) * 1.6))))
+            sensor.set('analogue_gain', gain)
+        print('自动增益：analogue_gain=%d（帧亮度 %.0f/255）' % (gain, mean))
     frame = one_shot(tmp, w, h)
     rgb = make_photo(frame, w, h)
     save_png(rgb, args.capture)
@@ -652,7 +777,19 @@ def main():
     ap = argparse.ArgumentParser(description='Gemini 前摄（hi556 / SENINF）')
     ap.add_argument('--capture', metavar='FILE', help='无界面抓一张彩色 PNG 后退出')
     ap.add_argument('--full', action='store_true', help='--capture 使用 2592x1944')
-    ap.add_argument("--device", default=VIDEO_DEV, help="采集节点（默认按驱动名自动找）")
+    ap.add_argument('--device', default=VIDEO_DEV, help='采集节点（默认按驱动名自动找）')
+    ap.add_argument('--sensor', help='sensor 的 subdev（默认自动找 hi556）')
+    ap.add_argument('--gain', type=int, help='模拟增益 0..240')
+    ap.add_argument('--exposure', type=int,
+                    help='曝光 6..2066（行）；这台 sensor 上实测不改变画面，留着备用')
+    ap.add_argument('--red', type=int, help='红平衡 0..2048（默认 256）')
+    ap.add_argument('--blue', type=int, help='蓝平衡 0..2048（默认 256）')
+    ap.add_argument('--flip', type=int, choices=(0, 1), help='水平翻转')
+    ap.add_argument('--test-pattern', type=int, help='sensor 测试图 0..8（调试用）')
+    ap.add_argument('--auto-exposure', dest='auto_exposure', action='store_true',
+                    default=True, help='按画面亮度自动调曝光/增益（默认开）')
+    ap.add_argument('--no-auto-exposure', dest='auto_exposure', action='store_false',
+                    help='固定曝光（配合 --exposure/--gain）')
     args = ap.parse_args()
     VIDEO_DEV = args.device
     if args.capture:
@@ -661,7 +798,7 @@ def main():
     ok, _argv = Gtk.init_check()
     if not ok:
         sys.exit('GTK 无法初始化（需要 Wayland/X11 显示）')
-    win = CameraWindow()
+    win = CameraWindow(auto_exposure=args.auto_exposure)
     Gtk.main()
 
 

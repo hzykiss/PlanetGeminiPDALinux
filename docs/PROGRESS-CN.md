@@ -3669,3 +3669,87 @@ A72 一路压到 **338 MHz**（两核最小值），而两个 A53 簇照样满�
 **③ 编译负载下真正压频率的往往是热而不是电压**：`soc-thermal` 摸到 85 °C 后 step_wise
 按 20 °C 回差一直压到 65 °C 才放，期间 A53 只有 481-832 MHz（电压一直 4.2 V 以上）。
 想快就得改 `patches/dts` 的 `cpu_throttle`（trip/hysteresis），属于散热取舍，别当 bug。
+
+### 9. 2026-11-17 凌晨（自主迭代）：电量计上电 OCV、摄像头 sensor 控制、能量模型标定受挫
+
+上游 ixoo 参考树这晚前进到 `b4ad7ebd`（proposals 784 个，到 0805）。逐条 gap-check 后这一轮做了
+三件事，另外把"没能做成的"也记清楚。
+
+**① 上游 0795 + 0796：电量计的上电 OCV 锚点（移植，但本机寄存器对不上）**
+
+- 0795（两行）：第一个有效的 headroom 值也要 `power_supply_changed`，否则等它的 CPU 限频从开机
+  起就"没收到消息"（上游实测第一个 cap 晚了 155 s）。我们这版加了 30 s 轮询，影响小，但补上正确。
+- 0796（40 行）：把**PMIC 上电时自己采的电池电压**（`AUXADC_ADC21`，bit15 = 就绪）当作第一个
+  OCV 锚点，替掉"端电压 + 5 s 平均电流 × 内阻"那种在开机负载摆动下能差半伏的校正
+  （上游症状：容量几秒内 70 % → 100 %，跨过 80 % 充电上限来回）。
+- **本机实测这个寄存器不是电池电压**：`0x0e2a` 读到 `0xd5d1`，按上游那套"15 位 / 1.8 V 满量程 /
+  3 倍分压"折算是 **3.62 V**，而同一时刻电池是 **4.29 V**（差 670 mV）。直接用会把容量锚到 **2 %**。
+  所以移植时加了**可信度闸门**：折算值和刚读到的端电压相差 > 300 mV 就放弃并 `dev_info` 说明，
+  退回原来的校正路径。日志现在是
+  `start-up OCV 0xd5d1 折 3620379 uV 与实测 4293896 uV 相差太大，忽略`，容量保持 100 %。
+  结论：这条在上游的板子上也许成立，**MT6351 + 我们这个 PMIC 配置下不成立**，代码留着但等于 no-op。
+
+**② 摄像头：sensor 的 V4L2 控制项终于用起来了（`gemini-camera`）**
+
+0113 把 hi556 注册成真 subdev 之后（`/dev/v4l-subdev1`，名字 `hi556 5-0020`），可用控制项有
+`exposure`（6..2066）、`analogue_gain`（0..240）、`digital_gain`、`red/blue_balance`、
+`horizontal_flip`、`test_pattern`、V/H blanking。这一轮给 `gemini-camera` 加了：
+
+- `SensorCtl`（按 `/sys/class/video4linux/v4l-subdev*/name` 里以 `hi556` 开头的那个自动找节点，
+  用 `v4l2-ctl --get/set-ctrl` 读写）；
+- 新命令行：`--gain/--exposure/--red/--blue/--flip/--test-pattern/--sensor`；
+- 预览与 `--capture` 默认**自动增益**（0.5 s 一次，按帧亮度把 `analogue_gain` 往 62/255 拉，
+  `--no-auto-exposure` 关掉）。
+
+**踩到的两个实机事实**（都不符合直觉，记下来免得再试）：
+
+1. **`exposure` 写进去完全无效**：连拍 60 帧，中途把 exposure 从 100 改到 1500，帧亮度
+   59.7 / 59.1 一动不动；单独跑 6 与 2066 也是 59.3 / 60.3。但 **`analogue_gain` 有效**
+   （0 → 240 时帧亮度 43.0 → 78.3），`test_pattern` 也有效（1 → 全黑）——说明 i2c 通路和
+   `s_ctrl` 都通，只有曝光寄存器在这条采集路径上不起作用（怀疑 hi556 内部 AEC 或该模式的
+   exposure 另有关联寄存器）。所以自动曝光实际调的是**增益**。
+2. **软件管线本来就会归一化亮度**：`--gain 38` 与 `--gain 0` 两张 PNG 的前 80 行均值是
+   117.6 / 115.7（`auto_levels` 把画面拉平了），所以自动增益的可见收益主要在**暗光噪声**
+   （把信号抬离 ADC 底噪），不是亮度。
+
+**③ 能量模型标定：这轮做不成（记录方法学与原因）**
+
+`dynamic-power-coefficient` 现在是 240（A53）/490（A72）的估算值（比 mt8173 的 263/530 略低，
+按 20 nm 折算），它同时影响 EAS 放置和 `battery-headroom` 的"最坏电流"。标定思路是：
+每个簇用 `taskset` 固定线程、`scaling_min/max_freq` 固定频率，量电池端功率，再
+`C = P / (V² f)`。设备上的脚本 `/tmp/emcal.sh` 跑出来是这样：
+
+```
+idle 4292 mV 0 mA / a53small(4T@1.0G) 4289 47 / a53big(4T@1.4G) 4285 17 / a72(2T@1.6G) 4241 -74
+```
+
+**明显无效**：4 线程满载只有几十毫安、A72 甚至是负的。原因是**充电器在线**——电池接近满电时
+系统从 VBUS 取电，电池电流≈0，CPU 的电流根本不出现在 `battery/current_now` 里
+（这跟我们 11-16 记的"编译时充电器几乎不出力"是同一枚硬币的两面，取决于电池是否满、VBUS 强弱）。
+**要标定必须拔掉 USB 线**（A 机还有 WiFi，不影响远程），这轮做不到，方法学和脚本留在文档里。
+在那之前维持保守值：`battery-headroom` 的最坏值比实测高约 2 倍，正好当安全裕度。
+
+**④ 顺手：`gemini-battery` 打印 headroom 与当前 cpufreq 上限**
+
+```
+battery : 100%  Not charging
+voltage : 4.289 V
+current : 0 mA
+temp    : 37.0 C
+charger : online=1 charge_type=N/A
+limits  : input 1500 mA, charge 2048 mA, vterm 4.35 V
+headroom: 1984 mA（电芯还能供，电量计估算）
+cpufreq : 0@1014 4@1092 8@1131 MHz
+```
+
+一眼能看出"是不是被保护机制压着"（这一台日常就被 headroom 压在 1.0-1.1 GHz）。
+`voltage_ocv` 不是每个电量计都提供（mt6351-fuel-gauge 没有），没有就只打端电压。
+
+**⑤ 上游 0797-0805 的分诊结论（都不跟）**
+
+| 提案 | 结论 |
+| --- | --- |
+| 0795 / 0796 | 已移植（0796 在本机被闸门判否，见 ①） |
+| 0800 mtu3：device-default 口无对端时断电 | 不跟：我们的 gadget 是唯一 USB 调试通道，且需要 role provider 才触发 |
+| 0801 mt6351-usb-type：按 VBUS 设 USB role | 不跟：同上（会动 gadget 的 pullup/时钟），另外它还改 BC1.1 检测时序，风险大于省下的待机电流 |
+| 0802-0805 SPM SODI / cpuidle D4 | 不跟：vendor cpuidle+SODI 路线，我们 2026-11 已确认 vendor cpuidle 在没有完整 SPM 程序时会挂死，日常用 s2idle，深睡走 patches 0107-0112 的 mem 路径 |

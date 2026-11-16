@@ -2479,3 +2479,21 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   代价很直白：静态压得很狠，桌面/编译都会慢；真正的第一层现在是 `gemini-power-guard`
   （看真实电压），所以觉得太慢可以只放松内核这一层（`headroom_uv` 3.6 → 3.5 V、
   或 `reserve_ua` 700 → 500 mA），**不要**把 `charger=` 加回来（那口电是假的）。
+
+## 44. 2026-11-17 凌晨（自主迭代）：电量计上电 OCV、摄像头控制、能量模型标定受挫
+
+详见 `docs/PROGRESS-CN.md` 同日"### 9."。要点与后续动作：
+
+- **已做**：上游 0795（第一个 headroom 也发事件）+ 0796（PMIC 上电 OCV 锚点，**本机加可信度闸门
+  后等于 no-op**，因为 `AUXADC_ADC21` 在我们这颗 PMIC 上读到 3.62 V 而电池 4.29 V）；
+  `gemini-camera` 支持 sensor 控制（`--gain/--exposure/--red/--blue/--flip/--test-pattern`）
+   + 默认自动增益；`gemini-battery` 打印 headroom 与 cpufreq 上限。
+- **摄像头实测事实**：`exposure` 完全无效（6 与 2066 帧亮度 59.3 / 60.3），`analogue_gain` 有效
+  （0→240 亮度 43.0→78.3），`test_pattern` 有效。要让曝光可控得先搞清 hi556 在该模式下的
+  曝光寄存器（可能要 vendor 3A 或者 `HI556_REG_EXPO_*` 的从属寄存器），属独立课题。
+- **能量模型标定（dynamic-power-coefficient 240/490）没能做成**：充电器在线时电池电流≈0，
+  CPU 电流不出现在 `battery/current_now`。**标定必须拔掉 USB 线跑**，脚本
+  `/tmp/emcal.sh` 的思路（每簇 taskset + 固定 min=max freq + 量功率）已写进文档。
+  在那之前保持保守值（最坏值约实测 2 倍，等于自带裕度）。
+- **上游 0800/0801/0802-0805 明确不跟**（理由见 PROGRESS）：mtu3 device-default 断电、
+  按 VBUS 设 USB role 都会动到唯一 USB 调试通道；SPM SODI/cpuidle D4 是 vendor 路线。
