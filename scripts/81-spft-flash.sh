@@ -6,6 +6,10 @@
 #   ./scripts/81-spft-flash.sh --reboot 10.15.19.82  # ... and reboot that device first
 #   ./scripts/81-spft-flash.sh -p recovery path/to/gemini-boot.img
 #   ./scripts/81-spft-flash.sh -n                    # A on 10.15.19.82, then B on 10.15.20.83
+#   ./scripts/81-spft-flash.sh --write boot=out-gemini/gemini-boot.img \
+#       --write linux=out-gemini/gemini-rootfs-kde.img --reboot 10.15.20.83
+#       # 一次会话写多个分区（内核与 rootfs 必须成对刷：中间那次开机模块对不上、
+#       # 没有网络，没法再触发第二次刷机）
 #
 # How it works: SP Flash Tool's console mode ("flash_tool -i config.xml")
 # validates the config, loads the DA and the scatter, and then waits up to
@@ -59,11 +63,16 @@ usage() {
 
 part="boot"
 img=""
+writes=()
 reboot_hosts=()
 do_reboot=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-p|--partition) part="$2"; shift 2 ;;
+	# 一次会话写多个分区（内核 + rootfs 必须成对更新，分两次刷必然出现
+	# "新内核配旧模块" 或反之，中间那一次开机是坏的、没有网络，没法再触发
+	# 第二次刷机）。可重复：--write boot=a.img --write linux=b.img
+	-w|--write) writes+=("$2"); shift 2 ;;
 	-s|--scatter)   SCATTER="$2"; shift 2 ;;
 	-a|--da)        DA="$2"; shift 2 ;;
 	--attempts)     ATTEMPTS="${2:-1}"; shift 2 ;;
@@ -76,7 +85,13 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$img" ] || img="$OUT_DIR/gemini-boot.img"
-[ -f "$img" ] || die "missing image $img"
+if [ "${#writes[@]}" -eq 0 ]; then
+	writes=("$part=$img")
+fi
+for w in "${writes[@]}"; do
+	[ "${w#*=}" != "$w" ] || die "--write 需要 part=path 形式：$w"
+	[ -f "${w#*=}" ] || die "missing image ${w#*=}"
+done
 [ -x "$SPFT_HOME/flash_tool.sh" ] || die "SP Flash Tool not found in $SPFT_HOME"
 [ -f "$SCATTER" ] || die "missing scatter $SCATTER"
 [ -f "$DA" ] || die "missing download agent $DA"
@@ -90,33 +105,46 @@ flash_one() {
 	mkdir -p "$work"
 	logf="$work/flash.log"
 
-	log "preparing a $part-only scatter in $work"
+	local spec="$work/writes.txt" names=() w
+	: > "$spec"
 	# SPFT only accepts a *relative* file_name (an absolute path silently ends up
-	# as Enable(0) with an empty path), so the image is copied next to the scatter.
-	cp -f "$img" "$work/$(basename "$img")"
-	python3 - "$SCATTER" "$work" "$part" "$(basename "$img")" "$DA" "$CHIP" <<'PY'
+	# as Enable(0) with an empty path), so the images are copied next to the scatter.
+	for w in "${writes[@]}"; do
+		printf '%s\t%s\n' "${w%%=*}" "$(basename "${w#*=}")" >> "$spec"
+		cp -f "${w#*=}" "$work/$(basename "${w#*=}")"
+		names+=("${w%%=*}")
+	done
+	log "preparing a scatter for: ${names[*]} in $work"
+	python3 - "$SCATTER" "$work" "$spec" "$DA" "$CHIP" <<'PY'
 import re, sys
-src, outdir, part, img, da, chip = sys.argv[1:7]
+src, outdir, specf, da, chip = sys.argv[1:6]
+parts = {}
+for line in open(specf, encoding='utf-8'):
+    if line.strip():
+        name, img = line.rstrip('\n').split('\t', 1)
+        parts[name] = img
 text = open(src, encoding='utf-8', errors='replace').read()
 blocks = re.split(r'(?m)^(?=- partition_index:)', text)
 if len(blocks) < 2:
     sys.exit(f"{src}: no partition blocks found")
-found = False
+found = set()
 out = [blocks[0]]
 for blk in blocks[1:]:
     m = re.search(r'^\s*partition_name:\s*(\S+)', blk, re.M)
     name = m.group(1) if m else ''
     blk = re.sub(r'(?m)^(\s*is_download:\s*).*$', r'\1false', blk)
-    if name and name != part:
-        blk = re.sub(r'(?m)^(\s*file_name:\s*).*$', r'\1NONE', blk)
-    if name == part:
-        found = True
+    if name in parts:
+        found.add(name)
         blk = re.sub(r'(?m)^(\s*is_download:\s*).*$', r'\1true', blk)
-        blk = re.sub(r'(?m)^(\s*file_name:\s*).*$', r'\1' + img, blk)
+        blk = re.sub(r'(?m)^(\s*file_name:\s*).*$',
+                     r'\1' + parts[name], blk)
+    elif name:
+        blk = re.sub(r'(?m)^(\s*file_name:\s*).*$', r'\1NONE', blk)
     out.append(blk)
-if not found:
-    sys.exit(f"partition '{part}' not found in {src}")
-scatter_out = f"{outdir}/{part}-only-scatter.txt"
+missing = sorted(set(parts) - found)
+if missing:
+    sys.exit(f"partition(s) {missing} not found in {src}")
+scatter_out = f"{outdir}/{'-'.join(sorted(parts))}-only-scatter.txt"
 with open(scatter_out, 'w', encoding='utf-8') as f:
     f.write(''.join(out))
 with open(f"{outdir}/flash.xml", 'w', encoding='utf-8') as f:
@@ -217,7 +245,7 @@ PY
 		done
 		pkill -x flash_tool 2>/dev/null || true
 		if [ "$rc" -eq 0 ]; then
-			log "flashed '$part' OK in ${waited}s ($host)"
+			log "flashed '${names[*]}' OK in ${waited}s ($host)"
 			break
 		fi
 	done

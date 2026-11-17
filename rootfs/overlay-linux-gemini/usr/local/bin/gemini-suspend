@@ -270,6 +270,14 @@ do_enter() {
 	done
 	t=$(cut -d' ' -f1 /proc/uptime)
 	log "从 s2idle 返回 rc=$rc（uptime=$t，尝试 ${i} 次）"
+	if [ "$rc" -ne 0 ]; then
+		# 失败时把"谁拒绝的"记下来：最常见的两类是挂起中的唤醒事件（EBUSY）
+		# 和某个设备的 suspend_late 返回错误。2026-11-17 B 机就是
+		# mt6797-dvfsp-handoff 的 -112 把整机卡在"不能睡"，但日志里只看到 rc=1。
+		local dv=/sys/bus/platform/devices/11015000.dvfsp-handoff
+		[ -r "$dv/state" ] && \
+			log "休眠被拒诊断：dvfsp-handoff state=$(cat "$dv/state" 2>/dev/null)，用 journalctl -k -b | grep 'failed to suspend late' 看具体设备"
+	fi
 	rtc_clear
 	bail_cancel
 	if [ "${GEMINI_SUSPEND_MTU3_HOLD:-0}" = 1 ]; then

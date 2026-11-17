@@ -102,6 +102,7 @@ STAMP=20261101 ./scripts/67-archive-images.sh   # 指定标签
 scripts/81-spft-flash.sh [选项] <镜像>
 
   -p, --partition NAME   只刷某个分区（我们用 "linux"，即整块 rootfs 分区 p29）
+  -w, --write PART=IMG   一次会话写这个分区；可重复（见下面的"成对刷"）
       --reboot HOST      起 SPFT 后 ssh 重启该设备，让它的 preloader 窗口出现
   -n, --all              对 $DEVICES 里配置的设备依次刷（默认 A+B）
       --attempts N       显式重试次数（默认 1，见 §5 为什么）
@@ -124,11 +125,21 @@ DEVICE_PASSWORD=toor OUT_DIR=$PWD/out-kali \
 OUT_DIR=$PWD/out-gemini \
   ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 out-gemini/gemini-rootfs-kde.img
 
+# 内核 + rootfs 成对刷（换了内核版本时**必须**这样）：一次 preloader 会话写两个分区
+DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh \
+  --write boot=out-gemini/gemini-boot.img \
+  --write linux=out-gemini/gemini-rootfs-kde.img \
+  --reboot 10.15.20.83
+
 # 设备已经不能 ssh（卡在 initramfs / 刷机模式）时：不要 --reboot，
 # 脚本会提示"reboot the device now"，此时手工长按电源 10 秒再开机
 DEVICE_PASSWORD=toor OUT_DIR=$PWD/out-kali \
   ./scripts/81-spft-flash.sh -p linux out-kali/gemini-kali.img
 ```
+
+⚠️ **内核和 rootfs 不能分两次刷**：模块装在 `/usr/lib/modules/<uname -r>` 里，先刷其中一个
+必然出现"新内核配旧模块"或"旧内核找不到模块"，那一次开机会没有 Wi-Fi/显示驱动，
+也就没法再 ssh 触发第二次刷机。`--write` 把两个分区放进同一个 scatter、同一个 DA 会话。
 
 脚本做四件事：
 
