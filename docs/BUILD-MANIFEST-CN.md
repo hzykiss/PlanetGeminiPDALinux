@@ -24,6 +24,7 @@
 | `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-wifi-recover` / `gemini-bt` / `gemini-usb-gateway` | 网络（`gemini-wifi-recover`：唤醒/开盖后把被 CONSYS 摘掉的 wlan0 逐级救回来，`--status` 只看现状，配置 `/etc/gemini/wifi-recover.conf`） |
 | `gemini-fstrim` | `fstrim.service` 的包装：开机头 10 分钟内触发就推迟 15 分钟（这块板 RTC 每次开机都是出厂时间，`gemini-time-sync` 一跳时间就把本周的 trim 顶到"刚刚过去"，eMMC 上要跑 18 s，正好和桌面启动抢 I/O） |
 | `gemini-usb-addr` | RNDIS 网卡 `usb0` 的 IPv4 看门狗（`apply`/`status`）：地址平时只在 initramfs 里配一次，USB 重新枚举（拔插线、s2idle 后 fusb301 重探测）后就会丢，丢了主机就 ssh 不进来；由 `gemini-usb-addr.timer` 每 20 s 检查一次，按 eMMC 序列号补回 10.15.19.82 / 10.15.20.83 |
+| `gemini-usb-mac` | 按 eMMC 序列号给 USB RNDIS gadget 派生**每台不同**的 MAC / USB 序列号（`dev_addr=02:0a:<序列号>`、`host_addr=02:0b:<序列号>`），写 `/etc/modprobe.d/10-gemini-usb-gadget.conf` 并加载 `g_ether`；原因：`g_ether.*` 原来写死在 `CONFIG_CMDLINE` 里，两台机器 MAC 相同、宿主机分不清两个 gadget 口。由 `gemini-usb-mac.service`（`basic.target.wants`）在开机早期执行，`gemini-usb-mac status|show` 可查 |
 | `gemini-wifi-mac` | 钉死 WiFi 站地址（固件每次开机给随机 MAC → DHCP 每次发新 IP），由 `gemini-wifi-mac.service` 在 `gemini-wifi.service` 之前执行 |
 | `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单。`gemini-audio` 的路由是**一次 `alsactl restore -f /etc/gemini/audio/route-*.state`**（20-50 ms），不再逐条 `amixer cset`（20+ 个 fork，140-210 ms）；`status` 用一次 `amixer contents` + awk（780 → 73 ms），另有 `verify [auto\|speaker\|headphone]` 读回控件自检 |
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
@@ -427,6 +428,7 @@ cmd gemini-vdec
 cmd gemini-wifi-start
 cmd gemini-fstrim
 cmd gemini-usb-addr
+cmd gemini-usb-mac
 cmd gemini-wifi-mac
 unit cpufreq-dt-order.timer
 unit gemini-wifi-watch.service
@@ -494,6 +496,7 @@ unit gemini-wifi-bestap.timer
 unit gemini-wifi.service
 unit gemini-usb-addr.service
 unit gemini-usb-addr.timer
+unit gemini-usb-mac.service
 
 <!-- MANIFEST-END -->
 

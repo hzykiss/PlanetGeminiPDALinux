@@ -1,0 +1,133 @@
+#!/bin/bash
+# gemini-usb-mac —— 按 eMMC 序列号给 USB RNDIS gadget（usb0）派生**每台机器各不相同**
+# 的 MAC 和 USB 序列号。
+#
+# 为什么要这个：g_ether 的 dev_addr / host_addr / iSerialNumber 原来写死在
+# CONFIG_CMDLINE 里（dev 42:00:15:19:82:01、host 42:00:15:19:82:00、
+# iSerialNumber GEMINI_DA921X_BIND_20260729），而两台机器共用同一份 boot 镜像 ——
+# 于是宿主机看到两个网口 MAC 完全相同、又都带 10.15.19.1/24 + 10.15.20.1/24，
+# 只能靠手写 /32 路由指出"哪个口是哪台"，指错了就 ssh 不进去（2026-11-17 又踩一次）。
+#
+# 现在内核里 CONFIG_USB_ETH=m，参数由 /etc/modprobe.d/10-gemini-usb-gadget.conf 给出，
+# 本脚本按序列号派生（同一台机器每次开机都一样，两台必然不同）：
+#
+#   dev_addr      = 02:0a:<序列号 4 字节>   usb0 的设备侧 MAC（主机看到的是它）
+#   host_addr     = 02:0b:<序列号 4 字节>   宿主机那侧网卡的 MAC（NM/udev 按它认设备）
+#   iSerialNumber = GEMINI-<序列号大写>     USB 描述符里也能区分
+#
+# 02 前缀 = "本地管理 + 单播"，不会和真实厂商 MAC 冲突，也不会被当成多播。
+#
+# 用法：
+#   gemini-usb-mac             # 同 apply：写 modprobe 配置并加载 g_ether
+#   gemini-usb-mac apply       # 同上（开机由 gemini-usb-mac.service 调用）
+#   gemini-usb-mac status      # 打印序列号、派生结果、当前 usb0 MAC、模块状态
+#   gemini-usb-mac show        # 只打印派生结果（不写文件、不加载模块）
+set -u
+
+CONF=/etc/modprobe.d/10-gemini-usb-gadget.conf
+SERIAL_FILE=/sys/block/mmcblk0/device/serial
+IFACE=${USB_IFACE:-usb0}
+
+log() { command -v logger >/dev/null 2>&1 && logger -t gemini-usb-mac -- "$*"; [ -t 2 ] && echo "$*" >&2; return 0; }
+
+# 序列号形如 0x22da8f3a，补成 8 位十六进制，再切成 4 个字节。
+serial_hex() {
+	local s
+	s=$(cat "$SERIAL_FILE" 2>/dev/null | tr -d '[:space:]') || return 1
+	s=${s#0x}; s=${s#0X}; s=$(printf '%s' "$s" | tr 'A-F' 'a-f')
+	[ -n "$s" ] || return 1
+	[ ${#s} -le 8 ] || s=${s: -8}
+	printf '%08s' "$s" | tr ' ' '0'
+}
+
+derive() {            # 输出: <dev> <host> <iserial>
+	local h b0 b1 b2 b3
+	h=$(serial_hex) || return 1
+	b0=${h:0:2}; b1=${h:2:2}; b2=${h:4:2}; b3=${h:6:2}
+	printf '02:0a:%s:%s:%s:%s 02:0b:%s:%s:%s:%s GEMINI-%s\n' \
+		"$b0" "$b1" "$b2" "$b3" "$b0" "$b1" "$b2" "$b3" \
+		"$(printf '%s' "$h" | tr 'a-f' 'A-F')"
+}
+
+write_conf() {
+	local dev="$1" host="$2" iserial="$3" tmp
+	tmp=$(mktemp) || return 1
+	cat >"$tmp" <<EOF
+# 由 gemini-usb-mac 生成（按 eMMC 序列号派生，勿手工编辑）。
+# 改了要重启（g_ether 只在加载时读参数）。
+options g_ether dev_addr=$dev host_addr=$host iSerialNumber=$iserial \\
+	iManufacturer=gemini-pda-mainline iProduct=Gemini-L-DA921x-Bind
+EOF
+	if [ -f "$CONF" ] && cmp -s "$tmp" "$CONF"; then
+		rm -f "$tmp"
+		return 0
+	fi
+	install -Dm644 "$tmp" "$CONF" && rm -f "$tmp"
+	log "已写入 $CONF（dev=$dev host=$host）"
+	return 0
+}
+
+# eMMC 的 serial 属性要等 mmc 探测完（约开机 5 s），最多等 20 s。
+wait_serial() {
+	local i
+	for i in $(seq 1 100); do
+		[ -r "$SERIAL_FILE" ] && [ -n "$(cat "$SERIAL_FILE" 2>/dev/null)" ] && return 0
+		sleep 0.2
+	done
+	return 1
+}
+
+apply() {
+	local dev host iserial
+	if ! wait_serial || ! read -r dev host iserial <<<"$(derive)"; then
+		log "警告：读不到 eMMC 序列号（$SERIAL_FILE），g_ether 会用随机 MAC"
+	else
+		write_conf "$dev" "$host" "$iserial" || log "警告：写 $CONF 失败"
+	fi
+	if command -v modprobe >/dev/null 2>&1; then
+		modprobe g_ether 2>/dev/null || log "警告：modprobe g_ether 失败"
+	fi
+	# 等 gadget 枚举出来，日志里好核对
+	local i
+	for i in $(seq 1 25); do
+		[ -e "/sys/class/net/$IFACE" ] && break
+		sleep 0.2
+	done
+	if [ -e "/sys/class/net/$IFACE" ]; then
+		log "usb0 MAC = $(cat "/sys/class/net/$IFACE/address" 2>/dev/null)（序列号 $(cat "$SERIAL_FILE" 2>/dev/null)）"
+	else
+		log "usb0 还没有出现（gadget 未枚举或模块没加载）"
+	fi
+	return 0
+}
+
+status() {
+	local dev host iserial cur
+	echo "序列号    : $(cat "$SERIAL_FILE" 2>/dev/null || echo '(读不到)')"
+	if read -r dev host iserial <<<"$(derive)"; then
+		echo "派生 dev  : $dev"
+		echo "派生 host : $host"
+		echo "派生序列号: $iserial"
+	else
+		echo "派生      : 不可用（读不到序列号）"
+	fi
+	echo "配置文件  : $([ -f "$CONF" ] && grep -h '^options' "$CONF" || echo '(不存在)')"
+	if lsmod 2>/dev/null | awk '$1 == "g_ether" { f = 1 } END { exit !f }'; then
+		echo "模块      : g_ether 已加载"
+	else
+		echo "模块      : g_ether 未加载"
+	fi
+	if [ -e "/sys/class/net/$IFACE" ]; then
+		cur=$(cat "/sys/class/net/$IFACE/address" 2>/dev/null)
+		echo "usb0 MAC  : $cur"
+	else
+		echo "usb0      : 不存在"
+	fi
+}
+
+case "${1:-apply}" in
+apply|"") apply ;;
+show)     derive || exit 1 ;;
+status)   status ;;
+*)        echo "用法: gemini-usb-mac [apply|status|show]" >&2; exit 2 ;;
+esac

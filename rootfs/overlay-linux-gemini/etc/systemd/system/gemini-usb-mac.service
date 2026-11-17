@@ -1,0 +1,17 @@
+[Unit]
+Description=Gemini USB RNDIS gadget：按 eMMC 序列号派生 MAC / 序列号并加载 g_ether
+Documentation=file:///usr/local/bin/gemini-usb-mac
+# g_ether 是模块（CONFIG_USB_ETH=m），参数从 /etc/modprobe.d 读；必须在本单元里
+# 加载，否则 usb0 会用模块默认（随机）MAC。要早于 NetworkManager 之类的东西，
+# 但不必进 initramfs（那里没有 g_ether，也不配 usb0 地址）。
+DefaultDependencies=no
+After=sysinit.target systemd-udevd.service
+Before=basic.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 脚本自己等 eMMC 序列号（最多 20 s）+ 等 usb0 出现（最多 5 s）
+ExecStart=/usr/local/bin/gemini-usb-mac apply
+TimeoutStartSec=45
+[Install]
+WantedBy=basic.target
