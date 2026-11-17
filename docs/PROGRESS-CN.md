@@ -3753,3 +3753,31 @@ cpufreq : 0@1014 4@1092 8@1131 MHz
 | 0800 mtu3：device-default 口无对端时断电 | 不跟：我们的 gadget 是唯一 USB 调试通道，且需要 role provider 才触发 |
 | 0801 mt6351-usb-type：按 VBUS 设 USB role | 不跟：同上（会动 gadget 的 pullup/时钟），另外它还改 BC1.1 检测时序，风险大于省下的待机电流 |
 | 0802-0805 SPM SODI / cpuidle D4 | 不跟：vendor cpuidle+SODI 路线，我们 2026-11 已确认 vendor cpuidle 在没有完整 SPM 程序时会挂死，日常用 s2idle，深睡走 patches 0107-0112 的 mem 路径 |
+
+### 10. 2026-11-17 上午：与提交号对齐（0018/0019 导出）、phy 日志噪音、A 机交付态
+
+夜里那轮改完之后直接提交了内核树，于是 `LOCALVERSION` 的 `-gemini-g<sha12>` 跟着变，
+而设备上只刷了 `boot`、`/usr/lib/modules/<旧版本>` 没换 —— 表现是**所有模块都加载不了**
+（`wlan0` 不存在、`keyd` 起不来、`is-system-running=degraded`），而当时只有 WiFi 一条路，
+ssh 干等了几小时。教训是老的（见 §7），这次又踩：**提交内核树之后必须重编 + 重装模块 +
+重刷 boot，三件一起做；改内核树期间保留 USB gadget 通道。**
+
+本轮收尾做了三件事：
+
+1. **`phy-mtk-tphy` 的 debugfs 只建一次**（0019）。`mtk_phy_xlate()` 每次 `of_phy_get()`
+   都会调 `phy_debugfs_init()`，而本机的 Type-C 控制器每次唤醒都重探并重新解析 phandle，
+   于是同一批文件被建第二遍，每次唤醒打 6 条 err
+   （`debugfs: 'type' already exists in 'phy-11290000.t-phy.N'`）。加 `dbgfs_done` 标记后，
+   实测一次 s2idle 往返后 `journalctl -k -p err` 仍为 **0 行**（之前 6 行/次）。
+2. **补丁导出补齐 0018/0019**（`patches/kernel-7.3.4/`），README 同步（am 范围改成 0001..0019，
+   版本串改成 `7.3.4-gemini-g7100f0a4d5b2`）。
+3. **A 机对齐到交付态**：`uname` = `7.3.4-gemini-g7100f0a4d5b2`，`/usr/lib/modules` 只剩这一个
+   目录，内核头 `linux-gemini-headers-<同一版本>` 重建（114 MB，`build`/`source` 软链指回去），
+   `make rootfs-repack` 出 6.0G 镜像 + 1.4G tar.zst，`manifest-check` 与
+   `manifest-check-rootfs` 均「一致 ✓」。
+
+验收（A 机，刷新后冷启动）：`Startup finished in 1.611s (kernel) + 9.877s (userspace) = 11.489s`、
+`is-system-running=running`、0 failed、`journalctl -k -p err` 0 行、`/dev/uinput` 与 `keyd`
+正常（`modules-load.d/uinput.conf` 自启生效，重启后无需手救）、`wlan0 192.168.88.137/24`
+connected、`red:indicator-7` 的 `[keyboard-matrix-capslock]` 触发器在位、
+`gemini-suspend test 20` rc=0 且醒后 WiFi 自动恢复、err 仍为 0。

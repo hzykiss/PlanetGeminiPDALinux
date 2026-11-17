@@ -1,0 +1,142 @@
+From ab85ec57d4ca9f04d814fb3f86e2e353f90c4deb Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 03:08:35 +0800
+Subject: [PATCH 18/19] =?UTF-8?q?power:=20mt6351-fuel-gauge=20=E4=B8=8A?=
+ =?UTF-8?q?=E7=94=B5=20OCV=20=E9=94=9A=E7=82=B9=EF=BC=880796=EF=BC=89+=20?=
+ =?UTF-8?q?=E7=AC=AC=E4=B8=80=E4=B8=AA=20headroom=20=E5=8F=91=E4=BA=8B?=
+ =?UTF-8?q?=E4=BB=B6=EF=BC=880795=EF=BC=89+=20VA18=20=E5=BD=92=E8=BF=98?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+本机实测 AUXADC_ADC21 不是上电电池电压（0xd5d1 折 3.62 V vs 实测 4.29 V），
+加 ±300 mV 可信度闸门后该锚点在本机等于 no-op，容量保持正常。
+---
+ drivers/power/supply/mt6351-fuel-gauge.c | 72 +++++++++++++++++++++++-
+ 1 file changed, 70 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6351-fuel-gauge.c
+index 7501ef8c6..a2528df3d 100644
+--- a/drivers/power/supply/mt6351-fuel-gauge.c
++++ b/drivers/power/supply/mt6351-fuel-gauge.c
+@@ -40,6 +40,13 @@
+ #define MT6351_FGADC_CON2		0x0ca8	/* FG_CAR[18:3] */
+ #define MT6351_FGADC_CON3		0x0caa	/* FG_CAR[2:0] */
+ #define MT6351_FGADC_CON11		0x0cba	/* FG_CURRENT_OUT */
++/* PMIC 上电时自己采的电池电压（系统还没带载），bit15 = 就绪。 */
++#define MT6351_AUXADC_ADC21		0x0e2a
++#define MT6351_PWRON_RDY		BIT(15)
++#define MT6351_PWRON_CODE		GENMASK(14, 0)
++#define MT6351_PWRON_MIN_UV		3000000
++#define MT6351_PWRON_MAX_UV		4450000
++#define MT6351_PWRON_TOL_UV		300000	/* 与实测端电压的允许差 */
+ /* The software read controls in CON0's upper byte; the lower byte is left. */
+ #define MT6351_FG_CTRL_MASK		GENMASK(15, 8)
+ #define MT6351_FG_SW_READ_PRE		BIT(9)
+@@ -499,8 +506,10 @@ static void mt6351_fg_headroom(struct mt6351_fg *fg)
+ 	 * every crossing of a band edge, and no more than one per interval.
+ 	 */
+ 	if (!fg->headroom_valid) {
++		/* 第一个值也是新闻：等它的 CPU 限频可能从开机起就空着。 */
+ 		fg->headroom_notified_ua = fg->headroom_ua;
+ 		fg->headroom_notified = now;
++		fg->headroom_changed = true;
+ 	} else if (abs(fg->headroom_ua - fg->headroom_notified_ua) >= MT6351_FG_HEADROOM_BAND_UA &&
+ 		   ktime_ms_delta(now, fg->headroom_notified) >= MT6351_FG_HEADROOM_EVENT_MS) {
+ 		fg->headroom_notified_ua = fg->headroom_ua;
+@@ -553,17 +562,30 @@ static bool mt6351_fg_charging(struct mt6351_fg *fg)
+  * 用厂商序列在 probe 里补一次：打开两路时钟 → CON0 初始化值 → CON0 置位 →
+  * CON15 的 OSR。重复执行无副作用（都是 update_bits）。
+  */
++/* 卸载时把 VA18 还回去：devres 只放引用，enable_count 还挂着会 WARN。 */
++static void mt6351_fg_vdda_disable(void *data)
++{
++	regulator_disable(data);
++}
++
+ static void mt6351_fg_init_hw(struct mt6351_fg *fg)
+ {
+ 	unsigned int init = 0x28, osr = 8;
++	int ret;
+ 
+ 	/*
+ 	 * FGADC 的模拟前端吃 VA18：它没开时 latch 状态位永远不就绪（每次读都
+ 	 * 等满超时），BATADC 也停在满量程（5.4 V）。老驱动有 vdda-supply，
+ 	 * 上游这版没管，本机实测必须补上。
+ 	 */
+-	if (!IS_ERR_OR_NULL(fg->vdda) && !regulator_is_enabled(fg->vdda))
+-		regulator_enable(fg->vdda);
++	if (!IS_ERR_OR_NULL(fg->vdda) && !regulator_is_enabled(fg->vdda)) {
++		ret = regulator_enable(fg->vdda);
++		if (ret)
++			dev_warn(fg->dev, "vdda 使能失败：%d\n", ret);
++		else
++			devm_add_action_or_reset(fg->dev, mt6351_fg_vdda_disable,
++						 fg->vdda);
++	}
+ 
+ 
+ 	device_property_read_u32(fg->dev, "mediatek,fgadc-init-control", &init);
+@@ -1100,6 +1122,51 @@ static const enum power_supply_property mt6351_fg_props[] = {
+ 	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
+ };
+ 
++/*
++ * 第一个 OCV 锚点取 PMIC 上电时自己采的电压（AUXADC_ADC21，系统还没带载），
++ * 而不是"开机时读到的端电压 + 5 s 平均电流 × 内阻"校正值——开机负载摆动很大，
++ * 电芯 0.4 Ω 时那个校正能差半伏（实测容量几秒内 70 % → 100 %）。
++ * 充完电马上开机时表面电荷会让它偏高几个点，下一次静置/充电会纠正。
++ * 只在 probe 调一次。
++ */
++static void mt6351_fg_pwron_anchor(struct mt6351_fg *fg)
++{
++	unsigned int val;
++	int uv, mc, pct, now_uv = 0;
++
++	if (regmap_read(fg->regmap, MT6351_AUXADC_ADC21, &val) ||
++	    !(val & MT6351_PWRON_RDY) || thermal_zone_get_temp(fg->tz, &mc))
++		return;
++
++	/* 15 位码对应 1.8 V 满量程，外部是 3 倍分压。 */
++	uv = div_u64((u64)FIELD_GET(MT6351_PWRON_CODE, val) * 3 * 1800000, 1 << 15);
++	if (uv < MT6351_PWRON_MIN_UV || uv > MT6351_PWRON_MAX_UV)
++		return;
++	/*
++	 * 只能信"和刚读到的端电压接近"的值：本机 MT6351 的这个寄存器在两次
++	 * 实测里都读到 3.62 V（电池 4.29 V，2026-11-17），说明 0x0e2a 在我们
++	 * 这颗 PMIC 上不是上电时的电池电压采样。差太多就放弃，退回原来的
++	 * "端电压 + 电流×内阻"校正，别把容量锚到 2 %。
++	 */
++	if (!mt6351_fg_voltage(fg, &now_uv) &&
++	    abs(uv - now_uv) > MT6351_PWRON_TOL_UV) {
++		dev_info(fg->dev, "start-up OCV 0x%x 折 %d uV 与实测 %d uV 相差太大，忽略\n",
++			 val, uv, now_uv);
++		return;
++	}
++	pct = power_supply_batinfo_ocv2cap(fg->info, uv, mc / 1000);
++	if (pct < 0)
++		return;
++
++	guard(mutex)(&fg->lock);
++	fg->anchor_uah = div_s64(fg->full_uah * clamp(pct, 0, 100), 100);
++	fg->anchor_car = fg->car;
++	fg->anchor_time = ktime_get_boottime();
++	fg->anchor_trusted = false;
++	fg->anchored = true;
++	dev_info(fg->dev, "start-up OCV %d uV: %d %% of the OCV table\n", uv, pct);
++}
++
+ static const struct power_supply_desc mt6351_fg_desc = {
+ 	.name = "battery",
+ 	.type = POWER_SUPPLY_TYPE_BATTERY,
+@@ -1191,6 +1258,7 @@ static int mt6351_fg_probe(struct platform_device *pdev)
+ 
+ 	/* Open the first current window now, so the current is known 5 s on. */
+ 	mt6351_fg_read(fg, &ret, &ret);
++	mt6351_fg_pwron_anchor(fg);
+ 
+ 	/*
+ 	 * A charger attached while the system sleeps wakes it, so that the
+-- 
+2.56.0
+
