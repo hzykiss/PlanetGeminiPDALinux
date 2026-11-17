@@ -12,14 +12,20 @@
 
 ## 1. 拓扑与地址（已固化在镜像里）
 
-两台 Gemini 的 gadget MAC 都是 `42:00:15:19:82:01`，宿主机侧都是
-`42:00:15:19:82:00`，所以不能再让两台都用 `10.15.19.82`。initramfs 现在按
-eMMC serial 选择两个互不冲突的 /24：
+**2026-11-17 起 gadget 身份是每台不同的**（`CONFIG_USB_ETH=m` + `gemini-usb-mac`）：
+设备的 `usb0` = `02:0a:<eMMC serial>`，宿主机那侧网卡 = `02:0b:<serial>`，
+USB 序列号 = `GEMINI-<SERIAL>`。以前 cmdline 里写死 `42:00:15:19:82:01/00`，
+两台一模一样，宿主机两个口只能靠手写 `/32` 路由区分（经常指错、白等十几分钟）。
 
-| 设备 | eMMC serial | 设备 `usb0` | 宿主机地址 | 默认 USB 端口 |
-| --- | --- | --- | --- | --- |
-| A | `0x22da8f3a` | `10.15.19.82/24` | `10.15.19.1/24` | 1-5（`enp0s20f0u5*`） |
-| B | `0x5b3ff93b` | `10.15.20.83/24` | `10.15.20.1/24` | 1-1（`enp0s20f0u1*`） |
+| 设备 | eMMC serial | 设备 `usb0` MAC | 宿主网卡 MAC | 设备地址 | 宿主机地址 |
+| --- | --- | --- | --- | --- | --- |
+| A | `0x22da8f3a` | `02:0a:22:da:8f:3a` | `02:0b:22:da:8f:3a` | `10.15.19.82/24` | `10.15.19.1/24` |
+| B | `0x5b3ff93b` | `02:0a:5b:3f:f9:3b` | `02:0b:5b:3f:f9:3b` | `10.15.20.83/24` | `10.15.20.1/24` |
+
+宿主侧用 `sudo tools/nm-gadget-addresses.sh` 建两个**按 MAC 绑定**的 NM 档案
+（`gemini-gadget-a`/`-b`，各只带自己的 /24），换 USB 口也不影响。设备侧
+`gemini-usb-mac` 在 rootfs 里也会写一遍 `/etc/modprobe.d/10-gemini-usb-gadget.conf`
+并 `modprobe g_ether`（initramfs 里已经先加载过一次，所以正常开机是它先到）。
 
 ```text
 Gemini A/B (linux-gemini 7.2.9)
@@ -34,12 +40,12 @@ Gemini A/B (linux-gemini 7.2.9)
 
 | 位置 | 内容 |
 | --- | --- |
-| `patches/config/gemini-arch-linux-gemini.fragment` | `CONFIG_CMDLINE_FORCE=y`，cmdline 里 `g_ether.dev_addr=42:00:15:19:82:01 g_ether.host_addr=42:00:15:19:82:00`、`loglevel=8 ignore_loglevel` |
-| `initramfs/init` | `detect_usb_address()` 按 serial 选 `10.15.19.82/24`（A）或 `10.15.20.83/24`（B）；`nc -lk -s $USB_ADDR -p 2323`；netconsole target0 的 `local_ip=$USB_ADDR`、`remote_ip=$HOST_ADDR`、`remote_mac=42:00:15:19:82:00`、双向端口 6666 |
+| `patches/config/gemini-arch-linux-gemini.fragment` | `CONFIG_CMDLINE_FORCE=y`（cmdline 里**不再**有 `g_ether.*`，MAC 改由模块参数给）、`CONFIG_USB_ETH=m`、`CONFIG_CONFIGFS_FS=y`（`NETCONSOLE_DYNAMIC` 依赖它） |
+| `initramfs/init` | `detect_usb_address()` 按 serial 选 `10.15.19.82/24`（A）或 `10.15.20.83/24`（B）；`load_usb_gadget()` 用同一套派生规则 `modprobe g_ether dev_addr=02:0a:<serial> host_addr=02:0b:<serial>`；`nc -lk -s $USB_ADDR -p 2323`；netconsole target0 的 `local_ip=$USB_ADDR`、`remote_ip=$HOST_ADDR`、`remote_mac=02:0b:<serial>`、双向端口 6666 |
 
-> 如果换线导致 A/B 接到另一个 USB 口，子网也跟着交换；`tools/netconsole-host-setup.sh`
-> 按 USB 端口 5→19.1、1→20.1 分配，监听端仍会收到两个源地址，只是 A/B 标签可能互换。
-> 以设备 `dmesg | grep 'usb address'` 打印的 serial/地址为准。
+> 换 USB 口不再影响谁是谁：NM 档案按**宿主网卡 MAC**（`02:0b:<serial>`）匹配，
+> 地址跟着设备走。以设备 `dmesg | grep 'usb gadget:\|usb address'` 打印的
+> serial/MAC/地址为准。
 
 内核配置（`out-gemini/kernel/.config` 里可复核）：
 
@@ -48,7 +54,8 @@ CONFIG_NETCONSOLE=y
 CONFIG_NETCONSOLE_DYNAMIC=y          # configfs 运行期改参数
 CONFIG_NETCONSOLE_EXTENDED_LOG=y     # 报文带 /dev/kmsg 风格的扩展头
 CONFIG_NETPOLL=y
-CONFIG_USB_ETH=y / CONFIG_USB_ETH_RNDIS=y
+CONFIG_USB_ETH=m / CONFIG_USB_ETH_RNDIS=y   # 模块！MAC 要按序列号每台不同
+CONFIG_CONFIGFS_FS=y                       # 否则 NETCONSOLE_DYNAMIC 编不进来
 ```
 
 > `CONFIG_NETCONSOLE_EXTENDED_LOG=y` 意味着每个 UDP 报文都不是纯文本，
