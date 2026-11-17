@@ -1,26 +1,137 @@
 #!/bin/sh
-# Forward this boot's kernel log to the netconsole collector on the USB gadget
-# link.  netconsole itself is only enabled in the initramfs (~1 s into boot) and
-# busybox nc blocks for seconds while streaming the ring buffer, so the dump is
-# done here instead: the host still receives the complete boot log, and the
-# initramfs no longer delays switch_root.
+# Forward kernel log over the USB gadget link to the netconsole collector
+# (UDP 6666 on the host, i.e. the .1 of the device's 10.15.x /24).
+#
+# Why userspace: on this kernel (7.3.4, nbcon console rework) the built-in
+# netconsole console is registered but its nbcon thread is never handed a
+# record, so *normal* printk never produces UDP packets (verified 2026-11-17:
+# pr/netcon_ext0 CPU ticks 0, /proc/net/dev TX unchanged, host sniffer sees
+# nothing; only an oops/panic takes the unsafe path).  The initramfs still
+# configures the netconsole target (it is what catches a panic), but for a
+# normal boot the boot log is shipped from here instead.
+#
+# Usage:
+#   gemini-forward-early-log            # 一次性：把本次开机的内核日志整段发过去
+#   gemini-forward-early-log --follow   # 常驻：之后的日志也实时发（调试用）
+#   gemini-forward-early-log --status   # 只报告目标地址和链路状态
 set -u
 
-PORT=6666
+PORT=${PORT:-6666}
+MODE=once
+log() { logger -t gemini-early-log -- "$*" 2>/dev/null || true; }
+case "${1:-}" in
+--follow) MODE=follow ;;
+--status) MODE=status ;;
+--once | "") ;;
+*)
+	echo "usage: $0 [--once|--follow|--status]" >&2
+	exit 2
+	;;
+esac
 
-[ -d /sys/class/net/usb0 ] || exit 0
-# The host address is the .1 of the device's USB /24.  Device A uses
-# 10.15.19.82/24 and B uses 10.15.20.83/24; deriving it here keeps the
-# forwarder working for both without a per-device configuration file.
-addr=$(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}' | head -n1)
-[ -n "$addr" ] || exit 0
+if [ ! -d /sys/class/net/usb0 ]; then
+	if [ "$MODE" = status ]; then
+		echo "usb0 不存在"
+		exit 0
+	fi
+	# 开机时本单元比 g_ether 更早跑（usb0 在 ~1.3 s 出现，但 ordering 不保证），
+	# 最多等 60 s；Type=exec 所以等多久都不拖慢开机。
+	i=0
+	while [ ! -d /sys/class/net/usb0 ] && [ "$i" -lt 60 ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ -d /sys/class/net/usb0 ] || exit 0
+fi
+
+# usb0 的地址是 initramfs 配的，USB 重新枚举后就没了，由 gemini-usb-addr
+# 每 20 s 补一次；这里最多等 30 s，等不到就算了（不阻塞开机）。
+addr=
+i=0
+while [ "$i" -lt 30 ]; do
+	addr=$(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}' | head -n1)
+	[ -n "$addr" ] && break
+	i=$((i + 1))
+	sleep 1
+done
+if [ -z "$addr" ]; then
+	log "usb0 没有 IPv4 地址，不转发"
+	[ "$MODE" = status ] && echo "usb0 没有 IPv4 地址"
+	exit 0
+fi
 case "$addr" in
 10.15.*) ;;
-*) exit 0 ;;
+*)
+	log "usb0 地址不在 10.15.x（$addr），不转发"
+	[ "$MODE" = status ] && echo "usb0 地址不在 10.15.x：$addr"
+	exit 0
+	;;
 esac
 HOST=${addr%.*}.1
-command -v nc >/dev/null 2>&1 || exit 0
+log "转发内核日志到 $HOST:$PORT（$MODE，device $addr）"
 
-# one stream, ~1000 lines; -w 1 keeps it from hanging if the host is away
-dmesg 2>/dev/null | nc -u -w 1 "$HOST" "$PORT" >/dev/null 2>&1 || true
+if [ "$MODE" = status ]; then
+	echo "device=$addr host=$HOST port=$PORT"
+	command -v nc >/dev/null 2>&1 && echo "nc: 有" || echo "nc: 没有（用 python3）"
+	exit 0
+fi
+
+# 设备上没有装 netcat（Arch 基础包不带），所以优先 python3。
+if command -v python3 >/dev/null 2>&1; then
+	exec python3 - "$HOST" "$PORT" "$MODE" <<'EOS'
+import socket, subprocess, sys, time
+
+host, port, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+
+# RNDIS 的接收队列很小：一次性灌 1000 个包宿主要丢掉大半（实测只收到最后
+# 73 行），所以按包节流；早期日志本来就不急。
+PACE = 0.002
+
+
+def send(text):
+    data = text.encode("utf-8", "replace")
+    for i in range(0, len(data), 1000):
+        try:
+            sock.sendto(data[i:i + 1000], (host, port))
+        except OSError:
+            return False
+        time.sleep(PACE)
+    return True
+
+
+if mode == "once":
+    # 开机早期宿主机那侧可能还没把 RNDIS 网卡拉起来（NM 等 carrier），第一批包
+    # 会全丢；所以分几轮重发整段日志（每轮有 attempt 标记，便于分辨）。
+    out = b""
+    for attempt, delay in enumerate((0, 5, 15, 30, 60), start=1):
+        if delay:
+            time.sleep(delay)
+        try:
+            out = subprocess.run(["dmesg"], capture_output=True, timeout=30).stdout
+        except Exception:
+            continue
+        send("# gemini boot log over USB gadget (attempt %d)\n" % attempt)
+        send(out.decode("utf-8", "replace"))
+    sys.exit(0)
+
+# follow：常驻把 kern.log 实时转发（Ctrl-C 结束）
+proc = subprocess.Popen(["journalctl", "-k", "-f", "-o", "short-monotonic", "-n", "0"],
+                        stdout=subprocess.PIPE, bufsize=0)
+send("# gemini live kernel log over USB gadget\n")
+try:
+    for line in proc.stdout:
+        send(line.decode("utf-8", "replace"))
+except KeyboardInterrupt:
+    pass
+finally:
+    proc.terminate()
+EOS
+fi
+
+# 没有 python3 时退回 nc（设备上一般没有，但旧镜像可能有）
+if command -v nc >/dev/null 2>&1; then
+	dmesg 2>/dev/null | nc -u -w 1 "$HOST" "$PORT" >/dev/null 2>&1 || true
+fi
 exit 0

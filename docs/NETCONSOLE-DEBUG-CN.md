@@ -65,6 +65,43 @@ CONFIG_CONFIGFS_FS=y                       # 否则 NETCONSOLE_DYNAMIC 编不进
 
 ---
 
+## 1b. 内核 netconsole 在这个内核上的实际行为（2026-11-17 实测）
+
+7.3.4 的 netconsole 换成了 nbcon console（`netcon_ext0` / `netcon0`，回调
+`write_thread`/`write_atomic`），实际行为是：
+
+- **动态目标能建起来**，但前提是 `CONFIG_NETCONSOLE_DYNAMIC=y` ——它依赖
+  `!(NETCONSOLE=y && CONFIGFS_FS=m)`，所以 **`CONFIG_CONFIGFS_FS` 必须是内建**。
+  7.3.4 移植时 configfs 变成模块，动态目标根本没编进来（initramfs 里报
+  `netconsole: configfs target missing`），已修。
+- 修好后 `/proc/consoles` 里会看到 `netcon_ext0`，**链路起来之后**的 printk 会实时
+  以扩展格式（`<6> ...` + ` SUBSYSTEM=/DEVICE=` 行）发到宿主 UDP 6666。
+- **开机头 1-2 s 的日志仍然拿不到**：那时宿主机侧的 RNDIS 网卡还没 up，包直接丢；
+  netconsole 不会重发。要拿完整启动日志用下面的用户态转发器。
+
+### 用户态转发器 `gemini-forward-early-log`
+
+```bash
+gemini-forward-early-log --once      # 开机时由 unit 调用：整段 dmesg 发到宿主 6666
+gemini-forward-early-log --follow    # 常驻实时转发（journalctl -k -f）
+gemini-forward-early-log --status    # 只打印 device/host/端口与 nc 是否存在
+```
+
+unit：`gemini-early-log-forward.service`（`Type=exec`，`WantedBy=multi-user.target`）。
+实现要点（都是踩过的坑）：
+
+- **设备上没有 `nc`**（Arch 基础包不带），所以走 python3；旧镜像有 nc 时才回退。
+- **发送要节流**（每包 2 ms）：RNDIS 的接收队列很小，一次灌 1000 个包宿主要丢掉
+  大半（实测只收到最后 73 行）。
+- **要重发**（attempt 1/2/3/4/5，间隔 0/5/15/30/60 s）：开机瞬间宿主网卡可能还没
+  up，第一轮会全丢。有了重发，开机日志（含 initramfs 的 `gemini-init:` 行）能完整到宿主。
+- `Type=exec`：脚本可能要等 `usb0` 出现/拿到地址，但开机不能等它。
+
+宿主侧照旧：`tools/netconsole-listen.py --out /tmp/boot.log`（两个源都收，
+按 `[A/10.15.19.82]` / `[B/10.15.20.83]` 标）。
+
+---
+
 ## 2. 每次调试的标准流程（5 步）
 
 ### 第 1 步：连好线，先看宿主机有没有认到两个 USB 网卡

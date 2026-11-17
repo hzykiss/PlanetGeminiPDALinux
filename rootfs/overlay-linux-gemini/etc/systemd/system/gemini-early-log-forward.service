@@ -6,12 +6,14 @@ After=local-fs.target systemd-journald.service
 Before=getty.target
 ConditionPathExists=/sys/class/net/usb0
 
+# Type=exec：脚本可能要等 usb0 拿到地址（最多 30 s），但开机不能等它。
+# 内核 netconsole 在这个内核（7.3.4 nbcon）只对 panic 有效，正常启动的日志靠这个
+# 用户态转发器送出（见 gemini-forward-early-log 头注释）。
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/local/bin/gemini-forward-early-log
+Type=exec
+ExecStart=/usr/local/bin/gemini-forward-early-log --once
 StandardOutput=null
-TimeoutStartSec=60
+TimeoutStartSec=120
 
 [Install]
 WantedBy=multi-user.target
