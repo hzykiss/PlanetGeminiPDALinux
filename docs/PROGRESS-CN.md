@@ -3915,3 +3915,64 @@ wpa_supplicant 首次关联会把省电关掉（开机后 `iw get power_save` �
 - 热替换时的坑也复现了一次：`modprobe -r mt6797-wifi` 之后重新加载，固件下载 `-71`，
   `gemini-wifi-recover` 判定 `radio_fence` 并按 `RECOVER_REBOOT=1` 自动重启（30 s 后），
   起来后新模块正常。**模块热替换必然冒这个险**，有 USB gadget 时尽量走 `systemctl reboot` 而不是 `modprobe -r`。
+
+## 12. 2026-11-17 深夜：省电开关进 TUI + 四条开机就一直在刷的驱动问题
+
+### 12.1 `gemini-config` 的「WiFi 省电」开关（`wifips`）
+
+这个开关本来就在（驱动不支持时自动隐藏），现在驱动支持了，所以把它做实：
+
+- `default_state` 归到"默认开"（与镜像里 NM 档案的 `powersave=3` 一致）
+- `do_wifips` 除 `gemini-wifi-power on|off` 外，同步改 NetworkManager 档案的
+  `802-11-wireless.powersave`（3=开 / 2=关）。不同步的话关掉后下次连接又被 NM 打开。
+  **keyfile 里那一段叫 `[wifi]`**（`[802-11-wireless]` 是 D-Bus 属性名）——
+  `scripts/rootfs/build.sh` 里原来写的正是后者，所以 `powersave=3` 一次都没生效过；
+  现在 awk 同时匹配两种写法。改 `nm_wifi_powersave()` 只在档案值不同时才调 nmcli，
+  开机 `gemini-config-apply` 不会为此多花时间。
+- 文案换成实测数据（fast 省 ~60 mA、ping +0.5 ms；max 延迟 70 ms 不推荐）。
+
+A 机实测：`nonint do_wifips 1/0` → 档案 2/3、`iw get` off/on，断线重连后保持；
+TUI「系统服务」组里可见；`status` 显示正确。
+
+### 12.2 电池侧实测（两轮 A/B/A，熄屏与亮屏各一轮）
+
+`current_now` 在插着 USB 时恒为 0，所以用「把 `input_current_limit` 压到 100 mA
+让系统从电池取电」造出可测的放电电流（先 `systemctl stop gemini-charge-guard`，
+它每 30 s 会把限流写回 SDP 的 1.5 A）。每档 120 s、每 2 s 采样一次取平均：
+
+| 场景 | PS off | PS fast(2) | 省 |
+| --- | --- | --- | --- |
+| 亮屏静止 | -219 / -217 / -211 mA | -152 / -158 mA | **≈60 mA（27%）** |
+| 熄屏静止 | -209 mA | -157 / -152 mA | **≈55 mA（26%）** |
+
+与上游 `143 → 86/93 mA`（50-57 mA）同量级，说明收益来自固件省电本身。
+吞吐不受影响（20 MB 下载 4.49/4.60 s vs 4.51/4.62 s），关联状态下扫描正常。
+**s2idle 与 PS 相容**：`gemini-suspend test 20` 醒后 `iw get power_save`=on、
+wlan0 地址不变、HIF fault / fence 均 0。
+
+### 12.3 四条「开机就一直在刷」的驱动问题（内核树 `4cbc66a4b`）
+
+| 问题 | 实测 | 修法 |
+| --- | --- | --- |
+| `mtk-msdc 11240000.mmc: card powered off for 100 ms` | 空卡槽时 **1842 条 / 1h52m**（16 次/分钟，VMCH 一直在切） | `msdc_ops_set_ios()` 的 POWER_OFF 只在 `mmc->card` 存在时脉冲（空槽没有卡可复位；unbind/bind 恢复路径不受影响）。修后 0 条 |
+| `work func mt6797_accdet_work enqueued on deprecated workqueue` | 每次开机 1 条 | `system_wq` → `system_percpu_wq` |
+| `work func mt6797_btif_stp_bootstrap_full_retry …` | 修完上一条后剩下的那条 | 同上 |
+| `work func mt6797_cci_update …` | 同上 | `system_unbound_wq` → `system_dfl_wq`（7.3.4 把这两个都标了废弃） |
+| `[PLANE:n:plane-n] pixel format with alpha exposed but blend mode not setup` | 每次开机 6 条 | mt6797 的 OVL 数据表补 `.blend_modes = PREMULTI\|COVERAGE`（硬件本来就有 AEN + 常量 alpha，之前只是没声明，`mtk_plane_init()` 因此不建属性）；不给 PIXEL_NONE，保证 `blend_mode \|\| has_alpha` 的 AEN 条件与原行为等价 |
+
+刷后同一台机器：`msdc=0  wq=0  ovl=0`，`systemctl --failed` 空，
+`tools/device-acceptance-check.sh` = 128 OK / 2 WARN（面板/触摸旧日志滚掉）/ 0 FAIL。
+顺带清掉了设备上三个旧版本 `/usr/lib/modules/*`（8.9G → 稳定）。
+
+### 12.4 剩下的内核噪音（看过，暂不动）
+
+- 连接/断开瞬间 `RX data rejected error=-95/-74`（每次关联 2-3 条），是密钥安装窗口里的
+  残留帧，链路无影响。
+- `platform cci: deferred probe pending: wait for supplier …/BUCKA`、
+  `a72-power`、`regulator-cpu-sram`、`11200000.i2c/clock-controller` 的 deferred probe：
+  DT 里引用的 BUCKA/BUCKB 在这个 PMIC 上没有对应 regulator（实际存在的是
+  `vproc-little/big`），相关功能都走别的路径；`/sys/class/devfreq/cci` 正常（16 档，
+  当前 676 MHz）。动它等于改 A72 供电接线，收益不明、风险高，留着。
+- `usb_phy_generic: dummy supplies not allowed for exclusive requests (id=vbus)`、
+  `phy 112c0000.t-phy.1: no u3 intr efuse, but dts enable it`：DT 描述与实际硬件能力
+  不符，但 USB host/gadget 都正常，碰它有丢调试通道的风险。
