@@ -816,3 +816,62 @@ journalctl -b -t gemini-wifi-recover -t gemini-wifi-watch | tail -20
 
 设备侧部署：把四个脚本 `install -m755` 到 `/usr/local/bin/` 即可（`gemini-lid-power`
 由 `gemini-lid-watch` 每次合盖/开盖重新 exec，不需要重启服务）。
+
+## 一次 resume 失败就让 s2idle 永久失效（2026-11-17，`mt6797-dvfsp-handoff`）
+
+B 机放在口袋里"越来越热"，查下来不是没合盖，而是**第一次 RTC 醒来之后系统再也睡不下去**。
+
+### 证据链
+
+```
+12:06:10  合盖 → 进入 s2idle（开机才 4 s，late validation 还没到 45 s）
+12:10:03  醒来；12:10:04 内核里：
+            mt6797-dvfsp-handoff: suspend_late returned 0
+            mt6797-dvfsp-handoff: state=ready late_validation=passed   ← late work 在此刻才跑
+            mt6797-dvfsp-handoff: resume_early returns -112
+            PM: failed to resume early: error -112
+12:10:13  第二轮合盖 → 之后每一次 suspend_late 都 returns -112
+12:15:08  gemini-lid-power: s2idle 连续失败，退回深省电（= 黑屏醒着）
+12:16:53  WLAN 固件重下失败 -110 → radio fence
+12:27:38  gemini-wifi-recover: 判定为 radio_fence → RECOVER_REBOOT → 重启
+```
+
+`-112 = EHOSTDOWN`，来自 `drivers/soc/mediatek/mt6797-dvfsp-handoff.c`。
+
+### 根因（两个缺陷叠加）
+
+1. **竞态**：`terminal_grant` 为 0 时 `suspend_late` 直接返回（不接管权限）；如果
+   late validation（开机 45 s 后）恰好在**挂起/恢复途中**完成，它会把 permission 设成
+   READY 并授予 grant，于是 `resume_early` 看到"该是 BLOCKED 却是 READY"，判为非法。
+   只要第一次合盖发生在开机 45 s 内（我们的镜像就是这样，开机 15 s 就有桌面），必然踩到。
+2. **失败是永久的**：上述错误路径把 permission 写成 `FAULTED`，而 `suspend_late` 只要
+   看到权限不是 READY 就 `return -EHOSTDOWN`。于是**一个坏回合永久禁用系统休眠**，
+   直到重启。合盖后整机黑屏却全速跑，Wi-Fi/HIF 反复自愈，最终 `-108` fence。
+
+### 修法（内核 `4b506f1ec`，两台都要这个内核）
+
+- 新增 `suspend_blocked`：只有 `suspend_late` 真的把权限 READY→BLOCKED 过，`resume_early`
+  才做回收；否则直接返回（中途授予不再误判）。
+- `suspend`/`resume` 的校验失败只 `dev_warn_ratelimited` 并**强制恢复 READY**，
+  不再把状态机打成 `FAULTED` —— 休眠不该被一次校验失败永久否决。
+- late work 在挂起进行中（`suspend_blocked`）不抢 READY，改由 `resume_early` 恢复权限后
+  `kick` 一次（挂起期间不排定时器，免得每秒唤醒 CPU）。
+
+### 验证（B 机，2026-11-17 13:0x）
+
+| 场景 | 结果 |
+| --- | --- |
+| 开机 **13 s** 就 `gemini-suspend test 15`（故意落在 45 s late validation 之前） | `rc=0`，`state=ready`，日志里 `-112` 计数 **0** |
+| 紧接着再睡一次 | `rc=0`（旧代码此时必然 `-112`） |
+| 真实合盖（`lidsim.py closed 60`，LID_SUSPEND=1） | 13:05:18 睡 → 13:10:22 RTC 醒（300 s）→ 开盖 1023 亮度恢复，键盘解锁，`usb0` 地址补回 |
+| `tools/device-acceptance-check.sh` | 129 OK / 1 WARN（醒来那两条自愈的 HIF fault）/ 0 FAIL |
+
+排查命令：
+
+```sh
+journalctl -b -k | grep -E "dvfsp-handoff.*(suspend_late|resume_early|state=|failed to)"
+cat /sys/bus/platform/devices/11015000.dvfsp-handoff/state     # 正常 ready；faulted/inconclusive 就是它
+journalctl -b -k | grep -c "failed to suspend late"            # 必须是 0
+```
+
+`gemini-suspend` 现在在 s2idle 最终失败时会把上面的 state 和排查命令写进日志。
