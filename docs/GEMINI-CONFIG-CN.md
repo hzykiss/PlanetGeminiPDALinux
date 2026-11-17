@@ -165,7 +165,7 @@ systemctl status gemini-touchpad     # 看是否在跑
 
 | 开关 | 条件 | 说明 |
 | --- | --- | --- |
-| `wifips` | `iw dev wlan0 get power_save` 有输出 | mt6797-wifi 驱动返回 `Operation not supported (-95)` 时自动隐藏 |
+| `wifips` | `iw dev wlan0 get power_save` 有输出 | 老内核的 mt6797-wifi 返回 `Operation not supported (-95)` 时自动隐藏（2026-11-17 起驱动支持了） |
 | `touchpad` | `/usr/bin/TouchpadEmulator` 存在 | 所有镜像都装（`scripts/66` 编 Kali、`60-rootfs-inner.sh` 编 Arch），缺了才隐藏；**默认开** |
 
 其余 10 个（ssh / bt / wifi / time / als / accel / a72 / cpu / gpu / audioawake）在所有镜像里都有；
@@ -178,7 +178,7 @@ systemctl status gemini-touchpad     # 看是否在跑
 | `ssh` | SSH 服务器（sshd） | 开 | `systemctl enable/disable --now sshd` | 立即（关闭会断开当前 SSH） |
 | `bt` | 蓝牙控制器 | 开 | `gemini-bt load` / `gemini-bt unload` | 立即 |
 | `wifi` | WiFi 无线电 | 开 | `nmcli radio wifi on/off` | 立即 |
-| `wifips` | WiFi 省电 | 关 | `gemini-wifi-power on/off` | 立即 |
+| `wifips` | WiFi 省电 | 开 | `gemini-wifi-power on/off` + 改 NM 档案的 `802-11-wireless.powersave`（3=开 / 2=关） | 立即 |
 | `time` | 自动校时（HTTP/NTP） | 开 | `systemctl enable/disable --now gemini-time-sync.timer` + 立刻校一次 | 立即 |
 | `als` | 环境光传感器 STK3310 | 关 | i2c 驱动 `bind`/`unbind`（`stk3310`） | **重启后生效** |
 | `accel` | 加速度计/陀螺仪 BMI160 | 关 | i2c 驱动 `bind`/`unbind`（`bmi160_i2c`） | **重启后生效** |

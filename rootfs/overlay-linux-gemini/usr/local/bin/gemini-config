@@ -38,8 +38,8 @@ FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant vdec"
 # SPM 'mem' 深睡是实验功能，只有镜像里带了 gemini-deep-suspend 才显示
 [ -x /usr/local/bin/gemini-deep-suspend ] && FEATURES="$FEATURES liddeep"
 
-# Wi-Fi power save is driver dependent: mt6797-wifi rejects it with
-# "Operation not supported", so do not offer a switch that can never work.
+# Wi-Fi 省电：2026-11-17 起 mt6797-wifi 真的支持了（GEN3 CMD_ID_POWER_SAVE_MODE 0x05），
+# 所以开关可用；但老内核仍然返回 -95，那种情况下不提供这个永远不可能生效的开关。
 if command -v iw >/dev/null 2>&1 && [ -d /sys/class/net/wlan0 ]; then
 	[ -z "$(iw dev wlan0 get power_save 2>/dev/null)" ] &&
 		FEATURES=$(printf '%s' "$FEATURES" | sed 's/ *\bwifips\b//')
@@ -71,7 +71,7 @@ known_feature() {
 
 default_state() { # 0 = on, 1 = off (raspi-config convention)
 	case "$1" in
-	ssh|bt|wifi|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37|vdec|powguard) echo 0 ;;
+	ssh|bt|wifi|wifips|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37|vdec|powguard) echo 0 ;;
 	ant) echo 1 ;;
 	lidkbd|lidsuspend) echo 0 ;;
 	liddeep) echo 1 ;;
@@ -183,7 +183,7 @@ feat_desc() {
 	ssh)        echo "开启 ssh 服务允许远程登录（关闭会断开当前 SSH 会话）" ;;
 	bt)         echo "加载/卸载 CONSYS 蓝牙模块，hci0 地址由 machine-id 派生" ;;
 	wifi)       echo "WiFi 无线电总开关，不影响 USB gadget / 有线" ;;
-	wifips)     echo "mac80211 动态省电：省电但延迟略高" ;;
+	wifips)     echo "固件 802.11 省电（fast 档）：静止链路省约 60 mA、ping 只多 0.5 ms。关=常醒（延迟最低，耗电高）；更省的 max 档固件延迟 70 ms，不推荐（用 module 参数 power_save=1 才能切）" ;;
 	time)       echo "开机和每 15 分钟校时（节流到 6 小时一次）：NTP 被路由器拦时用 HTTP Date 头，RTC 没电时按上次时间+运行时长恢复" ;;
 	als)        echo "环境光传感器，默认关闭（亮度手动）" ;;
 	accel)      echo "BMI160 姿态传感器，开启后 KWin 会跟随姿态转屏" ;;
@@ -290,6 +290,24 @@ get_wifi() {
 	systemctl is-active --quiet NetworkManager 2>/dev/null || return 0
 	[ "$(nmcli --wait 2 -t -f WIFI radio 2>/dev/null | cut -d: -f2)" = enabled ]
 }
+# WiFi 省电还要和 NetworkManager 保持一致：档案里的 802-11-wireless.powersave
+# 会在每次激活时被 NM 重新应用（wpa_supplicant 首次关联会把省电关掉，靠 NM 打开），
+# 所以关开关时要写成 2（disable），否则下次连上又被打开。
+# 档案已经对了就一个 nmcli 都不调：apply_all 每次开机都会走到这里。
+nm_wifi_powersave() { # $1 = 2 (disable) | 3 (enable)
+	local f uuid cur
+	for f in /etc/NetworkManager/system-connections/*.nmconnection; do
+		[ -e "$f" ] || continue
+		grep -qE '^\[(wifi|802-11-wireless)\]' "$f" || continue
+		cur=$(sed -n 's/^powersave=//p' "$f" | tail -1)
+		[ "$cur" = "$1" ] && continue
+		uuid=$(sed -n 's/^uuid=//p' "$f" | head -1)
+		[ -n "$uuid" ] || continue
+		command -v nmcli >/dev/null 2>&1 || return 0
+		nmcli --wait 3 c modify "$uuid" 802-11-wireless.powersave "$1" >/dev/null 2>&1
+	done
+}
+
 get_wifips()     {
 	# iw 一次约 100 ms：网卡不在就别问了（apply_all 每次开机都会走到这里）
 	local o
@@ -429,7 +447,15 @@ do_bt() {
 	fi
 }
 do_wifi()    { if [ "$1" = 0 ]; then nmcli --wait 3 radio wifi on >/dev/null 2>&1; else nmcli --wait 3 radio wifi off >/dev/null 2>&1; fi; }
-do_wifips()  { if [ "$1" = 0 ]; then gemini-wifi-power on >/dev/null 2>&1; else gemini-wifi-power off >/dev/null 2>&1; fi; }
+do_wifips()  {
+	if [ "$1" = 0 ]; then
+		nm_wifi_powersave 3
+		gemini-wifi-power on >/dev/null 2>&1
+	else
+		nm_wifi_powersave 2
+		gemini-wifi-power off >/dev/null 2>&1
+	fi
+}
 do_time() {
 	if [ "$1" = 0 ]; then
 		systemctl enable --now gemini-time-sync.timer >/dev/null 2>&1

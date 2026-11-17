@@ -447,7 +447,8 @@ if compgen -G "/secrets/wifi/*.nmconnection" >/dev/null 2>&1; then
 		case "$base" in *5G*|*5g*) prio=10 ;; esac
 		awk -v prio="$prio" '
 			/^\[connection\]/ { print; print "autoconnect=true"; print "autoconnect-priority=" prio; next }
-			/^\[802-11-wireless\]/ { print; print "powersave=3"; next }
+			# keyfile 格式里这一段叫 [wifi]（[802-11-wireless] 是 D-Bus 属性名）
+			/^\[(wifi|802-11-wireless)\]/ { print; print "powersave=3"; next }
 			/^(interface-name|bssid|timestamp|permissions|autoconnect|autoconnect-priority|powersave)=/ { next }
 			{ print }
 		' "$f" > "$ROOT$NM_DIR/$base"

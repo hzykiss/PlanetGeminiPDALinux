@@ -1,6 +1,10 @@
 #!/bin/sh
-# Wi-Fi power save (mac80211 dynamic PS).  Power save lowers idle power draw but
-# adds latency; the mt6797 driver keeps the link alive either way.
+# Wi-Fi 省电（固件 802.11 省电，GEN3 CMD_ID_POWER_SAVE_MODE 0x05）。
+# mt6797-wifi 自 2026-11-17 起支持：fast 档（module 参数 power_save=2，默认）
+# 实测静止链路省约 60 mA、ping 只多 0.5 ms；max 档（power_save=1）更激进、
+# 延迟 ~70 ms。注意 wpa_supplicant 首次关联会把省电关掉，所以开机后真正保证
+# 打开的是 NetworkManager 档案里的 802-11-wireless.powersave=3
+# （gemini-config 的「WiFi 省电」开关会同时改这里和档案）。
 #
 #   gemini-wifi-power            # show the current state
 #   gemini-wifi-power on|off
@@ -12,7 +16,7 @@ show() {
 	if ! out=$(iw dev "$IF" get power_save 2>&1); then
 		case "$out" in
 		*"not supported"*)
-			echo "$IF power_save: not supported by the mt6797-wifi driver"
+			echo "$IF power_save: 这个内核的 mt6797-wifi 不支持（要 7.3.4 之后的模块）"
 			return 0 ;;
 		esac
 	fi
