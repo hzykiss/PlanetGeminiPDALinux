@@ -54,6 +54,12 @@ apply() {
 		log "补地址 $want 失败"
 		return 1
 	fi
+	# 网卡建出来了但没有 carrier = gadget 没被宿主机枚举（g_ether 变成模块后，
+	# 开机就插着线时角色不会重新上报，见 gemini-usb-mac 的注释）。这里顺手救一把，
+	# 比等 20 s 一轮更及时；ensure 自己幂等、已经连通就直接返回。
+	if [ "$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)" != 1 ]; then
+		command -v gemini-usb-mac >/dev/null 2>&1 && gemini-usb-mac ensure >/dev/null 2>&1
+	fi
 	# 顺手把默认路由补回来（主机侧 10.15.x.1 在的时候才有意义）
 	if command -v gemini-usb-gateway >/dev/null 2>&1; then
 		ip route show default | grep -q . || gemini-usb-gateway >/dev/null 2>&1

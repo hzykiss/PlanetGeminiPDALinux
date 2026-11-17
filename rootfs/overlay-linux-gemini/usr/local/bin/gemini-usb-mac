@@ -20,6 +20,7 @@
 # 用法：
 #   gemini-usb-mac             # 同 apply：写 modprobe 配置并加载 g_ether
 #   gemini-usb-mac apply       # 同上（开机由 gemini-usb-mac.service 调用）
+#   gemini-usb-mac ensure      # 只做"没连通就重报 Type-C 角色"（gemini-usb-addr 每 20 s 会调）
 #   gemini-usb-mac status      # 打印序列号、派生结果、当前 usb0 MAC、模块状态
 #   gemini-usb-mac show        # 只打印派生结果（不写文件、不加载模块）
 set -u
@@ -77,6 +78,53 @@ wait_serial() {
 	return 1
 }
 
+# g_ether 从"内建"改成"模块"带来一个新问题：如果开机时线是插着的，fusb301 会在
+# 1 s 左右就把 Type-C 角色定成 device（那时还没有 gadget 驱动），而 mtu3 只在角色
+# 变化时才拉 D+。等模块在 5~20 s 加载完，角色早就不变了 → 宿主机完全看不到 gadget
+# （usb0 一直 NO-CARRIER）。这里在需要时让它重新报一次角色（与 gemini-suspend
+# 醒来后的做法一致），代价约 1 s。
+ensure_attached() {
+	local i dev drv
+	[ -e "/sys/class/net/$IFACE" ] || return 0
+	for i in 1 2 3 4 5; do
+		[ "$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)" = 1 ] && return 0
+		sleep 0.4
+	done
+	# 注意别用 mt6351-usb/online 当门槛：开机十几秒里 BC1.1 检测还没完，
+	# 那个值可能还是 0（2026-11-17 就是这么把修复挡掉的）。没插线时白 bounce 一次
+	# 也只是 1 s 的 i2c 重探测，无害。
+	# 两个口各有一颗 fusb301 家族芯片，驱动名**都**是 fusb301：
+	#   i2c1 上的 "onsemi,fusb301"  = 左口（USB3/MTU3，我们的 gadget 口）
+	#   i2c0 上的 "onsemi,fusb301a" = 右口（USB1/MUSB，host 口）
+	# 只能按 compatible 区分 —— 按驱动名随手抓一个会抓到右口，bounce 了也没用
+	# （2026-11-17 就在这里绕了很久）。
+	dev=$(for d in /sys/bus/i2c/devices/*; do
+		comp=$(tr '\0' ' ' <"$d/of_node/compatible" 2>/dev/null)
+		case "$comp" in
+		*onsemi,fusb301a*) continue ;;
+		*onsemi,fusb301*) basename "$d"; break ;;
+		esac
+	done)
+	[ -n "$dev" ] || dev=$(ls /sys/bus/i2c/devices 2>/dev/null | grep -m1 '^1-0025$')
+	[ -n "$dev" ] || { log "找不到 gadget 口的 fusb301，跳过角色重报"; return 0; }
+	drv=fusb301
+	if echo "$dev" > "/sys/bus/i2c/drivers/$drv/unbind" 2>/dev/null; then
+		sleep 1
+		echo "$dev" > "/sys/bus/i2c/drivers/$drv/bind" 2>/dev/null || log "fusb301 重新绑定失败"
+		for i in 1 2 3 4 5 6; do
+			[ "$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)" = 1 ] && break
+			sleep 0.5
+		done
+		log "usb0 未能自动连通（udc=$(cat /sys/class/udc/*/state 2>/dev/null | head -1) carrier=$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)），已重探测 fusb301 → udc=$(cat /sys/class/udc/*/state 2>/dev/null | head -1) carrier=$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)"
+	fi
+	return 0
+}
+
+ensure() {
+	[ -e "/sys/class/net/$IFACE" ] || { log "usb0 不存在（g_ether 未加载）"; return 1; }
+	ensure_attached
+}
+
 apply() {
 	local dev host iserial
 	if ! wait_serial || ! read -r dev host iserial <<<"$(derive)"; then
@@ -98,6 +146,7 @@ apply() {
 	else
 		log "usb0 还没有出现（gadget 未枚举或模块没加载）"
 	fi
+	ensure_attached
 	return 0
 }
 
@@ -127,7 +176,8 @@ status() {
 
 case "${1:-apply}" in
 apply|"") apply ;;
+ensure)   ensure ;;
 show)     derive || exit 1 ;;
 status)   status ;;
-*)        echo "用法: gemini-usb-mac [apply|status|show]" >&2; exit 2 ;;
+*)        echo "用法: gemini-usb-mac [apply|ensure|status|show]" >&2; exit 2 ;;
 esac
