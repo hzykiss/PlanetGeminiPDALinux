@@ -3781,3 +3781,22 @@ ssh 干等了几小时。教训是老的（见 §7），这次又踩：**提交�
 正常（`modules-load.d/uinput.conf` 自启生效，重启后无需手救）、`wlan0 192.168.88.137/24`
 connected、`red:indicator-7` 的 `[keyboard-matrix-capslock]` 触发器在位、
 `gemini-suspend test 20` rc=0 且醒后 WiFi 自动恢复、err 仍为 0。
+
+#### 10.1 WiFi 终端故障日志降级（0020）
+
+`mt6797_wifi_hif_runtime_terminal()` 在打印故障摘要之前，会先把 16 个 TX 队列的
+计数器快照逐条 `dev_err` 出来（`terminal TX credits: available=…` + `terminal TX queue=0..15 …`）。
+这些是**纯软件计数**，但每次唤醒只要触发一次固件重启就会打一轮 —— A 机实测一次 s2idle
+往返后 `journalctl -k -p err` 从 0 行变 18 行，看起来像出事，其实驱动已经自愈。
+
+现在这 17 条降到 `dev_info`（`loglevel=7` 仍然可见），真正的摘要
+`runtime HIF fault -110 from mt6797_wifi_ais_hif_real_terminal+0x1c/0x30 …; WLAN firmware
+powered off and stopped` 保持 `dev_err`。
+
+验证（A 机，`gemini-suspend test 20` 触发一次真实 fault）：err 级只剩 **1 行**（那条摘要），
+`grep -c "terminal TX queue="` 仍有 16 条（info 级），30 s 内 `gemini-wifi-recover` 报
+「wifi 已连上：wlan0」，`nmcli` 回到 100，无需重启。
+
+同轮把交付物对齐到 `7.3.4-gemini-g4d1cfa090879`：模块树/内核头都换成该版本、
+`make rootfs-repack` 出 6.0G + 1.4G、`manifest-check` 与 `manifest-check-rootfs` 均「一致 ✓」、
+boot.img 11032576 B。A 机冷启动 1.569 s + 9.927 s = **11.497 s**、running、0 failed、err 0 行。
