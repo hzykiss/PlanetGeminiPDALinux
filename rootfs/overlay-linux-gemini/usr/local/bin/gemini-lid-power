@@ -86,6 +86,32 @@ log() {
 	return 0
 }
 
+# 驱动正在重下固件/重启 WLAN 吗？
+# recovery 的读回调会拿 wifi->lock，而恢复流程（hif_runtime_reset → bring_up）整段持有它，
+# 所以"读它会不会卡住"就是可靠的"正在恢复"探针。睡在恢复中途 = -108 fence（只能冷启动）。
+wifi_busy() {
+	local f
+	f=$(ls /sys/kernel/debug/*/recovery 2>/dev/null | head -1)
+	[ -n "$f" ] || return 1
+	timeout 2 cat "$f" >/dev/null 2>&1 && return 1
+	return 0
+}
+
+# 附近有没有我们保存过的 Wi-Fi？（只读 NM 的缓存列表，不主动扫描，免得给驱动加活）
+# 口袋里/包里通常一个都看不到：那不是故障，等多久也拿不到地址。
+known_ap_in_range() {
+	local saved list
+	saved=$(nmcli -t -f NAME,TYPE connection show 2>/dev/null |
+		awk -F: '$2 == "802-11-wireless" { print $1 }')
+	[ -n "$saved" ] || return 1
+	list=$(nmcli -t -f SSID device wifi list --rescan no 2>/dev/null)
+	[ -n "$list" ] || return 1
+	printf '%s\n' "$list" | awk -v s="$saved" '
+		BEGIN { n = split(s, a, "\n") }
+		{ for (i = 1; i <= n; i++) if ($0 == a[i]) found = 1 }
+		END { exit !found }'
+}
+
 bl_dir() {
 	local d
 	for d in "$BL_DIR"/*; do
@@ -314,15 +340,32 @@ do_closed() {
 		# 每次 resume 都会让 WLAN 芯片出一次 HIF fault（-110），驱动内部要重下固件
 		# 才能自愈（实测 60-120 s）。要是这时又睡下去，等于把固件下载打断 ——
 		# 那正是 -108 ESHUTDOWN → 网卡被 fence（只有冷启动能救）的成因（2026-11-12 复现）。
-		# 所以每轮醒后等 wlan0 真的拿到地址再睡；等不到就停止休眠循环、保持黑屏待机
-		# （不点亮、也不关射频），把网卡留给下一次开盖。
+		# 所以每轮醒后先给 WiFi 一点自愈时间再睡；但**不再因为"没网"就不睡**——
+		# 口袋里没有 AP 时那样会让整机醒着（黑屏）一直发热，见下面的 wifi_wait_back。
+		# 注意：这里的目的是"别在固件重下/自愈的中途睡下去"，**不是**"必须有网才睡"。
+		# 口袋里（附近没有 AP）永远拿不到 IPv4，用 IPv4 当门 = 合盖 5 分钟后
+		# 就不再睡、整机醒着 + WiFi 反复扫描/重下固件（用户报的"放口袋里发热"）。
+		# 所以：拿到地址就早走；附近没有任何已知 AP 也早走；等满 lim 后照样睡。
 		wifi_wait_back() {
 			local lim=${LID_SUSPEND_WIFI_WAIT:-120} i=0 dev= prof= kicked=0
+			WIFI_WAIT_NOAP=0
 			[ "$lim" -le 0 ] && return 0
 			while [ "$i" -lt "$lim" ]; do
 				if ip -4 -br addr show 2>/dev/null | grep -qE '^wlan[0-9]+ +(UP|UNKNOWN) +[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
 					[ "$i" -gt 0 ] && log "合盖：WiFi 已自愈恢复（等了 ${i}s），继续休眠"
 					return 0
+				fi
+				# 8 秒还没地址时看一眼附近有没有我们保存过的网络；一个都没有 = 不在覆盖范围，
+				# 此时再怎么等也不会有地址，直接继续睡（并让调用方把 RTC 间隔拉大）。
+				# 但**必须**确认驱动不在重下固件、netdev 也已经回来，否则睡下去就是 -108。
+				if [ "$i" -ge 8 ] && ! known_ap_in_range; then
+					if wifi_busy || ! ls -d /sys/class/net/wlan* >/dev/null 2>&1; then
+						: # 还在恢复/固件没下完 → 继续等
+					else
+						WIFI_WAIT_NOAP=1
+						log "合盖：附近没有已保存的 AP（拿不到地址属正常），不再等，继续休眠"
+						return 0
+					fi
 				fi
 				# 网卡已经回来了但还没地址：立刻催 NM 连一次，别等它下一轮扫描
 				# （实测能省 3-10 s：唤醒后 NM 常常先做一次完整扫描才开始关联）。
@@ -341,7 +384,15 @@ do_closed() {
 				sleep 1
 				i=$((i + 1))
 			done
-			return 1
+			# 等满了也别在恢复中途睡（同上面的 -108 风险），最多再多给 30 s
+			local extra=0
+			while [ "$extra" -lt 30 ] && wifi_busy; do
+				sleep 1
+				extra=$((extra + 1))
+			done
+			[ "$extra" -gt 0 ] && log "合盖：多等了 ${extra}s 让驱动把固件下完"
+			log "合盖：${lim}s 内 WiFi 没拿到地址，照样继续休眠（醒着干等只会发热）"
+			return 0
 		}
 		mtu3_ensure() {
 			[ -e /sys/class/udc/11271000.usb ] && return 0
@@ -441,9 +492,13 @@ do_closed() {
 				[ "$iv" -lt "$max_dark" ] && iv=$max_dark
 			fi
 			# 等 WiFi 自愈完再睡（原因见 wifi_wait_back 的注释）。
-			if ! wifi_wait_back; then
-				log "合盖：醒来 ${LID_SUSPEND_WIFI_WAIT:-120}s 内 WiFi 没恢复，停止休眠循环（再睡会打断固件下载、把网卡弄丢）"
-				break
+			# **绝不因为"没网"就跳出循环**：那会让整机醒着（黑屏）一直发热，
+			# 比偶尔打断一次固件下载糟糕得多。附近没有 AP 时把间隔直接提到上限。
+			wifi_wait_back || log "合盖：WiFi 等待返回异常，仍继续休眠"
+			if [ "${WIFI_WAIT_NOAP:-0}" = 1 ]; then
+				local cap=${LID_SUSPEND_MAX_IV:-1800}
+				[ "$iv" -lt "$cap" ] && iv=$cap
+				log "合盖：附近没有已知 AP，RTC 间隔直接拉到 ${iv}s（少醒几次）"
 			fi
 			sleep 2
 			[ -f "$STATE" ] || { log "合盖：盖已开，结束休眠循环"; mtu3_ensure; do_opened; return 0; }

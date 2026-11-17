@@ -758,3 +758,61 @@ PowerDevil 清 idle、KWin 把输出重新点亮。新增 `gemini-display-wake`
 不能拿来判 DSI；spectacle 以 gemini 身份跑写不进 root 的目录，且 `--background`
 立刻返回、文件几秒后才落地，所以脚本先写 `/tmp` 再搬并轮询等待。
 
+
+## 「放口袋里发热」= 没有 AP 时休眠循环自己退出了（2026-11-17）
+
+`LID_SUSPEND=1` 打开以后合盖确实会进 s2idle，但**口袋里没有可连的 Wi-Fi**，而休眠循环里
+原来有一条门：
+
+```
+醒来 → wifi_wait_back 等 wlan0 拿到 IPv4（最多 120 s）→ 拿不到 → 停止休眠循环
+```
+
+于是合盖约 5 分钟（第一轮 RTC 叫醒）之后，循环就退出了，设备变成
+**背光 0 + 键盘锁住的"黑屏待机"**：SoC 全速醒着、桌面还在跑，Wi-Fi 一直在扫/关联；
+更糟的是 `gemini-wifi-watch`（每 90 s）发现"网卡在但没有 IPv4"，2 次就把
+`gemini-wifi-recover` 拉起来做"扫描 → 40 s 连接 → 驱动内部重启固件 → 重载模块 → 再连 40 s"，
+`gemini-wifi-bestap`（每 5 分钟）还会额外 disconnect/up 一次。口袋里的体感就是持续发热、
+掉电快 —— 这不是"没进休眠"，而是**第一轮醒过之后就再也没睡**。
+
+### 判据
+
+```sh
+journalctl -b -t gemini-lid-power | grep -E "停止休眠循环|附近没有|进入 s2idle|已从 s2idle 返回"
+journalctl -b -t gemini-wifi-recover -t gemini-wifi-watch | tail -20
+```
+
+出现 `停止休眠循环（再睡会打断固件下载、把网卡弄丢）` 就是这条。旧版本的日志。
+
+### 修法（2026-11-17，用户态脚本）
+
+1. `gemini-lid-power` 的 `wifi_wait_back()`：等待目的改为**"别在固件重下中途睡"**，
+   不再要求"必须有 IPv4"：
+   - 拿到地址 → 立刻继续睡；
+   - 8 s 后仍无地址、且**附近没有任何已保存的 AP**（`nmcli ... device wifi list --rescan no`
+     对不上 NM 里的无线档案）→ 直接继续睡，不空等；
+   - 等满 `LID_SUSPEND_WIFI_WAIT` 也照样继续睡（日志会写清楚）。
+   - **无论哪种情况都不再 `break` 出循环**，所以不会留下"整机醒着"的状态。
+   - 新增 `wifi_busy()`：`/sys/kernel/debug/180f0000.wifi/recovery` 的读回调拿 `wifi->lock`，
+     而恢复流程整段持有它 —— 读它卡住（`timeout 2 cat` 超时）就说明正在重下固件，
+     这时再多等（最多 30 s）才睡，避免老的 -108 fence。
+   - 无 AP 时把 RTC 间隔直接拉到上限（`LID_SUSPEND_MAX_IV`，默认 1800 s），少醒几次。
+2. `gemini-wifi-watch`：**合盖期间直接跳过**（`/run/gemini-lid-power.state` 存在），
+   并且"附近没有已保存的 AP"时不算故障，清掉 strike 直接退出。
+3. `gemini-wifi-recover`：网卡在但没有地址、且附近没有已知 AP 时，只记一行日志就退出，
+   不做扫描/驱动重启/重载（那些动作在没有覆盖范围时纯属发热）。
+4. `gemini-wifi-bestap`：未连接 + 附近没有已知 AP 时跳过，不再 disconnect/up 折腾。
+
+### 验证
+
+离线单测（`known_ap_in_range` + `wifi_wait_back`，假 `nmcli`/`ip`/`timeout`/`ls`）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 附近无 AP、netdev 在、驱动空闲 | 8 s 后返回，`WIFI_WAIT_NOAP=1`，继续睡 |
+| 附近无 AP、驱动 `recovery` 读卡住 | 一直等到恢复结束，再多等 ≤30 s 才返回 |
+| 附近无 AP、netdev 还没回来 | 等满 `LID_SUSPEND_WIFI_WAIT` 后照样睡 |
+| 有已知 AP 但没有 IPv4 | 等满 `LID_SUSPEND_WIFI_WAIT` 后照样睡（不再 break） |
+
+设备侧部署：把四个脚本 `install -m755` 到 `/usr/local/bin/` 即可（`gemini-lid-power`
+由 `gemini-lid-watch` 每次合盖/开盖重新 exec，不需要重启服务）。

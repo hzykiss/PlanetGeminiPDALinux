@@ -16,7 +16,26 @@ STRIKE_FILE=/run/gemini-wifi-watch.strikes
 TAG=gemini-wifi-watch
 log() { logger -t "$TAG" -- "$*" 2>/dev/null || true; }
 
+# 附近有没有我们保存过的 Wi-Fi？（只读 NM 的缓存列表，不主动扫描）
+# 口袋里/包里一个都看不到时，"没有 IPv4"是正常的，不该触发重下固件。
+known_ap_in_range() {
+	local saved list
+	saved=$(nmcli -t -f NAME,TYPE connection show 2>/dev/null |
+		awk -F: '$2 == "802-11-wireless" { print $1 }')
+	[ -n "$saved" ] || return 1
+	list=$(nmcli -t -f SSID device wifi list --rescan no 2>/dev/null)
+	[ -n "$list" ] || return 1
+	printf '%s\n' "$list" | awk -v s="$saved" '
+		BEGIN { n = split(s, a, "\n") }
+		{ for (i = 1; i <= n; i++) if ($0 == a[i]) found = 1 }
+		END { exit !found }'
+}
+
 [ -e /etc/gemini/no-wifi-watch ] && exit 0
+
+# 合盖期间由 gemini-lid-power 的休眠循环负责；这里再来一次"没有地址就重载驱动"
+# 会在口袋里把固件反复重下（发热、耗电，还可能 -108 fence）。
+[ -e /run/gemini-lid-power.state ] && exit 0
 
 iface=""
 for i in /sys/class/net/wlan* /sys/class/net/rax*; do
@@ -35,6 +54,13 @@ fi
 
 if ip -4 -br addr show dev "$iface" 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
     [ -e "$STRIKE_FILE" ] && rm -f "$STRIKE_FILE"
+    exit 0
+fi
+
+# 先把"不在覆盖范围"排除掉：没有已知 AP 时 NM 拿不到地址是预期行为
+if ! known_ap_in_range; then
+    log "附近没有已保存的 AP，跳过（不是故障）"
+    rm -f "$STRIKE_FILE"
     exit 0
 fi
 

@@ -87,6 +87,22 @@ wait_netdev() { # <秒> —— 等 netdev 出现
 	netdev >/dev/null 2>&1
 }
 
+# 附近有没有我们保存过的 Wi-Fi？（只读 NM 的缓存列表，不主动扫描）
+# 口袋里/包里一个都看不到时，"没有地址"是正常的，重下固件只会发热、耗电，
+# 还可能把网卡打进 -108 fence（只有冷启动能救）。
+known_ap_in_range() {
+	local saved list
+	saved=$(nmcli -t -f NAME,TYPE connection show 2>/dev/null |
+		awk -F: '$2 == "802-11-wireless" { print $1 }')
+	[ -n "$saved" ] || return 1
+	list=$(nmcli -t -f SSID device wifi list --rescan no 2>/dev/null)
+	[ -n "$list" ] || return 1
+	printf '%s\n' "$list" | awk -v s="$saved" '
+		BEGIN { n = split(s, a, "\n") }
+		{ for (i = 1; i <= n; i++) if ($0 == a[i]) found = 1 }
+		END { exit !found }'
+}
+
 nm_on() {
 	command -v nmcli >/dev/null 2>&1 || return 0
 	# 只有射频真的关着才开。原来是"无脑 nmcli radio wifi on"——射频本来就开着时，
@@ -204,6 +220,12 @@ if n=$(netdev); then
 	# 而不是等 NM 下一轮扫描（实测差 80 s：12:33 醒来，12:34:25 才被
 	# mt6797_radio_scan_work 发现）。有地址时不做，免得白扫。
 	if ! ip -4 addr show dev "$n" 2>/dev/null | grep -q 'inet '; then
+		# 附近没有保存过的 AP：拿不到地址是正常的（口袋里/包里），
+		# 这时扫描/重下固件没有任何意义，还会发热。
+		if ! known_ap_in_range; then
+			log "网卡 $n 没有地址，且附近没有已保存的 AP（不在覆盖范围，不做任何恢复动作）"
+			exit 0
+		fi
 		log "网卡 $n 没有地址，主动触发一次扫描（让驱动尽快开始自愈）"
 		nmcli device wifi rescan ifname "$n" >/dev/null 2>&1 || \
 			iw dev "$n" scan >/dev/null 2>&1 || true

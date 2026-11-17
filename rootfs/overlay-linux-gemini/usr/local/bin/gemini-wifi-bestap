@@ -32,6 +32,20 @@ case "${nmst:-}" in
 connected|connecting*|configuring) exit 0 ;;
 esac
 
+# 附近有没有保存过的 Wi-Fi？（只读缓存，不主动扫描）
+known_ap_in_range() {
+	local saved list
+	saved=$(nmcli -t -f NAME,TYPE connection show 2>/dev/null |
+		awk -F: '$2 == "802-11-wireless" { print $1 }')
+	[ -n "$saved" ] || return 1
+	list=$(nmcli -t -f SSID device wifi list --rescan no 2>/dev/null)
+	[ -n "$list" ] || return 1
+	printf '%s\n' "$list" | awk -v s="$saved" '
+		BEGIN { n = split(s, a, "\n") }
+		{ for (i = 1; i <= n; i++) if ($0 == a[i]) found = 1 }
+		END { exit !found }'
+}
+
 active_bssid() { iw dev "$IF" link 2>/dev/null | awk '/Connected to/{print $3}'; }
 active_rssi()  { iw dev "$IF" link 2>/dev/null | awk '/signal:/{print int($2)}'; }
 active_ssid()  { iw dev "$IF" link 2>/dev/null | awk '/SSID:/{print $2}'; }
@@ -65,6 +79,8 @@ reconnect() {
 }
 
 if [ -z "$(active_bssid)" ]; then
+	# 附近没有保存过的网络：不在覆盖范围，别 disconnect/up 折腾
+	known_ap_in_range || { log "$IF 未连接，附近也没有已保存的 AP，跳过"; exit 0; }
 	# not associated at all: one attempt to bring the link back
 	log "$IF is not connected, bringing the profile up"
 	reconnect
