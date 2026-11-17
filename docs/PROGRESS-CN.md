@@ -3800,3 +3800,118 @@ powered off and stopped` 保持 `dev_err`。
 同轮把交付物对齐到 `7.3.4-gemini-g4d1cfa090879`：模块树/内核头都换成该版本、
 `make rootfs-repack` 出 6.0G + 1.4G、`manifest-check` 与 `manifest-check-rootfs` 均「一致 ✓」、
 boot.img 11032576 B。A 机冷启动 1.569 s + 9.927 s = **11.497 s**、running、0 failed、err 0 行。
+
+### 11. 2026-11-17 傍晚：跟上游 0806-0816 —— 中断接收早就有了，补上的是「固件 802.11 省电」
+
+参考树这轮从 `b4ad7ebd`（784 proposals，到 0805）前进到 **`e523d03e`（816 proposals）**，
+26 个提交、`configs/`+`docs/`+`experiments/` 合计约 2447 行。逐条 gap-check 的结论：
+**这一批只有两块内容，一块我们早就有，另一块是真空白。**
+
+| 提案 | 内容 | 结论 |
+| --- | --- | --- |
+| 0807-0811 | WiFi **中断收包**（DT 给 SPI 283、WHIER 默认源 + 回读、CONSYS probe 时置 CCCR IENx） | **已有**（7.2.9 血统就带，见下） |
+| 0812-0815 | WiFi **固件 802.11 省电**（`CMD_PS_PROFILE`，上游实测 143→86/93 mA） | **本轮实现**（本机没有） |
+| 0806/0816 | cpuidle **SODI**（CPU0 的 WFI+SODI idle state，D5 阶段只到 "prepared"） | 暂不跟（见 ④） |
+
+**① 中断收包：我们已经有，别重复移植**
+
+- 权威 DTS `patches/dts/...gemini.dts` 的 `wifi@180f0000` 本来就写了
+  `interrupts = <GIC_SPI 283 IRQ_TYPE_LEVEL_LOW>; interrupt-names = "hif"`（等价 0808）。
+- `hif_runtime.c` 里是完整一套：写 `WHIER_DEFAULT` 并**回读比对**（不等就 -EIO，比上游 0809 更严）、
+  `mt6797_wifi_ahb_irq_gate_update()` 写 CCCR IENx（0810）、`IRQF_NO_AUTOEN` + 线程化 IRQ +
+  `rx_work` + rearm（0807）、`rx_pending` 时补排 `rx_work`，否则 unmask。
+- A 机实测：`/proc/interrupts` 的 `254: … 283 Level 180f0000.wifi` 有计数，
+  `/sys/kernel/debug/180f0000.wifi/recovery` 显示 `mode=2`（RUNTIME，即中断模式）。
+  空闲 60 s 只有约 5 次中断（固件已经滤掉大部分信标）。
+
+**② 固件 802.11 省电：本轮实现（内核树提交 `030945cd1`）**
+
+上游那套在 mac80211 里（`bss_info_changed` 拿 `BSS_CHANGED_PS` + `join.c` 发 one-shot 命令），
+我们这棵树是 **cfg80211 直连**（`radio.c` 自己实现 `cfg80211_ops`），所以改了三个文件：
+
+1. `ais_protocol.{c,h}`：新增 `mt6797_wifi_ais_ps_profile_build()`，命令 **0x05**，
+   payload `CMD_PS_PROFILE_T { ucBssIndex, ucPsProfile, 0, 0 }`。
+   命令号和布局不是照抄上游，而是本仓库自带的厂商源码：
+   `sources/vendor-connsys-mt6797/wlan/gen3/include/nic_cmd_event.h:78`（`CMD_ID_POWER_SAVE_MODE`）与
+   `:623`（`CMD_PS_PROFILE_T`）。我们的驱动命令空间与 GEN3 逐条一致
+   （`BSS_ACTIVATE=0x11`、`STA_UPDATE=0x13`、`CHANNEL=0x1c`），所以这条也按 GEN3 来。
+2. `radio.c`：`mt6797_radio_ps_send()` / `mt6797_radio_ps_work()` / cfg80211 `.set_power_mgmt()`。
+   - 只在**数据阶段**下发：`connected && pm_started`，WPA2 还要等端口授权（4 次握手完），
+     否则会把 EAPOL 拖到 DTIM（未授权时只允许发 profile 0）；
+   - 失败**只记日志**（`mt6797_wifi_hif_runtime_fail()` 保留），不拆一条能用的链路；
+   - 按 `bss.generation` 去重：重连、唤醒、重复 `set_power_mgmt` 都不会多发；
+   - 关联动作（`finish_pm`）、授权动作（`authorize_pending` / `change_station`）、
+     唤醒（`resume_done`）、用户态开关都会 schedule 同一个 work，串行在 `connection_lock` 里。
+3. 档位由 module 参数 `power_save` 选：**0 关 / 1 最大省电 / 2 fast（默认 2）**，
+   运行时 `echo` 到 `/sys/module/mt6797_wifi/parameters/power_save` 即可改。
+
+用户态接口（以前是 -95 `EOPNOTSUPP`，现在可用）：
+
+```bash
+iw dev wlan0 get power_save          # Power save: off / on
+iw dev wlan0 set power_save on|off   # 触发 0x05 profile=2 / =0
+```
+
+A 机实测（`7.3.4-gemini-gb68173a3cec5`，模块热替换，未刷机）：
+
+```text
+off      irq 282/60s   rtt min/avg 0.937/1.803 ms
+fast(2)  irq 367/60s   rtt min/avg 1.352/2.393 ms     日志: WLAN power save profile=2 sent
+max(1)   irq 397/60s   rtt min/avg 9.490/74.494 ms    ← 只在 DTIM 醒，符合预期
+off 再测 irq 244/60s   rtt min/avg 0.937/1.803 ms
+```
+
+三种档位固件**都接受**（没有任何 error 事件），链路不掉、`iw link` 正常、`journalctl -k -p err` 0 行。
+`fast` 是日常档：RTT 只多 0.5 ms；`max` 会明显卡（74 ms 平均），只适合极端省电。
+另外顺手去掉了"每次关联先发一遍 profile 0"的多余命令（新的一次关联本来就是常醒）。
+
+**电池侧实测（同一台，两轮 A/B/A，共 4 组“关”样本）**
+
+设备插在 PC 的 SDP 口、电量 100 %，`current_now` 恒在 0 附近量不出差值，所以用
+「把 `input_current_limit` 压到 100 mA 让系统改从电池取电」的办法造出可测的放电电流
+（`gemini-charge-guard` 会每 30 s 把限流写回 SDP 的 1.5 A，测的时候要先 `systemctl stop` 它）。
+
+| 档位 | 电池电流 | 说明 |
+| --- | --- | --- |
+| off | -219 / -217 / -211 mA | 三轮基线一致 |
+| fast(2) | **-152 / -158 mA** | 省 **≈60 mA（27%）** |
+| max(1) | -157 mA | 与 fast 持平，延迟却是 30 倍 |
+
+- 与上游 `143 → 86/93 mA`（省 50-57 mA）在同一量级，说明收益来自固件省电本身，不是我们这版实现。
+- 吞吐不受影响：同一份 20 MB 文件 `curl` 下载，PS on 4.49/4.60 s，PS off 4.51/4.62 s（≈35 Mbit/s）。
+- 关联状态下扫描正常（`iw dev wlan0 scan` 抓到 8 个 BSS），内核 err 0 行、无 `runtime HIF fault`。
+- 因为 max 不比 fast 更省、延迟却差 30 倍，**默认档定为 fast**。
+
+**默认启用 + NetworkManager**
+
+驱动侧 `power_save_default=1`（默认）会置 `WIPHY_FLAG_PS_ON_BY_DEFAULT`，但**光靠它不够**：
+wpa_supplicant 首次关联会把省电关掉（开机后 `iw get power_save` 是 off）。
+可用路径是让 NM 在激活后重新打开——`nmcli c modify <ssid> 802-11-wireless.powersave 3`，
+实测重连后立刻出现 `WLAN power save profile=2 sent` 且状态保持 on。
+所以镜像里 `scripts/rootfs/build.sh` 在烤 WiFi 档案时强制写入
+`[802-11-wireless] powersave=3`（设备侧的现有档案也已改成 enable）。
+
+**③ 顺手留下的工具**
+
+`/root/ps-ab.sh [每档秒数]`（仓库里是 `tools/device/ps-ab.sh`）做 4 档 × N 秒的
+`off / fast / max / off` 对照，输出 `mA / irq / dV / cap / rtt`；正常应该**拔掉 USB、
+用电池**跑（脚本会先判 `bq25890 online`）。本轮为了不拔线，是临时把
+`input_current_limit` 压到 100 mA 造放电电流，所以表里的绝对值偏小（背着 USB 输入），
+**差值**才是要看的东西。
+
+**④ SODI（0806/0816）暂不跟**
+
+0806 是"`SYS_CIRQ` 只克隆边沿，SPI 283 是电平 → 收包不能结束 SODI"的可选开关，
+0816 才把 SODI 注册成 CPU0 的 idle state，而且上游自己写的是 **"prepared"**（D5 四窗口 180 s 的
+电流对比还没跑）。我们的 `drivers/soc/mediatek/mt6797-spm-sleep.c` 只跑 vendor "mem" 的 PCM
+（合盖 s2idle 那条，patches 0107-0112），vendor cpuidle 在完整 SPM 程序缺失时会挂死（2026-11 已确认）。
+等上游出实测数据再评估。
+
+**⑤ 部署状态（重要，别踩 §10 的坑）**
+
+- 内核树这轮提交后 `LOCALVERSION` 变成 `-gemini-g030945cd1`，而 A 机**跑的还是**
+  `7.3.4-gemini-gb68173a3cec5` + 医好的同版本模块（`/root/mt6797-wifi.ko.orig-20261117` 是原版备份）。
+  下一次正式出镜像时必须 **boot + 模块 + rootfs 一起刷**，否则就是 §10 那次"所有模块都加载不了"。
+- 热替换时的坑也复现了一次：`modprobe -r mt6797-wifi` 之后重新加载，固件下载 `-71`，
+  `gemini-wifi-recover` 判定 `radio_fence` 并按 `RECOVER_REBOOT=1` 自动重启（30 s 后），
+  起来后新模块正常。**模块热替换必然冒这个险**，有 USB gadget 时尽量走 `systemctl reboot` 而不是 `modprobe -r`。

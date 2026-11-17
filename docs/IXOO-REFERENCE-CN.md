@@ -89,6 +89,32 @@ Fn 物理位在厂商运行态二进制里是 `KEY_LEFTMETA`，用户态把它�
 
 ---
 
+### 2.4 WiFi 固件 802.11 省电（2026-11-17，跟上游 0812-0815）
+
+对方 `docs/WIFI_DAILY_USE_PLAN.md` 那一批（0807-0816）只有两块内容，我们这块是空白：
+中断收包我们 7.2.9 血统就有（DT 的 SPI 283 + `hif_runtime.c` 的 WHIER 回读/CCCR IENx/
+线程化 IRQ，实测 `/sys/kernel/debug/180f0000.wifi/recovery` 显示 `mode=2`），
+**缺的是“允许固件睡”** —— 我们以前 `iw dev wlan0 get power_save` 返回 `-95 EOPNOTSUPP`。
+
+已落地（内核树 `030945cd1`）：
+
+- 命令用 GEN3 的 `CMD_ID_POWER_SAVE_MODE = 0x05` + `CMD_PS_PROFILE_T`
+  `{ ucBssIndex, ucPsProfile, 0, 0 }`。不是照抄上游字节，而是按本仓库自带的
+  `sources/vendor-connsys-mt6797/wlan/gen3/include/nic_cmd_event.h:78,623`
+  （我们的驱动命令号与 GEN3 逐条一致）。
+- 上游在 mac80211 里拿 `BSS_CHANGED_PS`；我们是 cfg80211 直连，所以实现
+  `.set_power_mgmt`（`iw dev wlan0 set power_save on|off`）+ 一个串行的 `ps_work`，
+  只在关联且端口授权后下发，失败只记日志不拆链路，按 BSS generation 去重。
+- 档位：module 参数 `power_save`（0 关 / 1 最大 / 2 fast，默认 2）。
+
+A 机实测：三种档位固件都接受；`fast` 档 ping 0.9/1.8 → 1.4/2.4 ms，`max` 档 74 ms（等 DTIM）。
+省电本身：静止链路由 **-219 mA 降到 -152 mA（约 -60 mA / 27%）**，20 MB 下载吞吐不变
+（4.5 s），与上游 143→86/93 mA 同量级。因为 `max` 并不比 `fast` 更省、延迟却差 30 倍，
+默认档定 fast，并由 NetworkManager 档案的 `802-11-wireless.powersave=3` 在激活后保证打开
+（wpa_supplicant 首次关联会把它关掉）。细节与实测表见 `PROGRESS-CN.md` §11。
+
+---
+
 ## 3. 值得参考但本次不改（写下来备查）
 
 ### 3.1 调试包建议 `panic=0`
