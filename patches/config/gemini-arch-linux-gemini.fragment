@@ -49,6 +49,10 @@ CONFIG_MT6797_WIFI_AHB_HIF=m
 CONFIG_NETCONSOLE=y
 CONFIG_NETCONSOLE_DYNAMIC=y
 CONFIG_NETCONSOLE_EXTENDED_LOG=y
+# NETCONSOLE_DYNAMIC 依赖 !(NETCONSOLE=y && CONFIGFS_FS=m)：configfs 是模块时
+# netconsole 的 configfs 目标根本编不进来（initramfs 里会报 "configfs target
+# missing"，netconsole 与 2323 救援 shell 只剩一半）。所以 configfs 必须内建。
+CONFIG_CONFIGFS_FS=y
 CONFIG_NETPOLL=y
 
 # Post-mortem: the DT already reserves the Gemini ramoops zone

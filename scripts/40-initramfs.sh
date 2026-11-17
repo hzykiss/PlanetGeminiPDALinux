@@ -47,6 +47,21 @@ SRC_KO="$MODULES_DIR/lib/modules/$KVER/extra/gemini_simplefb.ko"
 if [ -f "$SRC_KO" ]; then
 	install -m 644 "$SRC_KO" "$INITRAMFS_DIR/lib/modules/$KVER/extra/"
 fi
+
+# USB gadget 从内建改成模块后（CONFIG_USB_ETH=m，为了每台机器有自己的 MAC），
+# initramfs 也得能把 g_ether 装起来 —— 否则 usb0 在这个阶段根本不存在，
+# netconsole 和 2323 的救援 shell 全都没了（rootfs 坏掉时唯一能进去的路）。
+MODROOT="$MODULES_DIR/lib/modules/$KVER"
+for m in g_ether u_ether usb_f_rndis usb_f_ecm libcomposite configfs; do
+	f=$(find "$MODROOT" -name "$m.ko*" -print -quit 2>/dev/null)
+	if [ -n "$f" ]; then
+		install -Dm644 "$f" "$INITRAMFS_DIR/lib/modules/$KVER/${f#"$MODROOT"/}"
+	else
+		case "$m" in
+		g_ether|libcomposite) log "warning: $m.ko not found; initramfs USB gadget will not work" ;;
+		esac
+	fi
+done
 for f in modules.dep modules.alias modules.builtin modules.order modules.devname; do
 	[ -f "$MODULES_DIR/lib/modules/$KVER/$f" ] && \
 		install -m 644 "$MODULES_DIR/lib/modules/$KVER/$f" \
