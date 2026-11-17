@@ -3976,3 +3976,47 @@ wlan0 地址不变、HIF fault / fence 均 0。
 - `usb_phy_generic: dummy supplies not allowed for exclusive requests (id=vbus)`、
   `phy 112c0000.t-phy.1: no u3 intr efuse, but dts enable it`：DT 描述与实际硬件能力
   不符，但 USB host/gadget 都正常，碰它有丢调试通道的风险。
+
+## 13. 2026-11-17 深夜：插电时 A72 从 1.13 提到 1.68 GHz（battery-headroom 的充电器加成）
+
+**现象**：`scaling_max_freq` 写 2587000 会被弹回 1131000，`/proc/interrupts` 之外一切正常，
+A72 永远上不了 2 GHz；`gemini-power-guard --status` 与 `scaling_max` 对不上，越查越乱。
+
+**真因**：不是 cpufreq 驱动，是 `drivers/cpufreq/battery-headroom.c`（内核模块）用
+`freq_qos` 压的上限：
+
+```
+battery_headroom: headroom 1.9 A, CPU budget 1.2 A, caps 1131000/1092000/897000 kHz
+```
+
+预算 = 电芯 `CURRENT_MAX`(1.9 A) − `reserve_ua`(0.7 A)。而 `charger=` 参数
+**2026-11-16 被有意去掉**过：充电器输入限流的 85% 也会算进预算，而
+`mt6351-usb-type` 会把普通口误判成 DCP、写 3 A 限流 → 预算虚高 2.5 A →
+A72 放回 2587 MHz → 编译负载几秒就把电芯拉到 3.6 V 以下硬断电（当晚连掉 5 次）。
+
+**本次做法**（内核树 `df6a552f2`）：把加成加回来，但加两个闸门
+（`/etc/modprobe.d/50-battery-headroom.conf` 里显式写死，可现场改）：
+
+| 参数 | 默认 | 作用 |
+| --- | --- | --- |
+| `charger=` | `bq25890-charger-0` | 插电时把输入限流的 85% 计入 |
+| `charger_max_ua` | 1.2 A | **充电器最多只能贡献 1.2 A**；端口被谎报成 3 A 也涨不上去（实测把 `input_current_limit` 写 3 A，headroom/预算/上限完全不变） |
+| `charger_floor_uv` | 3.7 V | 电芯电压低于 3.7 V 时充电器一律不计入（低电量+突发负载是最危险的组合） |
+| `reserve_ua` / `leak_pct` | 0.7 A / 30% | 改成 0644，方便现场微调 |
+
+**实测（A 机，PC 的 SDP 口、1.5 A 限流、电量 100%）**
+
+| | A72 | A53 大 | A53 小 |
+| --- | --- | --- | --- |
+| 不加 `charger=` | 1131 MHz | 1092 MHz | 897 MHz |
+| 加 `charger=`（现默认） | **1677 MHz** | **1495 MHz** | **1391 MHz** |
+
+- 10 核满载 45 s（`/root/sag.sh` 每秒记电压）：A72 实测跑到 1677000 kHz，
+  **最低电压 3.78 V**、无复位、WiFi/HIF 无异常。压力测试前后都用 `uptime` 确认没重启。
+- 只在插电时生效；拔掉充电器仍是原来的 1131/1092/897（电芯老化，满载会掉压）。
+- 排查提示：**`gemini-power-guard` 每 250 ms 会重写 `scaling_max_freq`**，
+  所以手工 `echo` 进去的值会被覆盖，看到"写不进去"时先看 `journalctl -k | grep battery_headroom`
+  和 `gemini-power-guard --status`，别怀疑 cpufreq 驱动。
+- 反复 `modprobe -r/­modprobe battery_headroom` 会让 VPROC 电压与各 policy 上限处于临时状态
+  （观察到上限 845→1001 漂移）；判断真实状态要**重启一次**再看，干净启动时
+  `caps` 与各 `scaling_max_freq` 完全一致。
