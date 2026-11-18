@@ -4825,3 +4825,65 @@ LMP subver 0x0307），两边都报 `supported settings: … le advertising secu
   （`wlan0 192.168.88.184/24`、`usb0 10.15.20.83/24`、running、0 failed）。
   教训：判断“WiFi 通不通”别 ping 网关（家里网关不回 ICMP），用
   `nmcli -g GENERAL.STATE` 或 `ip -4 -br addr show wlan0`。
+
+## 2026-11-19 凌晨：WiFi"NM 报 connected 但一个包都发不出去"的检测与自愈
+
+起因是 A 机在一次蓝牙实验后出现"关联正常、ping 不通、ssh 报 No route to host"：
+`iw dev wlan0 link` 显示 `Connected to 50:b3:b4:47:f0:9f`、`nmcli` 的
+`GENERAL.STATE` 是 100 (connected)、IPv4 地址也在，但
+
+```
+arping -c2 -w3 -I wlan0 192.168.88.1   -> 0 个响应
+ping 192.168.88.1                      -> 100% packet loss
+tx_packets 还在涨（1948 -> 1954），rx_packets 一动不动
+```
+
+而 `gemini-wifi-recover` 和 `gemini-wifi-watch` 的判据都是"网卡在 + 有 IPv4 / NM 报
+connected"，于是两者都打印"wifi 已连上"直接退出 —— **20 分钟没人来救**。
+根因是 CONSYS 在 **BTIF** 侧 fence（`BTIF PIO IRQ fenced: -74`），WiFi 的 AIS 路径
+没看到 HIF fault，所以驱动的自愈也没触发。
+
+### 修法
+
+1. `gemini-wifi-recover` 新增 `link_alive()`：向默认网关发 ARP 探测。
+   有回应 ⇒ 通；**探针确实发出去了（tx_packets 涨）却一个回包都没收到 ⇒ 死**；
+   没有默认路由 / 没有 `arping` 时判不出，按"通"处理（不乱动）。
+2. 新增 `--check` 子命令（判据只此一份，给看门狗用）：
+   `0` 通 / `1` 网卡在但数据面死 / `2` 网卡不存在。
+3. `nm_connect()` 里"NM 报 connected"不再直接 `return 0`，还要 `link_alive`；
+   `--force` 可跳过这个短路。
+4. `gemini-wifi-watch` 在"有地址"之后加一道 `gemini-wifi-recover --check -q`，
+   失败就走原来的 strike → recover 流程，日志区分
+   "有地址但数据面不通" / "没有 IPv4"。
+
+### 反面教训：不要再往 debugfs `hif_fault` 里注射故障
+
+`gemini-wifi-recover` 原来在"网卡在但关联不上"时会 `echo -5 >
+/sys/kernel/debug/180f0000.wifi/hif_fault`（想逼驱动自己重启固件）。这次实测
+（00:32:40）这一步把驱动直接打成终局：
+
+```
+mt6797-wifi: runtime HIF fault -110 from mt6797_radio_tx_work+0x550/0x6a8
+             WLAN fenced and stopped with cleanup failure
+             WLAN firmware state unknown after HIF fault; reboot required
+             failed to start verified WLAN firmware: -108
+             error -ESHUTDOWN: failed WLAN initialization
+```
+
+本来"重载模块就能救回来"的状态，被这一步变成**必须重启**。
+现在顺序改成：先 `fenced()` 判断（已 fence 就按 `RECOVER_REBOOT` 给结论），
+没 fence 才 `reload_wifi`；`driver_restart()` 保留但标注"不要再用"。
+
+### 实测
+
+| 场景 | 结果 |
+| --- | --- |
+| 死状态 `gemini-wifi-recover --check` | `数据面: ✗ 不通（wlan0 有地址但 ARP 无回应）` rc=1 |
+| 死状态 `STRIKES=1 gemini-wifi-watch` | 记为"有地址但数据面不通 1/1"→ 调恢复 → 重载 → 重启 |
+| 重启后 `--check` | `数据面: ✓ 通（wlan0）` rc=0 |
+| 宿主 `ping 192.168.88.137` | 0% 丢包，RTT 69-91 ms |
+| 健康状态 `STRIKES=1 gemini-wifi-watch` | 无动作、无 strike 文件（rc=0） |
+| B 机（同一份脚本） | `--check` = 通，rc=0 |
+
+两台已部署（`gemini-wifi-recover` md5 `ae2eec6e…`、`gemini-wifi-watch` md5 `823b9695…`），
+下次构建镜像时随 overlay 一起进镜像。

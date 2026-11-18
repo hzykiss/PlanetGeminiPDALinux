@@ -72,9 +72,16 @@ if [ -z "$iface" ]; then
     exit 0
 fi
 
+# 有地址不算数：CONSYS 在 BTIF 侧 fence 之后，netdev / IP / 关联都还在，但一个包
+# 都发不出去（2026-11-18 实测 arping 网关 0 回应、ping 100% 丢包），NM 仍报
+# connected。所以"有地址"之后还要问一次数据面（判据只在 gemini-wifi-recover --check
+# 里写一份，别在这里再抄一遍）。
 if ip -4 -br addr show dev "$iface" 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
-    [ -e "$STRIKE_FILE" ] && rm -f "$STRIKE_FILE"
-    exit 0
+    if /usr/local/bin/gemini-wifi-recover --check -q; then
+        [ -e "$STRIKE_FILE" ] && rm -f "$STRIKE_FILE"
+        exit 0
+    fi
+    # 落到下面统一按"掉线"计数（日志里会写明是"有地址但数据面不通"）
 fi
 
 # 先把"不在覆盖范围"排除掉：没有已知 AP 时 NM 拿不到地址是预期行为
@@ -87,7 +94,11 @@ fi
 n=$(cat "$STRIKE_FILE" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" > "$STRIKE_FILE"
-log "$iface 没有 IPv4（第 $n/$STRIKES 次）"
+if ip -4 -br addr show dev "$iface" 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
+    log "$iface 有地址但数据面不通（第 $n/$STRIKES 次）"
+else
+    log "$iface 没有 IPv4（第 $n/$STRIKES 次）"
+fi
 if [ "$n" -lt "$STRIKES" ]; then
     exit 0
 fi
