@@ -42,24 +42,11 @@ EOF
 # 注意：appstream / appstream-qt **不能**删（plasma-workspace 依赖），
 #       kinfocenter 的 vulkan-tools、modemmanager 也别删（会连带 plasma-nm 的依赖）。
 desktop_trim_packages() {
-	# ⚠️ pac_trim 的参数是 `\` 续行，**不要在参数列表里夹注释**：注释行会把
-	# 续行截断，下一行的包名就变成一条独立命令（实测报
-	# "qt6-webengine: command not found"，然后整段装包阶段失败）。
-	#
-	# qt6-webengine（Chromium，273 MB）：整台机器上唯一链接它的是 fcitx5 的
-	# libpinyindictmanager.so（词库管理 GUI，ldd 实测），输入法引擎 libpinyin.so
-	# 不依赖它 —— 删掉只是没了那个配置对话框（真机 typing 测试已验证 你好）。
-	pac_trim "KDE：去掉崩溃回溯/软件中心/Oxygen 主题/加密盘" \
-		drkonqi gdb gdb-common guile gc source-highlight \
-		python-pygdbmi python-sentry_sdk python-urllib3 python-psutil python-certifi \
-		discover archlinux-appstream-data qt6-webview flatpak flatpak-kcm \
-		qt6-webengine \
-		oxygen oxygen-icons oxygen-cursors oxygen-sounds \
-		plasma-vault gocryptfs \
-		plasma-meta
-	# qt6-webengine 被 fcitx5-chinese-addons / signon-ui 依赖（未带版本约束），
-	# 装个 provides 占位包：`pacman -Dk` 干净，升级它们时也不会把 273 MB 拉回来。
-	pac_install_stub qt6-webengine-stub
+	# 2026-11-18 用户决定：**不裁剪任何包**，全量保留（drkonqi 崩溃回溯、
+	# Discover/AppStream/flatpak、Oxygen 主题全家、plasma-vault/gocryptfs、
+	# qt6-webengine 都留着）。这里刻意留成空函数——`hook desktop_trim_packages`
+	# 还在 build.sh stage 2 末尾调用，将来要临时裁包就填进来。
+	:
 }
 
 desktop_profile() { common_plasma_profile; }

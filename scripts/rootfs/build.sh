@@ -268,19 +268,15 @@ stage "overlay / 文档 / 内核模块" 3
 # noto-fonts-cjk 会装 7 个 Sans 字重 + 7 个 Serif（每个 TTC 16-27 MB），Qt 会把
 # 用到的整份 TTC 读进内存（实测 NextKDE 的 quickshell 因此占 215 MB RSS）。
 # 界面只用 Sans 的 Regular + Bold，其余删掉，并用 pacman 的 NoExtract 防止升级装回。
-# ttf-meslo-nerd 同理：包里 72 个 face（202 MB），p10k 只认 MesloLGS NF 这 4 个。
+# ⚠️ ttf-meslo-nerd **不裁**（2026-11-18 用户决定，保留全部 72 个 face）。
 in_root <<'EOS'
 if [ -d /usr/share/fonts/noto-cjk ]; then
 	find /usr/share/fonts/noto-cjk -name "NotoSansCJK-*.ttc" \
 		! -name "NotoSansCJK-Regular.ttc" ! -name "NotoSansCJK-Bold.ttc" -delete
 	rm -f /usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc
 fi
-if [ -d /usr/share/fonts/TTF ]; then
-	find /usr/share/fonts/TTF -maxdepth 1 -name 'Meslo*NerdFont-*.ttf' \
-		! -name 'MesloLGS*NerdFont-*.ttf' -delete
-fi
 fc-cache -f >/dev/null 2>&1 || true
-# 两段互不影响的 NoExtract（REUSE 树上可能已有其一；关键字不同以免互相挡）
+# NoExtract 防止 pacman 升级时把删掉的字重装回来（REUSE 树上可能已有）
 if ! grep -q "noto-cjk" /etc/pacman.conf; then
 	{
 		echo "NoExtract = usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc"
@@ -290,21 +286,6 @@ if ! grep -q "noto-cjk" /etc/pacman.conf; then
 	} > /tmp/ne1.conf
 	sed -i "/^\[options\]/r /tmp/ne1.conf" /etc/pacman.conf
 	rm -f /tmp/ne1.conf
-fi
-if ! grep -q "MesloLGLDZNerdFont" /etc/pacman.conf; then
-	# meslo-nerd：包里 18 个家族 × 4 face（202 MB），p10k 只认 MesloLGS NF 这一家
-	{
-		for fam in MesloLGLDZNerdFont MesloLGLDZNerdFontMono MesloLGLDZNerdFontPropo \
-		           MesloLGLNerdFont MesloLGLNerdFontMono MesloLGLNerdFontPropo \
-		           MesloLGMDZNerdFont MesloLGMDZNerdFontMono MesloLGMDZNerdFontPropo \
-		           MesloLGMNerdFont MesloLGMNerdFontMono MesloLGMNerdFontPropo \
-		           MesloLGSDZNerdFont MesloLGSDZNerdFontMono MesloLGSDZNerdFontPropo \
-		           MesloLGSNerdFontMono MesloLGSNerdFontPropo; do
-			echo "NoExtract = usr/share/fonts/TTF/$fam-*.ttf"
-		done
-	} > /tmp/ne2.conf
-	sed -i "/^\[options\]/r /tmp/ne2.conf" /etc/pacman.conf
-	rm -f /tmp/ne2.conf
 fi
 EOS
 
@@ -1077,8 +1058,9 @@ fi
 #  * /usr/share/man 115 MiB + /usr/share/info 13 MiB：机器上没人 man（也没有 man 命令）；
 #  * /usr/share/doc 168 MiB：KDE 帮助文档、ffmpeg/ImageMagick 的 HTML 手册；
 #    /usr/share/licenses 里才是许可证正本，必须留着；
-#  * /usr/share/icons/oxygen + Oxygen_* 157 MiB：Plasma 6 默认 Breeze，这套没人选；
-#  * /usr/share/swcatalog 29 MiB：AppStream 元数据，只有 Discover 软件中心用。
+#  （2026-11-18 起**不删** Oxygen 图标与 AppStream：用户要求包和数据都保留）
+#  * 旧记录：/usr/share/icons/oxygen + Oxygen_* 157 MiB：Plasma 6 默认 Breeze，这套没人选；
+#  * 旧记录：/usr/share/swcatalog 29 MiB：AppStream 元数据，只有 Discover 软件中心用。
 trim_junk() {
 	local base="${1:?trim_junk 需要一个镜像根的路径}"
 	local loc="$base/usr/share/locale"
@@ -1088,9 +1070,8 @@ trim_junk() {
 		[ -d "$base/usr/share/$d" ] &&
 			find "$base/usr/share/$d" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
 	done
-	rm -rf "$base/usr/share/icons/oxygen" "$base"/usr/share/icons/Oxygen_* \
-	       "$base/usr/share/swcatalog" 2>/dev/null || true
-	say "trimmed: locales(除 zh/en)/man/info/doc/Oxygen 图标/AppStream"
+	# Oxygen 图标与 AppStream 数据保留（2026-11-18 用户决定）
+	say "trimmed: locales(除 zh/en)/man/info/doc"
 }
 
 # 构建卫生：下面全是构建容器留下的状态，不该进镜像。/run 开机是 tmpfs，但里面的

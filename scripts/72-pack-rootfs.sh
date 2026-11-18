@@ -121,9 +121,8 @@ trim_junk() {
 		[ -d "$tree/usr/share/$d" ] && find "$tree/usr/share/$d" -mindepth 1 -maxdepth 1 \
 			-exec rm -rf {} + 2>/dev/null || true
 	done
-	rm -rf "$tree/usr/share/icons/oxygen" "$tree"/usr/share/icons/Oxygen_* \
-	       "$tree/usr/share/swcatalog" 2>/dev/null || true
-	echo "[pack] trimmed: locales(除 zh/en)/man/info/doc/Oxygen 图标/AppStream"
+	# Oxygen 图标与 AppStream 数据保留（2026-11-18 用户决定）
+	echo "[pack] trimmed: locales(除 zh/en)/man/info/doc"
 }
 if [ "${SKIP_TRIM:-0}" != 1 ]; then
 	trim_junk "$tree"

@@ -4702,3 +4702,24 @@ make rootfs-kde
 缓存命中不了就要重下）；arm64 那段的 `TouchpadEmulator` 125 s 可以改宿主 clang
 交叉编译（NextKDE/libva 已同款，预计省 110 s）；清理阶段 139 s 的 `chown -R`/setid
 可以交给打包容器（`tools/fix-rootfs-ownership.sh` 本来就在那儿做同样的事）。
+
+### 用户决定（2026-11-18 23:0x）：上面那 6 项**全部保留**，裁剪撤回
+
+裁剪做完刷进 A 机验证过（811 包、`pacman -Dk` 正常、中文输入正常），但用户要求
+"这 6 项都要保留，不要删除掉"，于是全部回滚：
+
+- `scripts/rootfs/desktops/kde.sh` 的 `desktop_trim_packages()` 改成**空函数**
+  （钩子 `hook desktop_trim_packages` 与裁剪后的 `pacman -Dk` 依赖体检都留着，
+  将来要临时裁包把列表填回去即可）；`pac_trim()`、`pac_install_stub()`、
+  `tools/build-stub-pkg.sh` 也留着备用（占位包这条路是通用的）。
+- `scripts/rootfs/build.sh` stage 3：**ttf-meslo-nerd 不再裁剪**（72 个 face 全留），
+  对应的 Meslo `NoExtract` 段一并删掉；noto-cjk 的裁剪（Sans Regular/Bold）保留。
+- `trim_junk()`（`scripts/rootfs/build.sh` 与 `scripts/72-pack-rootfs.sh` 各一份）：
+  **不再删 `/usr/share/icons/oxygen`、`Oxygen_*`、`/usr/share/swcatalog`** ——
+  否则包还在、文件却被删了，`pacman -Qkk` 会报缺、选 Oxygen 主题没图标、
+  Discover 没有软件清单。locales（除 zh/en）/man/info/doc 的清理保留。
+
+重建后两台都刷入同一份全量镜像（boot + linux 一次会话）：
+**834 个包**、`/usr` 4828 MB（打包侧裁掉 locale/man/doc 后设备上 4526 MB）、
+Meslo 72 个 face、`qt6-webengine`/`oxygen-cursors`/`discover` 都在、`pacman -Dk` 正常、
+`is-system-running=running`、0 failed。
