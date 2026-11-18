@@ -2412,14 +2412,39 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
    但没有 ISP（LSC/3A/降噪），后摄口 `i2c2 0x28` 无 ACK（该口没模块）。
 6. **蜂窝 CCCI/modem**：`drivers/net/wwan` 里没有 MT6797 CCCI，`modem@10014000` 只是
    观察节点。属独立大工程（上游 ixoo 也没有）。
-7. **BLE 配对**：固件拒绝 LE event mask 的高位，驱动降到 4.0 LE；扫描正常，
-   **配对/连接未验证**（需要真 BLE 设备）。
+7. **BLE 配对** → 2026-11-18 实测：**扫描 ✅、LE 链路 ✅、配对 ❌**。
+   btmon 抓包显示 A→B 的 `LE Create Connection` → `LE Connection Complete Success`
+   （handle 512）→ `ATT Exchange MTU 517` → `LE Read Remote Features` 全成功；
+   但一配对内核就报 `unexpected SMP command 0x0b`（LE SC 公钥在状态机意料之外），
+   链路随即被拆，`LE.Paired/Connected` 恒为 no；两边关掉 SC 再配也起不来。
+   外设角色在固件里残缺（B 侧）：`LE Set Advertising Parameters → -22`、
+   `LE Set Scan Enable → -110`，BlueZ 注册不上 advertising 实例。
+   代码线索：`hci_mt6797.c` 的 `HCI_QUIRK_BROKEN_LE_FEATURES` 在
+   `hci_sync.c:~4604` 让内核**根本不发 LE Set Event Mask**（用固件默认值），
+   `hci_event.c:~1242` 又把 `le_features` 清到只剩 `HCI_LE_ENCRYPTION`。
+   下一步：① 真 BLE 键鼠（HOGP）复测；② 重编 `bluetooth.ko` 试显式发更大的 LE event mask；
+   ③ 外设角色要等固件支持 `LE Set Advertising Parameters`。
 8. **WiFi power_save**：驱动没有 `.set_power_save`，`iw dev wlan0 set power_save on`
    报 `-95`。要么补 cfg80211 op，要么维持现状（合盖已不再断 WiFi）。
-9. **MUSB 全速设备经 hub**：直插右侧口正常，经 hub 在地址 0 `GET_DESCRIPTOR` 就 `-71`
-   （MUSB 的 PIO + split 传输），短期绕开办法就是直插。
-10. **X11 会话**：Xorg 卡在 `mtk_dsi_host_transfer`（DSI generic write 不返回），
-    目前只做 Wayland。
+9. **MUSB 全速设备经 hub** → 2026-11-18 代码层已定位、**卡在硬件**（A 的右侧口
+   当时什么都没插，`lsusb -t` 只有根 hub）。事实：hub 地址/端口寄存器**是**会写的
+   （`musb_host.c:553-556` RX、`772-775` TX，仅在 `musb->is_multipoint`），但
+   `uses_pio_for_control = 1`（控制传输全 PIO，PIO+split 是经典弱区），且 TX 处仓库自带一句
+   `/* FIXME if !epnum, do the same for RX ... */` —— ep0 的 RX hub 寄存器可能不新鲜，
+   而“地址 0 的 GET_DESCRIPTOR”正好是控制-IN。三个候选实验：
+   (a) `uses_pio_for_control = 0`；(b) TX 路径对 `epnum==0` 补写
+   `rxfunaddr/rxhubaddr/rxhubport`；(c) usbmon 确认 URB 是否真上总线（`S` 列=1）。
+   `musb_hdrc` 是**内置**，每个实验都要刷 boot.img（约 3-4 min）。
+   硬件插上后先跑 `tools/device/usb-hub-diag.sh watch 30` 定性。
+10. ~~**X11 会话**~~ → **2026-11-18 结案：不做**（不可行，也不需要）。
+    实测：装了 xorg-server 后**不旋转完全正常**（Xorg 起、xrandr 答、libinput/keyd 全绑），
+    但 `xrandr --rotate left` 必挂：`mtk_ovl_supported_rotations()` 只有
+    `ROTATE_0|180|REFLECT_X|REFLECT_Y`（**OVL 不能转 90°**），于是 Xorg 只能换旋转 mode
+    → DSI 重新初始化 → `INTSTA` 的 BUSY 清不掉、每条 DCS 都超时，只有重启能救
+    （0103 的 PHY 复位也救不了这一种）。面板是竖屏、必须转 90° ⇒ X11 全屏会话没有意义。
+    **X11 程序不需要它**：镜像自带 `xorg-xwayland`，Plasma 会话里
+    `DISPLAY=:0` 是 KWin 的 rootless Xwayland，实测 `xeyes` 窗口正常映射。
+    详见 `docs/PROGRESS-CN.md` 2026-11-18 深夜那一节。
 11. **A72 硬件 PMU**：`pmu-a72` 标 disabled（probe 时核还离线），perf 只有 A53 簇。
 
 ### 43.3 P2（性能/省电余量，收益递减）

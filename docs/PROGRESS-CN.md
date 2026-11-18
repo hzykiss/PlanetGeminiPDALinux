@@ -4723,3 +4723,105 @@ make rootfs-kde
 **834 个包**、`/usr` 4828 MB（打包侧裁掉 locale/man/doc 后设备上 4526 MB）、
 Meslo 72 个 face、`qt6-webengine`/`oxygen-cursors`/`discover` 都在、`pacman -Dk` 正常、
 `is-system-running=running`、0 failed。
+
+## 2026-11-18 深夜：第 4 项 X11 / 第 6 项 BLE 配对 / 第 7 项 MUSB 全速经 hub
+
+用户点名做这三项。结论先摆：#4 **查清了**（X11 会话能起、旋转必挂，且根本不需要它 ——
+X11 程序走 Xwayland 已实测可用）；#6 **只到"能连、不能配"**，根因指向固件 LE 能力残缺；
+#7 **卡在硬件**（右侧口什么都没插），代码侧定位到了可疑点并留下诊断脚本。
+
+### 4) X11 会话：能起，但旋转必挂 DSI，而且已经不需要它
+
+做法（A 机，全部可远程完成）：装 `xorg-server xorg-xinit xorg-xrandr xorg-xauth
+xf86-input-libinput`，写 `/etc/X11/xorg.conf.d/20-gemini.conf`
+（`Driver "modesetting"` + `kmsdev /dev/dri/card0` + `AutoAddGPU false`），
+在 `~/.zprofile` 顶部放一段带截止时间的钩子（`/etc/gemini/x11-test` 存 epoch，
+过期自动删除，`startx /bin/sleep 3600 -- :0 vt1 -ac`），然后重启。
+
+- **不带旋转完全正常**：`Xorg :0 vt1` 起来、`xrandr` 立刻答
+  `DSI-1 connected primary 1080x2160+0+0 57.10*`、libinput 把
+  keyboard-matrix / keyd / TouchpadEmulator 全绑上了。
+- **`xrandr --output DSI-1 --rotate left` 必然挂**：日志停在
+  `modeset(0): Allocate new frame buffer 2160x1080`，Xorg 主线程卡在
+  `mtk_dsi_host_transfer+0x138`（`/proc/<pid>/task/*/wchan` 实测），内核每 2 s 刷一条
+  `polling dsi wait not busy timeout (INTSTA=0x80000790, START=0x00000001)`，计数一路涨到 45+。
+- **为什么旋转会重编程 DSI**：`mtk_ovl_supported_rotations()` 只有
+  `ROTATE_0 | ROTATE_180 | REFLECT_X | REFLECT_Y` —— **MT6797 的 OVL 不能转 90°**，
+  所以 Xorg 只能让 CRTC 换一个 2160x1080 的旋转 mode（模式变了 → DSI 重新初始化）。
+  Wayland 那边不碰这个坑，因为 KWin 是**在 GPU 里转好再交给 plane**（plane 永远 ROTATE_0）。
+- **DSI 重新初始化又是这块板的老弱点**：2026-11-14 合盖黑屏（0103）修过一版
+  “超时后重新拉 PHY 再发一次”，今天这次实测：`wait_for_idle` 超时后的
+  复位（`writel(0, DSI_START)` + enable/reset_engine/reset_dphy + 重跑 lane_ready）
+  **清不掉 INTSTA 的 BUSY**，之后每条 DCS 都超时 → 只有重开机能救。
+- **所以 X11 全屏会话这条路到此为止**：面板是竖屏、必须转 90°，而转 90° 就得重编程
+  DSI、就必挂；不转则整屏是竖的没法用。
+- **X11 程序并不需要它**：`xorg-xwayland 24.1.15` 本来就在镜像里，Plasma 会话里
+  `DISPLAY=:0` 是 KWin 的 Xwayland（rootless，`-wm` 让 KWin 当窗口管理器）。
+  实测装 `xorg-xeyes` → `runuser -u gemini -- env DISPLAY=:0 XAUTHORITY=…
+  xeyes` → Xwayland 按需拉起，`xwininfo -root -children` 看到
+  `0x80000a "xeyes": ("xeyes" "XEyes") 200x150+100+128` ✓。
+- 清理：`.zprofile.bak-x11test` 还原、`/etc/gemini/x11-test` 删除、`getty@tty1` 正常，
+  两台都回到 Plasma Wayland。xorg-server 等包只装在 A 的设备上（下次刷镜像就没了）。
+
+### 6) BLE：扫描可用、链路能建立，**配对接不上**（固件侧残缺）
+
+环境：A `62:D4:E5:09:66:ED`、B `63:F0:16:96:81:74`（`version 8 manufacturer 70`，
+LMP subver 0x0307），两边都报 `supported settings: … le advertising secure-conn`。
+
+实测（A 为 central，B 用 `btmgmt le on` + `btmgmt advertising on` 当外设）：
+
+1. **扫描 ✅**：A `scan le` 找到 B，另外还找到屋里两个真 BLE 设备
+   （`lemesh.light.wy0d02` 14:D8:81:0C:E5:7E、`ydy.light.wy0a01` 04:AE:47:AB:37:8B）。
+2. **LE 链路 ✅**（btmon 全程抓包）：`LE Create Connection` → `LE Connection Complete
+   Status: Success`（Handle 512，Role Central，interval 40 ms）→ `ATT: Exchange MTU
+   Request (517)` → `LE Read Remote Used Features` 成功（对端报 LE Encryption / DLE /
+   LL Privacy / Ext Scan Filter Policies）。
+3. **配对 ❌**：内核直接报
+   `Bluetooth: hci0: unexpected SMP command 0x0b from 63:f0:16:96:81:74`
+   （0x0b = SMP Pairing Public Key，即 LE Secure Connections 的公钥），随后链路被拆，
+   `bluetoothctl info` 始终 `LE.Paired: no / LE.Connected: no`。
+   关掉 SC（`btmgmt sc off`，两边都关）再配也起不来（连 SMP 交互都没有）。
+4. **外设角色在固件里就是残的**（B 侧实测，这条最关键）：
+   `Opcode 0x2006 (LE Set Advertising Parameters) failed: -22`、
+   `Opcode 0x200c (LE Set Scan Enable) tx timeout` / `-110`，
+   于是 BlueZ 连 advertising 实例都注册不上（`btmgmt advinfo`：`Instances list with 0 items`），
+   只能靠 `btmgmt advertising on` 用控制器默认广播。
+5. **代码里的根因线索**：`drivers/bluetooth/hci_mt6797.c` 打了
+   `HCI_QUIRK_BROKEN_LE_FEATURES`（注释：固件把 LE Read Max Data Length 当未知命令、
+   拒绝 LE event mask >bit4），而这条 quirk 在 `net/bluetooth/hci_sync.c:~4604`
+   里是**直接 return 0 —— 根本不发 LE Set Event Mask**，于是 LE 事件掩码就是固件默认值；
+   同时 `hci_event.c:~1242` 把 `le_features` 清成只剩 `HCI_LE_ENCRYPTION`。
+   SC 的公钥/DHKey 完成事件如果不在固件默认掩码里，SMP 的状态机就永远等不到，
+   “unexpected public key” 正是这种错位。
+
+下一步（都需要再动内核，未做）：① 用真 BLE 键鼠（HOGP）复测，确认是协议层还是设备层；
+② 重编 `bluetooth.ko` 试显式发一份更大掩码的 `LE Set Event Mask`，看固件到底接受哪些位；
+③ 外设角色要先解决固件 `LE Set Advertising Parameters` 的 -22。
+
+### 7) MUSB 全速经 hub：卡在硬件，代码侧已锁定三个可疑点
+
+- **硬件不在**：A 的右侧口 `lsusb -t` 只有 `musb-hdrc/1p, 480M` 根 hub，
+  没有任何下游设备（hub、全速设备都没有插），所以没法复现，只能做代码分析。
+- 代码事实（`sources/linux-gemini/drivers/usb/musb/`）：
+  - `musb_host.c:2716/2718`：`hcd->self.uses_pio_for_control = 1`、`hcd->has_tt = 1`。
+    **控制传输全走 PIO**，而 PIO + split 是这类问题的经典弱区。
+  - hub 地址/端口寄存器**是**会写的（`musb_host.c:553-556` 的 RX 侧、
+    `772-775` 的 TX 侧，只在 `musb->is_multipoint` 时）——之前“‘驱动从不写 hub 地址’
+    的怀疑不成立。
+  - 但 TX 那一段里留着一句仓库自带的
+    `/* FIXME if !epnum, do the same for RX ... */`：**ep0 的 RX hub 寄存器可能不新鲜**，
+    而“地址 0 的 GET_DESCRIPTOR”正好是控制-IN。
+- 三个候选实验（按代价排序，都改 `musb_hdrc`，**内置 = 要刷 boot.img**）：
+  1. `uses_pio_for_control = 0`（让控制传输走 DMA），一行改动；
+  2. 在 TX 路径里对 `epnum == 0` 也补写 `rxfunaddr/rxhubaddr/rxhubport`（消掉那句 FIXME）；
+  3. 用 usbmon 看该 URB 到底有没有上总线（有 `S` 列=1 才是真发了 split）。
+- 留了诊断脚本 `tools/device/usb-hub-diag.sh`（设备上 root 跑）：
+  `usb-hub-diag.sh` 静态收集（USB 树、musb 参数、每个设备的 speed/tt、历史 -71 记录），
+  `usb-hub-diag.sh watch 30` 监听 30 s（采 usbmon 1u，统计 split 行、打印地址 0 的 URB
+  与本轮内核增量），硬件插上后一条命令就能定性“控制器没发出去”还是“真·split 失败”。
+- 顺带记录一次事故与恢复：为了中止一个 `btmgmt`/nmcli 误判的“WiFi 不通”，
+  我对 B 执行了 `nmcli con up`，把 `wlan0` 打进了已知的 CONSYS fence
+  （`journalctl -k | grep -c fence` = 12，`wlan0` 直接消失），**重启即恢复**
+  （`wlan0 192.168.88.184/24`、`usb0 10.15.20.83/24`、running、0 failed）。
+  教训：判断“WiFi 通不通”别 ping 网关（家里网关不回 ICMP），用
+  `nmcli -g GENERAL.STATE` 或 `ip -4 -br addr show wlan0`。
