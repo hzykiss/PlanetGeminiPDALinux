@@ -4086,3 +4086,71 @@ D5g/D5h 只把挂死点定位到"周期本身"，最终结论写在
 
 - 600 s s2idle = **73.3 mA**（电池、暗屏、CPU1–7 下线、CONSYS/相机卸载）；
   `mem` = **42 mA**。这两个数正好是我们 `liddeep`（SPM 深睡实验开关）的价值依据。
+
+## 2026-11-18 中午：落地上游两条（headroom 50 % 边距 + 熄屏后下线大核）
+
+第 1 项分析完之后用户要求把这两条都落地。
+
+### 1) `battery-headroom` 的 `leak_pct` 默认 30 % → 50 %（内核树 `385201ce3`）
+
+上游 `2c0f6ed1` 的依据：T11 实测 headroom 把自己定的 3.10 V 地板超了最多 28 mV，
+而 L 簇一档值 33–47 mV；按那次 headroom，50 % 能把最低样本压在 3.12 V。
+我们这颗电芯是 2018 年的、同样老化，所以跟。
+
+A 机实测（干净启动，插着 PC 的 SDP 口、电量 100 %）：
+
+| `leak_pct` | policy0 (A53 小) | policy4 (A53 大) | policy8 (A72) |
+| --- | --- | --- | --- |
+| 30（旧默认） | 1391 MHz | 1625 MHz | 1677 MHz |
+| 50（新默认） | 1274 MHz | 1495 MHz | 1495 MHz |
+
+代价 5–11 % 频率；收益是载重时电压更不容易塌（`gemini-power-guard` 仍是最外层兜底）。
+现场改：`echo 30 > /sys/module/battery_headroom/parameters/leak_pct`（0644），
+或 `/etc/modprobe.d/50-battery-headroom.conf` 里加 `leak_pct=30`。
+
+### 2) `gemini-idle-park`：熄屏之后把 A53 大簇 + A72 下线
+
+`gemini-idle-dim` 只是把背光写 0，10 个核还全在线。新工具在"熄屏满 30 s 且没人在用"
+时把 `cpu4-9` 下线（保留整个小簇 cpu0-3），亮屏/有活动立刻上线。
+依据是上游 2026-11-17 的量测：A72 两个核 -34.5 mA、A53 大簇 -25.6 mA、
+cpu1-3 再 8.9 mA，暗屏只剩 CPU0 时整机 77–80 mA。
+
+不动的情况（都有实测）：有 PCM 在播（放歌/放视频/FM 桥）、有 RDP 会话
+（`/proc/net/tcp*` 里 3389 的 ESTABLISHED）、CPU 忙 >20 %、合盖中、背光还亮着。
+
+**A 机实测（2026-11-18）**
+
+| 场景 | 结果 |
+| --- | --- |
+| 熄屏 30 s | `online=0-3`，日志「熄屏：下线 cpu9 8 7 6 5 4」 |
+| parked 时网络 | `ping 192.168.88.1` 正常（ssh 全程走 WiFi 没断） |
+| 注入一个按键 | 背光 1023、`online=0-9` 在 3 s 内恢复，`gemini-cpufreq apply` 自动重放档位 |
+| 放音（`speaker-test -D hw:0,0`）| 5 s 内 unpark（`pcm=RUNNING` 检出），停止后按 GRACE 重新 park |
+| 假 RDP 连接（本机 3389 建链）| `rdp_active` 检出，连接断开后不再检出 |
+| 电源子系统 | parked 时只剩 policy0（1274 MHz），`gemini-power-guard --status` 正常、0 报错 |
+| 常驻开销 | 唤醒态 **0.13 % 单核**（30 s 采样：0/0/1 jiffies），parked 态更低 |
+
+**两个性能坑（值得记住）**
+
+- 这台机器 **fork 一次 ≈ 4.6 ms、`sleep` 一次 ≈ 12 ms**（`sh -c true` 24 ms）。
+  第一版每轮 `sleep 3` + 几个 `$(...)` 就把常驻开销做到 0.6 % 单核（380 ms/60 s），
+  比它省下来的电还多。现在：睡用「自己持有读写端的 FIFO + `read -t`」（内建，不 fork）、
+  取第一个词不用 `$( )` 而写全局变量、`/proc/net/tcp*` 用 `readarray` 一次读完。
+- `why_not` 里枚举 233 个进程的 `comm` 要 42 ms：删掉（并行编译由 CPU 忙判据覆盖，
+  单线程编译本来就只用 1 个核，下线 4-9 不影响它）；PCM/RDP 检查节流到 `MEDIA_SECS=5`。
+
+**开关**：`touch /etc/gemini/no-idle-park` 或 `systemctl disable --now gemini-idle-park`；
+配置 `/etc/gemini/idle-park.conf`（`PARK_CPUS=4-9` / `GRACE=30` / `POLL=3` / `MEDIA_SECS=5`）；
+手动 `gemini-idle-park park|restore|status`。
+
+### 顺带踩到的构建坑（会重复踩，记牢）
+
+- **`make -C sources/linux-gemini O=... M=drivers/xxx` 会把产物编到源码树里**
+  （`sources/linux-gemini/drivers/xxx/*.o/.ko`），`out-gemini/` 下那份还是旧的。
+  正确姿势是给目标路径：
+  `make -C sources/linux-gemini O=$PWD/out-gemini/kernel ARCH=arm64 LLVM=1 LOCALVERSION= drivers/power/supply/x.ko`
+- **必须显式 `LOCALVERSION=`**：树里有未提交改动时 `setlocalversion` 会加 `+`，
+  vermagic 变成 `7.3.4-gemini-g<sha>+`，`insmod` 报 `Invalid module format`
+  （`scripts/20` 会传这个变量，手工编译别忘了）。
+- 模块热装顺序：`install -m644` → `sync` → `modprobe -r`（有消费者时先卸消费者）→ `modprobe`。
+  本次卸 `mt6351-fuel-gauge` 时 `battery-headroom` 还开着所以要先卸它，否则 `-EBUSY`。

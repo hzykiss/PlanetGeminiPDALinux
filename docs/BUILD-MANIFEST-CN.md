@@ -227,6 +227,7 @@
 | `gemini-display-wake` | 唤醒/开盖后调 `org.freedesktop.ScreenSaver.SimulateUserActivity`，清掉"屏幕已空白"的会话状态（长睡后背光 1023、DPMS On、无 DSI 报错却全黑、点触摸不亮的那一类）；`-q` 静默 |
 | `gemini-display-watch` | 每次 s2idle 唤醒后给显示子系统拍"体检照"（背光/DPMS/连接器/DSI 寄存器/会话状态 + 一张 spectacle 截图），存 `/var/log/gemini-display/`（保留最近 12 次），用于区分"开盖黑屏"是 do_opened 没跑 / 面板没初始化 / 合成器没画；`--now` 立刻拍一次 |
 | `gemini-idle-dim` | 空闲一段时间后把背光关掉（"软熄屏"）：判据是**真实输入事件**（`gemini-input-activity` 读 `/dev/input/event*`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB；logind `IdleHint` 在本机不会清零，2026-11-15 实测会误熄），只写 `/sys/class/backlight`、不动 DRM DPMS（mtk-drm 面板不响应 DPMS 关，会"背光还亮、画面冻住"）；有 `idle` 抑制锁（播放器放视频）时不熄；合盖时让路给 gemini-lid-power。`status`/`once`/`restore`/`loop`；配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），`/etc/gemini/no-idle-dim` 关闭 |
+| `gemini-idle-park` | 熄屏满 `GRACE`（默认 30 s）后把 A53 大簇 + A72（`PARK_CPUS=4-9`）下线，亮屏立刻上线（上游 ixoo 实测 A72 -34.5 mA、A53 大簇 -25.6 mA；暗屏只剩 CPU0 时整机 77-80 mA）。不动的情况：有 PCM 在播（`pcm_running`）、有 RDP 会话（`/proc/net/tcp*` 里 3389 的 ESTABLISHED）、CPU 忙 >20 %、合盖中、背光还亮着。判据/`read_b`/`first_word` 全部走 bash 内建（这台机器 fork 一次 4.6 ms，`sleep` 一次 12 ms，所以用 FIFO + `read -t` 当睡、读 `/proc` 用 `readarray`）；常驻实测 0.13 % 单核。`status`/`once`/`park`/`restore`/`loop`；配置 `/etc/gemini/idle-park.conf`（`PARK_CPUS`/`GRACE`/`POLL`/`MEDIA_SECS`），`/etc/gemini/no-idle-park` 关闭 |
 | `gemini-input-activity` | **C（`tools/device/gemini-input-activity.c`，构建时编译）**：读 `/dev/input/event*` 的真实输入活动：`[秒数]` 等一次输入（0=有/1=超时），`--watch FIFO` 常驻并在有输入时写一个字节，供 `gemini-idle-dim` 立即恢复背光；只统计 `EV_KEY/EV_REL/EV_ABS`，忽略 `EV_SYN/EV_MSC/EV_SW` |
 | `gemini-vdec` | 视频解码走硬件（VDEC，默认）还是软件：`on` = 删掉 modprobe 黑名单 + 加载模块 + bind 平台设备；`off` = unbind + 卸载模块 + 写 `/etc/modprobe.d/50-gemini-vdec.conf` 黑名单（重启也不加载），VA-API 随之没有解码器、ffmpeg/mpv 自动退回软解；`status` 看模式/模块/VA-API/开机是否加载 |
 | `gemini-wifi-watch` | WiFi 看门狗（timer 每 90 s）：网卡在、但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；覆盖"s2idle 返回后驱动 restart 过、扫描能用却永远关联不上"的状态（A 机 2026-11-14 20:37 实测，重载驱动即恢复）。`touch /etc/gemini/no-wifi-watch` 可关 |
@@ -344,6 +345,7 @@ cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
 cfg etc/gemini/idle-dim.conf
+cfg etc/gemini/idle-park.conf
 cfg etc/gemini/audio/route-speaker.state
 cfg etc/gemini/audio/route-headphone.state
 cfg etc/gemini/audio/route-antenna.state
@@ -351,6 +353,7 @@ cfg etc/gemini/audio/route-antenna-nospk.state
 cfg etc/gemini/audio/antenna-off.state
 cfg etc/gemini/audio/route-capture.state
 unit gemini-idle-dim.service
+unit gemini-idle-park.service
 unit gemini-battery-headroom.service
 unit gemini-capslock-led.service
 unit gemini-power-guard.service
@@ -421,6 +424,7 @@ cmd gemini-wifi-watch
 cmd gemini-display-watch
 cmd gemini-display-wake
 cmd gemini-idle-dim
+cmd gemini-idle-park
 cbuild gemini-lid-state tools/device/gemini-lid-state.c
 cbuild gemini-input-activity tools/device/gemini-input-activity.c
 cbuild gemini-power-guard tools/device/gemini-power-guard.c

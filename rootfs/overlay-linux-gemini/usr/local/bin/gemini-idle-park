@@ -1,0 +1,300 @@
+#!/bin/bash
+# gemini-idle-park：熄屏之后把 A53 大簇 / A72 下线，亮屏立刻恢复。
+#
+# 为什么要它：`gemini-idle-dim` 空闲 5 分钟只是把背光写到 0，SoC 上 10 个核
+# 还全都在线、全都在 WFI 里耗着。上游 ixoo 在 2026-11-17 量过（暗屏、电池、
+# 静止链路）：A72 两个核下线省 **34.5 mA**，A53 大簇（cpu4-7）下线省
+# **25.6 mA**，cpu1-3 再省 8.9 mA；暗屏只剩 CPU0 时整机 77-80 mA。
+# 我们保留整个小簇（cpu0-3），只下线 4-9，57 mA 左右的量级、唤醒后仍有 4 个
+# 核可用。
+#
+# 什么时候不动：
+#   * 有 PCM 在跑（放歌/放视频/FM 桥）—— 下线 CPU 会把 PipeWire 的线程挤走
+#   * 有 RDP 会话（krdpserver，3389 ESTABLISHED）—— 远程操作不产生 /dev/input
+#     （播放/远程这两项读 /proc 较贵，节流到 MEDIA_SECS 秒查一次）
+#   * 整体 CPU 忙（20 % 以上，按"上次检查到现在"这段间隔算；并行编译/转码
+#     会撞上这条，单线程编译不受影响，因为它本来只用 1 个核）
+#   * 合盖中（/run/gemini-lid-power.state 在）—— 那是 gemini-lid-power/suspend 的事
+#   * 背光已经亮着、或 idle-dim 状态不是 dimmed
+#
+#   gemini-idle-park status     看一眼（是否 park、哪些核下线、为什么不动）
+#   gemini-idle-park once       跑一轮判定（调试用）
+#   gemini-idle-park park       立刻 park（调试用，不看条件）
+#   gemini-idle-park restore    立刻恢复（ExecStop 用）
+#   gemini-idle-park loop       常驻（服务用）
+#
+# 配置 /etc/gemini/idle-park.conf：
+#   PARK_CPUS=4-9     下线哪些核（范围/列表，cpu0 永远保留）
+#   GRACE=30          背光熄了多久才下线（秒）
+#   POLL=3            判定间隔（秒）
+# 关闭：touch /etc/gemini/no-idle-park 或 systemctl disable --now gemini-idle-park
+set -u
+
+CONF=${GEMINI_IDLE_PARK_CONF:-/etc/gemini/idle-park.conf}
+KILL=/etc/gemini/no-idle-park
+STATE=/run/gemini-idle-park.state          # "parked 4 5 6 7 8 9"
+LID_STATE=/run/gemini-lid-power.state
+DIM_STATE=/run/gemini-idle-dim.state       # gemini-idle-dim 写
+BL=/sys/class/backlight/backlight
+PARK_PIPE=/run/gemini-idle-park.pipe     # 只用来 sleep：read -t 不 fork
+CPU=/sys/devices/system/cpu
+LOG_TAG=gemini-idle-park
+
+PARK_CPUS=4-9
+GRACE=30
+POLL=3
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+log() { logger -t "$LOG_TAG" -- "$*"; [ -t 2 ] && echo "$*" >&2; }
+
+# 背光值读进全局 CUR_B：热路径里不 fork cat（每 3 s 一次也会攒成 1 % 单核）
+CUR_B=0
+read_b() {
+	local v=
+	{ IFS= read -r v < "$BL/brightness"; } 2>/dev/null || v=0
+	CUR_B=${v:-0}
+}
+# $1=文件 → 第一行第一词放进全局 WORD。**不要**用 $( ) 返回：这台机器 fork
+# 一次 4.6 ms，比读文件本身贵 50 倍（实测 2026-11-18）。
+WORD=
+first_word() {
+	local v=
+	WORD=
+	[ -r "$1" ] || return 1
+	{ IFS= read -r v < "$1"; } 2>/dev/null || return 1
+	set -- $v
+	WORD=${1:-}
+}
+dimmed() { first_word "$DIM_STATE"; [ "$WORD" = dimmed ]; }
+parked() { first_word "$STATE"; [ "$WORD" = parked ]; }
+parked_list() {  # "parked 4 5 6" → "4 5 6"
+	local v=
+	[ -r "$STATE" ] || return 0
+	{ IFS= read -r v < "$STATE"; } 2>/dev/null || return 0
+	v=${v#parked}
+	echo "$v"
+}
+
+# "4-9" / "4 5 6-7" → 一行一个编号
+expand() {
+	local tok lo hi i
+	for tok in $1; do
+		case $tok in
+		*-*)	lo=${tok%-*}; hi=${tok#*-}
+			for ((i = lo; i <= hi; i++)); do echo "$i"; done ;;
+		'')	;;
+		*)	echo "$tok" ;;
+		esac
+	done
+}
+
+is_online() {  # cpu0 没有 online 节点，永远在线
+	local f=$CPU/cpu$1/online
+	[ -r "$f" ] || return 0
+	[ "$(cat "$f" 2>/dev/null)" = 1 ]
+}
+
+park() {
+	local list n out=""
+	list=$(expand "$PARK_CPUS" | sort -rn)
+	for n in $list; do
+		[ "$n" -gt 0 ] 2>/dev/null || continue
+		is_online "$n" || continue
+		printf '0\n' > "$CPU/cpu$n/online" 2>/dev/null || continue
+		out="$out $n"
+	done
+	[ -n "$out" ] || { log "没有可以下线的核（$PARK_CPUS 全已离线？）"; return 1; }
+	echo "parked${out}" > "$STATE"
+	log "熄屏：下线 cpu${out# }"
+	return 0
+}
+
+unpark() {
+	local list n any=0
+	list=$(parked_list) || true
+	[ -n "${list:-}" ] || list=$(expand "$PARK_CPUS")
+	# 正序上线：小号先回来，A72 最后
+	for n in $(echo "$list" | tr ' ' '\n' | sort -n); do
+		[ -n "$n" ] || continue
+		is_online "$n" && continue
+		printf '1\n' > "$CPU/cpu$n/online" 2>/dev/null || {
+			log "cpu$n 上线失败"
+			continue
+		}
+		any=1
+	done
+	rm -f "$STATE"
+	[ "$any" = 1 ] && log "唤醒：cpu 已全部上线"
+	# 重新上线后各 policy 的 scaling_max_freq 回到硬件上限，让 state.conf 的
+	# 档位（full/eco）重新生效；battery-headroom / power-guard 随后会再收紧。
+	if [ "$any" = 1 ] && [ -x /usr/local/bin/gemini-cpufreq ]; then
+		/usr/local/bin/gemini-cpufreq apply >/dev/null 2>&1 &
+	fi
+	return 0
+}
+
+# 有 PCM 在跑？（纯 bash 读，避免每轮 fork）
+pcm_running() {
+	local f line
+	for f in /proc/asound/card*/pcm*/sub*/status; do
+		[ -r "$f" ] || continue
+		while IFS= read -r line; do
+			case $line in
+			state:*RUNNING*) return 0 ;;
+			esac
+		done < "$f"
+	done
+	return 1
+}
+
+# 有 krdpserver 的 ESTABLISHED 连接？（端口 0x0D3D = 3389）
+# 用 readarray 一次读完（bash 内建，不 fork），再按行做纯 bash 匹配。
+rdp_active() {
+	local f line sl laddr raddr st
+	for f in /proc/net/tcp /proc/net/tcp6; do
+		[ -r "$f" ] || continue
+		local -a lines=()
+		readarray -t lines < "$f" 2>/dev/null || continue
+		for line in "${lines[@]}"; do
+			local IFS=$' \t'
+			set -- $line
+			sl=${1:-}; laddr=${2:-}; raddr=${3:-}; st=${4:-}
+			[ -n "$laddr" ] || continue
+			[ "$st" = 01 ] || continue
+			case $laddr in *:0D3D|*:0d3d) return 0 ;; esac
+			case $raddr in *:0D3D|*:0d3d) return 0 ;; esac
+		done
+	done
+	return 1
+}
+
+# 整体 CPU 忙？按"上次检查到现在"这段间隔算（第一次调用只取样本，不算忙），
+# 不再 sleep 1 s 现采——那样每轮都会把 loop 拖长 1 s。
+S_IDLE=0; S_TOT=0; PREV_IDLE=; PREV_TOT=
+sample_stat() {
+	local line v n=0
+	S_IDLE=0; S_TOT=0
+	{ IFS= read -r line; } < /proc/stat
+	set -- $line; shift
+	for v in "$@"; do
+		if [ "$n" = 3 ] || [ "$n" = 4 ]; then S_IDLE=$((S_IDLE + v)); fi
+		S_TOT=$((S_TOT + v)); n=$((n + 1))
+	done
+}
+cpu_busy() {
+	sample_stat
+	if [ -z "${PREV_TOT:-}" ]; then
+		PREV_IDLE=$S_IDLE; PREV_TOT=$S_TOT
+		return 1
+	fi
+	local dt=$((S_TOT - PREV_TOT)) di=$((S_IDLE - PREV_IDLE))
+	PREV_IDLE=$S_IDLE; PREV_TOT=$S_TOT
+	[ "$dt" -gt 0 ] || return 1
+	[ $(( (dt - di) * 100 / dt )) -gt "${BUSY_PCT:-20}" ]
+}
+
+# 播放/远程这两项要读 ~20 个 PCM status 和 /proc/net/tcp*（实测 9 ms），
+# 只在熄屏/已 park 时有意义，所以节流到 MEDIA_SECS 秒一次，其余时间复用结果。
+MEDIA_WHY=; MEDIA_TIME=
+media_why() {
+	local now
+	printf -v now '%(%s)T' -1
+	if [ -z "${MEDIA_TIME:-}" ] || [ $((now - MEDIA_TIME)) -ge "${MEDIA_SECS:-5}" ]; then
+		MEDIA_TIME=$now
+		if pcm_running; then MEDIA_WHY="有 PCM 在播放"
+		elif rdp_active; then MEDIA_WHY="有 RDP 会话"
+		else MEDIA_WHY=
+		fi
+	fi
+	[ -n "$MEDIA_WHY" ]
+}
+
+why_not() {
+	WHY=
+	[ -e "$KILL" ] && { WHY="开关关闭（$KILL）"; return 0; }
+	[ -e "$LID_STATE" ] && { WHY="合盖中"; return 0; }
+	[ "$CUR_B" -le 0 ] 2>/dev/null || { WHY="背光还亮着（$CUR_B）"; return 0; }
+	dimmed || { WHY="idle-dim 状态不是 dimmed"; return 0; }
+	media_why && { WHY=$MEDIA_WHY; return 0; }
+	cpu_busy && { WHY="CPU 忙（>${BUSY_PCT:-20}%）"; return 0; }
+	return 1
+}
+
+# 已经 park 了：只关心"人回来了 / 开始播放 / 开关变了 / 合盖"，不查 CPU 忙
+# （park 期间 CPU 忙多半是我们自己造成的噪音，会让它来回抖）。
+parked_why_not() {
+	WHY=
+	[ -e "$KILL" ] && { WHY="开关关闭"; return 0; }
+	[ -e "$LID_STATE" ] && { WHY="合盖中"; return 0; }
+	[ "$CUR_B" -gt 0 ] 2>/dev/null && { WHY="背光已经亮了"; return 0; }
+	dimmed || { WHY="idle-dim 状态不是 dimmed"; return 0; }
+	media_why && { WHY=$MEDIA_WHY; return 0; }
+	return 1
+}
+
+one_round() {
+	read_b
+	if parked; then
+		parked_why_not && unpark
+		return 0
+	fi
+	why_not || park
+}
+
+# 等 $1 秒（不 fork）：`sleep` 在本机是 fork+exec，一次 7.8 ms，每 3 s 一次
+# 就是 0.26 % 单核——比它省下来的电还多。改成对一个我们自己持有读写端的
+# FIFO 做 `read -t`：bash 内建实现，超时就返回。
+wait_s() {
+	read -r -t "$1" -u 7 _ 2>/dev/null
+	return 0
+}
+
+loop() {
+	local dark_since=0 now
+	log "启动：熄屏 ${GRACE}s 后下线 cpu ${PARK_CPUS}（每 ${POLL}s 检查；kill switch $KILL）"
+	rm -f "$PARK_PIPE"; mkfifo -m 600 "$PARK_PIPE" 2>/dev/null
+	exec 7<>"$PARK_PIPE" || { log "无法创建 $PARK_PIPE"; exit 1; }
+	trap 'exec 7>&-; rm -f "$PARK_PIPE"; parked && unpark; exit 0' TERM INT
+	while :; do
+		printf -v now '%(%s)T' -1     # 内建 printf，不 fork date
+		if parked; then
+			dark_since=0
+			one_round
+		else
+			read_b
+			if why_not; then
+				dark_since=0
+			else
+				[ "${dark_since:-0}" -gt 0 ] || dark_since=$now
+				if [ $((now - dark_since)) -ge "$GRACE" ]; then
+					park && dark_since=0
+				fi
+			fi
+		fi
+		wait_s "$POLL"
+	done
+}
+
+case "${1:-status}" in
+status)
+	echo "park     : $(parked && echo "是（cpu $(parked_list) 下线）" || echo 否)"
+	echo "配置     : cpu ${PARK_CPUS}，熄屏 ${GRACE}s 后下线，每 ${POLL}s 检查"
+	read_b; echo "背光     : $CUR_B"
+	echo "idle-dim : $(cat "$DIM_STATE" 2>/dev/null || echo 无)"
+	on="" c="" n=""
+	for c in "$CPU"/cpu[0-9]*; do n=${c##*cpu}; is_online "$n" && on="$on $n"; done
+	echo "在线 cpu :${on}"
+	echo "开关     : $([ -e "$KILL" ] && echo '已关闭（存在 /etc/gemini/no-idle-park）' || echo 开)"
+	read_b
+	if why_not; then echo "现在下线?: 不 —— $WHY"; else echo "现在下线?: 会"; fi
+	;;
+once) one_round ;;
+park) park ;;
+restore) parked && unpark || echo "没有 park" ;;
+loop) loop ;;
+*)
+	sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+	exit 2
+	;;
+esac

@@ -1,0 +1,19 @@
+[Unit]
+Description=Gemini：熄屏后下线 A53 大簇/A72（省 ~57 mA），亮屏立刻恢复
+Documentation=file:/usr/local/bin/gemini-idle-park
+ConditionPathExists=!/etc/gemini/no-idle-park
+# 只是读 sysfs + 写 cpuN/online，不依赖别的服务；但要在 idle-dim 之后才有意义
+After=gemini-idle-dim.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-idle-park loop
+ExecStop=/usr/local/bin/gemini-idle-park restore
+Restart=always
+RestartSec=5
+# 它自己几乎不占 CPU，但别和桌面抢
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target
