@@ -1243,6 +1243,26 @@ hub 地址/端口寄存器也确实写了（`2254-2264` / `774-775` / `555-556`�
 **绕过**：全速设备直插右侧 Type-C（A→C 转接，已实测 1ea7:0064 鼠标正常出 `/dev/input/event10`）；
 或用一个只跑全速的 USB 1.1 hub。高速设备（U 盘、读卡器、HS hub）经拓展坞完全正常。
 
+**2026-11-19 02:0x 结案（ftrace 实证，补丁 0033/0034）**：`echo 1 > /sys/kernel/debug/tracing/events/musb/enable`
+后用 `USBDEVFS_RESET` 复位 hub 抓到的序列是：
+
+```
+--> hw0 urb ... spd2 dev0 ep0out h_addr02 h_port04 bytes 8   split 信息写对了(hub=dev2 端口4)
+Start TX0 pio                                                 SETUP 已发出
+<== csr0 0010 = MUSB_CSR0_H_ERROR                            约 40 µs 后硬件报错
+no response, csr0 0010 -> -EPROTO(-71)
+```
+
+同 hub 的高速读卡器（spd3/h_port00）全程正常，hub 在 Windows 上也带得动全速设备
+⇒ **这颗 MUSB 核心的 split 状态机做不了**，`has_tt=1` 只是声称。
+（注意 `musb_dbg()` 只发 tracepoint 不打印，开 `dynamic_debug` 是看不到这行的。）
+
+处置：`musb_hdrc.split_supported=0`（默认）时 `urb_enqueue` 直接回 `-ENOTSUPP`，
+usbcore 立即停止重试 → **不再 attempt power cycle**（那个 hub 共享取电，以前每次插
+全速设备都把同 hub 的读卡器断电重枚举）。`musb_hdrc.force_fs` 是留给"想整条总线跑
+全速"的实验开关，实测清 HSENAB/HSMODE 不生效（hub 仍 480M），默认关。
+**结论：全速设备直插右口，或换 USB 1.1 hub；这个口 + 高速 hub 带不了全速设备。**
+
 **2026-11-19 补测（hub + TF 读卡器）**：右侧口接 4 口 hub（`214b:7250`，**Single TT**，
 `wHubCharacteristic=0xe0`）+ 读卡器（`14cd:1212`，**高速**）+ 7.8 GB exFAT 卡：
 枚举、写 256 MB + md5 校验、冷缓存读 **7.0 MB/s**、**挂载着卡进 s2idle 20 s 再醒**

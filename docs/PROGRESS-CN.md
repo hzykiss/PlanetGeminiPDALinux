@@ -4961,3 +4961,51 @@ opcode 是 **OGF<<10 | OCF**（LE 命令是 `0x20xx`，不是 `0x08xx`；写成 
 TXHUBADDR/TXHUBPORT 的值"）+ usbmon 采样 + 轮询 sysfs 找 `speed=1.5` 的新设备，
 结束自动关动态调试并给判据。硬件参考值：`HWVers a503`、`ConfigData 00`（厂商核没实现）、
 `DevCtl 5d`、`Power f0`。
+
+## 2026-11-19 02:0x：2.4G 接收器插上 hub —— 定位到"MUSB 核心做不了 split"，并让它干净失败
+
+用户把 2.4G 无线鼠标接收器（全速 12 Mbps）插到 hub 上。结论：**经 hub 用不了，且这是
+MUSB 主控的能力问题，不是软件没编程、也不是 hub/接收器的问题**。已有硬证据。
+
+### 决定性证据（ftrace 的 musb_log tracepoint，不是 dynamic debug）
+
+先踩了个坑：`musb_dbg()` 在 7.3.4 里**只发 tracepoint 不打印**（`musb_trace.c` 里
+`trace_musb_log()`），所以 `file musb_host.c +p` 打开动态调试后只能看到 `musb_core.c`
+里那几条 `dev_dbg`（`TX/RX ep%d fifo`），`musb_ep_program` 的那行根本不会出现。正确做法是
+`echo 1 > /sys/kernel/debug/tracing/events/musb/enable`。
+
+触发方式：`USBDEVFS_RESET`（ioctl 0x5514）复位 hub（**不要**用 `usb1-port1/disable`
+切换，那会把 hub 搞得枚举不出来）。
+
+抓到的完整序列（全速设备，`spd2`）：
+
+```
+--> hw0 urb ... spd2 dev0 ep0out h_addr02 h_port04 bytes 8   ← split 信息写对了(hub=dev2, 端口4)
+Start TX0 pio                                                 ← SETUP 已发
+<== csr0 0010   →  MUSB_CSR0_H_ERROR                          ← 硬件当场报错（约 40 µs）
+no response, csr0 0010  →  -EPROTO(-71)
+```
+
+同一个 hub 下的高速读卡器（`spd3`）一切正常（`h_addr02 h_port00`，无错误），
+hub 本身在 Windows 上带全速设备也正常。⇒ **这颗 MUSB 核心的 split 事务做不了**，
+`hcd->has_tt = 1`（`musb_host_alloc` 无条件设）只是"声称支持"。
+
+### 已落地（补丁 0033/0034，两台已刷 7.3.4-gemini-g8634e6576002）
+
+- `musb_hdrc.split_supported`（默认 0）：全速/低速设备挂高速 hub 时在 `urb_enqueue`
+  直接返回 `-ENOTSUPP(-524)` + 一条 `dev_warn_once` 说明"要直插"。
+  usbcore 见 `-ENOTSUPP` 会立刻跳出重试循环 → **不再 attempt power cycle**。
+  这条很关键：那个 hub 是共享取电的，之前每次插全速设备都会把同 hub 上的读卡器
+  一起断电重枚举（实测 `1-1.2` 从 Dev 11 变 12）。现在读卡器保持 `Dev 003` 不动。
+- `musb_hdrc.force_fs`（默认 0，**实验性、实测无效**）：想清 `MUSB_POWER` 的
+  HSENAB/HSMODE 让根端口跑全速，从而 hub 以全速工作、其后的全速设备不需要 split。
+  实测清位不生效（复位后 hub 仍报 480M，接着全速设备报 `parent hub has no TT`），
+  所以保持 0，正常用法仍是"全速设备直插右口"。
+
+### 现状
+
+- B（带 hub）：hub `214b:7250` + 读卡器 `14cd:1212` 正常，接收器每次开机只留 3 条
+  err（两条 core 的 `error -524` + 一条 `unable to enumerate`），不再影响读卡器。
+- 内核版本名变成 `-gemini-g8634e6576002`，模块同步安装；**换版本名必须 boot+模块
+  一起更新**（只刷 boot 会出现"驱动全没了"的假象）。
+- 全速设备要么直插右侧 Type-C，要么换一个 USB 1.1 hub。

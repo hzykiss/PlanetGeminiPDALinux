@@ -49,3 +49,26 @@
 | 0030 | mtk_dsi：`DSI_BUSY` 卡住时自愈（写 0 到 DSI_START、复位引擎/DPHY、重跑 lane_ready，再失败才返回 -EBUSY）——**X11 旋转卡死 DSI 的修复** |
 | 0031 | mt6797-vdec：时钟夹在安全上限 442 MHz（500 MHz 一解码就硬挂整机，缺 MMDVFS 抬 Vcore） |
 | 0032 | radio-mt6797：九个频点（90.9–91.2 / 103.8–104.2 MHz）需要的 64 MHz 公共 SPI 时钟切换 |
+
+## 2026-11-19 追加：0033..0034（MUSB split）
+
+用户把 4 口 hub + TF 读卡器 + 2.4G 接收器接到右侧 USB-C 后，用 ftrace 的
+`musb_log` tracepoint 拿到了决定性证据：全速设备经高速 hub 时，驱动把 hub 地址/端口
+正确写进 `TXHUBADDR/TXHUBPORT`（`--> hw0 spd2 dev0 ep0out h_addr02 h_port04`），
+SETUP 也发了（`Start TX0 pio`），但硬件 40 µs 内就把 `CSR0` 的 ERROR 位置起
+（`<== csr0 0010` = `MUSB_CSR0_H_ERROR`）→ 内核看到 `-EPROTO(-71)`。
+同 hub 的高速读卡器全程正常，hub 在 Windows 上也带得动全速设备
+⇒ **这颗 MUSB 核心做不了 split 事务**，`has_tt = 1` 只是声称。
+
+| 补丁 | 内容 |
+| --- | --- |
+| 0033 | `musb_hdrc.split_supported`（默认 0）：全速/低速设备挂高速 hub 时 `urb_enqueue` 直接回 `-ENOTSUPP`，usbcore 立即停止重试 → **不再 attempt power cycle**（那个 hub 共享取电，以前每次插全速设备都会把同 hub 的读卡器断电重枚举）。另加实验开关 `force_fs` |
+| 0034 | `force_fs` 挪出 `CONFIG_MUSB_PIO_ONLY` 块（本板 PIO-only，否则参数根本不注册）；端口复位时按它重设 HSENAB/HSMODE；拒绝信息降到 `dev_warn_once`。**实测清这两位不阻止高速协商**（hub 仍 480M，随后报 `parent hub has no TT`），所以 `force_fs` 保持默认关，正常做法是全速设备直插 |
+
+⚠️ 排查提示：`musb_dbg()` 只发 tracepoint、**不**打 printk，所以
+`dynamic_debug` 里 `file musb_host.c +p` 看不到这些行；要用
+`echo 1 > /sys/kernel/debug/tracing/events/musb/enable`。
+触发重枚举用 `USBDEVFS_RESET` 复位 hub（ioctl 0x5514），别用 `usb1-port1/disable`
+（那样 hub 会枚举不出来）。
+
+当前刷机用的版本串：`7.3.4-gemini-g8634e6576002`（= 0034 之后 HEAD）。
