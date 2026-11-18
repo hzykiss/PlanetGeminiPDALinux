@@ -4154,3 +4154,67 @@ cpu1-3 再 8.9 mA，暗屏只剩 CPU0 时整机 77–80 mA。
   （`scripts/20` 会传这个变量，手工编译别忘了）。
 - 模块热装顺序：`install -m644` → `sync` → `modprobe -r`（有消费者时先卸消费者）→ `modprobe`。
   本次卸 `mt6351-fuel-gauge` 时 `battery-headroom` 还开着所以要先卸它，否则 `-EBUSY`。
+
+## 2026-11-18 下午：第 2 项 —— X11 复测，卡点收窄成"旋转"
+
+**先纠正一个前提**：Arch+KDE 镜像里**根本没装** X11（`xorg-server` 等一个都没有），
+2026-11-01 那次"X11 起来但屏幕卡死"是 **Kali/XFCE 镜像**的结论。所以这一项先做最小复现。
+
+### 复现步骤（A 机，全程 ssh 监控，可自愈）
+
+1. `pacman -S xorg-server xorg-xinit xorg-xauth xorg-xrandr xterm xord-xwd xorg-fonts-misc`；
+2. **必须有** `/etc/X11/xorg.conf.d/20-gemini.conf`：`Driver "modesetting"` +
+   `Option "kmsdev" "/dev/dri/card0"` + `Option "AutoAddGPU" "false"`。
+   没有它 Xorg 直接死在
+   `Cannot run in framebuffer mode. Please specify busIDs for all framebuffer devices`
+   （mediatek-drm 是 platform 设备，Xorg 的 udev 自动配置挑不中它，退回 fbdev）。
+3. 临时钩子：`~/.zprofile` 顶部判断 `/etc/gemini/x11-test`（内容是 epoch 截止时间），
+   没到期就 `startx /bin/sleep 3600 -- :0 vt1 -ac`。**截止时间写在标志文件里**，
+   这样即使连不上也能保证下一次开机自动回到 Plasma（不会 X11 死循环）。
+   `-logfile` 在"elevated privileges"下会被 Xorg 拒绝，日志改用 `/var/log/Xorg.0.log`。
+4. 重启（`tty1` 起 X），ssh 进去验证。
+
+### 结果 1：X11 本身现在能跑（老结论已失效）
+
+```
+X.Org X Server 1.21.1.26
+# xrandr
+Screen 0: minimum 320 x 200, current 1080 x 2160, maximum 4096 x 4096
+DSI-1 connected primary 1080x2160+0+0 (normal left inverted right x axis y axis)
+   1080x2160     57.10*+
+```
+`xrandr` 立刻返回、`journalctl -b -k | grep -c "DSI timeout"` = **0**。
+也就是说 2026-11-01 那个"Xorg 一起来就卡在 `mtk_dsi_host_transfer`"已经被
+11-14 加的 DSI 超时重试 + `lane_ready` 重编程（补丁 0103 那一批）修掉了。
+
+### 结果 2：真正的卡点是**旋转**（第二次 modeset）
+
+`xrandr --output DSI-1 --rotate left`（→ 2160x1080）之后：
+
+```
+[  62.528] (II) modeset(0): Allocate new frame buffer 2160x1080 stride
+[  61.xx ] mediatek-drm: [drm] polling dsi wait not busy timeout!   ← 之后每 2 s 一条
+```
+
+`DSI_INTSTA` 的 `DSI_BUSY`(bit31) 再也不清，所有 DCS 命令都堵在
+`mtk_dsi_wait_for_idle()`，`xrandr` 挂死（我们那次 ssh 里的 `runuser` 直接被
+`timeout` 杀）。引擎复位（`DSI_CON_CTRL` 的 RESET）清不掉它。**重启后一切正常**，
+机器没有硬挂（面板停在最后一帧、背光 1023、ssh/WiFi 全程可用）。
+
+为什么 Wayland 不受影响：Wayland 的旋转是 plane/transform 属性，KWin 不重发
+面板 DCS；X11 的 `--rotate` 是一次完整的 CRTC 重新 modeset（新 fb + 面板重新初始化）。
+
+### 预备的修复（内核树 `f4ade2a6e`，已编译，**未刷机验证**）
+
+`mtk_dsi_wait_for_idle()` 原来超时后只 `mtk_dsi_enable() + reset_engine()`，
+现在改成：超时 → 清 `DSI_START` → 引擎复位 → **DPHY 复位** → `lanes_ready=false`
+→ 重新 `lane_ready()` → 只再等 200 ms，仍忙就返回 `-EBUSY`；
+`mtk_dsi_host_send_cmd()` 检查返回值，命令直接失败而不是每 2 s 重试到永远。
+预期效果二选一：X11 旋转能过，或者旋转失败但**不再挂死**（面板/桌面继续可用）。
+
+### 现场状态（2026-11-18 12:1x）
+
+A 已回到 Wayland：`is-system-running=running`、0 failed、KWin 在跑、背光 1023、
+`~/.zprofile` 已从 `~/.zprofile.bak-x11test` 还原（无钩子残留）、`/etc/gemini/x11-test` 已删。
+X11 相关的包装在机器上（`xorg-server`/`xterm`/`xwd`/字体 + `20-gemini.conf`），
+下次要复测直接重新写钩子即可。
