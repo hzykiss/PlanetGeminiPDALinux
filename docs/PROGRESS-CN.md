@@ -4923,3 +4923,41 @@ opcode 是 **OGF<<10 | OCF**（LE 命令是 `0x20xx`，不是 `0x08xx`；写成 
 **运维注意**：`btmgmt hci-cmd 0x0c03`（Reset）会把控制器复位到"未配置"状态
 （BD 地址变成 `00:00:46:02:79:01`、LE 关闭），之后必须 `systemctl restart bluetooth`
 恢复；别在有人用蓝牙时发这条。
+
+## 2026-11-19 01:0x：右侧 USB-C 接上 hub + TF 读卡器 —— 高速路径全通，全速设备仍缺
+
+用户把 4 口 hub 接到右侧口（MUSB/`usb1`），并在 hub 上插了一个 TF 读卡器 + 7.8 GB exFAT 卡。
+
+### 硬件与枚举（全部正常）
+
+| 项 | 值 |
+| --- | --- |
+| hub | `214b:7250` USB2.0 HUB，4 口，**Single TT**（`bDeviceProtocol=1`、`wHubCharacteristic=0x00e0`），MaxPower 100 mA，高速 |
+| 读卡器 | `14cd:1212` Generic Mass Storage（Super Top），bcdUSB 2.00，Bulk-Only，**高速** |
+| 卡 | 7.82 GB、exFAT、label `TF`、UUID `7FF7-7F83`、单分区 |
+| 拓扑 | `1-1` = hub（Dev 002）、`1-1.4` = 读卡器（Dev 003）→ `/dev/sda` + `/dev/sda1` |
+
+### 实测（全部通过）
+
+- **读写正确**：写 256 MB（`/dev/urandom`）+ `sync` → md5 校验一致 → 删除；**0 个 SCSI 错**
+  （没有 `Media removed` / `hostbyte` / `I/O error`）。
+- **速度**：写 84.1 MB/s（页缓存，非卡速）；冷缓存读 **7.0–7.1 MB/s**（`bs=1M`/`64K` 都是 7 左右），
+  与 2026-11-07 换卡前的 6.8 MB/s 一致 ⇒ 是读卡器/卡的上限，不是链路问题
+  （`dd` 的 sys 时间 200 MB 只用 0.16 s，排除 PIO 拷贝瓶颈）。
+- **挂载着卡进 s2idle 20 s**：醒后 `cat` 文件内容完好、卸载干净、拓扑里 Dev 号没变
+  （只有 `usb 1-1: reset high-speed USB device number 2/3` 两条正常的 resume 复位）。
+- **桌面侧**：udisks 认到 `IdLabel=TF IdType=exfat`（Plasma 的磁盘设备小程序/Dolphin 可直接挂载）；
+  overlay 的 `71-gemini-hide-internal-disks.rules` 只匹配 `mmcblk0p*`，不影响 USB 存储。
+
+### 结论与下一步
+
+`hcd->has_tt = 1` 是**无条件**设的（`musb_host_alloc()`），`is_multipoint = 1`
+（regdump 头 `MUSB (M)HDRC` 可证），所以 hub 地址/端口寄存器确实会被写 ——
+但**全速设备**经 hub 仍在地址 0 的 `GET_DESCRIPTOR` 就 -71。今天接的读卡器是**高速**设备，
+不触发这条路径，所以只能用**真·全速设备**复现（用户手上那只是 `1ea7:0064` 的 2.4G 接收器）。
+
+已把抓取脚本补成 `tools/device/usb-hub-diag.sh fs N`：开 `musb_host.c`/`musb_core.c` 动态调试
+（能直接看到 `--> hw0 urb … spd1 dev0 ep0out h_addr01 h_port04 bytes 8` 这种"写进
+TXHUBADDR/TXHUBPORT 的值"）+ usbmon 采样 + 轮询 sysfs 找 `speed=1.5` 的新设备，
+结束自动关动态调试并给判据。硬件参考值：`HWVers a503`、`ConfigData 00`（厂商核没实现）、
+`DevCtl 5d`、`Power f0`。
