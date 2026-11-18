@@ -4887,3 +4887,39 @@ mt6797-wifi: runtime HIF fault -110 from mt6797_radio_tx_work+0x550/0x6a8
 
 两台已部署（`gemini-wifi-recover` md5 `ae2eec6e…`、`gemini-wifi-watch` md5 `823b9695…`），
 下次构建镜像时随 overlay 一起进镜像。
+
+## 2026-11-19：BLE 配对结案 —— 固件拒绝 `LE Set Event Mask`（0x2001 恒 0x0d）
+
+上一节把 BLE 配对卡在 "`unexpected SMP command 0x0b`"（对端 LE SC 公钥在状态机意料之外）。
+本轮用 `btmgmt hci-cmd` 直接对控制器发原始 HCI 命令，把"到底是掩码问题还是别的问题"钉死。
+
+**用法（踩过一次坑）**：`btmgmt -i hci0 hci-cmd <opcode> [event] [timeout] [param...]`，
+opcode 是 **OGF<<10 | OCF**（LE 命令是 `0x20xx`，不是 `0x08xx`；写成 `0x0801`
+得到的是 OGF=0x02 的另一条命令，回 0x0d，容易误判）。
+
+| 命令 | 参数 | 结果 |
+| --- | --- | --- |
+| `LE Read Buffer Size` 0x2002 | 无 | `00 00 01 02` ✓ |
+| `Write LE Host Supported` 0x0c56 | `01 00` | status 0x00 ✓（**证明参数传递正常**） |
+| `Reset` 0x0c03 | 无 | status 0x00 ✓ |
+| `LE Set Event Mask` 0x2001 | `1f 00 00 00 00 00 00 00`（4.0 基础） | **0x0d Invalid Parameters** |
+| ” | `9f 01 …`（+ P-256 / DHKey 事件） | **0x0d** |
+| ” | `ff … ff`（全 1） | **0x0d** |
+| ” | 单 bit（`01 …` / `00 01 …`） | **0x0d** |
+| ” | 全 0 | **0x0d** |
+| `LE Set Scan Enable` 0x200c | `00 00` | 0x0d（同状态下，复位后） |
+
+**结论**：固件**根本不接受 `LE Set Event Mask`**（不是"某些位不支持"，是任何掩码都 0x0d），
+所以内核那句 `HCI_QUIRK_BROKEN_LE_FEATURES` 的"不发 LE Set Event Mask、保留 HCI_Reset
+留下的默认掩码"是**唯一可行**的做法。若 SC 相关的两个事件
+（`LE Read Local P-256 Public Key Complete` 0x08、`LE Generate DHKey Complete` 0x09）
+不在固件默认掩码里，SMP 就永远等不到本地公钥 → 对端公钥一到就 "unexpected"，
+与我们抓到的现象完全一致。再加上 `LE Set Advertising Parameters` 在固件里直接 -22
+（外设角色不可用），**BLE 配对在这块板子上是固件限制，软件层无法修复**。
+
+**可用的替代**：经典蓝牙（BR/EDR）HID / A2DP 链路是好的（`hidp`/`rfcomm` 都在），
+需要键鼠/耳机就用经典蓝牙设备，不要用 BLE-only 的。
+
+**运维注意**：`btmgmt hci-cmd 0x0c03`（Reset）会把控制器复位到"未配置"状态
+（BD 地址变成 `00:00:46:02:79:01`、LE 关闭），之后必须 `systemctl restart bluetooth`
+恢复；别在有人用蓝牙时发这条。

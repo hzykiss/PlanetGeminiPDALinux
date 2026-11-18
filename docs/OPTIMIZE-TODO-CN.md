@@ -2422,8 +2422,15 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
    代码线索：`hci_mt6797.c` 的 `HCI_QUIRK_BROKEN_LE_FEATURES` 在
    `hci_sync.c:~4604` 让内核**根本不发 LE Set Event Mask**（用固件默认值），
    `hci_event.c:~1242` 又把 `le_features` 清到只剩 `HCI_LE_ENCRYPTION`。
-   下一步：① 真 BLE 键鼠（HOGP）复测；② 重编 `bluetooth.ko` 试显式发更大的 LE event mask；
-   ③ 外设角色要等固件支持 `LE Set Advertising Parameters`。
+   **2026-11-19 结案（固件限制）**：用 `btmgmt hci-cmd 0x2001` 直发
+   `LE Set Event Mask`，`1f00…`（4.0 基础）/`9f01…`（+SC 事件）/全 1/单 bit/全 0
+   **全部回 0x0d Invalid Parameters**；同环境对照 `Write LE Host Supported (0x0c56)`
+   和 `Reset (0x0c03)` 都是 0x00，`LE Read Buffer Size` 正常 ⇒ 参数传递没问题，
+   是固件拒绝这条命令。所以内核"不发 LE Set Event Mask、保留 HCI_Reset 默认掩码"
+   是唯一可行做法；SC 事件若不在默认掩码里，SMP 必然错位（`unexpected SMP 0x0b`）。
+   加上 `LE Set Advertising Parameters` 固件直接 -22（外设角色不可用），
+   **BLE 配对在软件层无法修复**。替代：经典蓝牙（BR/EDR）HID/A2DP 正常，
+   用经典蓝牙键鼠/耳机。详见 `docs/PROGRESS-CN.md` 同日那节。
 8. **WiFi power_save**：驱动没有 `.set_power_save`，`iw dev wlan0 set power_save on`
    报 `-95`。要么补 cfg80211 op，要么维持现状（合盖已不再断 WiFi）。
 9. **MUSB 全速设备经 hub** → 2026-11-18 代码层已定位、**卡在硬件**（A 的右侧口
