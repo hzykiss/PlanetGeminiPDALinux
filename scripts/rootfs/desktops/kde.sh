@@ -27,6 +27,41 @@ fcitx5-configtool
 EOF
 }
 
+# 这块板子（Gemini PDA / MT6797 / Mali-T880 / 无源码编译需求）用不到的包。
+# 都是 plasma-meta 这类元包或可选组件拉进来的依赖，所以用 -Rdd 删；删掉之后
+# 设备上 `pacman -Syu` 也不会再装回来（没有任何包依赖它们了）。
+# 体积按 %SIZE%（安装后大小），2026-11-18 实测合计约 370 MB：
+#   drkonqi 崩溃对话框 + 它要的 gdb/guile/python 回溯工具     ~117 MB
+#     （我们已经 mask 了 drkonqi-coredump-pickup，看崩溃用 coredumpctl 就够）
+#   discover 软件中心 + AppStream 数据 + flatpak              ~63 MB
+#     （没有图形包管理器需求；flatpak 在这台上只会白跑 generator）
+#   Oxygen 主题/光标/图标/音效                                 ~161 MB
+#     （默认外观是 Breeze，oxy* 只是"另一个可选主题"）
+#   plasma-vault（KDE 加密盘）+ gocryptfs                      ~11 MB
+#   plasma-meta 本身（元包，删掉可避免以后被依赖关系带回来）
+# 注意：appstream / appstream-qt **不能**删（plasma-workspace 依赖），
+#       kinfocenter 的 vulkan-tools、modemmanager 也别删（会连带 plasma-nm 的依赖）。
+desktop_trim_packages() {
+	# ⚠️ pac_trim 的参数是 `\` 续行，**不要在参数列表里夹注释**：注释行会把
+	# 续行截断，下一行的包名就变成一条独立命令（实测报
+	# "qt6-webengine: command not found"，然后整段装包阶段失败）。
+	#
+	# qt6-webengine（Chromium，273 MB）：整台机器上唯一链接它的是 fcitx5 的
+	# libpinyindictmanager.so（词库管理 GUI，ldd 实测），输入法引擎 libpinyin.so
+	# 不依赖它 —— 删掉只是没了那个配置对话框（真机 typing 测试已验证 你好）。
+	pac_trim "KDE：去掉崩溃回溯/软件中心/Oxygen 主题/加密盘" \
+		drkonqi gdb gdb-common guile gc source-highlight \
+		python-pygdbmi python-sentry_sdk python-urllib3 python-psutil python-certifi \
+		discover archlinux-appstream-data qt6-webview flatpak flatpak-kcm \
+		qt6-webengine \
+		oxygen oxygen-icons oxygen-cursors oxygen-sounds \
+		plasma-vault gocryptfs \
+		plasma-meta
+	# qt6-webengine 被 fcitx5-chinese-addons / signon-ui 依赖（未带版本约束），
+	# 装个 provides 占位包：`pacman -Dk` 干净，升级它们时也不会把 273 MB 拉回来。
+	pac_install_stub qt6-webengine-stub
+}
+
 desktop_profile() { common_plasma_profile; }
 
 desktop_system_units() {

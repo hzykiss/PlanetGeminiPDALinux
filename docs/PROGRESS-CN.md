@@ -4604,3 +4604,101 @@ p10k 主题与 `.p10k.zsh` 都在），镜像 `gemini-rootfs-kde.img` 6.0 GiB。
 ① pacman 在 qemu 里装 851 个包 ~21 分钟 —— 要么宿主机原生 `pacman --root`，
    要么接受；② TouchpadEmulator/FM/C 工具在 chroot 里编译 ~100 s，可以改用宿主
 clang + rootfs sysroot 交叉编译（NextKDE 已经是这么做的），预计省 80 s。
+
+## 2026-11-18 晚（二）：装包搬回 x86 原生 + 镜像裁剪 645 MB
+
+用户指令：把"构建提速 A 方案"做掉，并分析 KDE 镜像里有没有用不到的包（例如
+NVIDIA / Intel 显卡驱动之类）顺手排掉。
+
+### 1) 先说结论：那些驱动本来就不在镜像里
+
+把 834 个包的 `%SIZE%` 全列出来按名字筛 `nvidia/intel/amd/radeon/vulkan/xf86-/ucode/
+firmware` —— **一个都没有**。原因很早就成立：`build.sh` stage 2 开头就
+`pacman -Rdd linux-aarch64` + 删掉所有 `linux-firmware*`，而 ALARM 的
+`mesa` 是单包（panfrost 在里头，不需要单独驱动），所以镜像里从来没装过
+NVIDIA/Intel/AMD 的固件或 `xf86-video-*`。真正的大头是别的东西（见 3）。
+
+### 2) A 方案：解包/pacman 搬到 x86 原生容器（PACMAN_NATIVE=1，默认开）
+
+起因是量出来的一个数：同一个 82 MB 包（解出 275 MB）用 `bsdtar` 解包，
+**原生 6.7 s / arm64-qemu 39.1 s（5.8 倍）**；整棵树 4.8 GB 折算下来，光解包在
+qemu 里就要 ~11 分钟，占"装 851 个包"那一步（1257-1452 s）的一半以上。
+
+做法（两段式）：
+
+```
+make rootfs-kde
+  ├─ [x86_64 容器] scripts/rootfs/build.sh（PACMAN_NATIVE=1）
+  │     解 ALARM tarball + pacman --root <镜像> --arch aarch64 -Syu/装包
+  │     装包脚本/hook 里的 aarch64 二进制靠内核 binfmt（qemu-aarch64-static，
+  │     flags F）+ 镜像里临时放一份解释器 → 行为与 arm64 容器一致，只是不做 JIT
+  └─ [arm64 容器] scripts/rootfs/build.sh（SKIP_BOOTSTRAP=1）
+        overlay / 内核模块 / 内核头 / 系统配置 / 桌面配置 / 编译 C 工具 /
+        yay+pi / shell extras / 清理 / 打包
+```
+
+`PACMAN_NATIVE=0` 可退回"全部在 arm64 容器里"的老路，脚本在原生阶段失败时也会
+**自动退回**（日志 `[!] x86 原生装包失败，退回全部在 arm64 容器里构建`）。
+
+连贯性细节（都是踩出来的）：
+
+- **伪文件系统是 per-container 的**：原生容器退出后它挂的 `/proc`、`/dev` 就没了，
+  而 `SKIP_BOOTSTRAP=1` 又会跳过 stage 1 → arm64 容器里 chroot 跑 pacman 时报
+  `could not open file: /etc/mtab` / `could not determine filesystem mount points`
+  （症状很隐蔽：TouchpadEmulator、fm、yay、pi 全都"静默没装进镜像"）。
+  修法：把挂载抽成 `mount_root_fs()`，两个容器都调。
+- **宿主 `/usr/bin/qemu-aarch64-static` 在这台机器上是个空目录**（multiarch 注册
+  用的 `flags F` 已经把二进制读进内核了），要真的解释器得从
+  `multiarch/qemu-user-static` 镜像里 `cat` 出来缓存到
+  `out-gemini/cache/qemu-aarch64-static`，再只读挂进容器。
+- 判断解释器在不在用 `-s` 而不是 `-x`（缓存出来那份是 644）。
+
+### 3) 镜像裁剪：实测 -645 MB（磁盘/镜像），包数 834 → 811
+
+先看数据（`%SIZE%` 排序 + 反向依赖闭包），挑出"没人真用"的顶层包：
+
+| 去掉的东西 | 体积 | 理由 / 验证 |
+| --- | --- | --- |
+| drkonqi + gdb + gdb-common + guile + gc + source-highlight + python-{pygdbmi,sentry_sdk,urllib3,psutil,certifi} | ~117 MB | KDE 崩溃对话框栈回溯。我们早就 mask 了 `drkonqi-coredump-pickup`，看崩溃用 `coredumpctl` |
+| discover + archlinux-appstream-data + qt6-webview + flatpak + flatpak-kcm | ~63 MB | 图形包管理器/Flatpak 在这台上只会白跑 generator（`appstream` 本身保留，plasma-workspace 依赖它） |
+| oxygen + oxygen-cursors + oxygen-icons + oxygen-sounds | ~161 MB | Oxygen 是"另一个可选主题"，默认外观是 Breeze |
+| plasma-vault + gocryptfs | ~11 MB | KDE 加密盘，没人用 |
+| plasma-meta | ~0 | 元包，删掉才能让上面那些依赖不再被 `-Syu` 装回来 |
+| **qt6-webengine** | **273 MB** | 实测整机只有 `fcitx5` 的 `libpinyindictmanager.so`（词库管理 GUI）链接它；`libpinyin.so` 不依赖 → 删掉只丢一个配置对话框 |
+| ttf-meslo-nerd 只留 `MesloLGS NF` 4 个 face | ~150 MB | 包里 72 个 face（202 MB），p10k 只认 MesloLGS；写了 `NoExtract` 防升级装回 |
+
+合计：`/usr` **4828 → 3897 MB**，`gemini-rootfs.tar.zst` 1.4 → 1.2 GB。
+
+两处工程处理：
+
+- `pac_trim()`（lib.sh）：`-Rdd`（这些包被 meta/可选组件依赖，正常 `-R` 会拒），
+  名字没装就跳过，所以列表可以跨 flavour 共用；裁剪后跑一次 `pacman -Dk` 依赖体检，
+  缺依赖只告警但必须为 0。
+- `qt6-webengine` 被 `fcitx5-chinese-addons`/`signon-ui`（未带版本约束）依赖，
+  直接删会让 `-Dk` 报缺、而且设备上升级 fcitx5 时 pacman 会把它**装回来**。
+  新增 `tools/build-stub-pkg.sh`：造一个只有 `.PKGINFO` + `provides = qt6-webengine`
+  的空包（`qt6-webengine-stub`，Host 上 0.1 s 打完，随 `/pkgcache` 挂进容器，
+  裁剪后 `pacman -U`）。装完 `pacman -Dk` = 数据库正常。
+
+真机验证（A，只刷 linux 分区，172 s）：
+
+- `pacman -Qq | wc -l` = **811**，`pacman -Qq oxygen-cursors discover drkonqi gdb guile flatpak gocryptfs qt6-webengine` 全空、只剩 `qt6-webengine-stub`；
+- `pacman -Dk` = 数据库正常；`is-system-running` = running，0 failed；
+- `usr` = 3897 MB，`/usr/share/fonts` 385 → 193 MB（Meslo 只剩 4 个 face）；
+- **中文输入仍然正常**：uinput 注入 `ctrl+space` → `n i h a o space enter`，
+  `/tmp/im3.txt` 里是 `344 275 240 345 245 275` = 你好。fcitx5 由 KWin 拉起（父进程
+  `kwin_wayland`）、`libpinyin.so` 无缺失依赖、日志无 error。
+
+### 4) 实测
+
+| 场景 | 之前 | 现在 |
+| --- | --- | --- |
+| 全量 `make rootfs-kde` | 30m08s（今早 51m10s） | **24m03s**（含裁剪与打包） |
+| 其中装包阶段 | 1257-1452 s | **742 s**（原生解包 + binfmt 跑脚本） |
+| 镜像 `/usr` | 4828 MB | **3897 MB** |
+| 包数 | 834 | **811** |
+
+剩余大头（下次别再重复量）：原生装包里 **下载** 仍占相当一部分（镜像每天在动，
+缓存命中不了就要重下）；arm64 那段的 `TouchpadEmulator` 125 s 可以改宿主 clang
+交叉编译（NextKDE/libva 已同款，预计省 110 s）；清理阶段 139 s 的 `chown -R`/setid
+可以交给打包容器（`tools/fix-rootfs-ownership.sh` 本来就在那儿做同样的事）。

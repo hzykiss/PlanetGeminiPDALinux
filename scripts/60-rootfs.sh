@@ -92,6 +92,10 @@ fi
 
 PKGCACHE_MOUNT=""
 if [ "${SKIP_YAY:-0}" != 1 ]; then
+	# 占位包（裁剪掉的大包，provides 同一个名字，见 tools/build-stub-pkg.sh）
+	bash "$PWD/tools/build-stub-pkg.sh" qt6-webengine-stub qt6-webengine \
+		'qt6-webengine 占位（只有 fcitx5 词库管理 GUI 需要，构建时已裁掉）' \
+		>/dev/null 2>&1 || true
 	if bash "$PWD/tools/build-yay-pkg.sh" >/dev/null 2>&1; then
 		PKGCACHE_MOUNT="-v $PWD/$OUT_DIR/cache/pkgs:/pkgcache:ro"
 	else
@@ -170,8 +174,74 @@ if [ -f "$PWD/tools/build-libva-v4l2-request.sh" ]; then
 	fi
 fi
 
+# ---------------------------------------------------------------------------
+# x86 原生装包（PACMAN_NATIVE=1，默认开）
+#
+# 851 个包 = 4.8 GB 要写进镜像。同样的 `bsdtar` 解包在 arm64/qemu 里比原生慢 5.8 倍
+# （实测 275 MB 的 qt6-webengine：qemu 39 s，原生 6.7 s），整棵树光解包在 qemu 里
+# 就要 ~11 分钟 —— 这是全量构建里最大的一块。
+#
+# 所以解包/pacman 放进一个 **x86_64 容器**，用宿主 pacman 的
+#   pacman --root <镜像> --arch aarch64 --config <aarch64 配置>
+# 直接装 aarch64 包；安装脚本/hook 里的 aarch64 二进制靠内核 binfmt
+# （qemu-aarch64-static，flags F）在 chroot 里跑，跟 arm64 容器的行为一样，只是
+# 不经过 JIT。装完再由 arm64 容器接 SKIP_BOOTSTRAP=1 做 overlay/配置/编译。
+#
+# PACMAN_NATIVE=0 可退回"全部在 arm64 容器里"的老路（对照/兜底）。
+NATIVE_BOOTSTRAP=0
+if [ "${PACMAN_NATIVE:-1}" = 1 ] && [ "${ROOTFS_REUSE:-${REUSE:-0}}" != 1 ]; then
+	X86_IMAGE="gemini-native-pacman:latest"
+	if ! docker image inspect "$X86_IMAGE" >/dev/null 2>&1; then
+		log "准备 x86 装包容器（archlinux + gnupg/gzip/zstd，一次即可）"
+		docker build -q --platform linux/amd64 -t "$X86_IMAGE" - >/dev/null <<'DOCKERFILE'
+FROM archlinux:latest
+RUN pacman -Sy --noconfirm --needed gnupg gzip zstd >/dev/null
+DOCKERFILE
+	fi
+	# binfmt 的解释器：宿主 /usr/bin/qemu-aarch64-static 在本机是**目录**
+	# （multiarch 注册时用 flags F 把二进制读进内核了），所以从 multiarch 镜像里
+	# 取一份真的静态二进制缓存起来。
+	QEMU_STATIC="$PWD/$OUT_DIR/cache/qemu-aarch64-static"
+	if [ ! -s "$QEMU_STATIC" ]; then
+		log "取 qemu-aarch64-static（binfmt 解释器，给 pacman 的安装脚本/hook 用）"
+		docker run --rm --platform linux/amd64 --entrypoint /bin/cat \
+			multiarch/qemu-user-static:latest /usr/bin/qemu-aarch64-static \
+			> "$QEMU_STATIC" 2>/dev/null || rm -f "$QEMU_STATIC"
+	fi
+	if [ ! -s "$QEMU_STATIC" ]; then
+		warn "拿不到 qemu-aarch64-static，跳过原生装包"
+		QEMU_STATIC=/dev/null
+	fi
+	log "x86 原生装包：解包 + pacman --arch aarch64（脚本走 binfmt）"
+	stage "x86 原生装包（解包/pacman 跑在原生 CPU 上）"
+	beat_start "原生装包阶段" \
+		'echo "$(ls "$ROOTFS_DIR/var/lib/pacman/local" 2>/dev/null | wc -l) 个包"' 5
+	if docker run --rm --privileged --platform linux/amd64 \
+		-e PACMAN_NATIVE=1 \
+		-e KVER="$KVER" \
+		-e DESKTOP="${DESKTOP:-none}" \
+		-e ROOTFS_SIZE_MB="$ROOTFS_SIZE_MB" \
+		-e ROOTFS_LABEL="$ROOTFS_LABEL" \
+		-e ALARM_MIRROR="${ALARM_MIRROR:-}" \
+		-e TARBALL_NAME="$(basename "$TARBALL")" \
+		-e ROOTFS_REUSE=0 \
+		-v "$PWD/$OUT_DIR:/out" \
+		-v "$PWD/scripts/rootfs:/scripts/rootfs:ro" \
+		-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
+		-v "$PWD/$OUT_DIR/cache/pkgs:/pkgcache:ro" \
+		-v "$QEMU_STATIC:/qemu-aarch64-static:ro" \
+		"$X86_IMAGE" /bin/bash /scripts/rootfs/build.sh; then
+		NATIVE_BOOTSTRAP=1
+		log "原生装包完成（arm64 容器接着做 overlay/配置/编译）"
+	else
+		warn "x86 原生装包失败，退回全部在 arm64 容器里构建"
+	fi
+	beat_stop
+fi
+
 docker run --rm --privileged --platform linux/arm64 \
 	-e KVER="$KVER" \
+	-e SKIP_BOOTSTRAP="$NATIVE_BOOTSTRAP" \
 	-e HOST_UID="$(id -u)" \
 	-e HOST_GID="$(id -g)" \
 	-e ROOTFS_SIZE_MB="$ROOTFS_SIZE_MB" \

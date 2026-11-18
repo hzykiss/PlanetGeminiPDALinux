@@ -244,6 +244,8 @@
 | `gst-plugins-good`、`gst-plugins-bad`、`gst-libav` | 同上，图形栈 | 没有它们 `/etc/environment.d/50-gemini-codecs.conf` 的 `GST_PLUGIN_FEATURE_RANK`（`jpegdec:MAX,v4l2jpegdec:0,jpegenc:0,v4l2jpegenc:MAX`）是死配置：`v4l2jpegdec`/`v4l2jpegenc`（mtk-jpeg，rank 257）要到这时才注册 |
 | krdp（`app-org.kde.krdpserver`） | `scripts/rootfs/desktops/kde.sh` | 写 `~/.config/krdpserverrc`（`SystemUserEnabled=true` + 证书路径 + `Autostart=false`）、给用户单元挂 `ExecStartPre=-/usr/local/bin/gemini-rdp-certgen`，**故意不建 enable 链接** → 刷完 3389 不监听；`sudo gemini-rdp on` 才开（本机无防火墙、初始密码 gemini，默认开等于把机器交给局域网） |
 | 输入法（KDE / NextKDE，两者都跑 KWin） | `rootfs/desktop-configs/{kde,nextkde}/kwinrc` + `rootfs/desktop-configs/{kde,nextkde}/autostart/org.fcitx.Fcitx5.desktop` | Wayland 下 fcitx5 必须由 KWin 以 input-method 协议启动：`kwinrc [Wayland] InputMethod[$e]=<.desktop 绝对路径>`（裸名 `fcitx` 解析不出 Exec），并屏蔽 `/etc/xdg/autostart/org.fcitx.Fcitx5.desktop`（否则它先占住 D-Bus 名，KWin 拉起的实例报 `Is there another fcitx already running?` 直接退出）。判据：`waylandmodule.cpp ... Using Wayland native input method protocol: 1`、`fcitx5-remote -t` 状态在 1/2 间切换 |
+| 镜像裁剪（KDE） | `scripts/rootfs/desktops/kde.sh` 的 `desktop_trim_packages()` + `scripts/rootfs/lib.sh` 的 `pac_trim`/`pac_install_stub` | 删掉这块板子用不到的 ~370 MB：drkonqi 崩溃栈回溯（gdb/guile/python 回溯工具）、Discover 软件中心 + AppStream 数据 + flatpak、Oxygen 主题/光标/图标/音效、plasma-vault + gocryptfs、plasma-meta；另裁 `qt6-webengine`（273 MB，实测只有 fcitx5 的词库管理 GUI 链接它，`libpinyin.so` 不依赖）并用 `tools/build-stub-pkg.sh` 装 `provides = qt6-webengine` 占位包。裁剪后构建会跑一次 `pacman -Dk` 依赖体检，缺依赖只告警但要为 0 |
+| 字体裁剪 | `scripts/rootfs/build.sh` stage 3 + `NoExtract` | noto-cjk 只留 Sans Regular/Bold（内存考量）、`ttf-meslo-nerd` 只留 `MesloLGS NF` 4 个 face（包 72 个、202 MB）；两处都在镜像 `pacman.conf` 里写 `NoExtract` 防升级装回 |
 | KWallet / `ksecretd` | `scripts/rootfs/desktops/kde.sh` + `rootfs/desktop-configs/kde/kwalletrc` | 自动登录解不开钱包，`ksecretd` 白占 70 MB RSS：`kwalletrc` 关掉、`kde-portals.conf` 的 Secret 行注释、`portals/kwallet.portal` 改名 `.disabled`（只注释那一行不够，门户会回落到它）、mask `plasma-wallet-pam`/`plasma-kwallet-pam`。重启后 `ksecretd` 0 个，used 1316→1279 MB |
 
 ## 7b. 宿主机侧的校验/运维工具（`tools/`）
@@ -252,6 +254,8 @@
 | --- | --- |
 | `tools/fix-rootfs-ownership.sh` | 打包前把 rootfs 树的属主校正成 `root:root`（`/home/*` 与 passwd 里的非 root 用户除外），并从 pacman `mtree` 恢复所有 setuid/setgid 位；校验失败退出 1 |
 | `tools/build-libva-v4l2-request.sh` | 交叉编译 libva-v4l2_request（VA-API 后端，六个 MM21 补丁）到 `out-gemini/rootfs/usr/lib/dri/` |
+| `tools/build-yay-pkg.sh` | 在宿主用 GitHub release 的预编译二进制打出 `yay-bin` 的 pacman 包（0.5 s，含 `.PKGINFO`/`.MTREE`）→ `out-gemini/cache/pkgs/`，AUR 连不通也能把 yay 装进镜像 |
+| `tools/build-stub-pkg.sh` | 造"只有元数据、`provides` 某个被裁掉的包"的空包（如 `qt6-webengine-stub`），让 `pacman -Dk` 干净、升级依赖者时不会把大包拉回来 |
 | `tools/check-image-ownership.sh` | 用 `debugfs` 直接读镜像 inode，断言 `empty.sshd/sshd/sudo/su/passwd/mount/shadow/passwd` 的属主与模式 —— 属主错了的镜像刷上去 sshd 必然起不来 |
 | `tools/audit-package-permissions.py` | 按 pacman `mtree` 逐条比对 mode/uid/gid：专抓"该带 setuid 却掉了"（`unix_chkpwd` 6755 → 锁屏输密码永远失败就是这一类）和"该是 root 属主却不是"。`--root DIR` 可体检挂载好的镜像，`--only-setid` 给构建当断言；`scripts/72-pack-rootfs.sh` 打包前强制跑它，不过就拒绝出镜像 |
 | `tools/gemini-remote.sh` | 走 `gemini-remote-exec`（2222，仅 USB 线侧）的应急命令通道，sshd 坏掉时仍能进设备 |

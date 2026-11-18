@@ -15,7 +15,11 @@
 set -euo pipefail
 
 # 容器自己需要有 e2fsprogs（mke2fs -d）和 libarchive（bsdtar）。
-if ! command -v mke2fs >/dev/null 2>&1; then
+# 原生装包阶段（x86_64 容器）只解包与跑 pacman，不需要 mke2fs。
+if [ "${PACMAN_NATIVE:-0}" = 1 ]; then
+	command -v bsdtar >/dev/null 2>&1 || \
+		pacman -Sy --noconfirm --needed --disable-sandbox libarchive >/dev/null
+elif ! command -v mke2fs >/dev/null 2>&1; then
 	pacman -Sy --noconfirm --needed --disable-sandbox e2fsprogs libarchive >/dev/null
 fi
 
@@ -57,10 +61,29 @@ FLAVOUR_SCRIPT="/scripts/rootfs/desktops/${DESKTOP}.sh"
 # shellcheck source=/dev/null
 . "$FLAVOUR_SCRIPT"
 
+# 两段式构建（2026-11-18）：解包 + pacman 装包可以在 **x86_64 容器**里原生做
+# （PACMAN_NATIVE=1），其余阶段仍在 arm64/qemu 容器里做（SKIP_BOOTSTRAP=1 跳过
+# 前两阶段）。这样 4.8 GB 的包解包不再走 qemu（实测快 5.8 倍）。
+: "${PACMAN_NATIVE:=0}"
+: "${SKIP_BOOTSTRAP:=0}"
+
 stage_total 11
 
 # ===========================================================================
 stage "解包 rootfs 骨架" 1
+if [ "$SKIP_BOOTSTRAP" = 1 ]; then
+	say "解包/pacman 已由 x86 原生容器做完（SKIP_BOOTSTRAP=1）"
+	stage "pacman：由 x86 原生容器完成" 2
+	[ -d "$ROOT/usr/lib" ] || die "SKIP_BOOTSTRAP=1 但 $ROOT 不像一个 rootfs"
+	# 伪文件系统是 per-container 的，原生容器退出后就没了，这里必须重新挂
+	mount --bind "$ROOT" "$ROOT" 2>/dev/null || true
+	mkdir -p "$ROOT/var/cache/pacman/pkg" /out/cache/pacman-pkg
+	mount --bind /out/cache/pacman-pkg "$ROOT/var/cache/pacman/pkg" 2>/dev/null || true
+	mount -t proc proc "$ROOT/proc" 2>/dev/null || true
+	mount -t sysfs sysfs "$ROOT/sys" 2>/dev/null || true
+	mount --bind /dev "$ROOT/dev" 2>/dev/null || true
+else
+PACMAN_STAGE_ACTIVE=1
 rm -rf "$ROOT"
 mkdir -p "$ROOT"
 if [ "$REUSE" = 1 ]; then
@@ -82,12 +105,20 @@ fi
 
 # pacman 装包时的 post-install 脚本需要伪文件系统；把 $ROOT 绑到自身是为了让
 # pacman 认得出这是挂载点（否则 chroot 里会报"无法确定根分区挂载点"）。
-mount --bind "$ROOT" "$ROOT"
-mkdir -p "$ROOT/var/cache/pacman/pkg" /out/cache/pacman-pkg
-mount --bind /out/cache/pacman-pkg "$ROOT/var/cache/pacman/pkg"
-mount -t proc proc "$ROOT/proc" 2>/dev/null || true
-mount -t sysfs sysfs "$ROOT/sys" 2>/dev/null || true
-mount --bind /dev "$ROOT/dev" 2>/dev/null || true
+#
+# ⚠️ 这是**每个容器各自**的挂载：原生装包阶段结束后容器销毁、挂载随之消失，
+# 所以 arm64 容器即使 SKIP_BOOTSTRAP=1 也必须重新挂一遍，否则后面 stage 7/8 里
+# chroot 跑 pacman 会因为 /etc/mtab -> ../proc/self/mounts 读不到而报
+# "could not determine filesystem mount points"（2026-11-18 踩到，工具全部没装进镜像）。
+mount_root_fs() {
+	mount --bind "$ROOT" "$ROOT"
+	mkdir -p "$ROOT/var/cache/pacman/pkg" /out/cache/pacman-pkg
+	mount --bind /out/cache/pacman-pkg "$ROOT/var/cache/pacman/pkg"
+	mount -t proc proc "$ROOT/proc" 2>/dev/null || true
+	mount -t sysfs sysfs "$ROOT/sys" 2>/dev/null || true
+	mount --bind /dev "$ROOT/dev" 2>/dev/null || true
+}
+mount_root_fs
 
 # ALARM 的 tarball 把 /etc/resolv.conf 做成指向 systemd-resolved 运行时文件的符号链接，
 # 那个文件还不存在 —— 先换成真文件，否则 pacman 连不上网。
@@ -122,33 +153,42 @@ if [ ! -f "$ROOT/etc/pacman.d/gnupg/pubring.gpg" ]; then
 	fi
 fi
 
+# 原生装包模式的两个前置：
+#   1) 安装脚本/hook 是 aarch64 二进制，pacman 会 chroot 进 $ROOT 执行它们，
+#      所以 chroot 里必须有 binfmt 的解释器（内核 flags F 表示 chroot 之后再解析路径）。
+#   2) pacman 配置要钉 aarch64、GPGDir 指向镜像自己的 keyring。
+if [ "$PACMAN_NATIVE" = 1 ]; then
+	# 用 -s（存在且非空）而不是 -x：宿主拷出来那份是 644
+	if [ -s /qemu-aarch64-static ]; then
+		install -m755 /qemu-aarch64-static "$ROOT/usr/bin/qemu-aarch64-static"
+	elif [ -s /usr/bin/qemu-aarch64-static ]; then
+		install -m755 /usr/bin/qemu-aarch64-static "$ROOT/usr/bin/qemu-aarch64-static"
+	else
+		die "原生装包模式需要 binfmt 解释器（宿主 /usr/bin/qemu-aarch64-static 或 /qemu-aarch64-static）"
+	fi
+	write_native_pac_conf
+fi
+
+fi
+
 # ===========================================================================
-stage "pacman：基础系统 + 图形栈 + 桌面（qemu，最慢的一段）" 2
+stage "pacman：基础系统 + 图形栈 + 桌面（原生解包 / qemu 装脚本）" 2
 beat_start "装包阶段" 'echo "$(ls "$ROOT/var/lib/pacman/local" 2>/dev/null | wc -l) 个包"'
 
-if [ "$REUSE" = 1 ]; then
+if [ "$SKIP_BOOTSTRAP" = 1 ]; then
+	:
+elif [ "$REUSE" = 1 ]; then
 	say "复用：不跑 pacman -Syu、不装基础/图形/桌面包、不跑 desktop_in_root_setup"
 else
-in_root <<'EOS'
-# 先卸掉官方内核和（暂时用不到的）firmware：免得 mkinitcpio 在 qemu 里跑，
-# 也让镜像小一点。
-pacman -Rdd --noconfirm --disable-sandbox linux-aarch64 || true
-pacman -Qq | grep ^linux-firmware | \
-	xargs -r pacman -Rdd --noconfirm --disable-sandbox || true
+# 先卸掉官方内核与 firmware：免得 mkinitcpio 在 qemu 里跑，也让镜像小一点。
+pac_run -Rdd --noconfirm linux-aarch64 >/dev/null 2>&1 || true
+fw=()
+while IFS= read -r x; do [ -n "$x" ] && fw+=("$x"); done < <(pac_run -Qq 2>/dev/null | grep '^linux-firmware' || true)
+[ "${#fw[@]}" -gt 0 ] && pac_run -Rdd --noconfirm "${fw[@]}" >/dev/null 2>&1 || true
 
-retry() {
-	local n=0
-	until "$@"; do
-		n=$((n + 1))
-		[ "$n" -ge 6 ] && return 1
-		echo "retrying ($n/6): $*" >&2
-		sleep 5
-	done
-}
-retry pacman -Syu --noconfirm --needed --disable-download-timeout --disable-sandbox
+retry6 pac_run -Syu --noconfirm --needed --disable-download-timeout
 # 升级后 /etc/resolv.conf 可能被换成指向 systemd-resolved 的悬空链接，先恢复。
-cp /etc/resolv.conf.gemini /etc/resolv.conf 2>/dev/null || true
-EOS
+cp "$ROOT/etc/resolv.conf.gemini" "$ROOT/etc/resolv.conf" 2>/dev/null || true
 
 pacman_install "基础包（sudo/ssh/网络/蓝牙/alsa…）" \
 	sudo openssh vim nano htop less kbd terminus-font which \
@@ -172,41 +212,27 @@ if [ "${DESKTOP}" != none ]; then
 		gst-plugins-good gst-plugins-bad gst-libav 		geoclue
 fi
 
-# noto-fonts-cjk 会装 7 个 Sans 字重 + 7 个 Serif（每个 TTC 16-27 MB），Qt 会把
-# 用到的整份 TTC 读进内存（实测 NextKDE 的 quickshell 因此占 215 MB RSS）。
-# 界面只用 Sans 的 Regular + Bold，其余删掉，并用 pacman 的 NoExtract 防止升级装回。
-in_root <<'EOS'
-if [ -d /usr/share/fonts/noto-cjk ]; then
-	find /usr/share/fonts/noto-cjk -name "NotoSansCJK-*.ttc" \
-		! -name "NotoSansCJK-Regular.ttc" ! -name "NotoSansCJK-Bold.ttc" -delete
-	rm -f /usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc
-	fc-cache -f >/dev/null 2>&1 || true
-	if ! grep -q "noto-cjk" /etc/pacman.conf; then
-		# NoExtract 是 [options] 段的指令；追加到文件末尾会落进最后一个仓库段
-		# （[aur]），pacman 每次调用都会警告。插在 [options] 后面。
-		{
-			echo "NoExtract = usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc"
-			for w in Black DemiLight Light Medium Thin; do
-				echo "NoExtract = usr/share/fonts/noto-cjk/NotoSansCJK-$w.ttc"
-			done
-		} > /tmp/noextract.conf
-		sed -i "/^\[options\]/r /tmp/noextract.conf" /etc/pacman.conf
-		rm -f /tmp/noextract.conf
-	fi
-fi
-EOS
-
 # 桌面包：完全由 desktops/<flavour>.sh 的 desktop_packages 决定。
 if [ "${DESKTOP}" != none ]; then
 	hook desktop_packages | pacman_install_list "桌面包：$DESKTOP"
 fi
 
 # 镜像里不需要官方内核。
-in_root <<'EOS'
-if pacman -Q linux-aarch64 >/dev/null 2>&1; then
-	pacman -Rdd --noconfirm --disable-sandbox linux-aarch64 || true
+if pac_run -Q linux-aarch64 >/dev/null 2>&1; then
+	pac_run -Rdd --noconfirm linux-aarch64 >/dev/null 2>&1 || true
 fi
-EOS
+
+# 这块板子用不到的包：由 flavour 自己声明（见 desktops/kde.sh 的 desktop_trim_packages）
+hook desktop_trim_packages
+
+# 裁剪之后做一次依赖体检：-Dk 会列出"缺依赖"，说明删多了（或者占位包没装上）。
+# 只告警不中断 —— 但这些行必须为 0，否则设备上 pacman -Syu 会把删掉的包装回来。
+if ! pac_run -Dk > /tmp/depcheck.txt 2>&1; then
+	warn "裁剪后依赖不完整（见下），请补占位包或把这几个包移出裁剪列表："
+	grep -v '^$' /tmp/depcheck.txt | sed 's/^/    /' >&2 || true
+else
+	say "裁剪后依赖体检：数据库正常"
+fi
 
 # 装完包后桌面自己的收尾（NextKDE 标记、XFCE 主题编译…）。
 hook desktop_in_root_setup
@@ -226,8 +252,61 @@ rm -f "$ROOT/etc/resolv.conf.gemini"
 rm -f "$ROOT/etc/resolv.conf"
 printf 'nameserver 223.5.5.5\nnameserver 1.1.1.1\n' > "$ROOT/etc/resolv.conf"
 
+if [ "$PACMAN_NATIVE" = 1 ]; then
+	say "原生装包阶段结束：overlay/配置/工具编译交给随后的 arm64 容器（SKIP_BOOTSTRAP=1）"
+	rm -f "$ROOT/usr/bin/qemu-aarch64-static" "$ROOT/tmp/pac-native.conf"
+	# 这个 qemu 只是给 pacman 的脚本/hook 用的，不能留在镜像里
+	[ -e "$ROOT/usr/share/fakechroot" ] && rm -rf "$ROOT/usr/share/fakechroot"
+	progress_summary
+	exit 0
+fi
+
 # ===========================================================================
 stage "overlay / 文档 / 内核模块" 3
+
+# --- 字体瘦身（必须在 arm64 容器里做：fc-cache 是 arm64 二进制）-----------------
+# noto-fonts-cjk 会装 7 个 Sans 字重 + 7 个 Serif（每个 TTC 16-27 MB），Qt 会把
+# 用到的整份 TTC 读进内存（实测 NextKDE 的 quickshell 因此占 215 MB RSS）。
+# 界面只用 Sans 的 Regular + Bold，其余删掉，并用 pacman 的 NoExtract 防止升级装回。
+# ttf-meslo-nerd 同理：包里 72 个 face（202 MB），p10k 只认 MesloLGS NF 这 4 个。
+in_root <<'EOS'
+if [ -d /usr/share/fonts/noto-cjk ]; then
+	find /usr/share/fonts/noto-cjk -name "NotoSansCJK-*.ttc" \
+		! -name "NotoSansCJK-Regular.ttc" ! -name "NotoSansCJK-Bold.ttc" -delete
+	rm -f /usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc
+fi
+if [ -d /usr/share/fonts/TTF ]; then
+	find /usr/share/fonts/TTF -maxdepth 1 -name 'Meslo*NerdFont-*.ttf' \
+		! -name 'MesloLGS*NerdFont-*.ttf' -delete
+fi
+fc-cache -f >/dev/null 2>&1 || true
+# 两段互不影响的 NoExtract（REUSE 树上可能已有其一；关键字不同以免互相挡）
+if ! grep -q "noto-cjk" /etc/pacman.conf; then
+	{
+		echo "NoExtract = usr/share/fonts/noto-cjk/NotoSerifCJK-*.ttc"
+		for w in Black DemiLight Light Medium Thin; do
+			echo "NoExtract = usr/share/fonts/noto-cjk/NotoSansCJK-$w.ttc"
+		done
+	} > /tmp/ne1.conf
+	sed -i "/^\[options\]/r /tmp/ne1.conf" /etc/pacman.conf
+	rm -f /tmp/ne1.conf
+fi
+if ! grep -q "MesloLGLDZNerdFont" /etc/pacman.conf; then
+	# meslo-nerd：包里 18 个家族 × 4 face（202 MB），p10k 只认 MesloLGS NF 这一家
+	{
+		for fam in MesloLGLDZNerdFont MesloLGLDZNerdFontMono MesloLGLDZNerdFontPropo \
+		           MesloLGLNerdFont MesloLGLNerdFontMono MesloLGLNerdFontPropo \
+		           MesloLGMDZNerdFont MesloLGMDZNerdFontMono MesloLGMDZNerdFontPropo \
+		           MesloLGMNerdFont MesloLGMNerdFontMono MesloLGMNerdFontPropo \
+		           MesloLGSDZNerdFont MesloLGSDZNerdFontMono MesloLGSDZNerdFontPropo \
+		           MesloLGSNerdFontMono MesloLGSNerdFontPropo; do
+			echo "NoExtract = usr/share/fonts/TTF/$fam-*.ttf"
+		done
+	} > /tmp/ne2.conf
+	sed -i "/^\[options\]/r /tmp/ne2.conf" /etc/pacman.conf
+	rm -f /tmp/ne2.conf
+fi
+EOS
 
 cp -a /overlay/. "$ROOT/"
 # 老版本用"用户级同名 D-Bus 服务文件"顶掉 plasma-workspace 的 plasma_waitforname，
