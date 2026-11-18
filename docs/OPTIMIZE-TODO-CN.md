@@ -2463,6 +2463,11 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   `mt6797.dtsi` 里 `pmu-a72` 不再是 disabled（PPI7 用 GIC 分区 PPI 区分两簇）。
 - 开机 13.37 → 11.68 s（battery-profile / time-sync 改 `Type=exec`，`gemini-config apply`
   去掉 fork 与重复写文件）。
+- **开机再 -1.11 s（2026-11-18）**：`gemini-config-apply`（1.28 s）与 `gemini-usb-gateway`
+  （1.06 s）从 `Type=oneshot` 改 `Type=exec`，两者先后是 `multi-user.target` 的关键链尾。
+  A 机实测 `multi-user @10.125 → 9.016 s`、`Startup 11.996 → 11.117 s`、
+  `Started KDE Plasma Workspace 22.0 → 21.1 s`。再往下只能动 udev-trigger（会丢模块
+  自动加载，已评估不做）或 KWin/plasmashell 的加载。
 - **43.5.1（另一台机器的补充，2026-11-17 00:2x）充电器项已去掉**：两台机器实测
   `bq25890-charger-0/voltage_now` 都只有 **4.26-4.28 V**（电池 4.27-4.29 V，`ibus`≈0、
   `Not charging`）——也就是"接着线但根本供不动"。B 机那一口还被 `mt6351-usb-type`

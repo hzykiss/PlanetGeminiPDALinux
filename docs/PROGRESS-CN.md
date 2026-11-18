@@ -4466,3 +4466,35 @@ PipeWire 直接拒绝 → ffmpeg 退出，只剩 arecord，**用户听到的是�
 - 内核树 `8cecd13ac`：`media: radio-mt6797: tune the nine channels that need the 64 MHz SPI clock`
 - 主仓库：`gemini-radio.py`（BLOCKED 集清空）、`tools/fm/gemini-fm-audio.c`（uid）、
   `docs/FM-CN.md`、`docs/OPTIMIZE-TODO-CN.md`（P2 行 + 第 12 条标已解决）、`README.md`
+
+### 第 5 项之后：完整镜像重建 + yay/pi 的手工补救
+
+`make rootfs-kde`（全量）实测 **51m10s**，`out-gemini/gemini-rootfs-kde.img` 6.0 GiB
+（内核 `7.3.4-gemini-g8cecd13acaf1`，boot 12:53 / rootfs 13:44）。
+
+构建本身成功，但 **yay + pi 又没装进去**（`manifest-check-rootfs` 报 5 处不一致）：
+宿主到 `aur.archlinux.org` 是 `TLS connect error … unexpected eof`（fake-ip 代理老问题），
+`build.sh` 的 stage 8 只 `warn` 不失败，于是镜像少了 yay/pi。手工补救（不用重跑全量）：
+
+1. 宿主下载 yay 的 **GitHub release**（GitHub 通，AUR 不通）：
+   `curl -fL -o yay_13.1.0_aarch64.tar.gz …/v13.1.0/yay_13.1.0_aarch64.tar.gz`
+   （sha256 `be9bde82…`，与 AUR `yay-bin` 的 PKGBUILD 一致），再自己写一份 PKGBUILD
+   （`source=` 用同一个 URL，`package()` 里 `install -Dm755 "yay_${pkgver}_${CARCH}/yay"`）。
+2. 在 arm64 容器里 chroot 进 `out-gemini/rootfs`：`su gemini -c "makepkg -f --nondeps"`
+   → `pacman -U`（这样 pacman 数据库里有 `yay-bin 13.1.0-1`）→
+   `npm install -g @earendil-works/pi-coding-agent`（容器里 registry 是通的，装出 pi 1.5.2）。
+3. 补 `~/.pi/agent/{settings,models,models-store}.json` 与
+   `~/.config/environment.d/50-pi.conf`（内容来自宿主 `~/.pi/agent/.secrets/pi/`，
+   0600；stage 8 失败时这几步也会被一起跳过）。
+4. `sudo tools/fix-rootfs-ownership.sh out-gemini/rootfs`（先删掉残留的
+   `var/cache/pacman/pkg/download-*`，属主是 alpm 会让校验失败）→ `make rootfs-repack`
+   （1 分钟，镜像 + tar.zst 都重出，体检通过）→ `cp` 成 `gemini-rootfs-kde.img`，
+   并把 `gemini-rootfs.tar.zst` 拷回 `cache/rootfs-base-kde.tar.zst` 重算 `.meta`
+   （否则下次 `REUSE=1` 又回到没有 yay 的旧基线）。
+5. `make manifest-check-rootfs` → **一致 ✓**。
+
+**新踩到的坑（记牢）**：在容器里 chroot 之前，必须**先** `mount --bind $R $R`
+（pacman 要它才能确定根挂载点），**再**挂 `/proc`、`/sys`、`/dev`；顺序反过来的话
+自 bind 会把这些子挂载盖掉，chroot 里的 `/dev/null` 变回普通空文件，表现是
+`makepkg: /dev/null: Permission denied` 和 `Failed to create the directory $BUILDDIR`。
+另外 `SRCDEST` 目录也要 `chown gemini`，否则 makepkg 直接拒绝。
