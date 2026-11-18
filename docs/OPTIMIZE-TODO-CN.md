@@ -1243,6 +1243,18 @@ hub 地址/端口寄存器也确实写了（`2254-2264` / `774-775` / `555-556`�
 **绕过**：全速设备直插右侧 Type-C（A→C 转接，已实测 1ea7:0064 鼠标正常出 `/dev/input/event10`）；
 或用一个只跑全速的 USB 1.1 hub。高速设备（U 盘、读卡器、HS hub）经拓展坞完全正常。
 
+**2026-11-19 补测（hub + TF 读卡器）**：右侧口接 4 口 hub（`214b:7250`，**Single TT**，
+`wHubCharacteristic=0xe0`）+ 读卡器（`14cd:1212`，**高速**）+ 7.8 GB exFAT 卡：
+枚举、写 256 MB + md5 校验、冷缓存读 **7.0 MB/s**、**挂载着卡进 s2idle 20 s 再醒**
+（文件完好、拓扑 Dev 号不变）全部通过、0 个 SCSI 错 ⇒ "经 hub"本身没问题。
+读卡器是高速设备，**不能**复现全速路径；复现必须用真·全速设备（`1ea7:0064` 接收器 /
+USB 键盘 / 老鼠标）插在 hub 上，然后跑 `tools/device/usb-hub-diag.sh fs 120`
+（新增 fs 模式：开 `musb_host.c`/`musb_core.c` 动态调试，能直接读到
+`--> hw0 urb … spd1 dev0 ep0out h_addr01 h_port04` 这种写进 TXHUBADDR/TXHUBPORT 的值，
++ usbmon + 轮询 `speed=1.5` 的新设备，结束自动关动态调试并打印判据）。
+硬件侧已核实：`is_multipoint=1`（regdump 头 `MUSB (M)HDRC`）、`has_tt=1` 无条件设、
+`uses_pio_for_control=1`、`HWVers a503`、`ConfigData 00`（厂商核未实现）。
+
 **要修的话**（未做）：给 musb 加寄存器回读确认 `TXHUBADDR` 是否真生效，抓
 `musb_h_tx_start` 的 CSR 配置，对照 MUSB 手册补 split；成本是反复刷 p22，收益仅"全速设备可挂 hub"。
 
