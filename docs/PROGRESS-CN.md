@@ -4359,3 +4359,43 @@ mt6797-vdec 16020000.video-decoder: registered as /dev/video1, vdec clock 442000
 上面四条之所以出问题，都是**别的服务在开机/唤醒时绕过 state.conf 直接动旋钮**。
 以后新增任何"自动动作"（定时器、唤醒钩子、看门狗）都必须先问一句：
 *它动的这个东西，是不是某个开关管的？* 是就先读 `state.conf`。
+
+## 2026-11-18 下午：第 4 项 —— 开机再挤时间（-1.11 s，附"剩下 3-4 s 在哪"）
+
+起点（A 机本次实测）：`Startup finished in 1.864s (kernel) + 10.132s (userspace) = 11.996s`，
+`multi-user.target @10.125s`，`Started KDE Plasma Workspace` ≈ 开机后 22.0 s。
+
+### 改动：两个 oneshot 改成 Type=exec
+
+| 单元 | 原类型 | 它在关键链上的代价 | 改后 |
+| --- | --- | --- | --- |
+| `gemini-config-apply.service` | `oneshot` + `RemainAfterExit` | 1.278 s（`multi-user` 的链尾） | `Type=exec`（job 在 execve 就结束，`apply_all` 后台继续） |
+| `gemini-usb-gateway.service` | `oneshot` | 1.058 s（改完上一个后它成了链尾） | `Type=exec`（没有单元依赖它"完成"） |
+
+实测（A 机，两次重启，同一份镜像）：
+
+```
+改前： multi-user @10.125s   kernel 1.864 + userspace 10.132 = 11.996s   plasma ≈ 22.0s
+改后： multi-user @ 9.016s   kernel 1.657 + userspace  9.459 = 11.117s   plasma ≈ 21.1s
+```
+
+`multi-user` **-1.11 s**，`Started KDE Plasma Workspace` **-0.9 s**。改动同时进了 overlay
+（`rootfs/overlay-linux-gemini/etc/systemd/system/`）。
+
+### 为什么剩下的 3-4 s 不好拿（这次逐项量过）
+
+新的关键链：`basic.target @7.25 → gemini-battery-profile @7.36+0.45 → NetworkManager +0.83
+→ network.target @8.76 → sshd +0.19 → multi-user @9.02`。往下的硬骨头：
+
+| 段 | 时间 | 为什么不砍 |
+| --- | --- | --- |
+| `dev-mmcblk0p29.device` + `systemd-udev-trigger` | 2.44 s + 1.77 s | eMMC 上 30 个分区要枚举 + blkid；砍掉 trigger 就丢 MODALIAS 自动加载，无人值守时刷坏只能长按 11 s 救，**以前评估过、明确不做** |
+| `systemd-remount-fs` + `systemd-tmpfiles-setup` | 0.49 + 0.52 s | 根文件系统 remount 与 tmpfiles 是 sysinit 的基本盘 |
+| `NetworkManager` | 0.83 s | `Type=dbus`，要等它 notify ready；`network.target` 就是它 |
+| `gemini-battery-profile` | 0.45 s | 实测脚本本体只有 68 ms（apply）+ 75 ms（show），剩下是单元启动开销；它在 NM 之前，砍不动多少 |
+| `gemini-cpufreq.service` | 5.6 s（blame 第一） | 它等 policy8（A72）出现，但由 `gemini-cpufreq.timer` 启动、**不在** multi-user 的依赖里，不拖任何东西 |
+| 会话段（multi-user → plasma） | 12 s | KWin 的 DRM 初始化 3.2 s + plasmashell 的 QML 5.5 s + 面板 8-12 s，§16b 已经拆过，靠 CPU 提频（`gemini-boot-boost`）只能省 4 s 里的 1/3 |
+
+结论：这一轮拿到的是"整条 systemd 事务"的 1.1 s；再往下要么动 udev（不划算），
+要么动 KWin/plasmashell 的加载（图形栈，收益/风险都不好看）。用户最初的目标 4-5 s
+在 systemd 这一侧拿不到，除非接受 udev-trigger 的风险。

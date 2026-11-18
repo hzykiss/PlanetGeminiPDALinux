@@ -10,7 +10,10 @@ ConditionPathExists=/sys/class/net/usb0
 After=network.target
 
 [Service]
-Type=oneshot
+# Type=exec（2026-11-18）：oneshot 会让 multi-user.target 等它写完 USB 网关的
+# 默认路由（实测 1.06 s，正好是当时的关键链尾）。没有单元依赖它「完成」，
+# 网络本身已经由 network.target 保证。
+Type=exec
 ExecStart=/usr/local/bin/gemini-usb-gateway
 RemainAfterExit=yes
 

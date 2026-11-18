@@ -12,8 +12,10 @@ Before=graphical.target
 ConditionPathExists=/etc/gemini-config/state.conf
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+# Type=exec（2026-11-18）：原来是 oneshot + RemainAfterExit，multi-user.target 会
+# 一直等到 apply_all 跑完（实测 1.28 s，稳稳压在关键链上）。开关的应用是幂等的，
+# 桌面晚半秒拿到配置没有影响，所以让 job 在 execve 就结束、脚本继续在后台跑。
+Type=exec
 ExecStart=/usr/local/bin/gemini-config apply
 TimeoutStartSec=60
 
