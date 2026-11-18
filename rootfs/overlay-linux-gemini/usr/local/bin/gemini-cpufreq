@@ -52,9 +52,21 @@ CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
 
 # policy8 (the A72 pair) only appears once gemini-a72-online committed the PSCI
 # CPU_ON, i.e. ~46 s into the boot, so "apply"/"status" wait for it.
+#
+# 但"用户关了大核"（state.conf 的 a72=1，gemini-config「Cortex-A72 大核」）时
+# policy8 永远不会出现 —— 老版本照样空等 120 s，期间每秒 fork 两次
+# (`policies | wc -l`)。所以期望值跟着 a72 走：关了大核就只等 2 个 policy。
+# 另外 GEMINI_CPU_WAIT 可以把这个等待压短（gemini-idle-park 亮屏恢复时用 10 s）。
+want_policies() {
+	local v=0
+	[ -r "$CONF" ] && v=$(sed -n 's/^a72=//p' "$CONF" | tail -1)
+	[ "$v" = 1 ] && echo 2 || echo 3
+}
+
 wait_policies() {
-	i=0
-	while [ "$(policies | wc -l)" -lt 3 ] && [ "$i" -lt "${GEMINI_CPU_WAIT:-120}" ]; do
+	local want i=0
+	want=$(want_policies)
+	while [ "$(policies | wc -l)" -lt "$want" ] && [ "$i" -lt "${GEMINI_CPU_WAIT:-120}" ]; do
 		i=$((i + 1))
 		sleep 1
 	done

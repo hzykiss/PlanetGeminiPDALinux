@@ -31,6 +31,7 @@
 set -u
 
 CONF=${GEMINI_IDLE_PARK_CONF:-/etc/gemini/idle-park.conf}
+STATE_CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}   # 用户档位（a72 开关）
 KILL=/etc/gemini/no-idle-park
 STATE=/run/gemini-idle-park.state          # "parked 4 5 6 7 8 9"
 LID_STATE=/run/gemini-lid-power.state
@@ -98,26 +99,63 @@ is_online() {  # cpu0 没有 online 节点，永远在线
 park() {
 	local list n out=""
 	list=$(expand "$PARK_CPUS" | sort -rn)
+	# 两阶段：先把"打算下线谁"写进 STATE，再真下线。这样即使本轮中途出错
+	# （或进程被杀），restore 也知道该把哪些核收回来 —— 不靠"回退到
+	# PARK_CPUS"去猜，那个回退会把用户明确关掉的 A72 又拉起来。
+	out=""
 	for n in $list; do
 		[ "$n" -gt 0 ] 2>/dev/null || continue
 		is_online "$n" || continue
-		printf '0\n' > "$CPU/cpu$n/online" 2>/dev/null || continue
 		out="$out $n"
 	done
 	[ -n "$out" ] || { log "没有可以下线的核（$PARK_CPUS 全已离线？）"; return 1; }
 	echo "parked${out}" > "$STATE"
+	for n in $out; do
+		printf '0\n' > "$CPU/cpu$n/online" 2>/dev/null || continue
+	done
 	log "熄屏：下线 cpu${out# }"
+	return 0
+}
+
+# 用户是不是明确关掉了 A72（state.conf 的 a72=1，gemini-config「Cortex-A72 大核」）
+# 纯 bash 读（没有 sed/grep 子进程，只在 park/restore 时调一次）。
+A72_OFF=0
+read_a72() {
+	local line
+	A72_OFF=0
+	[ -r "$STATE_CONF" ] || return 0
+	while IFS= read -r line; do
+		case $line in a72=*) A72_OFF=${line#a72=} ;; esac
+	done < "$STATE_CONF"
+	[ "$A72_OFF" = 1 ] || A72_OFF=0
+	return 0
+}
+
+# 这个核允许被我们拉起来吗？
+may_online() {
+	if [ "$1" = 8 ] || [ "$1" = 9 ]; then
+		# 用户关了大核：绝不由"熄屏下线"的恢复路径把 cpu8/9 打开，
+		# 否则每次亮屏都会把用户的设置悄悄改回去（2026-11-18 排查）。
+		[ "${A72_OFF:-0}" = 1 ] && return 1
+	fi
 	return 0
 }
 
 unpark() {
 	local list n any=0
 	list=$(parked_list) || true
-	[ -n "${list:-}" ] || list=$(expand "$PARK_CPUS")
+	# 没有记录就什么都不做：我们只收回自己下线过的核，不去猜。
+	# （老版本会回退到 PARK_CPUS=4-9，那会把用户关掉的 A72 拉起来。）
+	[ -n "${list:-}" ] || { rm -f "$STATE"; return 0; }
+	read_a72
 	# 正序上线：小号先回来，A72 最后
 	for n in $(echo "$list" | tr ' ' '\n' | sort -n); do
 		[ -n "$n" ] || continue
 		is_online "$n" && continue
+		if ! may_online "$n"; then
+			log "cpu$n 保持下线（用户关了 A72）"
+			continue
+		fi
 		printf '1\n' > "$CPU/cpu$n/online" 2>/dev/null || {
 			log "cpu$n 上线失败"
 			continue
@@ -129,7 +167,10 @@ unpark() {
 	# 重新上线后各 policy 的 scaling_max_freq 回到硬件上限，让 state.conf 的
 	# 档位（full/eco）重新生效；battery-headroom / power-guard 随后会再收紧。
 	if [ "$any" = 1 ] && [ -x /usr/local/bin/gemini-cpufreq ]; then
-		/usr/local/bin/gemini-cpufreq apply >/dev/null 2>&1 &
+		# GEMINI_CPU_WAIT：wait_policies 默认最多等 120 s 的 policy8（A72）。
+		# 用户关了大核时它永远等不到，那 120 s 里每秒还要 fork 两次，所以
+		# 这里把等待压到 10 s 就收工。
+		GEMINI_CPU_WAIT=10 /usr/local/bin/gemini-cpufreq apply >/dev/null 2>&1 &
 	fi
 	return 0
 }

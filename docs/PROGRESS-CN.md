@@ -4218,3 +4218,49 @@ A 已回到 Wayland：`is-system-running=running`、0 failed、KWin 在跑、背
 `~/.zprofile` 已从 `~/.zprofile.bak-x11test` 还原（无钩子残留）、`/etc/gemini/x11-test` 已删。
 X11 相关的包装在机器上（`xorg-server`/`xterm`/`xwd`/字体 + `20-gemini.conf`），
 下次要复测直接重新写钩子即可。
+
+### 2026-11-18 下午：熄屏下线与"大核开关"的交互排查（用户提出）
+
+问题：熄屏下线（`gemini-idle-park`）会不会跟 `gemini-config` 的「Cortex-A72 大核」开关
+（`state.conf a72=1` = 用户关了 A72）打架？亮屏恢复时会不会把用户关掉的 A72 拉起来？
+
+**结论：会，老版本有两个口子，已修（三处）。**
+
+| 位置 | 老行为 | 现在的行为 |
+| --- | --- | --- |
+| `unpark()` 的兜底 | `STATE` 文件丢了就 `expand PARK_CPUS`=4-9 无条件上线 | **不回退**：没有记录就什么都不做（只收回自己下线过的核） |
+| `unpark()` 的 a72 判断 | 无 | 读 `state.conf` 的 `a72=1`，cpu8/9 **一律不碰**，日志「cpu8 保持下线（用户关了 A72）」 |
+| `park()` 的记录时机 | 先下线、最后写 `STATE` | **两阶段**：先写 `STATE` 再下线，中途被杀也能被 restore 收回 |
+
+顺带修的同类问题：
+
+* `gemini-cpufreq` 的 `wait_policies()` 以前死等 **3 个 policy**（A72 的 policy8）。
+  用户关了大核时 policy8 永远不出现 → `gemini-cpufreq apply` 白等 120 s，期间每秒
+  还 fork 两次（`policies | wc -l`）。现在期望值跟 `state.conf a72` 走（3 或 2），
+  并且 `GEMINI_CPU_WAIT` 可以压短（`gemini-idle-park` 亮屏恢复时传 10 s）。
+* `gemini-a72-online`：内核 preflight 对 PSCI CPU_ON 有**前置条件**
+  （`CPU8 … with CPU4 prerequisite`、`CPU9 … with CPU8 prerequisite`）。
+  熄屏下线期间用户打开大核时 cpu4-7 可能还下线着 → 直接写 cpu8 会 `EAGAIN`，
+  大核"打不开"。现在先把 cpu4 拉起来、再带 3 次重试；失败会提示看
+  `dmesg | grep a72-preflight`。
+
+**实测（A 机，脚本逐项验证）**
+
+| 场景 | 结果 |
+| --- | --- |
+| `a72=1` 时 park→restore | `online=0-3` → `0-7`，**8/9 保持下线** ✓ |
+| `STATE` 被删后 restore | 什么都不做（不把 4-9 拉起来）✓ |
+| 正常 park→restore（4-9） | `0-9` 回来；policy4/8 的 `scaling_max_freq` 直接就是 **1495000**（headroom 的 QoS 还在，不是 `apply` 给的 2587） |
+| 下线状态下 `gemini-config nonint do_a72 0` | 先上 cpu4，再上 cpu8/9 → `online=0-4,8-9`（5-7 等亮屏恢复）✓ |
+
+**为什么 `scaling_max_freq` 还能是 1495**：`battery-headroom` 在模块加载时
+`cpufreq_cpu_get()` 拿了 policy 引用，cpu 下线**不会销毁** policy 对象，
+所以 `freq_qos` 的 MAX 约束仍然挂在同一个 policy 上；重新上线时
+`cpufreq_policy_online` 先把它拉到"未列出的初始频率 845 MHz"，随后 QoS 立刻压到
+headroom 的值。`gemini-power-guard` 按 **policy 路径**（`policy8`）合并 base，
+A72 上下线一次不会把它的上限搞混（源码注释里就是为这个写的）。
+
+**其它不需要动的写入者**（逐一查过 `/sys/devices/system/cpu/*/online` 的写入点）：
+`gemini-deep-suspend` 只上线自己下线过的那几个（`A72_OFF` 列表）；
+`gemini-suspend`（s2idle）不热插拔；`gemini-config` 的 `do_a72` 就是用户意图本身；
+`gemini-health`/`gemini-config` 里的 `online` 只是显示。
