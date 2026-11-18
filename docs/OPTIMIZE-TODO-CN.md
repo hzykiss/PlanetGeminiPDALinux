@@ -2518,9 +2518,14 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   后等于 no-op**，因为 `AUXADC_ADC21` 在我们这颗 PMIC 上读到 3.62 V 而电池 4.29 V）；
   `gemini-camera` 支持 sensor 控制（`--gain/--exposure/--red/--blue/--flip/--test-pattern`）
    + 默认自动增益；`gemini-battery` 打印 headroom 与 cpufreq 上限。
-- **摄像头实测事实**：`exposure` 完全无效（6 与 2066 帧亮度 59.3 / 60.3），`analogue_gain` 有效
-  （0→240 亮度 43.0→78.3），`test_pattern` 有效。要让曝光可控得先搞清 hi556 在该模式下的
-  曝光寄存器（可能要 vendor 3A 或者 `HI556_REG_EXPO_*` 的从属寄存器），属独立课题。
+- **摄像头实测事实（2026-11-19 更正）**：`analogue_gain` 有效（0→240 亮度 43.0→78.3）、
+  `test_pattern` 有效；`exposure` 的"完全无效"结论**已被推翻为测量问题** —— 之前两次都是对着
+  一块**全黑的画面**量的（mean 64/1023 = 黑电平、std 0.7，镜头被遮住/设备朝下）。
+  2026-11-19 用 `i2ctransfer` 直读 sensor 寄存器证明**写入确实落到了芯片**：
+  `exposure=6/500/2066` → `reg 0x0074 = 0x0006/0x01f4/0x0812`（与设置值逐位一致）。
+  同一黑画面下 `max` 也从 74 涨到 101（亮斑积分时间变长），只是 mean 被黑电平掩盖。
+  **结论待补**：需要一次有光的场景（屏幕朝上/开灯）复测 mean 是否随曝光变化；
+  若仍不变，再看 0x0224（读数 0x07a8）与 0x0202（0x0a30）这两处在 HDR/DCG 模式下的角色。
 - **能量模型标定（dynamic-power-coefficient 240/490）没能做成**：充电器在线时电池电流≈0，
   CPU 电流不出现在 `battery/current_now`。**标定必须拔掉 USB 线跑**，脚本
   `/tmp/emcal.sh` 的思路（每簇 taskset + 固定 min=max freq + 量功率）已写进文档。
