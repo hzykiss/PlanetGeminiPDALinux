@@ -512,7 +512,7 @@ U 盘/U 盘 exFAT 挂载不需要额外装东西。
 | --- | --- |
 | cpuidle / SODI / DeepIdle | PSCI 深睡要 SPM 程序；试 vendor `0x0010000` **直接挂死**（`docs/CPUIDLE-CN.md`）。s2idle 已可用（`gemini-suspend`），但 `mem`/SODI 还没打通；SPM mem 驱动已进仓库（0107），当前卡在 A72 热插拔 + i2c-7/DVFSP（见 §38/§41），不是 PCM |
 | DPMS 息屏 | 面板驱动 DSI generic write 在 CRTC 重编程后不返回，改它要动 mtk-drm，风险大于收益；用 `gemini-idle-dim` 只关背光替代（见 §40） |
-| 500 MHz VDEC / 零拷贝 MM21 | 442 MHz 已到 77 fps；500 MHz 要抬 MMDVFS Vcore（风险），零拷贝要等下接 MDP/VPP 硬件去瓦片（见 §36.3） |
+| 500 MHz VDEC / 零拷贝 MM21 | **已结案（不适用）**：500 MHz 实测解码即挂死（没有 MMDVFS 抬 Vcore），442 MHz 是天花板；MT6797 无 MDP/VPP 去瓦片单元、v4l2-m2m 串行 1 帧在飞，零拷贝无路可走。已加 `MVDEC_SAFE_MAX_MHZ=442` 护栏（见 PROGRESS「第 3 项」） |
 
 ## 13. ✅ WiFi 每次重启换 IP（2026-11-07 14:4x，已修并进镜像）
 
@@ -2258,7 +2258,7 @@ A/B 都还是 KDE 镜像；`gemini-audit` 旧版把 camera/GNSS/FM 一律列成
 | P1 | **X11 会话** | Xorg 在 `mtk_dsi_host_transfer()` 的 DSI generic write 里卡住（CRTC 重编程后不返回），只能 Wayland | 要支持 X11 得改 mtk-drm 的 DSI 命令路径；当前不做 | 高 |
 | P1 | **键盘行中断 / 扫描开销** | 0049 已把轮询从固定 20 ms 改成空闲 100 ms（i2c ~2900/s → 630–950/s）；EINT10 行中断模式有 `pinctrl-aw9523` regmap 竞态幽灵键 | 想再降一个数量级得改成“整字节读行线”并让 aw9523 的地址/数据两段成为 adapter 级原子事务；否则保持轮询 | 中高：改输入驱动，需真人按键验收 |
 | P2 | **FM 九个频点** | 90.9–91.2、103.8–104.2 MHz 驱动拒绝（要切 64 MHz 公共 SPI 时钟），其余频点/立体声/RDS/软件回环正常 | 实现 64 MHz SPI 时钟切换后再测；否则在 UI 里明确提示 | 低 |
-| P2 | **VDEC 500 MHz / 零拷贝** | 442 MHz 已 77 fps；500 MHz 要抬 MMDVFS Vcore（有 `JOB_BUS_FAULT`/帧时间翻倍风险）；零拷贝 MM21 只有接 MDP/VPP 硬件去瓦片才划算 | 先量 500 MHz 的稳定性/收益；否则保持 442 | 中 |
+| P2 | ~~VDEC 500 MHz / 零拷贝~~ | **已结案（2026-11-18 实测）**：500 MHz 解码即整机挂死（无 MMDVFS），442 MHz = 78-84 fps 是天花板；MT6797 无硬件去瓦片、m2m 串行 | 保持 442，已加护栏 | ✅ |
 | P2 | **开机 13.4 s 再优化** | 见 41.1 blame；`dev-mmcblk0p29` 2.5 s + udev-trigger 1.6 s 是 30 个分区冷插拔；startplasma→KWin 仍有 ~4 s；面板 systemtray 第一帧 8–12 s | 可把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq` 移到 graphical.target 后（省 4–5 s，但桌面头一秒用默认频率）；分区/udev 收益小、风险高 | 低 |
 | P2 | **内存** | A 当前已用 1638/2049 MB（约 44%，比历史 34% 高，含测试/服务）；stock KDE 稳定态约 1.25–1.3 GB；plasmashell 仍有 ~32 MB/h 缓慢增长 | 已做 CJK 裁剪、mem-tune、门户/托盘取舍；再往下只能砍 xdg portals/systemtray 或换轻 shell（需用户点头）；可加 plasmashell 定期重启守卫 | 低 |
 | P2 | **NextKDE 专项** | 见 `docs/TODO-CN.md`：quickshell 空闲 ~4.8%、音频栈 ~3.4%、sugov ~3.5%、shell 定时器；仅 NextKDE 镜像相关 | 若继续维护 NextKDE：逐定时器 A/B，控制中心/glass/window-bridge 三个上游补丁 | 低（默认 KDE 不受影响） |
@@ -2425,7 +2425,7 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 ### 43.3 P2（性能/省电余量，收益递减）
 
 12. FM 九个频点（90.9–91.2、103.8–104.2 MHz）需要切 64 MHz 公共 SPI 时钟。
-13. VDEC 500 MHz 需要抬 MMDVFS Vcore（目前 442 MHz，1080p 硬解 77 fps）。
+13. ~~VDEC 500 MHz~~：实测 500 MHz 解码即挂死（缺 MMDVFS），442 MHz（1080p 78-84 fps）就是天花板，已加 `MVDEC_SAFE_MAX_MHZ` 护栏。
 14. 开机 13.4 s 再挤 4-5 s：把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq`
     挪到 `graphical.target` 之后（代价是头一秒用默认频率）。
 15. 内存：plasmashell 仍以 ~30 MB/h 速度长（`gemini-mem-tune` 每 30 min 回收一次）。

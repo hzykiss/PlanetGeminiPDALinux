@@ -4264,3 +4264,53 @@ A72 上下线一次不会把它的上限搞混（源码注释里就是为这个�
 `gemini-deep-suspend` 只上线自己下线过的那几个（`A72_OFF` 列表）；
 `gemini-suspend`（s2idle）不热插拔；`gemini-config` 的 `do_a72` 就是用户意图本身；
 `gemini-health`/`gemini-config` 里的 `online` 只是显示。
+
+## 2026-11-18 下午：第 3 项 —— VDEC 500 MHz / 零拷贝，结论是"都不做，且加护栏"
+
+### 3.1 500 MHz：PLL 能编程，但解码第一帧就把整机挂死（实测两次）
+
+`mt6797-vdec` 本来就有 `clk_mhz` / `max_clk_mhz` 两个模块参数（不刷设备树就能试主频）。
+A 机实测：
+
+| 配置 | 时钟读回 | 结果 |
+| --- | --- | --- |
+| 设备树（442 MHz） | 442 MHz | 1080p H.264 300 帧 **77.2 / 81.3 / 83.6 / 78.5 / 81.9 fps**（五次，含冷/热） |
+| `modprobe mt6797-vdec clk_mhz=500 max_clk_mhz=600` | **500 MHz**（日志 `vdec clock 499999064 Hz`），PLL 接受 | 解码刚开始 → **ssh 立刻 reset，整机挂死**，`journalctl -b-1 -k` 停在挂死前一行、`pstore` 只有上一次开机的 7 s 内容（**无 Oops/panic，纯总线挂死**），靠 mtk-wdt 31 s 复位 |
+
+也就是说：**限制不在时钟树**（vdecpll 到 500/600 MHz 都能编程），而在 Vcore ——
+厂商抬 VDEC 频率时同时用 **MMDVFS** 抬 Vcore，我们的内核树里**没有 MMDVFS**
+（`grep -rn mmdvfs sources/linux-gemini/drivers` 零命中）。所以 442 MHz 就是这台机器的天花板。
+
+**新增护栏**（`mt6797-vdec-core.c`）：`MVDEC_SAFE_MAX_MHZ 442`，`max_clk_mhz` 超过它只告警并夹回，
+`clk_mhz` 也先夹到 `max_clk_mhz`。实测 `modprobe ... clk_mhz=500 max_clk_mhz=700`：
+
+```
+mt6797-vdec 16020000.video-decoder: max_clk_mhz=700 超过安全上限 442 MHz（500 MHz 解码会挂死，需要 MMDVFS 抬 Vcore），按 442 MHz 处理
+mt6797-vdec 16020000.video-decoder: registered as /dev/video1, vdec clock 442000000 Hz
+```
+解码照常 78.5 / 81.9 fps。
+
+### 3.2 零拷贝：这台 SoC 没有硬件去瓦片单元，v4l2-m2m 也不让流水
+
+- 硬件：`drivers/media/platform/mediatek/` 里的 `mdp` 只支持 MT8173，`mdp3` 的 compatible 全是
+  **MT8183/8188/8195**（`grep 6797` 零命中）。MT6797 没有 MDP/VPP 这类"读瓦片写线性"的块。
+- 所以 MM21 → NV12 只能 CPU 去瓦片；`libva-v4l2_request` 的 0007 补丁已经把它放到**后台线程**
+  （1080p 4.7 ms/帧，不占解码关键路径），`LIBVA_V4L2_REQUEST_MM21_EXPORT=1` 能零拷贝导出带瓦片的
+  MM21，但下游（mpv/KWin/ffmpeg）没人认这个 modifier。
+- 驱动侧也不可能"多帧在飞"：`mvdec_device_run()` 走标准 `v4l2_m2m`，框架在
+  `mvdec_job_done()`（也就是硬件中断）之后才调度下一帧，**同一 context 只能 1 帧在飞**。
+  想重叠就得改 m2m 框架或多 context 共享硬件 —— 对单条码流没有意义。
+- 结论：**77-84 fps（1080p）就是这台机器的硬解上限**，实时播放（30-60 fps）绰绰有余，
+  再往上只在 >60 fps 素材下才有意义。这一项按"不适用"结案。
+
+### 3.3 顺手踩到的构建坑：单模块 `make <dir>/` 会把 Module.symvers 写残
+
+`make -C sources/linux-gemini O=… ARCH=arm64 LLVM=1 drivers/media/platform/mediatek/mt6797-vdec/`
+看起来"编了"（日志有 `LD [M] mt6797-vdec.o`），实际上 ① 编的是**内建**的 `.o`，`.ko` 时间戳没变；
+② 它跑了一次 `MODPOST Module.symvers`，把 `out-gemini/kernel/Module.symvers` **整个覆盖**成
+"只有这次涉及到的符号"（13037 行，但 `v4l2_m2m_init` 之类全没了），之后
+`make … mt6797-vdec.ko` 会报 `symbol 'v4l2_m2m_init' undefined!`。
+
+正确姿势：**要么直接给 `.ko` 目标**（`make … drivers/…/foo.ko`），要么先跑一次
+`make … -j8 modules`（20 s，会重新 modpost 全树）把 `Module.symvers` 修回来，再编单模块。
+判据：`grep -c v4l2_m2m_init out-gemini/kernel/Module.symvers` 应该是 1。
