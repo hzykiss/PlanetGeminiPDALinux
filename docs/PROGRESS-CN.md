@@ -4498,3 +4498,109 @@ PipeWire 直接拒绝 → ffmpeg 退出，只剩 arecord，**用户听到的是�
 自 bind 会把这些子挂载盖掉，chroot 里的 `/dev/null` 变回普通空文件，表现是
 `makepkg: /dev/null: Permission denied` 和 `Failed to create the directory $BUILDDIR`。
 另外 `SRCDEST` 目录也要 `chown gemini`，否则 makepkg 直接拒绝。
+
+## 2026-11-18 晚：构建提速 + 压缩包改成"只在明确要求时打"
+
+用户的两条要求：**优化构建速度**；**刷机压缩包不要每次都打**（压缩慢、也暂时没用）。
+
+### 1) 压缩包：默认一律不打
+
+`make rootfs-kde` / `rootfs-<flavour>` 从来不会产出 zip（zip 只在
+`make arch-x25-spflash[-nextkde]` / `make spflash` 里，脚本 `scripts/78/79`）。
+这次把这一点写进 `make help`、README，并在 `scripts/72-pack-rootfs.sh` 里顺手
+**默认不再生成 1.5 GB 的 `gemini-rootfs.tar.zst`** —— 它只有两个用途：
+刷机 zip（现在不打）和"增量构建的起点缓存"。新规则：
+
+| 情况 | tar.zst |
+| --- | --- |
+| 全量构建（`FULL=1`，会刷新增量缓存） | 生成 |
+| `MAKE_TARBALL=1` | 生成 |
+| 增量构建（默认） | **跳过**（省 34 s + 1.5 GB 写盘） |
+
+### 2) 默认增量构建（`FULL=1` 强制全量）
+
+以前每次 `make rootfs-kde` 都是全量：`pacman -Syu` + 装 851 个包（qemu 里 24 分钟）。
+现在 `scripts/60-rootfs.sh` 会先算"构建输入哈希"（kver + desktop + `desktops/*.sh`
++ `build.sh` + `lib.sh` 内容，与 `build.sh:build_inputs_hash()` 完全一致），
+和 `out-gemini/cache/rootfs-base-<flavour>.meta` 对上就**自动走增量**
+（`REUSE=1`），对不上（改了包列表/桌面脚本/构建脚本/内核版本）就自动全量。
+`FULL=1` 或 `REUSE=0` 强制全量；`ROOTFS_REUSE_FORCE=1` 是"只改了注释"时的强制复用。
+
+增量构建不会 `pacman -Syu`（这是它的本质），日志里会明确写出来，
+提示"要最新软件包就 FULL=1"。
+
+### 3) yay 的包搬到宿主预制（AUR 不通也能装）
+
+以前 stage 8 在容器里 `git clone aur.archlinux.org/yay-bin` + `makepkg`：
+本机代理经常把 AUR 掐断（`TLS connect error: unexpected eof`），于是**镜像悄悄少装
+yay+pi**，只能在构建后用容器补（2026-11-18 下午就补了一次）。现在：
+
+- `tools/build-yay-pkg.sh`：宿主上从 GitHub release 下 yay 的预编译二进制
+  （sha256 必须等于 AUR `yay-bin` 的 PKGBUILD），再用 bsdtar + zstd 打成
+  `out-gemini/cache/pkgs/yay-bin-<ver>-1-aarch64.pkg.tar.zst`（**0.5 s**，
+  不需要 makepkg、不需要 arm64、不需要 qemu）。`.PKGINFO`/`.MTREE` 都写全，
+  所以 `pacman -Qkk yay-bin` 干净（实测 `3 total files, 0 altered files`）。
+- `build.sh` stage 8 见到这个包就 `pacman -U`（几秒）；没有才退回老的
+  clone+makepkg，失败仍然只告警。
+
+### 4) pi 由宿主 npm 装（qemu 里 200 s → 宿主 20 s）
+
+`npm install -g` 在 arm64/qemu 里要 200 s 以上，因为跑的是模拟的 node。
+pi 的预编译原生模块随包发（`linux-arm64` 那份在 `pi-tui/native/linux/prebuilds/` 里），
+所以 **x86 宿主装出来的树在设备上能用**。现在 `60-rootfs.sh` 在容器结束后
+用宿主 npm 装到 `$ROOTFS_DIR/usr`（`--no-audit --no-fund --cache out-gemini/cache/npm`），
+实测 **20.7 s**；容器里的 stage 8 收到 `HOST_INSTALL_PI=1` 就跳过 npm。
+装出来的结构与原来完全一样（`usr/bin/pi` → `../lib/node_modules/.../cli.js`）。
+
+### 5) 两处"在 qemu 里干重复活"的清理
+
+- **setid 校验**：stage 10 以前在容器里把 851 个 `mtree` 解压两遍、逐文件 `stat`
+  再比一遍（qemu 下要一两分钟），而打包侧 `tools/fix-rootfs-ownership.sh` 会在**原生**
+  x86 容器里做同样的事、`tools/check-image-ownership.sh` 还会验镜像里的 inode。
+  容器侧只留"套一遍 mode"的保底（几秒），校验交给打包侧。
+- **trim_junk**（locale/man/info/doc/Oxygen 图标/AppStream，约 780 MiB、几十万个文件）：
+  从容器搬到 `scripts/72-pack-rootfs.sh`，原生几秒；`ROOTFS_PACK=container`
+  的回退路径仍然在容器里做（保留函数）。
+
+### 6) 顺手抓到并修掉的两个真 bug
+
+- **powerlevel10k 的 clone 在 qemu 里要 ~20 分钟**：全量构建的 shell extras 阶段实测
+  **1242 s**（上一次 663 s），几乎全是 `git clone https://github.com/romkatv/powerlevel10k`
+  —— qemu 里 git 慢得离谱。现在 `60-rootfs.sh` 在**宿主**克隆一次（钉提交
+  `d05a1b0`，`out-gemini/cache/p10k`，4.3 MB，2.9 s）并只读挂进容器，chroot 里只做
+  文件拷贝（41 s）。
+- **`PACK_ON_HOST=1` 时容器在"把树交还宿主用户"的 chown 之前就 `exit 0`**：于是树留在
+  root 名下，宿主侧后续步骤（这次新加的宿主 npm 装 pi）直接
+  `EACCES: mkdir .../node_modules/@earendil-works`。已把 chown（+setid 补回）段移到
+  `exit 0` 之前；真正的 root:root 与 setid 仍由打包时的
+  `tools/fix-rootfs-ownership.sh` 统一校正。
+
+### 实测（A 机，2026-11-18 一天内连续几次全量/增量）
+
+| 场景 | 今早 | 现在 | 省 |
+| --- | --- | --- | --- |
+| 全量 `make rootfs-kde` | 51m10s | **30m08s** | **-21 min（-41%）** |
+| 增量（默认，基线一致时） | ~12 min（手动 `REUSE=1` 8m22s） | **5m59s** | -6 min |
+| 只重打镜像 `make rootfs-repack` | 1m24s | 1m26s | —（现在顺带做 trim） |
+
+全量构建的阶段耗时对比（qemu 容器内）：
+
+| 阶段 | 之前 | 现在 |
+| --- | --- | --- |
+| pacman 装 851 个包 | 1452 s | 1257 s（**qemu 的物理下限**，已无优化空间） |
+| TouchpadEmulator + FM/C 工具（chroot 编译） | 128 s | 101 s |
+| yay-bin + pi | 239 s | **24 s**（yay 用宿主预制包；pi 挪到宿主 npm） |
+| shell extras（zsh/p10k/字体） | 663–1242 s | **41 s**（宿主克隆 p10k） |
+| 清理 setid / 伪文件系统 | 315 s | **139 s**（去掉重复 mtree 校验；trim 挪到打包侧） |
+| 容器合计 | 2905 s | **1661 s** |
+| 宿主 npm 装 pi | （在容器里，~200 s） | **6 s** |
+| 原生打包（trim + mke2fs + tar） | 162 s | **140 s** |
+
+判据：`make manifest-check` / `make manifest-check-rootfs` 都是一致 ✓
+（yay-bin 13.1.0-1 在 pacman 数据库里、pi 1.5.2 在 `/usr/lib/node_modules/`、
+p10k 主题与 `.p10k.zsh` 都在），镜像 `gemini-rootfs-kde.img` 6.0 GiB。
+
+**还能再快的只剩两件事**（都写在这里免得以后重复评估）：
+① pacman 在 qemu 里装 851 个包 ~21 分钟 —— 要么宿主机原生 `pacman --root`，
+   要么接受；② TouchpadEmulator/FM/C 工具在 chroot 里编译 ~100 s，可以改用宿主
+clang + rootfs sysroot 交叉编译（NextKDE 已经是这么做的），预计省 80 s。

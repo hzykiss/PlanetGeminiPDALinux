@@ -33,8 +33,70 @@ OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 	die "没有桌面脚本 scripts/rootfs/desktops/${DESKTOP:-none}.sh（可用：$(ls scripts/rootfs/desktops | sed 's/\.sh$//' | grep -v common | tr '\n' ' ')）"
 
 : "${ROOTFS_SIZE_MB:=6144}"   # 与 scripts/rootfs/lib.sh 保持一致
+
+# 默认走增量：只要"上次全量构建的基线缓存"与本次构建输入完全一致，就复用
+# （跳过 pacman -Syu / 装包 / TouchpadEmulator / yay+pi，全量 26-51 min → 4-12 min）。
+# 判据与 scripts/rootfs/build.sh 的 build_inputs_hash() 完全一致：
+#   kver + desktop + 所有 desktops/*.sh + build.sh + lib.sh 的内容哈希。
+# 任何一项变了（包列表、桌面脚本、构建脚本、内核版本）就自动全量，不会拿旧树凑。
+#   make rootfs-kde FULL=1   # 强制全量（要最新软件包时用）
+#   make rootfs-kde REUSE=0  # 同上（显式关掉增量）
+if [ -z "${REUSE:-}" ] && [ "${FULL:-0}" != 1 ]; then
+	_base="$OUT_DIR/cache/rootfs-base-${DESKTOP:-none}.tar.zst"
+	_meta="$OUT_DIR/cache/rootfs-base-${DESKTOP:-none}.meta"
+	if [ -s "$_base" ] && [ -s "$_meta" ]; then
+		_want="$( { echo "kver $KVER"; echo "desktop ${DESKTOP:-none}"
+		            cat scripts/rootfs/desktops/*.sh
+		            cat scripts/rootfs/build.sh scripts/rootfs/lib.sh; } |
+		          sha256sum | cut -d' ' -f1 )"
+		if [ "$_want" = "$(cat "$_meta")" ]; then
+			REUSE=1
+			log "默认增量构建：复用基线 $(du -h "$_base" | cut -f1)（$(date -r "$_meta" '+%m-%d %H:%M') 的全量产物）；要全量请 FULL=1"
+			log "注意：增量构建不会 pacman -Syu，软件包停在那次全量的版本"
+		else
+			log "基线缓存与当前构建输入不一致（包列表/桌面脚本/构建脚本/内核版本变了）→ 自动全量构建"
+		fi
+	fi
+fi
 if [ "${ROOTFS_REUSE:-${REUSE:-0}}" = 1 ]; then
 	log "增量构建：复用 $OUT_DIR/cache/rootfs-base-${DESKTOP:-none}.tar.zst（跳过 pacman 装包 / TouchpadEmulator / yay+pi）"
+fi
+
+# yay 的 pacman 包在宿主上预制（tools/build-yay-pkg.sh，0.5 s；从 GitHub release 下
+# 预编译二进制，不走 AUR clone、不用 qemu）。镜像里的 stage 8 直接 pacman -U，
+# 这样"宿主连不上 AUR → 镜像悄悄少装 yay+pi"就不再见。
+# powerlevel10k 在容器里 `git clone` 要十几分钟（qemu 里 git 很慢，2026-11-18 实测
+# shell extras 阶段 1242 s，几乎全在这里）。宿主上克隆一次（钉提交），容器只做
+# 文件拷贝（emu 下几千个文件约十几秒）。
+P10K_MOUNT=""
+P10K_SHA="d05a1b00f9a61f9578bf9dc19b8451942dde8734"
+if [ "${GEMINI_SHELL_EXTRAS:-1}" = 1 ]; then
+	p10k="$PWD/$OUT_DIR/cache/p10k"
+	if [ ! -d "$p10k/.git" ]; then
+		log "powerlevel10k：宿主克隆（一次即可，$P10K_SHA）"
+		rm -rf "$p10k"
+		git clone -q --filter=blob:none https://github.com/romkatv/powerlevel10k "$p10k" 2>/dev/null || true
+	fi
+	if [ -d "$p10k/.git" ]; then
+		git -C "$p10k" cat-file -e "$P10K_SHA^{commit}" 2>/dev/null || \
+			git -C "$p10k" fetch -q origin 2>/dev/null || true
+		if git -C "$p10k" checkout -q "$P10K_SHA" 2>/dev/null; then
+			P10K_MOUNT="-v $p10k:/p10k-src:ro"
+		else
+			warn "powerlevel10k 检出 $P10K_SHA 失败，容器里会走老路 clone"
+		fi
+	else
+		warn "powerlevel10k 宿主克隆失败（没网？），容器里会走老路 clone"
+	fi
+fi
+
+PKGCACHE_MOUNT=""
+if [ "${SKIP_YAY:-0}" != 1 ]; then
+	if bash "$PWD/tools/build-yay-pkg.sh" >/dev/null 2>&1; then
+		PKGCACHE_MOUNT="-v $PWD/$OUT_DIR/cache/pkgs:/pkgcache:ro"
+	else
+		log "yay 包预制失败（GitHub 也不通？）——stage 8 会退回 AUR 老路"
+	fi
 fi
 log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
@@ -123,6 +185,7 @@ docker run --rm --privileged --platform linux/arm64 \
 	-e PACK_ON_HOST="$([ "${ROOTFS_PACK:-host}" = container ] && echo 0 || echo 1)" \
 	-e ROOTFS_REUSE_FORCE="${ROOTFS_REUSE_FORCE:-0}" \
 	-e PI_API_KEY_ENV="${PI_API_KEY_ENV:-DEEPSEEK_API_KEY}" \
+	-e HOST_INSTALL_PI="${HOST_INSTALL_PI:-1}" \
 	-e TARBALL_NAME="$(basename "$TARBALL")" \
 	-v "$PWD/$OUT_DIR:/out" \
 	-v "$PWD/$OVERLAY_DIR:/overlay:ro" \
@@ -135,10 +198,31 @@ docker run --rm --privileged --platform linux/arm64 \
 	-v "$PWD/scripts/lib-progress.sh:/lib-progress.sh:ro" \
 	-v "$HOME/.pi/agent/.secrets/pi:/secrets/pi:ro" \
 	${GNSS_MOUNT} ${GNSS_ENV} ${FM_MOUNT} ${FM_ENV} ${WIFI_MOUNT} ${VAPKG_MOUNT} \
+	${PKGCACHE_MOUNT} ${P10K_MOUNT} \
 	"$DOCKER_ARM_IMAGE" /bin/bash /inner.sh
 _rc=$?
 beat_stop
 [ "$_rc" = 0 ] || die "rootfs 构建失败（退出码 $_rc）"
+
+# pi 由宿主 npm 装：qemu 里 `npm install -g` 要 200 s 以上，宿主上十几秒（node 是
+# 原生的）。pi 的预编译原生模块对不同平台都随包发（linux-arm64 那份就在里面），
+# 所以 x86 宿主装出来的树在 arm64 设备上能用。
+if [ "${HOST_INSTALL_PI:-1}" = 1 ] && [ ! -x "$ROOTFS_DIR/usr/bin/pi" ]; then
+	stage "宿主安装 pi（npm，原生 node，比 qemu 里快一个数量级）"
+	beat_start "npm install pi"
+	mkdir -p "$OUT_DIR/cache/npm"
+	if npm install -g --prefix "$ROOTFS_DIR/usr" \
+		--no-audit --no-fund --loglevel=error \
+		--cache "$PWD/$OUT_DIR/cache/npm" \
+		@earendil-works/pi-coding-agent >>"$OUT_DIR/pi-npm.log" 2>&1; then
+		log "pi: $(readlink -f "$ROOTFS_DIR/usr/bin/pi" 2>/dev/null | sed "s|$ROOTFS_DIR||") 已装入镜像"
+	else
+		warn "宿主 npm 装 pi 失败（日志 $OUT_DIR/pi-npm.log）；镜像里没有 pi"
+	fi
+	beat_stop
+elif [ "${HOST_INSTALL_PI:-1}" = 1 ]; then
+	log "pi 已在树里（增量构建的基线自带），跳过宿主 npm"
+fi
 
 # 打包（mke2fs + tar.zst）默认在原生 x86_64 容器里做：同样一棵树，qemu 里 371 s，
 # 宿主原生 ~70 s。ROOTFS_PACK=container 时容器内已经打好了，这里跳过。

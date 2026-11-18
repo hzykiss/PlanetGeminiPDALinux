@@ -60,6 +60,10 @@ make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB �
 make bootimg-gemini       # → out-gemini/gemini-boot.img
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
 make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland / xfce / nextkde）
+                          #   默认「增量」：上次全量产物与本次输入一致时 ~6 分钟；
+                          #   要最新软件包/改了包列表就 make rootfs-kde FULL=1（~30 分钟）
+# 刷机压缩包是**可选**的，默认构建不会打（压缩 6 GiB 要几分钟，而且日常刷机
+# 用的是 scripts/81-spft-flash.sh 直接写分区，不需要 zip）：
 make arch-x25-spflash     # → out-gemini/gemini-archlinux-x25-wifi-spflash.zip
                           #   ⚠️ 该目标把 p29 缩到 P29_SIZE=3G，而现在的 rootfs 已用约 4.7 GB，
                           #   要出包得先 P29_SIZE=5G（日常直接用 rootfs 镜像刷机，不必打包）

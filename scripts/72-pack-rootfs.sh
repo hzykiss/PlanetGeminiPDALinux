@@ -24,6 +24,19 @@ source "$(dirname "$0")/lib.sh"
 ensure_dirs
 
 : "${ROOTFS_SIZE_MB:=6144}"
+# tar.zst 只有两个用途：打包成刷机 zip（scripts/70/79）和"增量构建的起点缓存"。
+# 默认不再每次都压（1.5 GB，34 s 纯浪费）：
+#   * 全量构建（ROOTFS_UPDATE_BASE=1）要刷新缓存 → 压；
+#   * MAKE_TARBALL=1 显式要 → 压；
+#   * 其它情况（REUSE 构建）→ 跳过，需要时 make tar 或 MAKE_TARBALL=1。
+: "${MAKE_TARBALL:=0}"
+if [ -z "${SKIP_TAR:-}" ]; then
+	if [ "$MAKE_TARBALL" = 1 ] || [ "${ROOTFS_UPDATE_BASE:-0}" = 1 ]; then
+		SKIP_TAR=0
+	else
+		SKIP_TAR=1
+	fi
+fi
 : "${ROOTFS_PACKER_IMAGE:=gemini-packer:latest}"
 [ -d "$ROOTFS_DIR/etc" ] || die "$ROOTFS_DIR 不存在；先跑 make rootfs-*"
 
@@ -71,6 +84,7 @@ docker run --rm --privileged --platform linux/amd64 -i \
 	-e ROOTFS_SUBDIR="$(basename "$ROOTFS_DIR")" \
 	-e HOST_UID="${SUDO_UID:-$(id -u)}" -e HOST_GID="${SUDO_GID:-$(id -g)}" \
 	-e SKIP_TAR="${SKIP_TAR:-0}" \
+	-e SKIP_TRIM="${SKIP_TRIM:-0}" \
 	-v "$PWD/$OUT_DIR:/out" \
 	-v "$PWD/tools:/tools:ro" \
 	"$ROOTFS_PACKER_IMAGE" bash -s <<'EOS'
@@ -93,6 +107,26 @@ else
 	# 退一步也要挡住最要命的一类：setuid 位丢了
 	bad=$(find "$tree/usr/bin" -maxdepth 1 -name unix_chkpwd -printf '%m\n' 2>/dev/null)
 	case "$bad" in 6755) : ;; *) echo "[pack] ERROR: unix_chkpwd 不是 6755（实际 ${bad:-缺}）" >&2; exit 1 ;; esac
+fi
+
+# 1c. "装机包自带但用不到"的裁剪（locale/man/info/doc/Oxygen 图标/AppStream，
+#     2026-11-07 实测清掉 780 MiB）。以前在 arm64/qemu 容器里删这几十万个文件，
+#     光 rm 就要一两分钟；这里挪到**原生** x86 容器，几秒（2026-11-18）。
+#     cleanup 侧的 build.sh 保留同名函数与调用注释，改动时两边一起改。
+trim_junk() {
+	tree="${1:?}"
+	[ -d "$tree/usr/share/locale" ] && find "$tree/usr/share/locale" -mindepth 1 -maxdepth 1 \
+		-type d ! -name 'zh*' ! -name 'en*' -exec rm -rf {} + 2>/dev/null || true
+	for d in man info doc; do
+		[ -d "$tree/usr/share/$d" ] && find "$tree/usr/share/$d" -mindepth 1 -maxdepth 1 \
+			-exec rm -rf {} + 2>/dev/null || true
+	done
+	rm -rf "$tree/usr/share/icons/oxygen" "$tree"/usr/share/icons/Oxygen_* \
+	       "$tree/usr/share/swcatalog" 2>/dev/null || true
+	echo "[pack] trimmed: locales(除 zh/en)/man/info/doc/Oxygen 图标/AppStream"
+}
+if [ "${SKIP_TRIM:-0}" != 1 ]; then
+	trim_junk "$tree"
 fi
 
 # 2. ext4

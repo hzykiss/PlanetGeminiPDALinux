@@ -784,22 +784,48 @@ beat_stop
 stage "安装 yay-bin + pi（npm，qemu 下较慢）" 8
 beat_start "yay + pi"
 
+# in_root 会 chroot 进 $ROOT，看不到容器的 /pkgcache，先把预制的 yay 包拷进去。
+rm -rf "$ROOT/tmp/pkgcache"
+if compgen -G "/pkgcache/yay-bin-*.pkg.tar.zst" >/dev/null 2>&1; then
+	install -d "$ROOT/tmp/pkgcache"
+	cp -f /pkgcache/yay-bin-*.pkg.tar.zst "$ROOT/tmp/pkgcache/"
+fi
+
 if in_root <<'EOS'
 # 增量构建：yay 与 pi 都在就跳过（makepkg + npm，qemu 下 283 s）；
 # 下面的 ~/.pi 配置和 API key 仍然会刷新。
-[ -e /.gemini-reuse ] && [ -x /usr/bin/yay ] && [ -x /usr/bin/pi ] && exit 0
+# HOST_INSTALL_PI=1 时 pi 由宿主 npm 装（qemu 里 npm 要 200 s 以上），
+# 这时只看 yay 在不在。
+if [ "${HOST_INSTALL_PI:-0}" = 1 ]; then
+	[ -e /.gemini-reuse ] && [ -x /usr/bin/yay ] && exit 0
+else
+	[ -e /.gemini-reuse ] && [ -x /usr/bin/yay ] && [ -x /usr/bin/pi ] && exit 0
+fi
+# pi 是 node 程序，设备上要有 node（npm 一起留着，用户自己装东西方便）。
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
-	nodejs npm git base-devel >/dev/null
-# makepkg 不允许 root，而且镜像里 stock 的 nobody 账号是过期的
-# （su: 用户帐户已失效），所以用真正的用户 gemini 编译。
-rm -rf /tmp/yay-bin
-git clone -q https://aur.archlinux.org/yay-bin.git /tmp/yay-bin
-chown -R gemini:gemini /tmp/yay-bin
-su gemini -c "cd /tmp/yay-bin && makepkg -f --noconfirm --nodeps" >/dev/null
-pacman -U --noconfirm /tmp/yay-bin/*.pkg.tar.* >/dev/null
-rm -rf /tmp/yay-bin
-# npm 11+/12 去掉了 --unsafe-perm，直接装即可。
-npm install -g @earendil-works/pi-coding-agent >/dev/null
+	nodejs npm >/dev/null
+# yay：优先装宿主预制的包（tools/build-yay-pkg.sh 打的 yay-bin，AUR 通不通都无所谓）。
+# 没有那个包时退回老路（git clone AUR + makepkg），失败只告警。
+yay_pkg=$(ls /tmp/pkgcache/yay-bin-*.pkg.tar.zst 2>/dev/null | head -1)
+if [ -n "$yay_pkg" ]; then
+	pacman -U --noconfirm --disable-sandbox "$yay_pkg" >/dev/null || true
+else
+	# makepkg 不允许 root，而且镜像里 stock 的 nobody 账号是过期的
+	# （su: 用户帐户已失效），所以用真正的用户 gemini 编译。
+	pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
+		git base-devel >/dev/null 2>&1 || true
+	rm -rf /tmp/yay-bin
+	if git clone -q https://aur.archlinux.org/yay-bin.git /tmp/yay-bin 2>/dev/null; then
+		chown -R gemini:gemini /tmp/yay-bin
+		su gemini -c "cd /tmp/yay-bin && makepkg -f --noconfirm --nodeps" >/dev/null 2>&1 || true
+		pacman -U --noconfirm --disable-sandbox /tmp/yay-bin/*.pkg.tar.* >/dev/null 2>&1 || true
+		rm -rf /tmp/yay-bin
+	fi
+fi
+# npm 11+/12 去掉了 --unsafe-perm，直接装即可。宿主装（HOST_INSTALL_PI=1）时跳过。
+if [ "${HOST_INSTALL_PI:-0}" != 1 ]; then
+	npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent >/dev/null
+fi
 EOS
 then
 	install -d "$ROOT/home/gemini/.pi/agent"
@@ -835,6 +861,13 @@ if [ "${GEMINI_SHELL_EXTRAS:-1}" = 1 ]; then
 	beat_stop
 	stage "shell extras：zsh + p10k + 补全/高亮 + fastfetch + Nerd 字体" 9
 
+	# chroot 看不到容器里的 /p10k-src，先拷进树里（4.3 MB，几秒）
+	rm -rf "$ROOT/tmp/p10k-src"
+	if [ -d /p10k-src ]; then
+		install -d "$ROOT/tmp"
+		cp -a /p10k-src "$ROOT/tmp/p10k-src"
+	fi
+
 	if in_root <<'EOS'
 # 增量构建：zsh/p10k/fastfetch 都在就跳过 pacman 与 clone（模板仍在下面重写）
 [ -e /.gemini-reuse ] && [ -x /usr/bin/zsh ] && [ -d /usr/share/zsh-theme-powerlevel10k ] && exit 0
@@ -843,9 +876,15 @@ pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	zsh-completions zsh-autosuggestions zsh-syntax-highlighting \
 	bash-completion >/dev/null
 fc-cache -f >/dev/null 2>&1 || true
+# 宿主已经把 powerlevel10k 克隆好挂在 /p10k-src（qemu 里 git clone 要十几分钟）；
+# 没有就退回容器里 clone（钉提交）。
 rm -rf /tmp/p10k
-git clone -q https://github.com/romkatv/powerlevel10k /tmp/p10k
-git -C /tmp/p10k checkout -q d05a1b00f9a61f9578bf9dc19b8451942dde8734
+if [ -d /tmp/p10k-src ]; then
+	cp -a /tmp/p10k-src /tmp/p10k
+else
+	git clone -q https://github.com/romkatv/powerlevel10k /tmp/p10k
+	git -C /tmp/p10k checkout -q d05a1b00f9a61f9578bf9dc19b8451942dde8734
+fi
 rm -rf /usr/share/zsh-theme-powerlevel10k
 install -d /usr/share/zsh-theme-powerlevel10k
 cp -a /tmp/p10k/. /usr/share/zsh-theme-powerlevel10k/
@@ -940,23 +979,10 @@ if [ -d "$ROOT/var/lib/pacman/local" ]; then
 	done
 	say "re-applied setuid/setgid modes from pacman mtree"
 
-	# 校验：mtree 里每一个带 setid 的文件，树上必须一模一样。少一个都可能让某个
-	# 功能静默失效（unix_chkpwd=6755 掉了就是锁屏进不去），所以这里直接让构建失败。
-	setid_bad=$(find "$ROOT/var/lib/pacman/local" -name mtree -type f 2>/dev/null | while IFS= read -r m; do
-		gzip -dc "$m" 2>/dev/null \
-			| awk '{mode="";for(i=2;i<=NF;i++) if($i ~ /^mode=/) mode=substr($i,6); if (mode ~ /^[1-7][0-7][0-7][0-7]$/) print mode, $1}' \
-			| while read -r v_mode v_path; do
-				t="$ROOT/${v_path#./}"
-				[ -e "$t" ] || continue
-				a=$(stat -c %a "$t" 2>/dev/null)
-				[ "$a" = "$v_mode" ] || echo "${v_path#./} 应为 $v_mode 实际 ${a:-?}"
-			done
-	done)
-	if [ -n "$setid_bad" ]; then
-		printf '%s\n' "$setid_bad" | sed 's/^/  /' >&2
-		die "mtree 里有 $(printf '%s\n' "$setid_bad" | wc -l) 个 setid 文件与记录不符（见上）"
-	fi
-	say "mtree 里的 setid 文件全部与记录一致"
+	# 校验交给打包侧：tools/fix-rootfs-ownership.sh 在原生 x86 容器里从 mtree 恢复并
+	# 逐条核对 setid，tools/check-image-ownership.sh 再验镜像里的 inode。这里以前
+	# 又做一遍，等于在 qemu 里把 851 个 mtree 解压两遍 + 逐个 stat（实测一两分钟），
+	# 纯重复（2026-11-18 去掉；上面那次"套一遍 mode"只花几秒，留着保底）。
 fi
 if [ -s "$SETID_LIST" ]; then
 	while read -r mode path; do
@@ -997,8 +1023,13 @@ rm -rf "$ROOT/root/.npm" "$ROOT/root/.cache" "$ROOT/root/.zsh_history" "$ROOT/ro
 rm -rf "$ROOT"/var/cache/pacman/pkg/* 2>/dev/null || true
 say "hygiene: /run, /tmp, npm cache and pacman cache emptied"
 
-# 上面那段是构建容器卫生，这一段是"装机包自带但用不到的东西"——直接对镜像根操作
-trim_junk "$ROOT"
+# 上面那段是构建容器卫生；"装机包自带但用不到的东西"（locale/man/info/doc/Oxygen 图标/
+# AppStream，约 780 MiB）改到**打包侧**删除：scripts/72-pack-rootfs.sh 里的 trim_junk()
+# 在原生 x86 容器里几秒就完事，而在 qemu 里删这几十万个文件要一两分钟（2026-11-18）。
+# 这里的 trim_junk() 留着给 ROOTFS_PACK=container 的回退路径用。
+if [ "${PACK_ON_HOST:-0}" != 1 ]; then
+	trim_junk "$ROOT"
+fi
 
 stage "生成 ext4 镜像 + tar.zst（mke2fs，${ROOTFS_SIZE_MB} MiB）" 11
 
@@ -1006,6 +1037,20 @@ stage "生成 ext4 镜像 + tar.zst（mke2fs，${ROOTFS_SIZE_MB} MiB）" 11
 # 慢 4-5 倍（371 s vs 宿主原生 70 s，2026-11-08 实测）。默认交给
 # scripts/72-pack-rootfs.sh 在一次性的原生 alpine 容器里做；ROOTFS_PACK=container
 # 可回退到老行为（容器内打包，不需要 docker 里再起容器）。
+# 1) 把树交还给宿主用户（root->HOST_UID）。必须在 PACK_ON_HOST 的 exit 0 之前：
+#    宿主侧的后续步骤（宿主 npm 装 pi、scripts/72 打包）要以普通用户身份写这棵树，
+#    以前这里漏了，`npm install --prefix .../usr` 直接 EACCES（2026-11-18 踩到）。
+#    这次 chown 同样会清 setuid/setgid，立刻补回；真正的 root:root 与 setid 由
+#    tools/fix-rootfs-ownership.sh 在打包时统一校正。
+# 结果要让非特权宿主用户能用（也能删）。这次 chown 同样会清 setuid/setgid，立刻补回；
+# 属主由 tools/fix-rootfs-ownership.sh 在打包（scripts/71）前统一校正成 root:root。
+chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOT" 2>/dev/null || true
+if [ -s "$SETID_LIST" ]; then
+	while read -r mode path; do
+		[ -n "$mode" ] && [ -n "$path" ] && chmod "$mode" "$ROOT/$path" 2>/dev/null || true
+	done < "$SETID_LIST"
+	say "re-applied $(wc -l < "$SETID_LIST") setuid/setgid modes after the host chown"
+fi
 if [ "${PACK_ON_HOST:-0}" = 1 ]; then
 	say "打包交给宿主：scripts/72-pack-rootfs.sh（原生 x86_64 容器，mke2fs + zstd）"
 	beat_stop
@@ -1037,15 +1082,6 @@ elif [ "${ROOTFS_REUSE_FORCE:-0}" = 1 ]; then
 	say "增量构建缓存哈希已更新（复用模式，base tar 不变）"
 fi
 
-# 结果要让非特权宿主用户能用（也能删）。这次 chown 同样会清 setuid/setgid，立刻补回；
-# 属主由 tools/fix-rootfs-ownership.sh 在打包（scripts/71）前统一校正成 root:root。
-chown -R "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOT" 2>/dev/null || true
-if [ -s "$SETID_LIST" ]; then
-	while read -r mode path; do
-		[ -n "$mode" ] && [ -n "$path" ] && chmod "$mode" "$ROOT/$path" 2>/dev/null || true
-	done < "$SETID_LIST"
-	say "re-applied $(wc -l < "$SETID_LIST") setuid/setgid modes after the host chown"
-fi
 chown "${HOST_UID:-0}:${HOST_GID:-0}" "$ROOTFS_IMG" /out/gemini-rootfs.tar.zst 2>/dev/null || true
 chown -R "${HOST_UID:-0}:${HOST_GID:-0}" /out/cache/pacman-pkg /out/cache/gnupg 2>/dev/null || true
 chown "${HOST_UID:-0}:${HOST_GID:-0}" "$BASE_TAR" "$BASE_META" 2>/dev/null || true

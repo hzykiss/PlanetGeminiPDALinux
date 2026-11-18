@@ -29,17 +29,17 @@ help:
 	  "initramfs" "build the busybox initramfs (rootfs discovery + rescue shell)" \
 	  "bootimg"   "package Image.gz + padded DTB + initramfs into gemini-boot.img" \
 	  "rootfs"    "build the Arch Linux ARM rootfs and gemini-rootfs.img" \
-	  "rootfs-kde|rootfs-niri|rootfs-hyprland|rootfs-xfce|rootfs-nextkde" "rootfs with that desktop (DESKTOP=...)" \
-	  "rootfs-repack" "re-pack the existing rootfs tree into gemini-rootfs.img + tar" \
+	  "rootfs-kde|rootfs-niri|rootfs-hyprland|rootfs-xfce|rootfs-nextkde" "rootfs with that desktop (DESKTOP=...); 默认增量（基线一致时 6 分钟），FULL=1 全量" \
+	  "rootfs-repack" "re-pack the existing rootfs tree into gemini-rootfs.img（不再默认压 tar）" \
 	  "nextkde-bake" "cross-compile NextKDE into out-gemini/rootfs" \
 	  "image"     "assemble boot.img, rootfs image, SD card image and checksums" \
 	  "all"       "everything above" \
 	  "status"    "show versions, source revisions and built artifacts" \
 	  "test"      "boot the kernel + rootfs in QEMU (requires docker)" \
 	  "plan"      "inspect a scatter file: SCATTER=/path/to/scatter.txt plan" \
-	  "spflash"   "build the ready-to-flash SP Flash Tool ZIP (3 GiB rootfs)" \
+	  "spflash"   "build the ready-to-flash SP Flash Tool ZIP (3 GiB rootfs) —— 压缩包只在明确要求时打" \
 	  "kernel-gemini" "build linux-gemini 7.3.4 (WiFi/DRM/USB) for Arch" \
-	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP" \
+	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP（可选，很慢）" \
 	  "netconsole" "listen on UDP 6666 for the device netconsole (USB gadget)" \
 	  "netconsole-host" "assign the host USB-gadget /24s for devices A and B" \
 	  "clean-images" "delete built flash packages/images, keep kernel/rootfs trees" \
