@@ -8,9 +8,13 @@ DefaultDependencies=no
 After=sysinit.target systemd-udevd.service
 Before=basic.target
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-# 脚本自己等 eMMC 序列号（最多 20 s）+ 等 usb0 出现（最多 5 s）
+# Type=exec：脚本自己要等 eMMC 序列号 / 检查 carrier / 必要时重报 Type-C 角色
+# （实测 3.9 s），而它压在 basic.target 的关键链上。实测 initramfs 早在 1.25 s
+# 就已经按序列号加载好 g_ether 并枚举出 usb0，这里只是补写 modprobe 配置、
+# 处理"角色已经定成 device 但 gadget 驱动晚到"的兜底；所以让 job 在 execve
+# 就结束（2026-11-17：`systemd-analyze blame` 里它 3.9 s，是 basic.target 前
+# 最大的一段）。地址兜底由 gemini-usb-addr.timer 负责。
+Type=exec
 ExecStart=/usr/local/bin/gemini-usb-mac apply
 TimeoutStartSec=45
 [Install]

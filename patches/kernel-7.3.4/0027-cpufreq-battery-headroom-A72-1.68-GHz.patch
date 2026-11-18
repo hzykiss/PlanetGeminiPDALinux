@@ -1,0 +1,122 @@
+From df6a552f239e7f0495e4a694692ec2ae57a81ed2 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 23:34:46 +0800
+Subject: [PATCH 07/12] =?UTF-8?q?cpufreq:=20battery-headroom=20=E7=9A=84?=
+ =?UTF-8?q?=E5=85=85=E7=94=B5=E5=99=A8=E5=8A=A0=E6=88=90=E5=8A=A0=E4=B8=A4?=
+ =?UTF-8?q?=E4=B8=AA=E9=97=B8=E9=97=A8=EF=BC=8C=E6=8F=92=E7=94=B5=E6=97=B6?=
+ =?UTF-8?q?=20A72=20=E6=8F=90=E5=88=B0=201.68=20GHz?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+这个模块按「电芯还能供多少电流 + 充电器输入限流的 85% − 预留」压 CPU 上限。
+`charger=` 在 2026-11-16 被去掉过：mt6351-usb-type 会把普通 USB 口误判成 DCP、
+写 3 A 限流，预算因此虚高 2.5 A，A72 放回 2587 MHz 后编译负载几秒就把电芯拉到
+3.6 V 以下硬断电（当晚连掉 5 次）。
+
+现在把这个加成加回来，但钉两个闸门（都能用 module 参数或 sysfs 改）：
+
+- charger_max_ua（默认 1.2 A）：充电器最多只能贡献 1.2 A（×85% ≈ 1.02 A），
+  所以即使端口被谎报成 3 A 也涨不上去。实测把 input_current_limit 写 3 A，
+  headroom/预算/上限完全不变。
+- charger_floor_uv（默认 3.7 V）：电芯电压低于 3.7 V 时充电器一律不计入，
+  低电量+突发负载（正是最危险的组合）退回保守档。
+- reserve_ua / leak_pct 改成 0644，方便现场微调。
+
+A 机实测（PC 的 SDP 口、1.5 A 限流、电量 100%）：
+  不加 charger=  → 上限 1131/1092/897 MHz（A72/A53大/A53小）
+  加 charger=    → 上限 1677/1495/1391 MHz（+48%/+37%/+55%）
+  10 核满载 45 s：A72 实测跑到 1677000 kHz、最低电压 3.78 V、无复位；
+  压测前后都无 fence/HIF 错误。
+---
+ drivers/cpufreq/battery-headroom.c | 43 +++++++++++++++++++++++++++---
+ 1 file changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/cpufreq/battery-headroom.c b/drivers/cpufreq/battery-headroom.c
+index 564114706..bab03e078 100644
+--- a/drivers/cpufreq/battery-headroom.c
++++ b/drivers/cpufreq/battery-headroom.c
+@@ -42,12 +42,35 @@ static char *charger = "";
+ module_param(charger, charp, 0444);
+ MODULE_PARM_DESC(charger, "power supply whose input limit, less 15 %, adds while online");
+ 
++/*
++ * The charger's input limit is only a request: mt6351-usb-type has been seen to
++ * call a port a DCP and write 3 A while the supply behind it cannot deliver
++ * anywhere near that, and trusting it put the A72 pair back at 2.587 GHz and
++ * browned the battery out within seconds (2026-11-16).  What the port *reports*
++ * is therefore clamped here; a supply that really can deliver more can say so
++ * with charger_max_ua=.
++ */
++static unsigned int charger_max_ua = 1200000;
++module_param(charger_max_ua, uint, 0644);
++MODULE_PARM_DESC(charger_max_ua, "most the charger's input limit may add (uA, 0: no clamp)");
++
++/*
++ * ... and only while the cell itself is comfortable: the headroom model is a
++ * worst case, but a burst at a low state of charge is exactly where the terminal
++ * falls to the PMIC's cut-off.  Below this voltage the charger adds nothing, so
++ * the caps fall back to what the gauge alone allows.
++ */
++static unsigned int charger_floor_uv = 3700000;
++module_param(charger_floor_uv, uint, 0644);
++MODULE_PARM_DESC(charger_floor_uv, "battery voltage below which the charger adds nothing (uV)");
++
+ static unsigned int fallback_ua;
+ module_param(fallback_ua, uint, 0444);
+ MODULE_PARM_DESC(fallback_ua, "headroom assumed while none is reported (uA, 0: no cap)");
+ 
+ static unsigned int reserve_ua = 700000;
+-module_param(reserve_ua, uint, 0444);
++/* 0644：这两个就是"安全余量"的两个旋钮，允许运行时调（gemini-battery-headroom） */
++module_param(reserve_ua, uint, 0644);
+ MODULE_PARM_DESC(reserve_ua, "current kept for everything but the CPUs (uA)");
+ 
+ /*
+@@ -77,7 +100,7 @@ module_param(vmin_uv, uint, 0444);
+ MODULE_PARM_DESC(vmin_uv, "battery voltage the CPU current is reckoned at (uV)");
+ 
+ static unsigned int leak_pct = 30;
+-module_param(leak_pct, uint, 0444);
++module_param(leak_pct, uint, 0644);
+ MODULE_PARM_DESC(leak_pct, "margin on the energy model's power (percent)");
+ 
+ /* The headroom the caps follow, and when it last moved up. */
+@@ -160,6 +183,17 @@ static int bh_read(const char *name, enum power_supply_property prop, int *val)
+ 	return ret;
+ }
+ 
++static bool charger_above_floor(void)
++{
++	int uv;
++
++	if (!charger_floor_uv)
++		return true;
++	if (bh_read(battery, POWER_SUPPLY_PROP_VOLTAGE_NOW, &uv) || uv <= 0)
++		return false;
++	return uv >= (int)charger_floor_uv;
++}
++
+ /* Headroom in uA, or -1 for no cap. */
+ static long bh_headroom(void)
+ {
+@@ -173,12 +207,15 @@ static long bh_headroom(void)
+ 	}
+ 	if (!bh_read(charger, POWER_SUPPLY_PROP_ONLINE, &online) && online &&
+ 	    !bh_read(charger, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &limit) &&
+-	    limit > 0)
++	    limit > 0 && charger_above_floor()) {
++		if (charger_max_ua && limit > (int)charger_max_ua)
++			limit = charger_max_ua;
+ 		/*
+ 		 * The limit is drawn at the input, ahead of the charger's
+ 		 * conversion loss; count 85 % of it.
+ 		 */
+ 		headroom += limit / 100 * 85;
++	}
+ 	return headroom;
+ }
+ 
+-- 
+2.56.0
+

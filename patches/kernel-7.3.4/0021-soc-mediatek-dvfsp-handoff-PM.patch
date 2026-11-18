@@ -1,0 +1,227 @@
+From 4b506f1ecf1a31c27fc06344a88806a844fb9e34 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 12:35:41 +0800
+Subject: [PATCH 01/12] =?UTF-8?q?soc:=20mediatek:=20dvfsp-handoff:=20?=
+ =?UTF-8?q?=E4=B8=8D=E5=86=8D=E5=9B=A0=E4=B8=BA=20PM=20=E6=A0=A1=E9=AA=8C?=
+ =?UTF-8?q?=E5=A4=B1=E8=B4=A5=E8=AE=A9=E6=95=B4=E6=9C=BA=E7=9D=A1=E4=B8=8D?=
+ =?UTF-8?q?=E4=BA=86?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+B 机 2026-11-17 实测：开机几秒就合盖，第一次 s2idle 在 late validation 完成
+之前进入；挂起途中 late work 把 permission 设成 READY 并授予 terminal_grant，
+醒来时 resume_early 看到"该是 BLOCKED 却是 READY"→ -EHOSTDOWN，随即把
+permission 永久写成 FAULTED。之后每次 s2idle 的 suspend_late 都返回 -112，
+合盖整机不再休眠（黑屏醒着），WiFi/HIF 反复自愈最终 -108 fence，只能重启。
+
+- 用 suspend_blocked 记录"本轮 suspend 真的拿走了 READY 权限"，
+  resume_early 只在这种情况下做回收，避免中途授予造成的误判；
+- suspend/resume 的校验失败只记录并强制恢复 READY，不再把状态机打成
+  FAULTED（一个坏回合不该永久禁用系统休眠）；
+- late work 在挂起进行中（suspend_blocked）不再抢 READY，改由
+  resume_early 恢复权限后 kick 一次（挂起期间不排定时器唤醒 CPU）。
+---
+ drivers/soc/mediatek/mt6797-dvfsp-handoff.c | 107 +++++++++++++++++---
+ 1 file changed, 93 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/soc/mediatek/mt6797-dvfsp-handoff.c b/drivers/soc/mediatek/mt6797-dvfsp-handoff.c
+index 43ec56a63..56055e512 100644
+--- a/drivers/soc/mediatek/mt6797-dvfsp-handoff.c
++++ b/drivers/soc/mediatek/mt6797-dvfsp-handoff.c
+@@ -211,6 +211,12 @@ struct mt6797_dvfsp_handoff {
+ 	unsigned int fault_count;
+ 	atomic_t suspend_checks;
+ 	atomic_t suspend_failures;
++	/*
++	 * 本轮 suspend 是否真的把 permission 拿成 BLOCKED。resume_early 只在
++	 * 这种情况下才做回收，避免"挂起前 grant 还是 0、挂起中途 late work 才
++	 * 授予"这种竞态把状态机判成非法（2026-11-17 B 机实测）。
++	 */
++	atomic_t suspend_blocked;
+ 	atomic_t resume_checks;
+ 	atomic_t resume_failures;
+ 	atomic_t consumer_ungated_checks;
+@@ -599,6 +605,22 @@ static void mt6797_dvfsp_fault_locked(struct mt6797_dvfsp_handoff *handoff,
+ 	__mt6797_dvfsp_fault_locked(handoff, reason, true);
+ }
+ 
++/*
++ * 挂起期间 late work 会因为权限被拿成 BLOCKED 而跳过；醒来后权限已恢复，
++ * 这里补一次（避免在挂起中定时唤醒 CPU）。
++ */
++static void mt6797_dvfsp_kick_late(struct mt6797_dvfsp_handoff *handoff)
++{
++	bool need;
++
++	mutex_lock(&handoff->lock);
++	need = handoff->state == MT6797_DVFSP_PROVISIONAL &&
++	       handoff->late_state == MT6797_DVFSP_LATE_PENDING;
++	mutex_unlock(&handoff->lock);
++	if (need)
++		schedule_delayed_work(&handoff->late_work, 0);
++}
++
+ static void mt6797_dvfsp_late_work(struct work_struct *work)
+ {
+ 	struct mt6797_dvfsp_handoff *handoff =
+@@ -617,6 +639,16 @@ static void mt6797_dvfsp_late_work(struct work_struct *work)
+ 	    handoff->late_state != MT6797_DVFSP_LATE_PENDING)
+ 		goto unlock;
+ 
++	/*
++	 * 系统正在挂起（suspend_late 把权限拿成 BLOCKED）：这时**不能**把权限
++	 * 抢回 READY，否则 resume_early 会看到"该是 BLOCKED 却是 READY"并让
++	 * 整个交接失效（2026-11-17 B 机就是这么坏的）。
++	 * 这里不重排定时器（挂起期间每秒唤醒 CPU 太费电）：
++	 * resume_early 恢复权限后会调用 mt6797_dvfsp_kick_late() 补一次。
++	 */
++	if (atomic_read(&handoff->suspend_blocked))
++		goto unlock;
++
+ 	handoff->late_checks++;
+ 	mt6797_dvfsp_take_snapshot(handoff, MT6797_DVFSP_LATE);
+ 	if (!mt6797_dvfsp_snapshot_matches_an(late) ||
+@@ -772,23 +804,49 @@ static int mt6797_dvfsp_handoff_suspend_late(struct device *dev)
+ 	struct mt6797_dvfsp_snapshot *snapshot =
+ 		&handoff->samples[MT6797_DVFSP_SUSPEND];
+ 	bool valid;
++	int permission;
+ 
+ 	atomic_inc(&handoff->suspend_checks);
++	atomic_set(&handoff->suspend_blocked, 0);
++	/*
++	 * 交接还没完成（terminal_grant 为 0）时不参与，也不阻止休眠：
++	 * 否则开机 45 s 内第一次合盖就永远睡不下去。
++	 */
+ 	if (!atomic_read(&handoff->terminal_grant))
+ 		return 0;
+ 
+ 	mt6797_dvfsp_cspm_access_lock(&handoff->cspm_access);
++	permission = mt6797_dvfsp_permission(handoff);
++	if (permission != MT6797_DVFSP_PERMISSION_READY) {
++		/*
++		 * 权限不是 READY（上一轮失败后被强制恢复，或者 late work 还没
++		 * 把 READY 设回来）。**绝不能**因此拒绝系统休眠：2026-11-17
++		 * 实测 B 机一次 resume 失败就把 permission 永久写成 FAULTED，
++		 * 之后每次 s2idle 都 -EHOSTDOWN（-112），合盖整机不再睡，
++		 * 最后 WiFi 反复重下固件被 fence、只能重启。
++		 * 这里只记录并让休眠继续。
++		 */
++		atomic_inc(&handoff->suspend_failures);
++		atomic_set(&handoff->pm_fault, MT6797_DVFSP_PM_SUSPEND_INVALID);
++		mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
++		dev_warn_ratelimited(handoff->dev,
++				     "suspend: permission=%d (state=%d)，跳过 DVFSP 交接，不阻止休眠\n",
++				     permission, handoff->state);
++		return 0;
++	}
++
+ 	if (mt6797_dvfsp_change_permission(handoff,
+ 					   MT6797_DVFSP_PERMISSION_READY,
+ 					   MT6797_DVFSP_PERMISSION_BLOCKED) !=
+ 	    MT6797_DVFSP_PERMISSION_READY) {
+ 		atomic_inc(&handoff->suspend_failures);
+ 		atomic_set(&handoff->pm_fault, MT6797_DVFSP_PM_SUSPEND_INVALID);
+-		mt6797_dvfsp_set_permission(handoff,
+-					    MT6797_DVFSP_PERMISSION_FAULTED);
+ 		mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
+-		return -EHOSTDOWN;
++		dev_warn_ratelimited(handoff->dev,
++				     "suspend: READY→BLOCKED 竞争失败，不阻止休眠\n");
++		return 0;
+ 	}
++	atomic_set(&handoff->suspend_blocked, 1);
+ 
+ 	mutex_lock(&handoff->lock);
+ 	mt6797_dvfsp_read_snapshot(handoff, snapshot);
+@@ -799,10 +857,14 @@ static int mt6797_dvfsp_handoff_suspend_late(struct device *dev)
+ 		atomic_inc(&handoff->suspend_failures);
+ 		atomic_set(&handoff->pm_fault,
+ 			   MT6797_DVFSP_PM_SUSPEND_REVALIDATION);
++		/* 把权限还回去，但不把状态机打成 FAULTED，休眠照常进行 */
+ 		mt6797_dvfsp_set_permission(handoff,
+-					    MT6797_DVFSP_PERMISSION_FAULTED);
++					    MT6797_DVFSP_PERMISSION_READY);
++		atomic_set(&handoff->suspend_blocked, 0);
+ 		mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
+-		return -EIO;
++		dev_warn_ratelimited(handoff->dev,
++				     "suspend: DVFSP 快照复验失败，已恢复 READY，不阻止休眠\n");
++		return 0;
+ 	}
+ 
+ 	mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
+@@ -815,20 +877,30 @@ static int mt6797_dvfsp_handoff_resume_early(struct device *dev)
+ 	struct mt6797_dvfsp_snapshot *snapshot =
+ 		&handoff->samples[MT6797_DVFSP_RESUME];
+ 	bool valid;
++	int permission;
+ 
+ 	atomic_inc(&handoff->resume_checks);
+-	if (!atomic_read(&handoff->terminal_grant))
++	/*
++	 * 本轮 suspend_late 没有拿过 BLOCKED（grant 还是 0、或权限不是 READY
++	 * 而被跳过）→ 这里什么都不用做。以前这里只看 terminal_grant，
++	 * 于是"挂起中途 late work 才授予"会让它误判成非法并永久 FAULTED。
++	 */
++	if (!atomic_xchg(&handoff->suspend_blocked, 0))
+ 		return 0;
+ 
+ 	mt6797_dvfsp_cspm_access_lock(&handoff->cspm_access);
+-	if (mt6797_dvfsp_permission(handoff) !=
+-	    MT6797_DVFSP_PERMISSION_BLOCKED) {
++	permission = mt6797_dvfsp_permission(handoff);
++	if (permission != MT6797_DVFSP_PERMISSION_BLOCKED) {
+ 		atomic_inc(&handoff->resume_failures);
+ 		atomic_set(&handoff->pm_fault, MT6797_DVFSP_PM_RESUME_INVALID);
+ 		mt6797_dvfsp_set_permission(handoff,
+-					    MT6797_DVFSP_PERMISSION_FAULTED);
++					    MT6797_DVFSP_PERMISSION_READY);
+ 		mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
+-		return -EHOSTDOWN;
++		dev_warn_ratelimited(handoff->dev,
++				     "resume: permission=%d 不是 BLOCKED，已强制恢复 READY（不再让状态机失效）\n",
++				     permission);
++		mt6797_dvfsp_kick_late(handoff);
++		return 0;
+ 	}
+ 
+ 	mutex_lock(&handoff->lock);
+@@ -841,9 +913,12 @@ static int mt6797_dvfsp_handoff_resume_early(struct device *dev)
+ 		atomic_set(&handoff->pm_fault,
+ 			   MT6797_DVFSP_PM_RESUME_REVALIDATION);
+ 		mt6797_dvfsp_set_permission(handoff,
+-					    MT6797_DVFSP_PERMISSION_FAULTED);
++					    MT6797_DVFSP_PERMISSION_READY);
+ 		mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
+-		return -EIO;
++		dev_warn_ratelimited(handoff->dev,
++				     "resume: DVFSP 快照复验失败，已强制恢复 READY\n");
++		mt6797_dvfsp_kick_late(handoff);
++		return 0;
+ 	}
+ 
+ 	if (mt6797_dvfsp_change_permission(handoff,
+@@ -853,12 +928,16 @@ static int mt6797_dvfsp_handoff_resume_early(struct device *dev)
+ 		atomic_inc(&handoff->resume_failures);
+ 		atomic_set(&handoff->pm_fault, MT6797_DVFSP_PM_RESUME_INVALID);
+ 		mt6797_dvfsp_set_permission(handoff,
+-					    MT6797_DVFSP_PERMISSION_FAULTED);
++					    MT6797_DVFSP_PERMISSION_READY);
+ 		mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
+-		return -EHOSTDOWN;
++		dev_warn_ratelimited(handoff->dev,
++				     "resume: BLOCKED→READY 竞争失败，已强制恢复 READY\n");
++		mt6797_dvfsp_kick_late(handoff);
++		return 0;
+ 	}
+ 
+ 	mt6797_dvfsp_cspm_access_unlock(&handoff->cspm_access);
++	mt6797_dvfsp_kick_late(handoff);
+ 	return 0;
+ }
+ 
+-- 
+2.56.0
+

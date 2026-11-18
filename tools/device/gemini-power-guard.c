@@ -53,6 +53,8 @@
 #define MAXTIER	12
 #define SAMPLES	3
 
+#define GUARD_WAIT_SECS 180
+
 struct policy {
 	char path[PATH_MAX];
 	unsigned long cpuinfo_min, cpuinfo_max;
@@ -512,8 +514,27 @@ int main(int argc, char **argv)
 		return npol ? 0 : 1;
 	}
 	if (!npol) {
-		logmsg("找不到 cpufreq policy（cpufreq-dt 还没加载？）");
-		return 1;
+		/*
+		 * 开机时 cpufreq-dt 还没绑定（cpufreq-dt-order.timer 会在多用户之后补），
+		 * 以前直接 exit 1，于是单元 Restart=always/RestartSec=10 反复重启，
+		 * 每次都往 journal 里写三条 FAILURE（2026-11-17 实测 4 次，
+		 * `systemd-analyze blame` 里也显示成 10 s）。这里自己原地等，最多
+		 * GUARD_WAIT_SECS 秒；等到了就正常跑，等不到才退出让 systemd 再来。
+		 */
+		int waited = 0;
+
+		while (waited < GUARD_WAIT_SECS) {
+			sleep(1);
+			waited++;
+			scan_policies(0);
+			if (npol)
+				break;
+		}
+		if (!npol) {
+			logmsg("等了 %d 秒仍然找不到 cpufreq policy，交给 systemd 重试", waited);
+			return 1;
+		}
+		logmsg("等了 %d 秒才出现 cpufreq policy（cpufreq-dt 晚绑定）", waited);
 	}
 
 	if (once) {

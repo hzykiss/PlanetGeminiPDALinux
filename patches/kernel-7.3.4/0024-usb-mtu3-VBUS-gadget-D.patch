@@ -1,0 +1,63 @@
+From b68173a3cec5ffe48bf89450b86f952433ebf845 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 16:27:17 +0800
+Subject: [PATCH 04/12] =?UTF-8?q?usb:=20mtu3:=20VBUS=20=E5=B7=B2=E5=88=B0?=
+ =?UTF-8?q?=E8=BF=87=E6=97=B6=E8=A6=81=E5=9C=A8=20gadget=20=E6=B3=A8?=
+ =?UTF-8?q?=E5=86=8C=E6=97=B6=E7=9B=B4=E6=8E=A5=E6=8B=89=20D+?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+g_ether 变成模块后 userspace 要开机十几秒才 insmod，而 Type-C 角色/VBUS 事件
+在 ~1 s 就发生过了：mtu3_peripheral_role_set() 已把 vbus_active 置 1 并调过
+usb_udc_vbus_handler(true)，那时还没有 gadget 驱动，pullup 只被记成 softconnect，
+UDC 核心的 gadget->connected 也已置 1；等驱动注册时 connect_control 因
+connected=1 直接返回，不调 pullup，于是 is_active 和 softconnect 都是 0，
+宿主机完全看不到设备（usb0 一直 NO-CARRIER）。
+
+修法：注册时如果当前不是 host 角色（或 dr_mode=peripheral），直接把 softconnect
+置 1 再 mtu3_start()，让它按已插线启动并拉 D+。
+---
+ drivers/usb/mtu3/mtu3_gadget.c | 23 ++++++++++++++---------
+ 1 file changed, 14 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/usb/mtu3/mtu3_gadget.c b/drivers/usb/mtu3/mtu3_gadget.c
+index 4bb817331..fae49925b 100644
+--- a/drivers/usb/mtu3/mtu3_gadget.c
++++ b/drivers/usb/mtu3/mtu3_gadget.c
+@@ -535,18 +535,23 @@ static int mtu3_gadget_start(struct usb_gadget *gadget,
+ 	mtu->gadget_driver = driver;
+ 
+ 	/*
+-	 * 也要在"角色已经是 device"时启动。
++	 * 也要在"角色已经是 device"时启动，并且把已经到过的 VBUS 事件补上。
+ 	 *
+-	 * 以前只在 dr_mode=peripheral 时启动，是因为 OTG 模式下 mtu3_start() 由角色
+-	 * 切换（mtu3_role_set → ssusb_role_sw_set）负责。但角色切换只在"角色真的
+-	 * 变化"时才发生：gadget 驱动如果是**晚于角色确定才注册**的（例如 g_ether
+-	 * 从内建改成模块，userspace 在开机十几秒后才 insmod），那时 mtu3 里
+-	 * is_host 早已是 0、角色事件不会再发一遍，于是 is_active 永远是 0，
+-	 * 后面 usb_gadget_connect() 只把 softconnect 记下来而不拉 D+ —— 宿主机
+-	 * 完全看不到 gadget（usb0 一直 NO-CARRIER）。这里补上这条路径。
++	 * 以前只在 dr_mode=peripheral 时启动，因为 OTG 模式下 mtu3_start() 由角色
++	 * 切换负责。但 gadget 驱动如果是**晚于角色/VBUS 事件才注册**的（g_ether
++	 * 从内建改成模块后，userspace 要开机十几秒才 insmod），会踩两个坑：
++	 *   1) mtu3_peripheral_role_set() 早已把 mtu->vbus_active 置 1 并调过
++	 *      usb_udc_vbus_handler(true) —— 那时 gadget 还没驱动，pullup 只被记成
++	 *      softconnect，且 UDC 核心的 gadget->connected 已经是 1；
++	 *   2) 这里再把 softconnect 清 0，之后 connect_control 因为 connected=1
++	 *      直接返回，不调用 pullup → is_active 和 softconnect 都是 0，D+ 永远
++	 *      拉不起来，宿主机完全看不到 gadget（usb0 一直 NO-CARRIER）。
++	 * 所以：只要 VBUS 已经在，就把 softconnect 置 1，让 mtu3_start() 直接拉 D+。
+ 	 */
+-	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL || !mtu->ssusb->is_host)
++	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL || !mtu->ssusb->is_host) {
++		mtu->softconnect = 1;
+ 		mtu3_start(mtu);
++	}
+ 
+ 	spin_unlock_irqrestore(&mtu->lock, flags);
+ 	pm_runtime_put(mtu->dev);
+-- 
+2.56.0
+

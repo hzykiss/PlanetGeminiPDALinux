@@ -29,3 +29,23 @@
 
 刷机用的版本串 = `7.3.4-gemini-g<源码树 HEAD 前 12 位>`，当前是
 `7.3.4-gemini-g4d1cfa090879`（对应 0020，2026-11-17 11:0x 已刷 A 机）。
+
+## 2026-11-18 追加：0021..0032
+
+同样是移植之后在 `sources/linux-gemini` 里直接改出来的提交，`git format-patch` 导出
+（`4d1cfa090..HEAD`）。现在 **给设备刷的内核 = 已移植树 + `0001..0032` 全部 am 完的 HEAD**
+（`8cecd13ac`，版本串 `7.3.4-gemini-g8cecd13acaf1`，两台都已刷）。
+
+| 补丁 | 内容 |
+| --- | --- |
+| 0021 | dvfsp-handoff：PM 校验失败不再让整机永久睡不了（开机 4 s 就合盖的竞态） |
+| 0022 | gemini_defconfig：`g_ether` 改成模块（USB gadget 的 MAC/序列号按 eMMC 序列号每台不同） |
+| 0023/0024 | mtu3：角色已是 device 时也要启动 gadget；VBUS 到过时注册即拉 D+（g_ether 变模块后 usb0 一直 NO-CARRIER 的两个真因） |
+| 0025 | WiFi 802.11 省电（GEN3 `CMD_ID_POWER_SAVE_MODE`，`power_save` 参数，实测省 ~27% 电流） |
+| 0026 | 四条开机噪音：空卡槽不再切 VMCH、两处 `system_wq`/`system_unbound_wq` 改新名字、OVL 声明 blend_modes |
+| 0027 | battery-headroom 的充电器加成加两道闸门（`charger_max_ua` 1.2 A / `charger_floor_uv` 3.7 V），插电时 A72 可到 1.68 GHz |
+| 0028 | 电量计把开机 OCV 计入学习（上游 0823；本机被 OCV 可信性闸门挡住，等价 no-op，但代码对齐上游） |
+| 0029 | battery-headroom 的能量模型余量 30% → 50%（上游 2c0f6ed1，代价约一档频率） |
+| 0030 | mtk_dsi：`DSI_BUSY` 卡住时自愈（写 0 到 DSI_START、复位引擎/DPHY、重跑 lane_ready，再失败才返回 -EBUSY）——**X11 旋转卡死 DSI 的修复** |
+| 0031 | mt6797-vdec：时钟夹在安全上限 442 MHz（500 MHz 一解码就硬挂整机，缺 MMDVFS 抬 Vcore） |
+| 0032 | radio-mt6797：九个频点（90.9–91.2 / 103.8–104.2 MHz）需要的 64 MHz 公共 SPI 时钟切换 |
