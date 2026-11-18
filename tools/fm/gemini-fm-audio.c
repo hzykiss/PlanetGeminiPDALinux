@@ -41,6 +41,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -265,6 +266,18 @@ static pid_t start_pipe(int rate)
 	int uid = (int)getuid();
 	pid_t pid;
 
+	/*
+	 * XDG_RUNTIME_DIR / 会话 D-Bus 要指向**会话用户**的运行时目录。
+	 * 老代码用 getuid()：root 起的桥（ssh、systemd）于是把 /run/user/0 塞给
+	 * runuser 后的 gemini 进程，PipeWire 拒绝（"not owned by us (uid 1001)"），
+	 * ffmpeg 直接退出、只剩 arecord —— 表现是"桥说运行中但没声音"。
+	 */
+	if (geteuid() == 0 && user) {
+		struct passwd *pw = getpwnam(user);
+
+		if (pw)
+			uid = (int)pw->pw_uid;
+	}
 	if (!rate)
 		rate = 48000;
 	snprintf(env1, sizeof(env1), "XDG_RUNTIME_DIR=/run/user/%d", uid);

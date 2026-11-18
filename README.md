@@ -318,7 +318,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **BLE 连接** | BLE 扫描正常（实测发现 3 个 BLE 设备），配对/连接未验证 | 固件拒绝 LE event mask 高位，驱动按 4.0 LE 降级 |
 | **WiFi 省电** | 驱动无 `set_power_save` | 无实现 |
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
-| ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；九个频点（90.9–91.2、103.8–104.2 MHz）驱动拒绝 |
+| ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；全频段可用（2026-11-18 起九个 64 MHz SPI 频点也支持） |
 | **摄像头** | 🚧 **前摄 + 真 V4L2 subdev + 图形界面已通**（2026-11-15）：Hi-556 + mt6797-seninf，`/dev/media1` 里 hi556(`/dev/v4l-subdev1`)→seninf(`/dev/v4l-subdev0`)→camsv0(`/dev/video3`)；1296×972/2592×1944 Bayer、红蓝平衡/增益/曝光/翻转/测试图案可用（0113 协商格式）；**`gemini-camera`** 预览/拍照（菜单“Gemini 摄像头”，约 20 fps，存 `~/图片/GeminiCamera/`）；`tools/camera-frame-to-color.py` 出彩色。**无 ISP（LSC/标定 AWB/降噪/3A）**；后摄 MAIN 口无模块（i2c2 0x28 无 ACK） |
 | **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）实测：1080p 300 帧输出与软解**逐字节一致**，**77 fps**（442 MHz；去瓦片跑在后台线程，与下一帧解码重叠），CPU ~0.9 核（软解 5.7 核）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可。软/硬解可在 `gemini-config` 里切（`gemini-vdec`） | 见 `docs/VIDEO-DECODE-CN.md` |
 | **空闲熄屏** | ✅ `gemini-idle-dim`：读 `/dev/input/event*` 的**真实输入**（`gemini-input-activity`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB），空闲 300 s 后只关背光（不走 DRM DPMS，避免 mtk-drm 面板"背光还亮、画面冻住"），按键/触摸立即恢复；有 `idle` 抑制锁或 RDP 会话时不熄；合盖让路给 `gemini-lid-power` | 见 `docs/OPTIMIZE-TODO-CN.md` §40（§37 的 IdleHint 判据已废弃） |

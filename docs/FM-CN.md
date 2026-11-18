@@ -450,10 +450,17 @@ gemini-fm-audio on 100.8 --headphone   # 起桥时指定输出端
 
 ### 已知限制
 
-- 有九个频点当前驱动直接拒绝（需要切 64 MHz 公共 SPI 时钟，这步还没实现），
-  `fm` 会报 `VIDIOC_S_FREQUENCY: Invalid argument`：
-  **90.9 / 91.0 / 91.1 / 91.2 / 103.8 / 103.9 / 104.0 / 104.1 / 104.2 MHz**。
-  `fmscan` 扫到这些点会中断，属已知行为。
+- ~~有九个频点被拒绝~~ **2026-11-18 已修**：90.9 / 91.0 / 91.1 / 91.2 / 103.8 /
+  103.9 / 104.0 / 104.1 / 104.2 MHz 需要把公共 SPI 时钟切到 64 MHz，现在内核里
+  实现了（`radio-mt6797.c` 的 `mt6797_fm_spi_hop()`，寄存器顺序照抄 MT6631 库的
+  `mt6631_Tune()`：TOP2/64M 不睡 → 锁 64M PLL → 轮询 `0x8002110C` D27 → `0x81026004`
+  D0=1；每次调台开头的 `ramp_down()` 会切回 26 MHz，所以不会漏到下一个频点）。
+  实测九个频点全部调通、信号 10922–22937（与普通频点同量级）。
+- 从 root（ssh / systemd）起桥时，`XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`
+  必须取**会话用户**的 uid：老代码用 `getuid()`，于是 root 起的桥把 `/run/user/0`
+  传给 `runuser` 后的 gemini 进程，PipeWire 拒绝（`not owned by us (uid 1001)`），
+  ffmpeg 立刻退出 → `gemini-fm-audio status` 显示"运行中"但其实只有 arecord。
+  2026-11-18 改成 `getpwnam(会话用户)` 的 uid，实测 `Lavf63.1.102` 流正常挂到 sink。
 - 立体声在这台机器上一直是单声道（ixoo 自己的记录也是 `stereo=0`），
   信号强度读数正常（约 -75 dBm 级）。
 - 音量是 tuner 侧的 V4L2 音量（0-15 档，`fm` 的百分比会换算），再叠系统音量。

@@ -4399,3 +4399,70 @@ mt6797-vdec 16020000.video-decoder: registered as /dev/video1, vdec clock 442000
 结论：这一轮拿到的是"整条 systemd 事务"的 1.1 s；再往下要么动 udev（不划算），
 要么动 KWin/plasmashell 的加载（图形栈，收益/风险都不好看）。用户最初的目标 4-5 s
 在 systemd 这一侧拿不到，除非接受 udev-trigger 的风险。
+
+## 2026-11-18 下午：第 5 项 —— FM 九个频点（64 MHz 公共 SPI 时钟）
+
+现象（2026-11-08 起就记在案）：90.9 / 91.0 / 91.1 / 91.2 / 103.8 / 103.9 / 104.0 /
+104.1 / 104.2 MHz 这九个频点 `fm` 报 `VIDIOC_S_FREQUENCY: Invalid argument`，
+`fmscan` 扫到就中断 —— 因为驱动里 `fm_spi_hopping()` 命中就直接 `-EINVAL`。
+
+### 根因与实现
+
+这九个频点在 26 MHz 公共 SPI 时钟下收不到；厂商在**调台中途**把 FM PLL 变成 64 MHz，
+再把公共 SPI 时钟切过去。源码就在本仓库的厂商 FM 库里
+（`sources/vendor-connsys-mt6797/fmradio/mt6631/pub/mt6631_fm_lib.c:1083-1116`）：
+
+| 步 | 寄存器 | 动作 |
+| --- | --- | --- |
+| 1 | `0x81021138` | D7 = 1，不让 TOP2/64M 睡 |
+| 2 | `0x80026000` | D28 = 1，锁 64M PLL |
+| 3 | `0x8002110C` | 轮询 D27（PLL_RDY），10 µs 一次、最多 100 次 |
+| 4 | `0x81026004` | D0 = 1，公共 SPI 时钟 = 64 MHz |
+
+写进 `radio-mt6797.c` 的新函数 `mt6797_fm_spi_hop()`，插在 `mt6797_fm_tune()` 写完
+`CHANNEL_SET`/channel 参数之后、`0x60 = 7` 之前（与厂商同位置）。两个要点：
+
+- **不用手工还原**：每次调台开头的 `mt6797_fm_ramp_down()`（厂商同款，我们早就有了）
+  第一步就是 `0x81026004` D0=0（回 26 MHz）、`0x80026000` D28=0（解锁）、
+  `0x81021138` D7=0（允许睡），所以更快的时钟不会漏到下一个频点。
+- 失败只告警不失败：厂商也是这样（`flag_spi_hopping == false` 就继续用 26 MHz）。
+
+同时删掉 `s_frequency`、`s_hw_freq_seek` 里两处针对这九个频点的拒绝，以及
+`gemini-radio.py` 里的 `BLOCKED` 集合（现在是空集，一键扫描不再跳点、手工输入不再提示）。
+
+### 实测（A 机，`radio-mt6797.ko` 热替换，不需要刷机）
+
+```
+91.4 / 100.8 MHz（对照，26 MHz SPI）：rc=0，信号 13107 / 20752
+90.9  16383   91.0  14199   91.1  12014   91.2  10922
+103.8 22937   103.9 22937   104.0 19660   104.1 18568   104.2 16383
+内核日志：64M PLL ready after 1 poll(s), switching the SPI clock
+          tune: TDD/FDD mode, parameter …, done 1: 0
+回到 91.4：不再出现 "64M PLL ready"（说明 64M 已经放掉）
+```
+
+九个频点的信号读数与普通频点同一量级，不再有 `done 1` 之外的状态。
+桥也验过：`gemini-fm-audio on 90.9` / `on 104.0` 都能起来、`hw:0,4` 采集
+`state: RUNNING`、PipeWire 里出现 `Lavf63.1.102` 流。
+
+### 顺手修掉一个真 bug：root 起桥没有声音
+
+测 104.0 时发现 `gemini-fm-audio status` 说"运行中（软件回环）"但
+`回环进程：arecord 在 / ffmpeg 不在`，泵日志里是
+`XDG_RUNTIME_DIR (/run/user/0) is not owned by us (uid 1001)` +
+`[PulseAudio outdev] Cannot connect context: Access denied`。
+
+根因在 `start_pipe()`：`uid = getuid()`，从 ssh/systemd（root）起的桥于是把
+`/run/user/0` 和 `/run/user/0/bus` 通过 `env` 传给 `runuser -u gemini --` 之后的进程，
+PipeWire 直接拒绝 → ffmpeg 退出，只剩 arecord，**用户听到的是没声音**。
+桌面里点托盘图标（以 gemini 身份跑）不会踩到，所以一直没被发现。
+
+修法：root 时用会话用户的 uid（`getpwnam(session_user())->pw_uid`）。
+实测后 `pgrep` 里 `runuser … XDG_RUNTIME_DIR=/run/user/1001`，
+`wpctl status` 出现 `Lavf63.1.102`，泵日志 0 条 error。
+
+### 提交
+
+- 内核树 `8cecd13ac`：`media: radio-mt6797: tune the nine channels that need the 64 MHz SPI clock`
+- 主仓库：`gemini-radio.py`（BLOCKED 集清空）、`tools/fm/gemini-fm-audio.c`（uid）、
+  `docs/FM-CN.md`、`docs/OPTIMIZE-TODO-CN.md`（P2 行 + 第 12 条标已解决）、`README.md`

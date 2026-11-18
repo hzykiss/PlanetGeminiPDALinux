@@ -32,8 +32,10 @@ from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
 RADIO_DEV = "/dev/radio0"
 FMIN, FMAX, STEP = 87500, 108000, 100
-# 驱动里还没实现 64 MHz 公共 SPI 时钟切换，这九个频点会被拒绝。
-BLOCKED = {90900, 91000, 91100, 91200, 103800, 103900, 104000, 104100, 104200}
+# 曾经要屏蔽的九个频点（90.9–91.2、103.8–104.2 MHz）现在都支持了：它们需要的
+# 64 MHz 公共 SPI 时钟切换写在内核里（radio-mt6797.c 的 mt6797_fm_spi_hop()，
+# 2026-11-18 实测九个都能调、信号正常）。集合留空，结构留着以便将来再加屏蔽。
+BLOCKED = set()
 PRESETS = os.path.expanduser("~/.config/gemini-radio/presets.json")
 BRIDGE = "/usr/local/bin/gemini-fm-audio"
 
