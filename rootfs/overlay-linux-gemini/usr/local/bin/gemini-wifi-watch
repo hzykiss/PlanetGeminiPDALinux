@@ -104,5 +104,5 @@ if [ "$n" -lt "$STRIKES" ]; then
 fi
 
 rm -f "$STRIKE_FILE"
-log "$iface 连续 $n 次没有地址，启动恢复"
+log "$iface 连续 $n 次异常（没有地址或数据面不通），启动恢复"
 /usr/local/bin/gemini-wifi-recover -q >/dev/null 2>&1
