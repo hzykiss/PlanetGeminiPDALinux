@@ -13,6 +13,7 @@
 | 启动 | 44.0 s（kernel 1.664 s + userspace 42.376 s） |
 | 启动大户 | `gemini-bootlog-push` 25.5 s（陈旧单元空等）、`fstrim.service` 18.0 s、`archlinux-keyring-wkd-sync` 128 s（后台）、`gemini-cpufreq` 5.6 s、`gemini-config-apply` 5.2 s、`gemini-wifi` 5.0 s |
 | 内存 | MemTotal 3688 MB，used 1441 / avail 2247；swap 5.9 G（zram 1.8 prio100 + /swapfile 4 G prio10）用量 0 |
+| 内存空闲复测 | 2026-11-19 00:45-00:55（A，22×60 s）：plasmashell RSS 694360→694512 kB（+152 kB/10 min ≈ 0.9 MB/h）、anon 431380→431532、PSS +331 kB，`[heap]` 161200 kB 与 `libLLVM` 52036 kB 两个最大映射一个字节没动；kwin RSS 完全不变 ⇒ **空闲没有泄漏**，早先的"30 MB/h"是有活动时的一次性分配 |
 | 内存大户 | plasmashell PSS 385 MB（anon 261 / shared 253，单块 84 MB）、kwin anon 97 MB、kded6 101 MB、Xwayland 72 MB、polkit-kde 65 MB、ksecretd 61 MB、kactivitymanagerd 58 MB |
 | CPU/GPU | 10 核 schedutil（policy0 1.547 / policy8 2.587 GHz）；GPU 238 / 365 / 442.5 MHz，simple_ondemand |
 | 温度 | soc 52.8 °C |
