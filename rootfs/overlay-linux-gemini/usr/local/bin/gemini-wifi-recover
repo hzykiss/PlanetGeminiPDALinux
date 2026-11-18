@@ -103,7 +103,20 @@ known_ap_in_range() {
 		END { exit !found }'
 }
 
+
+# 用户把 Wi-Fi 关了？（gemini-config「Wi-Fi」off 写 state.conf 的 wifi=1）
+# 恢复/看门狗都不许把它打开 —— 否则关掉几分钟后就被"自愈"悄悄打开。
+wifi_disabled() {
+	local line v=
+	[ -r /etc/gemini-config/state.conf ] || return 1
+	while IFS= read -r line; do
+		case $line in wifi=*) v=${line#wifi=} ;; esac
+	done < /etc/gemini-config/state.conf
+	[ "$v" = 1 ]
+}
+
 nm_on() {
+	wifi_disabled && return 0
 	command -v nmcli >/dev/null 2>&1 || return 0
 	# 只有射频真的关着才开。原来是"无脑 nmcli radio wifi on"——射频本来就开着时，
 	# NM 仍会把它当成用户操作处理（journal: op="radio-control" wireless-enabled:on），

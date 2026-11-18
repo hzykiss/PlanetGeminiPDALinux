@@ -4314,3 +4314,48 @@ mt6797-vdec 16020000.video-decoder: registered as /dev/video1, vdec clock 442000
 正确姿势：**要么直接给 `.ko` 目标**（`make … drivers/…/foo.ko`），要么先跑一次
 `make … -j8 modules`（20 s，会重新 modpost 全树）把 `Module.symvers` 修回来，再编单模块。
 判据：`grep -c v4l2_m2m_init out-gemini/kernel/Module.symvers` 应该是 1。
+
+## 2026-11-18 下午：全部开关的"打架"审计（用户要求）
+
+起因是熄屏下线会把用户关掉的 A72 拉起来（见上一节）。把 `gemini-config` 的每个开关
+连同所有会写同一个旋钮的服务/定时器逐一过了一遍。
+
+### 结论表（★ = 真会打架，已修）
+
+| 开关（state.conf 键） | 还有谁会碰它 | 结论 |
+| --- | --- | --- |
+| ★ `bt`（蓝牙） | `gemini-bt-load.timer`（开机 +20 s）→ `gemini-bt ensure` → `load()` **无条件** modprobe + `systemctl start bluetooth` | 用户关了蓝牙 → **每次开机 20 s 后又被打开**。已让 `gemini-bt load/ensure` 先读 `state.conf bt=1` 直接跳过（日志「用户关掉了蓝牙…跳过加载」） |
+| ★ `wifi`（射频） | `gemini-wifi-watch`（每 90 s）、`gemini-wifi-recover`（开盖/唤醒/看门狗）、`gemini-wifi-bestap`、`gemini-lid-power` 的 `wifi_wait_back` | 关掉 Wi-Fi 后：看门狗认为"没地址=故障"→ recover **把射频打开**；合盖循环还会空等 120 s 地址。已给四个脚本加 `wifi_disabled()` 闸门（watch/bestap 直接退出、recover 的 `nm_on()` 不再开射频、lid-power 不再等地址） |
+| ★ `bat37`（电池档位） | `gemini-charge-guard` 过热时把终止电压 −100 mV 并把原值记在 `/run/gemini-charge-guard.forced`，降温后写回 | 过热期间换档位 → 降温时把**旧档位的电压**写回，档位被悄悄改回。已让 `gemini-battery-profile` 换档时删掉那份记录 |
+| ★ （无开关）背光 | `gemini-idle-dim` 熄屏后按存值恢复 | 熄屏期间用户按亮度键调亮 → 有输入活动就跳回旧亮度。已改成"背光已经是亮的就尊重它，只作废状态" |
+| `a72` | `gemini-idle-park`、`gemini-cpufreq apply`、`gemini-a72-online` | 上一节已修（三处） |
+| `cpu`（full/eco） | `battery-headroom`（freq_qos）、`gemini-power-guard`（250 ms 重写）、`gemini-idle-park` 恢复时 `apply`、`gemini-boot-boost` 收尾 `apply` | 不冲突：三个压频层都从 `state.conf cpu=` 取 base；`get_cpu` 也特意读配置而不是 sysfs（2026-11-16 改过） |
+| `gpu` | `gemini-gpu-freq.service`（开机）、`gemini-gpu-freq apply` | 不冲突（只有它写 devfreq min/max，`apply` 读 state.conf） |
+| `vdec` | `gemini-vdec on/off`（写 `/etc/modprobe.d/50-gemini-vdec.conf` 黑名单 + unbind） | 不冲突：黑名单在，udev/apply 都不会自己加载 |
+| `wifips`（省电） | `do_wifips` 同时写运行时和 NM 档案（`802-11-wireless.powersave`） | 不冲突：NM 重连后自己重放；驱动 `power_save_default` 只是开机初值 |
+| `spk` / `ant`（外放覆盖 / 天线模式） | `gemini-audio auto`（插拔时有 `gemini-audio-jack` 重跑） | 不冲突：`auto` 每次都读 `/etc/gemini/spk-override`、`/etc/gemini/antenna-mode` |
+| `als` / `accel`（传感器） | 只有 `gemini-config` 自己（i2c bind/unbind） | 不冲突 |
+| `time` | `gemini-time-sync.timer`；关掉后没有任何别的调用者 | 不冲突 |
+| `ssh` / `jobs` / `audioawake` | 无第二个写入者（`audioawake` 只是 WirePlumber 的一个 conf 文件） | 不冲突 |
+| `powguard` | `gemini-power-guard.service`（Restart=always）；`do_powguard` 同时 enable/disable | 不冲突 |
+| `lidkbd` / `lidsuspend` | `gemini-suspend-guard` 发现上次休眠异常退出时会**改回** `lidsuspend`（`lid-power.conf` + `state.conf`） | **有意为之**（否则会反复挂死/复位），保留 |
+| `liddeep` | `gemini-deep-suspend`（只上线自己下线过的核） | 不冲突 |
+| `gnss` | `gemini-gnss` 服务 enable/disable；托盘只能 start/stop（polkit 拦住 manage-unit-files） | 不冲突 |
+| `touchpad`（Kali） | `gemini-touchpad.service` 的 `ExecCondition` 读 `/etc/gemini/touch-mode` | 不冲突 |
+
+### 实测（A 机）
+
+| 测试 | 结果 |
+| --- | --- |
+| `bt=1` 时 `gemini-bt load` / `ensure 2` | `bt: 用户关掉了蓝牙（state.conf bt=1），跳过加载` / `…不重试` |
+| `wifi=1` + 射频手动关 + 跑 watch/recover | watch 直接返回、recover 之后 `nmcli radio wifi` **仍是 disabled** |
+| 熄屏 `dimmed 500`、手动把背光设 100，再触发恢复 | 背光停在 **100**（不再跳回 500） |
+| 有 `charge-guard.forced` 时换档位 `stock` | 记录文件被清掉 ✓ |
+
+### 顺带说明为什么"其它开关"没这类问题
+
+`gemini-config` 的每个 `do_<x>` 都会 `set_config_var` 落盘，开机 `apply_all` 再按
+`state.conf` 逐项对账（`get_<x>` 对比真相再 `do_<x>`）。所以"用户意图"只有一个权威来源；
+上面四条之所以出问题，都是**别的服务在开机/唤醒时绕过 state.conf 直接动旋钮**。
+以后新增任何"自动动作"（定时器、唤醒钩子、看门狗）都必须先问一句：
+*它动的这个东西，是不是某个开关管的？* 是就先读 `state.conf`。

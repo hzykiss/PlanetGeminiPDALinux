@@ -31,6 +31,26 @@ known_ap_in_range() {
 		END { exit !found }'
 }
 
+
+# 用户把 Wi-Fi 关了？（gemini-config「Wi-Fi」off 写 state.conf 的 wifi=1）
+# 恢复/看门狗都不许把它打开 —— 否则关掉几分钟后就被"自愈"悄悄打开。
+wifi_disabled() {
+	local line v=
+	[ -r /etc/gemini-config/state.conf ] || return 1
+	while IFS= read -r line; do
+		case $line in wifi=*) v=${line#wifi=} ;; esac
+	done < /etc/gemini-config/state.conf
+	[ "$v" = 1 ]
+}
+
+# 用户关了 Wi-Fi（state.conf wifi=1）：没有 IPv4 是预期行为，别去"救"。
+# 不然看门狗会调 gemini-wifi-recover，把射频重新打开（开关被悄悄改回去）。
+if wifi_disabled; then
+	log "用户关了 Wi-Fi（state.conf wifi=1），跳过检查"
+	rm -f "$STRIKE_FILE"
+	exit 0
+fi
+
 [ -e /etc/gemini/no-wifi-watch ] && exit 0
 
 # 合盖期间由 gemini-lid-power 的休眠循环负责；这里再来一次"没有地址就重载驱动"

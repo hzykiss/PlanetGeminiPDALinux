@@ -89,6 +89,15 @@ log() {
 # 驱动正在重下固件/重启 WLAN 吗？
 # recovery 的读回调会拿 wifi->lock，而恢复流程（hif_runtime_reset → bring_up）整段持有它，
 # 所以"读它会不会卡住"就是可靠的"正在恢复"探针。睡在恢复中途 = -108 fence（只能冷启动）。
+wifi_disabled() {
+	local line v=
+	[ -r /etc/gemini-config/state.conf ] || return 1
+	while IFS= read -r line; do
+		case $line in wifi=*) v=${line#wifi=} ;; esac
+	done < /etc/gemini-config/state.conf
+	[ "$v" = 1 ]
+}
+
 wifi_busy() {
 	local f
 	f=$(ls /sys/kernel/debug/*/recovery 2>/dev/null | head -1)
@@ -350,6 +359,12 @@ do_closed() {
 			local lim=${LID_SUSPEND_WIFI_WAIT:-120} i=0 dev= prof= kicked=0
 			WIFI_WAIT_NOAP=0
 			[ "$lim" -le 0 ] && return 0
+			# 用户关了 Wi-Fi（gemini-config「Wi-Fi」off）：永远拿不到地址，
+			# 别在这里空等 lim 秒（合盖时白醒着 2 分钟）。
+			if wifi_disabled; then
+				WIFI_WAIT_NOAP=1
+				return 0
+			fi
 			while [ "$i" -lt "$lim" ]; do
 				if ip -4 -br addr show 2>/dev/null | grep -qE '^wlan[0-9]+ +(UP|UNKNOWN) +[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/'; then
 					[ "$i" -gt 0 ] && log "合盖：WiFi 已自愈恢复（等了 ${i}s），继续休眠"

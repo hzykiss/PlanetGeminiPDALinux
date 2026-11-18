@@ -16,6 +16,17 @@
 #                 BESTAP_MARGIN=10 act only if the best AP is this many dB better
 #                 BESTAP_TRIES=3   reconnect attempts
 set -u
+
+# 用户关了 Wi-Fi（state.conf wifi=1）时什么都不做，别把射频/连接状态搅一遍。
+wifi_disabled() {
+	local line v=
+	[ -r /etc/gemini-config/state.conf ] || return 1
+	while IFS= read -r line; do
+		case $line in wifi=*) v=${line#wifi=} ;; esac
+	done < /etc/gemini-config/state.conf
+	[ "$v" = 1 ]
+}
+
 WEAK=${BESTAP_WEAK:--60}
 MARGIN=${BESTAP_MARGIN:-10}
 TRIES=${BESTAP_TRIES:-3}

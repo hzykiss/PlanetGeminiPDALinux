@@ -96,7 +96,15 @@ do_dim() {
 }
 
 do_restore() {
-	local s; s=$(saved); [ -n "$s" ] || s=0
+	local s cur; s=$(saved); [ -n "$s" ] || s=0
+	# 熄屏期间用户可能自己把背光调回来了（亮度键/别的程序）。那就尊重他，
+	# 只把"已熄屏"状态作废、不写回旧的存值（否则按键刚调亮就被跳回旧亮度）。
+	cur=$(cur_b 2>/dev/null)
+	if [ "${cur:-0}" -gt 0 ] 2>/dev/null; then
+		echo "awake 0" > "$STATE"
+		log "有活动：背光已被改为 ${cur}，不覆盖"
+		return 0
+	fi
 	[ "$s" -gt 0 ] 2>/dev/null || s=$(( $(max_b) * 60 / 100 ))
 	if set_b "$s"; then
 		echo "awake 0" > "$STATE"

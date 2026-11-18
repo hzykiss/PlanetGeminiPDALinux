@@ -95,7 +95,25 @@ status() {
 	dmesg | grep -aiE 'bluetooth|hci_mt6797' | tail -5
 }
 
+# 用户把蓝牙关了？（gemini-config「蓝牙」off 会在 /etc/gemini-config/state.conf
+# 里写 bt=1，开机由 gemini-config-apply 调 `gemini-bt unload`。）
+# 这个检查以前没有：`gemini-bt-load.timer` 开机 20 s 跑 `gemini-bt ensure`，
+# 它无条件 modprobe + `systemctl start bluetooth`，于是用户关掉的蓝牙每次开机
+# 都被悄悄打开（2026-11-18 与熄屏下线一起排查出来）。
+bt_disabled() {
+	local line v=
+	[ -r /etc/gemini-config/state.conf ] || return 1
+	while IFS= read -r line; do
+		case $line in bt=*) v=${line#bt=} ;; esac
+	done < /etc/gemini-config/state.conf
+	[ "$v" = 1 ]
+}
+
 load() {
+	if bt_disabled; then
+		echo "bt: 用户关掉了蓝牙（state.conf bt=1），跳过加载"
+		return 0
+	fi
 	# Only one instance may program the controller: two concurrent btmgmt
 	# clients make the public-address command fail (observed when
 	# gemini-config-apply and gemini-bt-load.timer both started a load).
@@ -134,6 +152,10 @@ load() {
 # platform probe, which left the whole session without a Bluetooth adapter
 # (system settings shows "no adapter") until the next reboot.
 ensure() {
+	if bt_disabled; then
+		echo "bt: 用户关掉了蓝牙（state.conf bt=1），不重试"
+		return 0
+	fi
 	tries=${1:-10}
 	# 10 s, not 45 s: the controller is usable within ~20 s of boot, so a long
 	# sleep only added latency to the retry path (BT_RETRY overrides).

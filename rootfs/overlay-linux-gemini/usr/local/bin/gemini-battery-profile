@@ -25,6 +25,11 @@
 set -u
 
 CONF=/etc/gemini/battery-profile
+# gemini-charge-guard 在电池过热时会把终止电压压 -100 mV，并把这之前的原值
+# 记在 /run/gemini-charge-guard.forced 里，降温后逐项写回。如果用户在这期间换
+# 了电池档位（bat37），那份"原值"就是旧档位的 —— 恢复时会悄悄把档位改回去。
+# 所以换档位时把它删掉：guard 下一次巡检会按新档位重新记。
+GUARD_FORCED=/run/gemini-charge-guard.forced
 CHARGER=/sys/class/power_supply/bq25890-charger-0
 # 电量计 2026-11-13 换成 gemini-pda-mainline 的 mt6351-fuel-gauge 后，内核里
 # 已经没有 pack_37 这个开关（型号表整个删掉了）；旧镜像里还有，所以按存在性
@@ -68,6 +73,8 @@ apply() {
 	fi
 
 	printf '%s\n' "$profile" >"$CONF"
+	# 档位变了：charge-guard 记的"过热前原值"属于旧档位，删掉让它按新档位重记
+	[ -e "$GUARD_FORCED" ] && rm -f "$GUARD_FORCED"
 
 	# 立刻让 UPower 重读，面板图标不用等下一次轮询
 	if command -v busctl >/dev/null 2>&1; then
