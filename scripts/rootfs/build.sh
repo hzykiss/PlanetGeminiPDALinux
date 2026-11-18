@@ -332,6 +332,13 @@ chroot "$ROOT" depmod -a "$KVER" >/dev/null 2>&1 || true
 if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
 	stage "安装内核头（$KVER）" 4
 	HDR="$ROOT/usr/src/linux-gemini-headers-$KVER"
+	# 换版本名会留下上一版的内核头目录（每个 114 MB），不清就会一路带到镜像里。
+	for old in "$ROOT"/usr/src/linux-gemini-headers-*; do
+		[ -d "$old" ] || continue
+		[ "$(basename "$old")" = "linux-gemini-headers-$KVER" ] && continue
+		say "清理旧内核头：$(basename "$old")"
+		rm -rf "$old"
+	done
 	rm -rf "$HDR"
 	install -d "$HDR"
 	# 注意：`cp -a /src/arch/arm64 "$HDR/"` 会拍平成 $HDR/arm64（然后
