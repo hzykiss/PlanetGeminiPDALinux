@@ -197,3 +197,45 @@ SDIO function-0 中断使能而主线没写。
 显示补丁索引、boot2 安全纪律）是这个设备目前最完整的公开资料；
 我们已把其中**能立刻用上的两条**落地（pstore 事后取证、watchdog 打开
 期限），其余按需查阅即可，内核树继续走 `linux-gemini 7.2.9`。
+
+---
+
+## 6. 2026-11-18：跟到 `5bae59ac`（0816 之后的全部新增）
+
+上游从 `7c3fcd37`（11-05）走到 `5bae59ac`（11-17 21:08 -0500），提案编号到 **0823**。
+我们上次同步到 0816，之后新增的七条是：
+
+| 编号 | 主题 | 采纳 |
+| --- | --- | --- |
+| 0817 | SODI：SYS_CIRQ 改回 kick 之后编程 | 否（本仓库没有 SODI，只做 `mem`） |
+| 0818 | WiFi `power_save` 默认 fast(2) | 早已等价实现（`030945cd1`） |
+| 0819 | `sodi_idle`：可不注册 CPU0 cpuidle | 否 |
+| 0820 | `sodi_idle_states`：只注册 WFI 一个 state | 否 |
+| 0821 | `sodi_timer_cap`：周期在下一个 local timer 前结束 | 否 |
+| 0822 | 周期前检查 CPU0 的 SGI/PPI（GICR）与 ISR_EL1 | 否 |
+| 0823 | 上电 OCV 参与学内阻（`anchor_trusted = true`） | **是**（内核树 `4917cb0`） |
+
+**SODI 这条线他们自己已经判死**：`experiments/2026-11-07-mt6797-cpuidle/README.md`
+的 Conclusion 写着"已装固件上没有 WFI 以下的 per-core idle state，可用杠杆只有
+暗屏 hotplug 与 `mem` suspend（42 mA vs 73 mA）"。D5a/D5b/D5f 的复位现象
+（两个 idle state + 入站 ping）在 0822 之后仍未消除，D5h 只是定位挂死点。
+所以 0817/0819–0822 对我们没有可抄价值，除非以后真的要上 SODI。
+
+新增的**硬件事实**（可直接引用）：
+
+- 600 s s2idle（电池、暗屏、CPU1–7 下线、CONSYS/相机卸载）**73.3 mA**，
+  `mem` **42 mA**；暗屏只剩 CPU0 时整机 77–80 mA。
+- 暗屏 hotplug 省电实测：D = W1−W3 = 34.5 mA，L = W1−W2 = 25.6 mA（占 D 的 74%），
+  CPU1–3 再 8.9 mA。
+- eMMC：HS400 读取 200–260 MB/s；只有 HS200 时多块读会静默失败退化成"一扇区一命令"。
+- microSD：0778–0781（latch clock 1 / CKGEN 0 / 32 格调谐）之后 1989 次多块读 0 CRC；
+  我们 DTS + `mtk-sd.c` 已一致。
+- VDEC：MM21 去瓦片是 CPU 干的，1080p 约 7 ms/帧（我们的后台线程版 4.7 ms）；
+  mpv 1080p 全屏卡顿是显示路径限制，软解更差。
+- 0609/0614：microSD SDR104 需 192 MHz 时钟源；我们的 `gemini-sd-speed` 已按卡实测选择。
+
+**没抄但值得用户决定的两条**（数字见 `docs/PROGRESS-CN.md` 同日那节）：
+
+1. `battery-headroom` 的 `leak_pct` 默认 30 % → 50 %（他们 T11 实测超过 3.10 V 目标
+   最多 28 mV）。A 机实测代价是 caps 1391/1625/1677 → 1274/1495/1495 MHz。
+2. 暗屏后 hotplug 掉 A53 大簇/L 簇（约 25–35 mA），我们熄背光后目前不做任何降载。

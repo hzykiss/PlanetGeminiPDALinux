@@ -4020,3 +4020,69 @@ A72 放回 2587 MHz → 编译负载几秒就把电芯拉到 3.6 V 以下硬断�
 - 反复 `modprobe -r/­modprobe battery_headroom` 会让 VPROC 电压与各 policy 上限处于临时状态
   （观察到上限 845→1001 漂移）；判断真实状态要**重启一次**再看，干净启动时
   `caps` 与各 `scaling_max_freq` 完全一致。
+
+## 2026-11-18 上午：跟 ixoo 最新（0817–0823）：能抄的只有一条，且本机是 no-op
+
+用户要求"分析上游最新有没有可以照抄的，抄过来"。本地参考树从 `7c3fcd37`（11-05）
+快进到 `5bae59ac`（2026-11-17 21:08 -0500），**0816 之后新增的提案只有 0817–0823**，
+全部围绕 **SODI / CPU0 cpuidle**，另加一条 fuel-gauge 和一条 WiFi 默认值。
+
+### 逐条结论
+
+| 提案 | 内容 | 结论 |
+| --- | --- | --- |
+| 0817 | SYS_CIRQ 改回 kick 之后编程（0816 提前后在 ping 下 21 个周期就复位） | 不跟：我们树里**没有 SODI**（`mt6797-spm-sleep.c` 961 行，无 `sodi_*`），只做 `mem` |
+| 0818 | `power_save` 默认 2（fast） | **已有**（`030945cd1`，`radio.c` 里默认 2） |
+| 0819 | `sodi_idle` 开关（不注册 CPU0 cpuidle） | 不跟（同上） |
+| 0820 | `sodi_idle_states` 1/2（只注册 WFI） | 不跟（同上） |
+| 0821 | `sodi_timer_cap`（周期在下一个 local timer 前 1 ms 结束） | 不跟（同上） |
+| 0822 | 检查 CPU0 的 SGI/PPI（GICR 0x19200000）与 ISR_EL1 | 不跟（同上） |
+| 0823 | 上电 OCV 当作"静置 OCV"用来学内阻 | **已抄**（见下），本机 no-op |
+
+上游自己把 SODI 判死了：D5a/D5b/D5f 在"两个 idle state + 入站 ping"下都会复位，
+D5g/D5h 只把挂死点定位到"周期本身"，最终结论写在
+`experiments/2026-11-07-mt6797-cpuidle/README.md` 的 Conclusion：
+**这颗芯片在已装固件上没有 WFI 以下的 per-core idle state**，可用的杠杆只有
+"暗屏 hotplug" 和 "`mem` suspend"。所以我们不往 SODI 投时间是对的。
+
+### 抄了什么：0823（`mt6351-fuel-gauge`，内核树 `4917cb0`）
+
+`mt6351_fg_pwron_anchor()` 里 `anchor_trusted = false` → **`true`**：上电前采的 OCV
+不依赖内阻，可以当作静置值参与学内阻，不必等第一次静置或充满。上游遇到的现象是
+"开机就上 1.5–1.8 A 负载跑 5 分钟，headroom 一直用老化假设值"。
+
+本机上仍是 no-op：这颗 PMIC 的 `AUXADC_ADC21` 读到 **3.62 V**（电池 4.28 V），
+前面的可信度闸门直接返回（日志 `start-up OCV 0xd5d1 折 3620379 uV 与实测 4276098 uV
+相差太大，忽略`）。所以抄它是为了**保持与上游同步**，行为不变。
+
+验证（A 机，热替换模块，没刷机）：`install -m644` 新 `.ko` → `modprobe -r/-i` →
+`start-up OCV … 忽略` 照旧出现、`battery_headroom` 的 caps 与断电前完全一致
+（1391/1625/1677 MHz）、`headroom 1980 mA`、`grep -c "driver failed to report"` = 0、
+`journalctl -k -p err` 无新增。
+
+### 顺手做的同步审计（都已在树里，别重复"移植"）
+
+- microSD 采样（0778/0779/0780/0781）：DTS 已有 `mediatek,latch-ck = <1>`、
+  `mediatek,ckgen-delay = <0>`，`mtk-sd.c` 有 `ckgen_dly`；
+- PWM 时钟门控（0788）、gate-unused 只认已绑定驱动的节点（0789）：`pwm-mtk-disp.c`、
+  `mt6797-gate-unused.c` 都是新版；
+- Caps Lock 指示灯（0771–0773）：`leds-aw9120` + `/sys/class/leds/input2::capslock` 在跑；
+- eMMC HS400（0627）：DTS 有 `mmc-hs400-1_8v` + `hs400-ds-delay`，启动日志是 HS400。
+
+### 两条"可以抄但没抄"的（要用户点头）
+
+1. **`leak_pct` 30 % → 50 %**（上游 0785 在 T11 实测：目标 3.10 V 被超了最多 28 mV）。
+   A 机实测（运行时写参数，不重启）：30 % → caps `1391/1625/1677`；
+   50 % → `1274/1495/1495` MHz。也就是用 5–11 % 的频率换更厚的安全边。
+   我们有 `gemini-power-guard` 看真实电压兜底，所以**没有改默认值**；
+   要更保守就直接 `echo 50 > /sys/module/battery_headroom/parameters/leak_pct`，
+   或在 `/etc/modprobe.d/50-battery-headroom.conf` 里加 `leak_pct=50`。
+2. **暗屏时 hotplug 掉 A53 大簇/L 簇**（上游实测 D = 34.5 mA、L = 25.6 mA、
+   CPU1–3 再 8.9 mA；暗屏只剩 CPU0 时整机 77–80 mA）。我们的 `gemini-idle-dim`
+   熄背光后目前什么都不做，这是省电余量；但要处理"音频/RDP/编译在跑时不能下线"，
+   属行为改动，等确认。
+
+### 顺带记下的上游电量/待机数字
+
+- 600 s s2idle = **73.3 mA**（电池、暗屏、CPU1–7 下线、CONSYS/相机卸载）；
+  `mem` = **42 mA**。这两个数正好是我们 `liddeep`（SPM 深睡实验开关）的价值依据。
