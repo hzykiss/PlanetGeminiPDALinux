@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare the linux-gemini kernel (mainline stable v7.3.4 + Gemini support)
+# Prepare the linux-gemini kernel (mainline stable v7.3.5 + Gemini support)
 # for the Arch Linux ARM build.
 # Unlike 20-prepare-kernel.sh this does not apply mainline patches or install
 # patches/dts: the linux-gemini tree already contains the Gemini DTS, WiFi,
@@ -136,10 +136,10 @@ chmod u+w "$LINUX_DIR"/drivers "$LINUX_DIR"/drivers/pmdomain \
 GEMINI_DTS="patches/dts/mt6797-gemini-pda-linux-gemini.dts"
 
 # 2026-11-16：本工程自己的内核补丁已经全部并入 sources/linux-gemini 这棵
-# 7.3.4 移植树（git 历史里有，见 docs/KERNEL-7.3.4-PORT-CN.md），所以这里
-# 不再逐个套用 patches/kernel/；那些 7.2.9 时代的补丁整体归档在
-# patches/kernel-archive/（留作历史与对比，构建不再使用），移植期间的
-# 修正补丁另外导出了一份在 patches/kernel-7.3.4/。
+# stable 移植树（现在是 v7.3.5，git 历史里有，见 docs/KERNEL-7.3.5-PORT-CN.md），
+# 所以这里不再逐个套用 patches/kernel/；那些 7.2.9 时代的补丁整体归档在
+# patches/kernel-archive/（留作历史与对比，构建不再使用），移植期的修正补丁
+# 导出了一份在 patches/kernel-7.3.5/（自包含：0001 就是整份 delta）。
 # 下面只保留 DT 交付、去重、配置生成与断言这些仍然必需的动作。
 # DT hunks of the older patches no longer line up with this base, so patch(1)
 # leaves rejects behind even though the file below replaces them wholesale.
@@ -182,7 +182,7 @@ if grep -qx 'CONFIG_CMDLINE_EXTEND=y' "$f"; then
 	die "CONFIG_CMDLINE_EXTEND is still enabled; Arch cmdline would be appended"
 fi
 
-# 版本名带源码树提交号：7.3.4-gemini-g<sha12>。gemini_defconfig 里那个
+# 版本名带源码树提交号：7.3.5-gemini-g<sha12>。gemini_defconfig 里那个
 # "-gemini-da921x-lkro" 是历史遗留，会被这里覆盖（LOCALVERSION_AUTO 保持关闭，
 # 否则树上有补丁时会变成 -dirty）。
 rev="$(kernel_scm_rev)"

@@ -22,7 +22,7 @@ help:
 	@printf '  %-12s %s\n' \
 	  "deps"      "check host dependencies (clang/lld, cpio, bsdtar, docker, ...)" \
 	  "sources"   "clone/pin the mainline kernel source" \
-	  "sources-gemini" "clone/pin the linux-gemini tree (7.3.4 port, WiFi/DRM/USB)" \
+	  "sources-gemini" "clone/pin the linux-gemini tree (7.3.5 port, WiFi/DRM/USB)" \
 	  "prepare"   "apply Gemini DTS + kernel patches and generate .config" \
 	  "kernel"    "build Image.gz, dtbs and modules" \
 	  "modules"   "build the out-of-tree gemini_simplefb module" \
@@ -38,7 +38,7 @@ help:
 	  "test"      "boot the kernel + rootfs in QEMU (requires docker)" \
 	  "plan"      "inspect a scatter file: SCATTER=/path/to/scatter.txt plan" \
 	  "spflash"   "build the ready-to-flash SP Flash Tool ZIP (3 GiB rootfs) —— 压缩包只在明确要求时打" \
-	  "kernel-gemini" "build linux-gemini 7.3.4 (WiFi/DRM/USB) for Arch" \
+	  "kernel-gemini" "build linux-gemini 7.3.5 (WiFi/DRM/USB) for Arch" \
 	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP（可选，很慢）" \
 	  "netconsole" "listen on UDP 6666 for the device netconsole (USB gadget)" \
 	  "netconsole-host" "assign the host USB-gadget /24s for devices A and B" \

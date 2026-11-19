@@ -8,8 +8,8 @@
 ## 1. 内核（`sources/linux-gemini` 移植树 + 权威 DTS）
 | 类别 | 内容 |
 | --- | --- |
-| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.4**（gregkh 标签，`d50d994bffa3`）+ linux-gemini 7.2.9 的 Gemini 支持，2026-11-16 移植（`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**版本名带 HEAD 提交号**：`7.3.4-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`） |
-| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名 = 它的 HEAD）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，移植期的修正补丁在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.4-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
+| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.5**（gregkh 标签，`305486c64062`）+ linux-gemini 7.2.9 的 Gemini 支持（2026-11-16 移植到 7.3.4，2026-11-19 滚到 7.3.5；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**39 个提交**在 v7.3.5 之上，**版本名带 HEAD 提交号**：`7.3.5-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`） |
+| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名 = 它的 HEAD）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 39 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.5/`，上一代在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.5-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
 | **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0042 EMI 窗口开关、0027 bq25890、0044 电量计的 ADC=0/3.0V 下限 → 改了必须重跑 `make bootimg-gemini` |
 | **内建**补丁 | 0035 ASoC、0038 mtk-scpsys、0040 mtk-wmt → 随 Image 走 |

@@ -5249,3 +5249,32 @@ AT+CSQ   → +CSQ: 99,99                                  （无信号）
 - **用户态拨号栈**：ModemManager 已装（`mmcli`）但默认 disabled；接 SIM 后可以试
   `systemctl enable --now ModemManager` + `mmcli -L`。数据还要 APN（`nmcli` 的 gsm 连接或 mmcli bearer）。
 - **RF 校准**：`CALIBRAT` 目录里是出厂数据，未经真机发射验证（没有 SIM 无法测）。
+
+## 2026-11-19 下午：内核滚到 stable v7.3.5（两台已刷，零回归）
+
+在 7.3.4 移植树基础上换基座：`git branch -f base-735 <vanilla v7.3.5>` 后
+`git rebase base-735 master` —— **39 个提交重放，零冲突，8 秒完成**。
+
+- **为什么这么干净**：stable 7.3.5 只改了 466 个文件（x86/arm64 KVM、`drivers/gpu/drm` 70 个、
+  nvme、xfs、smb、iommu、thermal/intel、rtw88/brcmfmac），**没有一条 MT6797 的**；
+  我们这棵树改了 1057 个文件，**重叠只有 `net/bluetooth/hci_sync.c`**
+  （stable 改 advertising resume，我们改 `LE Set Event Mask` 的 quirk，相距几百行，自动合上）。
+- **构建**：内核 `438 s`（原地 rebase，`KERNEL_OUT` 里的 `.o` 全部复用；换目录才是 ≈29 min 全量）；
+  `make rootfs-kde REUSE=1 ROOTFS_REUSE_FORCE=1` **6m50s**（容器 317 s + 原生打包 92 s）——
+  必须 `FORCE`，因为安全阀把 `KVER` 算进了缓存哈希。
+- **刷机**：`--write boot=out-gemini/gemini-boot.img --write linux=out-gemini/gemini-rootfs-kde.img`
+  一次会话写完（A 174 s / B 190 s）。**boot 和 linux 必须成对刷**：版本串变了模块目录也变，
+  只刷 boot 会看到"摄像头/JPEG/VDEC 节点全没了、keyd 起不来、WiFi 没有"的假故障。
+- **验收**：A/B 都是 `7.3.5-gemini-g6febacdb8a52`、`is-system-running=running`、0 failed、
+  内核 err 0、`/usr/lib/modules` 里只有这一个版本目录；`device-acceptance-check.sh`
+  A **127 OK / 3 WARN / 0 FAIL**、B **129 OK / 1 WARN / 0 FAIL**
+  （WARN 全是开机后已滚出 journal 的 SSD2092 面板 / 触摸 / Hi-556 识别行）。
+  7.3.4 那批修正（A72 admission、GPU 442.5 夹频、VDEC 442 MHz、A53-only PMU、电量计 latch 重试、
+  WiFi 省电 fast 档、MUSB 干净拒绝）全部原样带过来。
+- **补丁导出改成自包含**：`patches/kernel-7.3.5/` 有 39 个补丁，**`0001` 就是整份移植 delta**
+  （7.9 MB），所以「干净 v7.3.5 + 全部 39 个 `git am`」= 刷机树，已用临时 worktree 验证
+  `git diff` 为空（7.3.4 那代做不到，它的 `0001` 没导出）。
+- **文档**：新增 `docs/KERNEL-7.3.5-PORT-CN.md`（滚下一个 stable 的固定步骤）、
+  `patches/kernel-7.3.5/README.md`；`config.env` / README / BUILD-MANIFEST / KERNEL-STATUS 同步到 7.3.5。
+- 旧基准仍可回退：`sources/linux-gemini` 的 `base-735` 分支上是 vanilla v7.3.5，
+  `aa55a6b76` 是 vanilla v7.3.4；7.3.4 的补丁在 `patches/kernel-7.3.4/`。

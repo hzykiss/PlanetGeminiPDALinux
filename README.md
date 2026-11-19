@@ -1,19 +1,21 @@
 # plant-gemini-pda-linux
 
 在 **Planet Computers Gemini PDA**（联发科 MT6797 / Helio X27）上运行
-**Arch Linux ARM + `linux-gemini 7.3.4（本地移植树）` 内核**的移植工程。
+**Arch Linux ARM + `linux-gemini 7.3.5（本地移植树）` 内核**的移植工程。
 
 本工程的目标是"能日常用的 Linux 设备"（现在是一台跑 KDE Plasma 的中文口袋电脑），
 而不是研究快照：内核、rootfs、initramfs、刷机包、桌面、调试通道全部可复现，
 并且每一项适配都记录实测证据。
 
-> **一句话状态（2026-11-16）**：内核已升到主线 **stable v7.3.4**（Gemini 支持整体移植），
+> **一句话状态（2026-11-19）**：内核已滚到主线 **stable v7.3.5**（Gemini 支持整体移植，
+> `7.3.5-gemini-g<sha12>`；两台设备已刷入并验收），
 > 显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、扬声器+麦克风、电池/充电、SD 卡、
 > **8×A53 + 2×A72 三簇全开**、cpufreq、热节流、**2.4/5 GHz WiFi**、经典蓝牙 + BLE 扫描、
 > **音频、FM 收音、摄像头、JPEG 与 H.264/HEVC/VP9 硬解**、GNSS（有测量无定位）、
 > **s2idle 合盖休眠**、SSH/USB/RDP 调试通道全部在新内核上复测通过；
 > 桌面跑 **KDE Plasma（中文 + fcitx5）**，另有 Kali XFCE / niri / Hyprland / XFCE / NextKDE。
-> 设备侧适配体检脚本 `tools/device-acceptance-check.sh` 在当前镜像上 **129 项全 OK、0 FAIL**。
+> 设备侧适配体检脚本 `tools/device-acceptance-check.sh` 在当前镜像上 **0 FAIL**
+> （B 机 129 OK / 1 WARN，A 机 127 OK / 3 WARN；WARN 都是开机后已经滚出 journal 的识别日志）。
 >
 > 两套可刷镜像：`make rootfs-kde` / `make arch-x25-spflash`（Arch，KDE 桌面）、
 > `make kali-image`（Kali NetHunter + XFCE）。设备侧 `gemini-config` 提供 raspi-config 风格开关。
@@ -24,9 +26,9 @@
 
 | 项目 | 实测值 |
 | --- | --- |
-| 内核 | `7.3.4-gemini-g<sha12>`：主线 **stable v7.3.4** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5） |
+| 内核 | `7.3.5-gemini-g<sha12>`：主线 **stable v7.3.5** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5） |
 | 启动 | **kernel 2.07 s + userspace 11.56 s ≈ 13.6 s** 到 multi-user（A 机 7.2.9 同口径 13.7 s） |
-| 适配体检 | `tools/device-acceptance-check.sh`：**129 项 OK / 0 WARN / 0 FAIL**（显示/键盘/音频/FM/相机/硬解/GNSS/电量/CPU 三簇/GPU/休眠/网络/内核配置） |
+| 适配体检 | `tools/device-acceptance-check.sh`：**A 127 OK / 3 WARN / 0 FAIL、B 129 OK / 1 WARN / 0 FAIL**（显示/键盘/音频/FM/相机/硬解/GNSS/电量/CPU 三簇/GPU/休眠/网络/内核配置；WARN = 滚出 journal 的识别日志） |
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
 | 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略，`policy0/4/8`；A72 由 fail-closed 的 admission 计划上线，见 §5.1） |
 | GPU | panfrost（Mali-T880），devfreq 238–**442.5 MHz**（`gemini-gpu-freq` 夹上限：本板 GPU 时钟父频只到 500.5 MHz，520 档实测掉帧翻倍并触发 bus fault） |
@@ -54,7 +56,7 @@
 
 ```bash
 make deps                 # 主机依赖（clang/lld、cpio、docker…）
-make sources-gemini       # 拉取并锁定 linux-gemini 7.3.4（本地移植树）
+make sources-gemini       # 拉取并锁定 linux-gemini 7.3.5（本地移植树）
 make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img
@@ -75,10 +77,11 @@ make kali-image           # → out-kali/gemini-kali.img（Kali NetHunter + XFCE
 内核源码树是 **`sources/linux-gemini`**（本地移植树，自带 git 历史，不入库）：
 `make prepare-gemini` 只做"装板级 DTS + 电池 dtsi + DTS 去重 + 生成 config + 断言 CONFIG"，
 **不再逐个套用 `patches/kernel` 里的补丁**（那些已归档，见 §5）。内核版本名取自这棵树的
-HEAD 提交号（`7.3.4-gemini-g<sha12>`），所以**换了提交就要重装 `/usr/lib/modules/<krel>`**，
+HEAD 提交号（`7.3.5-gemini-g<sha12>`），所以**换了提交就要重装 `/usr/lib/modules/<krel>`**，
 否则摄像头/JPEG/VDEC/keyd/WiFi 会表现为"全坏"（其实是模块没装）。
 
-`sources/linux-gemini` 丢了的话照 [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) 重建。
+`sources/linux-gemini` 丢了的话照 [docs/KERNEL-7.3.5-PORT-CN.md](docs/KERNEL-7.3.5-PORT-CN.md) 重建
+（第一代 7.3.4 移植的完整配方在同名的 7.3.4 文档里）。
 
 `make kernel-gemini` 每次都会把 `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 整份装进
 内核树——**改 DT 只改这个文件**，不要再去动那些老的 dts 补丁。
@@ -248,18 +251,20 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 
 ## 5. 内核改动放在哪（`sources/linux-gemini` + `patches/kernel-archive/`）
 
-2026-11-16 内核升级到主线 **stable v7.3.4** 之后，内核改动不再以"构建时逐个 patch"的形式存在：
+2026-11-16 内核升级到主线 **stable v7.3.4**、2026-11-19 滚到 **v7.3.5** 之后，内核改动不再以"构建时逐个 patch"的形式存在：
 
 | 东西 | 位置 |
 | --- | --- |
 | 当前生效的全部内核改动（驱动、DTS、Kconfig） | `sources/linux-gemini` —— 移植树，自带 git 历史；**不入库**（`sources/` 在 `.gitignore` 里） |
-| 从零重建这棵树的配方（下载/套 delta/解 reject/构建） | [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) |
-| 移植期间的 6 个修正提交（`git am` 可重放） | `patches/kernel-7.3.4/0001..0006-*.patch` |
+| 滚动步骤（下载 tarball → `git rebase base-735 master` → 构建 → `REUSE_FORCE` 重出 rootfs → `--write boot= --write linux=` → 导出/验证补丁） | [docs/KERNEL-7.3.5-PORT-CN.md](docs/KERNEL-7.3.5-PORT-CN.md) |
+| 第一次 7.3.4 移植的完整配方（套 988 文件 delta、解 16 个 reject） | [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) |
+| **当前一代的内核改动（39 个补丁，自包含）** | `patches/kernel-7.3.5/`（`0001` 是整份 delta；`git am` 到干净 v7.3.5 = 刷机树） |
+| 上一代（7.3.4）的导出补丁 | `patches/kernel-7.3.4/`（历史；那代 `0001` 没导出，不自包含） |
 | **7.2.9 时代的 113 个补丁（历史，构建不再使用）** | `patches/kernel-archive/` |
 | 板级 DTS（唯一权威，整份覆盖进树） | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` |
 
-为什么归档：那些补丁的效果**已经全部在移植树里**（树的 git 历史 + `patches/kernel-7.3.4/`
-的六个导出提交），构建时再套一遍既没必要，也会因为 7.3.4 的代码变化产生误判
+为什么归档：那些补丁的效果**已经全部在移植树里**（树的 git 历史 + `patches/kernel-7.3.5/`
+的 39 个导出提交），构建时再套一遍既没必要，也会因为 7.3.4/7.3.5 的代码变化产生误判
 （批量重套会把"集成树已有"的代码再插一遍，造成重复定义）。归档保留了每条的原始内容与
 历史，查"当初为什么这么改"或要回退到 7.2.9 时直接翻。
 
@@ -290,7 +295,8 @@ scripts/                      # 00-deps … 99-status，全部可单独运行
 scripts/rootfs/               # 镜像构建分层：build.sh（公共）+ desktops/<flavour>.sh（各桌面）
 initramfs/init                # watchdog / usb0 / netconsole / pstore / 找根分区
 patches/kernel/               # 已清空（见 §5）：内核改动在 sources/linux-gemini 里
-patches/kernel-7.3.4/         # 移植期的 6 个修正提交（git am 可重放）
+patches/kernel-7.3.5/         # 当前一代的 39 个内核改动（自包含，git am 可重放）
+patches/kernel-7.3.4/         # 上一代（7.3.4）的导出补丁（历史）
 patches/kernel-archive/       # 7.2.9 时代的 113 个补丁（历史，构建不再使用）
 patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
 patches/config/               # 内核 config fragment（cmdline 也在这里）
@@ -331,7 +337,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
 | ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | ~~闲置关屏~~ | ✅ 各桌面都关掉"空闲关屏"：DSI 面板不响应 DPMS 关且不灭背光，关屏后画面停在最后一帧（看着像死机） | `docs/DESKTOPS-CN.md` |
-| **上游化** | 内核基座已经跟上主线 **stable v7.3.4**（不再是被上游甩开 5 个点发布的 7.2.9），Gemini 支持以"整棵 fork 树"的方式维护；113 个树外补丁已归档 | 后续可随 v7.3.y 点发布滚动；升级检查清单见 §5.1 与 `docs/KERNEL-STATUS.md` |
+| **上游化** | 内核基座已经跟上主线 **stable v7.3.5**（不再是被上游甩开 5 个点发布的 7.2.9），Gemini 支持以"整棵 fork 树"的方式维护；113 个树外补丁已归档 | 后续可随 v7.3.y 点发布滚动（固定步骤见 `docs/KERNEL-7.3.5-PORT-CN.md`），升级检查清单见 §5.1 与 `docs/KERNEL-STATUS.md` |
 
 ---
 
@@ -344,6 +350,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/OPTIMIZE-TODO-CN.md](docs/OPTIMIZE-TODO-CN.md) | **待优化 / 待移植清单**（41 节 + 基线实测数据 + 逐条状态；当前剩余项汇总在 §41） |
 | [docs/TODO-CN.md](docs/TODO-CN.md) | **NextKDE 专项待优化清单**（2026-11-05 基线）：键盘轮询、音频栈、sugov、shell 定时器、内存、开机前 3 项；部分已被 0049/32M 等后续改动超越，见文首更新说明 |
+| [docs/KERNEL-7.3.5-PORT-CN.md](docs/KERNEL-7.3.5-PORT-CN.md) | **滚 stable 的固定步骤**：7.3.5 做了什么（466 文件/只重叠 1 个）、rebase 零冲突、构建+REUSE_FORCE+成对刷机、补丁自包含验证 |
 | [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) | **7.3.4 移植配方**：下载 stable 树、套 988 文件 delta、解 reject、`git am` 修正补丁、构建与部署顺序（含"改了提交号必须重装模块"的坑） |
 | [docs/KERNEL-STATUS.md](docs/KERNEL-STATUS.md) | 内核支持矩阵 + 升级史（7.2.9 → 7.3.4 的移植方法、API 变更、重复定义清单、A72/GPU/PMU/电量计四笔修正、回退路径） |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | 硬件与引导要点（分区、PMIC、键盘、面板） |

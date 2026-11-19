@@ -80,7 +80,7 @@ out = [header.rstrip() + '\n']
 out.append('#\n')
 out.append('# Arch Linux ARM on Gemini x25/x27 LinuxOnly layout.\n')
 out.append('# boot (p22), linux (p29) and userdata/p32 are written.\n')
-out.append('# Boot: gemini-archlinux-p22.img (linux-gemini 7.3.4 + initramfs)\n')
+out.append('# Boot: gemini-archlinux-p22.img (linux-gemini + initramfs)\n')
 out.append('# Root: gemini-archlinux-p29-rootfs.img (Arch Linux ARM, label GEMINIROOT)\n')
 out.append('#\n')
 for b in blocks:
@@ -451,7 +451,7 @@ SP Flash Tool package
 
 Built: @BUILT@
 
-Kernel: @KVER@ (linux-gemini 7.3.4 本地移植树, gemini_defconfig)
+Kernel: @KVER@ (linux-gemini 本地移植树 = mainline stable + Gemini 支持, gemini_defconfig)
 Kernel cmdline (CONFIG_CMDLINE_FORCE):
   console=tty0 console=ttyS0,921600n8 earlycon maxcpus=8 nokaslr
   loglevel=7 log_buf_len=1M clk_ignore_unused fbcon=rotate:3

@@ -2433,7 +2433,7 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 | 43.3-14 | 开机再挤 4-5 s | ⚠️ 当前 11.3 s 已到结构下限（NetworkManager ≈8.7 s 卡死 multi-user），详见 §41 之后的实测 |
 | 43.3-15 | plasmashell 内存增长 | ✅ 复测无泄漏（10 分钟 +152 kB，属事件驱动），见 `docs/PROGRESS-CN.md` |
 | 43.3-16 | NextKDE 3-5% 单核 | ⛔ 仅在用 NextKDE 时才值得做 |
-| 43.3-17 | 上游化补丁 | ⛔ 待办（纯体力活，`patches/kernel-7.3.4/` 已按上游风格整理） |
+| 43.3-17 | 上游化补丁 | ⛔ 待办（纯体力活，`patches/kernel-7.3.5/` 已按上游风格整理） |
 
 
 ### 43.1 P0（影响日常使用/数据安全）
@@ -2552,7 +2552,7 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 16. NextKDE 专属：定时器/音频栈/sugov 的 3-5% 单核。
 17. **上游化**：这一批里有几个是可以回馈的（`battery-headroom` 的 DT 内阻语义、
     `matrix_keypad` 的 held-poll、aw9523 的锁顺序）。要回馈就先在
-    `patches/kernel-7.3.4/` 里按上游风格重整。
+    `patches/kernel-7.3.5/` 里按上游风格重整。
 
 ### 43.4 仍然不要碰（§41.3 的结论继续有效）
 

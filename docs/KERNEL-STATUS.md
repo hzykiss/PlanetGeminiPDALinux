@@ -163,3 +163,17 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
 两条读路径加"超时 → 重新初始化 → 重试一次"，实测 0 条报错。
 
 验收脚本：`tools/device-acceptance-check.sh`（scp 到设备上以 root 跑，127 项 OK / 0 FAIL）。
+
+## 2026-11-19：滚到 stable v7.3.5（原地 rebase，零冲突）
+
+在 7.3.4 移植树基础上把基座换到 **`gregkh/linux` 的 `v7.3.5` 标签**（`305486c64062`）：
+
+| 项 | 内容 |
+| --- | --- |
+| 做法 | 把 vanilla v7.3.5 作为新 `base-735` 分支，然后 `git rebase base-735 master` —— **39 个提交原样重放，零冲突**（reflog 里 `rebase (start)` → `rebase (finish)` 共 8 秒，没有任何 conflict 步骤） |
+| 为什么这么干净 | stable 点发布只改了 **466 个文件**（x86/arm64 KVM、`drivers/gpu/drm` 70 个、nvme、xfs、smb、iommu、thermal/intel、realtek/broadcom 无线），**没有一条 MT6797 的**；我们这棵树改了 1057 个文件，**两边同时碰到的只有 1 个**：`net/bluetooth/hci_sync.c`（stable 修 advertising resume，我们加 `HCI_QUIRK_BROKEN_LE_FEATURES` 跳过 `LE Set Event Mask`，相距几百行，git 自动合上） |
+| 版本名 | `7.3.5-gemini-g6febacdb8a52`（39 个提交里的 HEAD）；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA` 已同步 |
+| 交付 | 内核 `438 s`（原地 rebase，`.o` 全复用）、`rootfs REUSE=1 ROOTFS_REUSE_FORCE=1` **6m50s**；补丁导到 `patches/kernel-7.3.5/`（**自包含**：`0001` 就是整份 delta，am 到干净 v7.3.5 后 `git diff` 为空） |
+| 实测 | A `192.168.88.137`（刷机 174 s）、B `192.168.88.184`（190 s）都是 `7.3.5-gemini-g6febacdb8a52`、`running`、0 failed、内核 err 0、`/usr/lib/modules` 只有这一个目录；`device-acceptance-check.sh` A 127 OK/3 WARN/0 FAIL、B 129 OK/1 WARN/0 FAIL（WARN = 已滚出 journal 的面板/触摸/Hi-556 识别行） |
+| 无回归 | 7.3.4 那批修正（A72 admission、GPU 夹频 442.5、VDEC 442 MHz、PMU 只留 A53、电量计 latch 重试、WiFi 省电、MUSB 干净拒绝）全部原样带过来 |
+| 后续 | 滚下一个 stable 的固定步骤写在 `docs/KERNEL-7.3.5-PORT-CN.md` §2（下载 tarball → rebase → 构建 → `REUSE_FORCE` 重出 rootfs → `--write boot= --write linux=` 一次刷机 → 导出补丁 → worktree `git am` 验证 diff 为空） |

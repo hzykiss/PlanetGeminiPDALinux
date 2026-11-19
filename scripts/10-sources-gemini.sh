@@ -4,7 +4,7 @@ source "$(dirname "$0")/lib.sh"
 ensure_dirs
 need_cmd git
 
-# 2026-11-16 起 sources/linux-gemini 是本地移植树（v7.3.4 + Gemini 支持），
+# 2026-11-16 起 sources/linux-gemini 是本地移植树（v7.3.5 + Gemini 支持），
 # 它的 HEAD 是移植提交而不是上游提交：origin 不是 linux-gemini 上游时一律不动，
 # 否则 checkout 会把所有移植工作丢掉。
 if [ -d "$GEMINI_LINUX_DIR/.git" ] && \
