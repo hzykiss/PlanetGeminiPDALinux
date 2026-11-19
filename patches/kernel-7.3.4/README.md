@@ -63,7 +63,8 @@ SETUP 也发了（`Start TX0 pio`），但硬件 40 µs 内就把 `CSR0` 的 ERR
 | 补丁 | 内容 |
 | --- | --- |
 | 0033 | `musb_hdrc.split_supported`（默认 0）：全速/低速设备挂高速 hub 时 `urb_enqueue` 直接回 `-ENOTSUPP`，usbcore 立即停止重试 → **不再 attempt power cycle**（那个 hub 共享取电，以前每次插全速设备都会把同 hub 的读卡器断电重枚举）。另加实验开关 `force_fs` |
-| 0034 | `force_fs` 挪出 `CONFIG_MUSB_PIO_ONLY` 块（本板 PIO-only，否则参数根本不注册）；端口复位时按它重设 HSENAB/HSMODE；拒绝信息降到 `dev_warn_once`。**实测清这两位不阻止高速协商**（hub 仍 480M，随后报 `parent hub has no TT`），所以 `force_fs` 保持默认关，正常做法是全速设备直插 |
+| 0034 | `force_fs` 挪出 `CONFIG_MUSB_PIO_ONLY` 块（本板 PIO-only，否则参数根本不注册）；端口复位时按它重设 HSENAB/HSMODE。**实测清这两位不阻止高速协商**（hub 仍 480M，随后报 `parent hub has no TT`），所以 `force_fs` 保持默认关，正常做法是全速设备直插 |
+| 0035 | 拒绝信息从 `dev_err_once` 降到 `dev_warn_once`（设备不支持不是故障，别让开机日志常驻红字），并把 `force_fs` 的提示从文案里去掉 |
 
 ⚠️ 排查提示：`musb_dbg()` 只发 tracepoint、**不**打 printk，所以
 `dynamic_debug` 里 `file musb_host.c +p` 看不到这些行；要用
@@ -71,4 +72,5 @@ SETUP 也发了（`Start TX0 pio`），但硬件 40 µs 内就把 `CSR0` 的 ERR
 触发重枚举用 `USBDEVFS_RESET` 复位 hub（ioctl 0x5514），别用 `usb1-port1/disable`
 （那样 hub 会枚举不出来）。
 
-当前刷机用的版本串：`7.3.4-gemini-g8634e6576002`（= 0034 之后 HEAD）。
+当前刷机用的版本串：`7.3.4-gemini-g8634e6576002`（= 0035 之后的 HEAD）。
+0033..0035 已按「am 到 `8cecd13ac`」验证过：与刷机内核逐字节一致（`git diff` 为空）。
