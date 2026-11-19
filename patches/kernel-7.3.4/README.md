@@ -74,3 +74,12 @@ SETUP 也发了（`Start TX0 pio`），但硬件 40 µs 内就把 `CSR0` 的 ERR
 
 当前刷机用的版本串：`7.3.4-gemini-g8634e6576002`（= 0035 之后的 HEAD）。
 0033..0035 已按「am 到 `8cecd13ac`」验证过：与刷机内核逐字节一致（`git diff` 为空）。
+
+## 2026-11-19 追加：0036..0037（照抄 georgewhewell 的 codex 分支）
+
+| 补丁 | 内容 |
+| --- | --- |
+| 0036 | `media: hi556` 支持 SiliconFile **SP5509** 模块：`hi556_config` 抽象（per-module 的 `analog_gain_reg`/`exposure_min`/`exposure_margin`/`supports_digital_gain`/`sequential_power`）+ SP5509 寄存器表与 2592×1944@440MHz、1296×972@220MHz、640×480@110MHz 三个模式 + 组保持写（`0x0046`）；另加 `config_override` 参数、DT 链路频率告警不 fail、时钟按名取不到时退回第一个。来源：`codex/mt6797-seninf-mainline-20260902` 的 419fa91/9ffdd7d/018e57d/c09e814 |
+| 0037 | `wifi: mt6797` 被动频道（`IEEE80211_CHAN_NO_IR`，即 DFS/室内）整轮走被动扫描。来源：`01c9480`（原在 `main.c` 的发送路径，我们树里对应 `radio.c` 的 `mt6797_radio_scan_probe()`） |
+
+刷机用的版本串现在是 `7.3.4-gemini-g46964cf8582b`（= 0037 之后的 HEAD，两台已刷）。
