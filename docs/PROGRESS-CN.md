@@ -5278,3 +5278,61 @@ AT+CSQ   → +CSQ: 99,99                                  （无信号）
   `patches/kernel-7.3.5/README.md`；`config.env` / README / BUILD-MANIFEST / KERNEL-STATUS 同步到 7.3.5。
 - 旧基准仍可回退：`sources/linux-gemini` 的 `base-735` 分支上是 vanilla v7.3.5，
   `aa55a6b76` 是 vanilla v7.3.4；7.3.4 的补丁在 `patches/kernel-7.3.4/`。
+
+## 2026-11-19 收尾快照：先存盘，后续再优化适配
+
+> 用户决定："先保存当前的进展，后续再优化适配吧"。下面是**下次从零接手**需要的全部入口，
+> 不用重新量。已经做完的事不重复列（见前文各节）；这里只记"现在在哪、下一步动哪里"。
+
+### 1) 当前状态
+
+| 项 | 值 |
+| --- | --- |
+| 内核 | **`7.3.5-gemini-g6febacdb8a52`**（stable v7.3.5 + 39 个移植提交），两台 A `192.168.88.137` / B `192.168.88.184` 都已刷 |
+| 仓库 | `main` = `origin/main`（`github.com:hzykiss/PlanetGeminiPDALinux`），工作树干净 |
+| 体检 | `tools/device-acceptance-check.sh`：A 127 OK / 3 WARN / 0 FAIL，B 129 OK / 1 WARN / 0 FAIL（WARN 全是已滚出 journal 的识别行） |
+| 启动 | 冷启动（首启后）14.6 / 15.6 s，热启动 ~11.3 s（结构下限：NetworkManager ≈8.7 s） |
+| 内存 | 稳定态 ~1.28 GB（35%，3.6 GB 可用） |
+| 桌面 | stock KDE Plasma 6.8.2 + 中文 + fcitx5；另有 Kali XFCE / niri / Hyprland / XFCE / NextKDE 镜像 |
+
+### 2) 剩余待办清单（按"能不能现在动手"分类）
+
+**A. 现在就能做**（纯软件，零风险）
+
+| # | 项 | 卡点 / 入口 |
+| --- | --- | --- |
+| A1 | 摄像头曝光**有光场景**复测 | 11-19 只证明了写入落芯片（`0x0074` 逐位一致），两次都是全黑画面；开灯跑 `gemini-camera --exposure 6/500/2066` 看 mean，若不变查 `0x0224`/`0x0202` 的 HDR/DCG 角色 |
+| A2 | `make arch-x25-spflash` 打不出 zip | `scripts/79` 的 `${P29_SIZE:-3G}` 小于镜像实际用量 4.7 G；改成按 `du` 自动算 |
+| A3 | 上游化 | 从 `patches/kernel-7.3.5/` 挑 4 组：VDEC/MMDVFS、SPM `mem` 挂起、`matrix_keypad` 自适应轮询、`battery-headroom` 内阻语义 |
+| A4 | 开机再挤 4–5 s | 把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq` 挪到 `graphical.target` 之后（代价：桌面头一秒用默认频率） |
+| A5 | plasmashell 缓慢增长 | 加定期重启守卫；再往下要砍 systemtray/portals（需用户点头） |
+| A6 | 大卡 FAT32 写目录失败 | 58 GB 卡写目录报 `Directory bread … failed`（exFAT/ext4 正常），低优先 |
+| A7 | NextKDE 专享 3–5% | quickshell 定时器 4.8% / 音频栈 3.4% / sugov 3.5%，只在继续维护 NextKDE 时做 |
+
+**B. 卡硬件 / 外场**
+
+| # | 项 | 卡在哪 |
+| --- | --- | --- |
+| B1 | 两块电芯都老化 | 满载 3 s 从 4.2 V 塌到 3.1–3.3 V 硬断电 ⇒ 换芯后把 `battery-headroom` 的 `headroom_uv` 回 3.10 V、内阻改真实值即恢复满频 |
+| B2 | 能量模型系数标定（240/490） | **必须拔 USB** 才能从 `battery/current_now` 量到 CPU 电流 |
+| B3 | GNSS 定位 | 只差户外 5–10 分钟强信号抓包（标定 `0xFE29` 卫星号字段） |
+| B4 | 蜂窝 | 冷启动/AT/IMEI 已通（`gemini-md1`，默认关）；缺 nano-SIM、ModemManager/APN、RF 校准 |
+| B5 | 摄像头 ISP / 后摄 | 无 ISP（LSC/3A/硬件降噪）；后摄口 `i2c2 0x28` 无 ACK = 没模块 |
+| B6 | microSD 更快 | A 的卡 SDR104 已 37 MB/s；192 MHz 两块卡都不稳，要更快得换卡 |
+
+**C. 挂起 / 已结案（别重复评估）**
+
+- **ixoo 的 cpuidle/SODI**：⏸ 等上游跑通再照抄 —— 触发条件与四层照抄入口见 `docs/OPTIMIZE-TODO-CN.md` §43.6，证据见 `docs/IXOO-REFERENCE-CN.md` §7，同步点 `8016e423`
+- X11 会话（OVL 只 0/180°，面板 90°）、MUSB 全速经 hub（主控无 split）、BLE 配对（固件拒 `LE Set Event Mask`）、VDEC 500 MHz/零拷贝（无 MMDVFS）、DPMS 关屏（面板不响应 ⇒ `gemini-idle-dim`）、键盘中断模式（aw9523 幽灵键 ⇒ 保持自适应轮询）
+
+**D. 要盯着的（不是待办）**
+
+WiFi `HIF -110/-125` 自愈（`-108` 终局靠 `RECOVER_REBOOT=1` 自动重启）；电量计 `BATADC` 读偏（`AUXADC_ADC21` 3.62 V vs 电池 4.29 V ⇒ 上游 OCV 锚点在本机是 no-op）；`mt6351-usb-type` 检测时摘数据线 ~0.4 s；netconsole 开机头 1–2 s 收不到。
+
+### 3) 下次怎么接着干
+
+1. `git -C sources/reference-ixoo-mainline fetch --filter=blob:none origin main` 后看
+   `git log --oneline 8016e423..origin/main`，**只关心非 `cpuidle:` 前缀的提交**（cpuidle 那批是挂起项）。
+2. 先做 A1/A2/A3（当天能出结果、零风险），B2 顺手（拔 USB 就能量）。
+3. 刷机一律 `--write boot=… --write linux=…` 成对刷（版本串变了模块目录也变）；构建用
+   `make rootfs-kde REUSE=1 ROOTFS_REUSE_FORCE=1`（约 7–12 分钟）。
