@@ -1,0 +1,51 @@
+# Release build overrides（`make kernel-gemini-release` / `make bootimg-gemini-release`）
+#
+# 这一份只做一件事：关掉"平时没用、白占内核体积和内存"的调试设施。
+# 默认的 debug 构建仍然保留它们（两台设备的日常调试、`/sys/kernel/debug` 里的
+# regmap/tracing 现场都要用），release 版给"日常使用"的机器。
+#
+# 关掉的：
+#   FTRACE / FUNCTION_TRACER / FUNCTION_GRAPH_TRACER
+#       —— 每个函数一个 patch 站点（arm64 用 -fpatchable-function-entry），
+#          `.text` 里约 6% 是它；关掉后 /sys/kernel/tracing/available_tracers 只剩 nop
+#   DYNAMIC_DEBUG
+#       —— 4091 条 __dyndbg 表项 + jump label 表
+#   KALLSYMS_ALL
+#       —— 只保留函数符号；/proc/kallsyms 少约 3 万个数据符号，
+#          oops/`eu-stack` 仍能解出函数名（要看数据符号就用 debug 内核）
+#
+# 想关但关不掉的（写在这里免得下次重试）：
+#   SLUB_DEBUG —— `mm/Kconfig.debug` 是 `bool "..." if EXPERT` + `default y`，
+#       EXPERT=n 时这个符号**不可见**，allconfig 的 `=n`、`scripts/config -d`、
+#       再跑 olddefconfig 三种写法都会被默认值改回 y（2026-11-19 实测）。
+#       要关只能开 `CONFIG_EXPERT=y`，但那会一口气翻出 279 个符号的默认值
+#       （多数是新可见的 n，噪声大、不值得），而且 Arch 官方内核同样 `SLUB_DEBUG=y`。
+#
+# 故意**保留**的（别顺手关）：
+#   DEBUG_FS            —— 我们的 regmap 读写、`clk/*/clk_enable_count`、
+#                          `/sys/kernel/debug/180f0000.wifi/recovery`（wifi-recover 判据）、
+#                          VDEC/FM 诊断全靠它
+#   MAGIC_SYSRQ         —— initramfs 救援的 `echo b > /proc/sysrq-trigger`
+#   PANIC_ON_OOPS       —— 配合 PSTORE_RAM 留下崩溃现场（console-ramoops）
+#   PSTORE_*            —— 同上，是"挂死之后还能查"的唯一通道
+#   DEBUG_BUGVERBOSE    —— BUG 带文件行号，排查必需
+#   TRACEPOINTS         —— 驱动里 trace_* 只有几百字节，关 FTRACE 后基本没剩多少
+#
+# 用法：
+#   make bootimg-gemini-release        # 出 out-gemini/gemini-boot-release.img + 模块树
+#   make kernel-gemini-release         # 只出内核 + 模块（不打包 boot 镜像）
+#
+# 注意：版本名会带 `-rel` 后缀（`7.3.5-gemini-g<sha12>-rel`），
+# 所以 /usr/lib/modules 下是**另一个目录**，两版内核可以共存（回滚只要换 boot 分区）。
+#
+# ⚠ **必须写 `CONFIG_X=n`，不能写 `# CONFIG_X is not set`**：准备脚本用的是
+# `merge_config.sh -m` → `alldefconfig`，而 allconfig 文件里 `#` 开头是**注释**，
+# 不会强制成 n，只有 `=n` 才能盖过 Kconfig 里的 `default y`
+# （SLUB_DEBUG 就是 `default y`，写成 `# ... is not set` 会静默无效）。
+
+CONFIG_FTRACE=n
+CONFIG_FUNCTION_TRACER=n
+CONFIG_FUNCTION_GRAPH_TRACER=n
+CONFIG_DYNAMIC_DEBUG=n
+CONFIG_SLUB_DEBUG=n
+CONFIG_KALLSYMS_ALL=n

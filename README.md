@@ -60,6 +60,7 @@ make sources-gemini       # 拉取并锁定 linux-gemini 7.3.5（本地移植树
 make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img
+make bootimg-gemini-release  # 同上，但关掉 FTRACE/DYNAMIC_DEBUG/KALLSYMS_ALL（版本名带 -rel，体积 −22%）
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
 make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland / xfce / nextkde）
                           #   默认「增量」：上次全量产物与本次输入一致时 ~6 分钟；

@@ -2585,6 +2585,24 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 下次 `git -C sources/reference-ixoo-mainline fetch --filter=blob:none origin main`
 后先看 `git log --oneline 8016e423..origin/main`（只关心**非** `cpuidle:` 前缀的提交）。
 
+### 43.7 已知问题：`battery_headroom` 的轮询会撞上已挂起的 i2c-0
+
+- **现象**（release 内核上跑 `gemini-suspend test 20` 必现）：
+  `i2c i2c-0: Transfer while suspended` + `WARNING: drivers/i2c/i2c-core.h:57 at
+  __i2c_transfer`，`Workqueue: events bh_poll [battery_headroom]` →
+  `bq25890_get_chip_state` → `bq25890_power_supply_get_property`。
+- **真因**：`drivers/cpufreq/battery-headroom.c` 只有 `module_init/exit` + 全局
+  `delayed_work bh_work`，没有 PM 回调；系统挂起后（i2c-0 已 suspend）轮询照跑。
+  充电器事件通知（`bh_notify`）走同一条 `bh_update()`，同样会 i2c。
+- **修法**（约 30 行）：`register_pm_notifier()` —— `PM_SUSPEND_PREPARE` 里
+  `cancel_delayed_work_sync(&bh_work)` + `WRITE_ONCE(bh_suspending, true)`
+  （`bh_update()` 开头早退），`PM_POST_SUSPEND` 清标志并按 `poll_ms` 重新 arm；
+  `bh_exit()` 里 `unregister_pm_notifier()` 放在 `power_supply_unreg_notifier()` 之前。
+- **代价**：改内核 ⇒ 版本串变（`kernel_scm_rev()` 取 HEAD）⇒ **两台都要重刷 boot +
+  重装 `/usr/lib/modules/<新串>`**，还要重新导出 `patches/kernel-7.3.5/`。所以留到下次一起做。
+- 影响面：只有一条 WARN + 一次失败的 i2c 读（充电器状态下次轮询会补上），
+  但会让 `tools/device-acceptance-check.sh` 在"挂起过一次"的启动上多 1 条 FAIL。
+
 ### 43.4 仍然不要碰（§41.3 的结论继续有效）
 
 DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor PSCI cpuidle、

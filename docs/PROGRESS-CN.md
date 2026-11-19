@@ -5336,3 +5336,73 @@ WiFi `HIF -110/-125` 自愈（`-108` 终局靠 `RECOVER_REBOOT=1` 自动重启�
 2. 先做 A1/A2/A3（当天能出结果、零风险），B2 顺手（拔 USB 就能量）。
 3. 刷机一律 `--write boot=… --write linux=…` 成对刷（版本串变了模块目录也变）；构建用
    `make rootfs-kde REUSE=1 ROOTFS_REUSE_FORCE=1`（约 7–12 分钟）。
+
+## 2026-11-19 傍晚：release 内核（关调试设施）—— B 已刷，A 仍用 debug 版
+
+用户要求："额外构建一个发布版本的内核镜像，给设备 B 刷入，关闭一些无用的调试开关"。
+
+### 1) 新增的构建入口
+
+| 目标 | 产物 |
+| --- | --- |
+| `make kernel-gemini-release` | `out-gemini/kernel-release/`、`out-gemini/modules-release/` |
+| `make bootimg-gemini-release` | 上面 + `out-gemini/boot-release/`、`out-gemini/gemini-boot-release.img` |
+| 配置 | `patches/config/gemini-release.fragment`（`RELEASE=1` 时由 `scripts/20` 叠加） |
+| 版本名 | **`7.3.5-gemini-g6febacdb8a52-rel`**（`-rel` 后缀 ⇒ `/usr/lib/modules` 下是另一个目录，两版内核共存，回滚只要换 boot 分区） |
+
+关掉的是 `FTRACE` / `FUNCTION_TRACER` / `FUNCTION_GRAPH_TRACER` / `DYNAMIC_DEBUG` /
+`KALLSYMS_ALL`；**故意保留** `DEBUG_FS`（regmap、`wifi/recovery`、VDEC/FM 诊断）、
+`MAGIC_SYSRQ`（initramfs 救援）、`PANIC_ON_OOPS` + `PSTORE_*`（崩溃现场）、
+`DEBUG_BUGVERBOSE`（BUG 行号）。
+
+### 2) 体积对比（同一棵树，debug → release）
+
+| 项 | debug | release | 变化 |
+| --- | --- | --- | --- |
+| `Image.gz` | 9.8 MiB | **7.8 MiB** | −20 % |
+| `vmlinux` | 33 MiB | **24 MiB** | −27 % |
+| `.text` | 13.71 MiB | **11.09 MiB** | −19 % |
+| boot 镜像 | 11.0 MiB | **8.6 MiB** | −22 % |
+| 模块树 | 32 MiB | **27 MiB** | −16 % |
+| `/proc/kallsyms` | 135 038 行 | **52 813 行** | −61 % |
+| `dynamic_debug/control` | 4091 条 | **0** | — |
+| `available_tracers` | `function_graph function nop` | **（空）** | — |
+
+### 3) 实测（B 机 `0x5b3ff93b`，`--write boot=out-gemini/gemini-boot-release.img`）
+
+- `uname -r` = `7.3.5-gemini-g6febacdb8a52-rel`、`is-system-running=running`、0 failed、
+  `/dev/{video0-3,gnss0,radio0}` 都在、背光 1023、DSI `dpms=On`、58 个模块加载。
+- **启动时间没有变快**：同条件稳态 debug `2.196 s + 9.565 s = 11.761 s` vs
+  release `2.101 s + 9.467 s = 11.569 s`（差 0.2 s，噪声级；之前看到的 14.6/15.6 s 是
+  "刷机后首启"的假象，别当基线）。**收益在体积和攻击面，不在启动。**
+- 内存同条件两次采样：debug 1368 MB / release 1272 MB（`Slab` 129.2 → 126.7 MB），
+  差异在 page cache 与会话噪声内，不宜当省内存宣传。
+- `gemini-suspend test 20` rc=0，醒后 `wlan0 192.168.88.184` 10 s 自愈；
+  验收脚本干净启动 **129 OK / 1 WARN / 0 FAIL**（WARN = Hi-556 识别日志已滚出 journal）。
+
+### 4) 两个踩到的坑（都已写进 fragment 注释）
+
+1. **`merge_config.sh -m` 走的是 `alldefconfig`，`# CONFIG_X is not set` 是注释、不生效**，
+   必须写 `CONFIG_X=n`。`patches/config/gemini-arch-linux-gemini.fragment` 里那 7 条
+   "is not set" 之所以看起来对，只是因为那些符号默认就是 n。
+2. **`SLUB_DEBUG` 关不掉**：`mm/Kconfig.debug` 里是 `bool "..." if EXPERT` + `default y`，
+   `EXPERT=n` 时它不可见，`=n` / `scripts/config -d` / 再 `olddefconfig` 三种写法都会被改回 y
+   （实测）。要关只能开 `CONFIG_EXPERT=y`，但那会翻出 279 个默认值（噪声大），
+   而且 Arch 官方内核同样 `SLUB_DEBUG=y` —— 保留。
+
+### 5) 已知问题（release 上跑 s2idle 后暴露，pre-existing）
+
+`gemini-suspend test 20` 之后 journal 里会出现一条：
+
+```
+i2c i2c-0: Transfer while suspended
+WARNING: drivers/i2c/i2c-core.h:57 at __i2c_transfer ... CPU#4: kworker/4:2
+Workqueue: events bh_poll [battery_headroom]
+  bq25890_get_chip_state ← __bq25890_handle_irq ← ... ← bq25890_power_supply_get_property
+```
+
+即 `battery_headroom` 的延迟轮询在 i2c-0 已挂起后仍去读充电器（不是 release 特有，
+debug 版同样存在，只是没撞上）。修法：给 `drivers/cpufreq/battery-headroom.c` 加
+`register_pm_notifier()` —— `PM_SUSPEND_PREPARE` 里 `cancel_delayed_work_sync()` + 置
+`suspending` 标志（`bh_update()` 早退），`PM_POST_SUSPEND` 清标志并重新 arm。
+代价：改内核 ⇒ 版本串变 ⇒ **两台都要重刷 boot + 重装模块**，所以留到下次一起做。

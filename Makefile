@@ -12,6 +12,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 .PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
+        prepare-gemini-release kernel-gemini-release initramfs-gemini-release bootimg-gemini-release \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla \
         rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce rootfs-nextkde \
         nextkde-bake rootfs-repack arch-x25-spflash-nextkde kali-image \
@@ -39,6 +40,8 @@ help:
 	  "plan"      "inspect a scatter file: SCATTER=/path/to/scatter.txt plan" \
 	  "spflash"   "build the ready-to-flash SP Flash Tool ZIP (3 GiB rootfs) —— 压缩包只在明确要求时打" \
 	  "kernel-gemini" "build linux-gemini 7.3.5 (WiFi/DRM/USB) for Arch" \
+	  "kernel-gemini-release" "同上，但关掉调试设施（FTRACE/DYNAMIC_DEBUG/SLUB_DEBUG/KALLSYMS_ALL），版本名带 -rel" \
+	  "bootimg-gemini-release" "出 out-gemini/gemini-boot-release.img（release 内核 + 自己的模块树）" \
 	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP（可选，很慢）" \
 	  "netconsole" "listen on UDP 6666 for the device netconsole (USB gadget)" \
 	  "netconsole-host" "assign the host USB-gadget /24s for devices A and B" \
@@ -80,6 +83,27 @@ initramfs-gemini: kernel-gemini
 
 bootimg-gemini: initramfs-gemini
 	@$(GEMINI_ARCH_ENV) bash scripts/50-bootimg.sh
+
+# Release 构建（RELEASE=1）：关掉 FTRACE/DYNAMIC_DEBUG/SLUB_DEBUG/KALLSYMS_ALL
+# （见 patches/config/gemini-release.fragment），版本名带 -rel，产物全部在 *-release 目录，
+# 与 debug 版共存、可以只换 boot 分区回滚。
+GEMINI_RELEASE_ENV = LINUX_DIR=sources/linux-gemini KERNEL_OUT=out-gemini/kernel-release \
+	OUT_DIR=out-gemini BOOT_DIR=out-gemini/boot-release CACHE_DIR=out-gemini/cache \
+	INITRAMFS_DIR=out-gemini/initramfs-release MODULES_DIR=out-gemini/modules-release \
+	ROOTFS_DIR=out-gemini/rootfs RELEASE=1 BOOT_IMG_NAME=gemini-boot-release.img \
+	KERNEL_RELEASE_FILE=out-gemini/kernel-version-release.txt
+
+prepare-gemini-release: sources-gemini
+	@$(GEMINI_RELEASE_ENV) bash scripts/20-prepare-kernel-gemini.sh
+
+kernel-gemini-release: prepare-gemini-release
+	@$(GEMINI_RELEASE_ENV) bash scripts/30-build-kernel.sh
+
+initramfs-gemini-release: kernel-gemini-release
+	@$(GEMINI_RELEASE_ENV) bash scripts/40-initramfs.sh
+
+bootimg-gemini-release: initramfs-gemini-release
+	@$(GEMINI_RELEASE_ENV) bash scripts/50-bootimg.sh
 
 # The MediaTek bootloader (LK) itself: scripts/90 clones dguidipc/gemini-lk,
 # applies patches/lk/*.patch and builds out-gemini/lk.bin (boot menu) or

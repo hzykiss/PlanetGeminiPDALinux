@@ -166,6 +166,13 @@ make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" gemini_defconfig 
 "$LINUX_DIR/scripts/kconfig/merge_config.sh" -m -O "$PWD/$KERNEL_OUT" \
 	"$PWD/$KERNEL_OUT/.config" \
 	"$PROJECT_ROOT/patches/config/gemini-arch-linux-gemini.fragment" >/dev/null
+# RELEASE=1：再叠一层"关掉调试设施"的覆盖（见 patches/config/gemini-release.fragment）
+if [ "${RELEASE:-0}" = 1 ] || [ "${RELEASE:-0}" = true ]; then
+	log "RELEASE build: 关闭 FTRACE/DYNAMIC_DEBUG/SLUB_DEBUG/KALLSYMS_ALL"
+	"$LINUX_DIR/scripts/kconfig/merge_config.sh" -m -O "$PWD/$KERNEL_OUT" \
+		"$PWD/$KERNEL_OUT/.config" \
+		"$PROJECT_ROOT/patches/config/gemini-release.fragment" >/dev/null
+fi
 make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" olddefconfig </dev/null
 
 f="$KERNEL_OUT/.config"
@@ -182,14 +189,19 @@ if grep -qx 'CONFIG_CMDLINE_EXTEND=y' "$f"; then
 	die "CONFIG_CMDLINE_EXTEND is still enabled; Arch cmdline would be appended"
 fi
 
-# 版本名带源码树提交号：7.3.5-gemini-g<sha12>。gemini_defconfig 里那个
+# 版本名带源码树提交号：7.3.5-gemini-g<sha12>（RELEASE 构建加 -rel 后缀，
+# 两版内稃的 /usr/lib/modules 目录因此不同，可以共存）。gemini_defconfig 里那个
 # "-gemini-da921x-lkro" 是历史遗留，会被这里覆盖（LOCALVERSION_AUTO 保持关闭，
 # 否则树上有补丁时会变成 -dirty）。
 rev="$(kernel_scm_rev)"
+rel_suffix=""
+if [ "${RELEASE:-0}" = 1 ] || [ "${RELEASE:-0}" = true ]; then
+	rel_suffix="-rel"
+fi
 if [ -n "$rev" ]; then
-	"$LINUX_DIR/scripts/config" --file "$f" --set-str LOCALVERSION "-gemini-g$rev"
+	"$LINUX_DIR/scripts/config" --file "$f" --set-str LOCALVERSION "-gemini-g$rev$rel_suffix"
 	make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" olddefconfig </dev/null
-	log "kernel localversion: -gemini-g$rev (源码树 HEAD)"
+	log "kernel localversion: -gemini-g$rev$rel_suffix (源码树 HEAD)"
 fi
 
 log "kernel configuration ready: $f"

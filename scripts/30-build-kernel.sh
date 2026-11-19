@@ -44,6 +44,6 @@ make -C "$LINUX_DIR" O="$PWD/$KERNEL_OUT" ARCH=arm64 LLVM=1 \
 	INSTALL_MOD_PATH="$PWD/$MODULES_DIR" INSTALL_MOD_STRIP=1 \
 	modules_install >/dev/null
 
-printf '%s\n' "$KVER" > "$OUT_DIR/kernel-release.txt"
+printf '%s\n' "$KVER" > "${KERNEL_RELEASE_FILE:-$OUT_DIR/kernel-release.txt}"
 log "kernel build artifacts:"
 ls -lh "$BOOT_DIR/Image.gz" "$BOOT_DIR/${KERNEL_DTB_NAME}.dtb"

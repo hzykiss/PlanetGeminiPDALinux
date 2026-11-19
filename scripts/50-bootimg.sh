@@ -23,6 +23,7 @@ log "appending DTB to the kernel image (arm64 has no appended-DTB support)"
 cat "$IMG" "$PADDED" > "$BOOT_DIR/Image.gz-dtb"
 
 log "creating Android boot image (Gemini LK layout)"
+BOOT_IMG="${BOOT_IMG_NAME:-gemini-boot.img}"
 python3 "$PROJECT_ROOT/tools/mkbootimg.py" \
 	--kernel "$BOOT_DIR/Image.gz-dtb" \
 	--ramdisk "$INITRD" \
@@ -35,15 +36,15 @@ python3 "$PROJECT_ROOT/tools/mkbootimg.py" \
 	--cmdline "$BOOT_CMDLINE" \
 	--board "gemini" \
 	--id \
-	-o "$OUT_DIR/gemini-boot.img"
+	-o "$OUT_DIR/$BOOT_IMG"
 
-cp -f "$OUT_DIR/gemini-boot.img" "$BOOT_DIR/gemini-boot.img"
+cp -f "$OUT_DIR/$BOOT_IMG" "$BOOT_DIR/$BOOT_IMG"
 
 log "verifying boot image"
-python3 "$PROJECT_ROOT/tools/unpackbootimg.py" "$OUT_DIR/gemini-boot.img"
+python3 "$PROJECT_ROOT/tools/unpackbootimg.py" "$OUT_DIR/$BOOT_IMG"
 
-size=$(stat -c %s "$OUT_DIR/gemini-boot.img")
-log "gemini-boot.img: $((size / 1024 / 1024)) MiB ($size bytes)"
+size=$(stat -c %s "$OUT_DIR/$BOOT_IMG")
+log "$BOOT_IMG: $((size / 1024 / 1024)) MiB ($size bytes)"
 if [ "$size" -gt $((16 * 1024 * 1024)) ]; then
 	warn "image is larger than 16 MiB - the Gemini boot/recovery partitions may be too small"
 	warn "reduce the initramfs or built-in drivers before flashing to 'boot'/'recovery'"
