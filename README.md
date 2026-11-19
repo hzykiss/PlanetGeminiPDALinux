@@ -368,7 +368,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/ARCH-WIFI-CN.md](docs/ARCH-WIFI-CN.md) | WiFi 驱动约束（RSN/AKM/WMM）与两个 wpa_supplicant 补丁 |
 | [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) | **两种屏幕（NT36672 / SSD2092）的识别、时序、黑屏排查顺序** |
 | [docs/NETCONSOLE-DEBUG-CN.md](docs/NETCONSOLE-DEBUG-CN.md) | netconsole + pstore 调试手册（含真实 panic 案例） |
-| [docs/IXOO-REFERENCE-CN.md](docs/IXOO-REFERENCE-CN.md) | 同类工程 `ixoo/gemini-pda-mainline` 的对照与取舍 |
+| [docs/IXOO-REFERENCE-CN.md](docs/IXOO-REFERENCE-CN.md) | 同类工程 `ixoo/gemini-pda-mainline` 的对照与取舍（**最近同步 `8016e423`，2026-11-19**：新增 28 个提交全是 cpuidle/SODI 实验，无可采纳项；我们把可用的那半 —— SPM `mem` 挂起 —— 已在 0107 落地） |
 | [docs/GEORGEWHEWELL-BRANCHES-CN.md](docs/GEORGEWHEWELL-BRANCHES-CN.md) | 同一基线的 `georgewhewell/linux-gemini` 52 个分支逐项对比：SP5509 摄像头、蜂窝 CCCI、HEVC、M4U 等哪些能照抄 |
 | [docs/SPFLASH.md](docs/SPFLASH.md) | SP Flash Tool 全流程（含 Linux console mode 自动化） |
 | [docs/FLASHING.md](docs/FLASHING.md) | 备份、recovery 槽试刷、eMMC 操作 |
