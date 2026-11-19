@@ -2553,6 +2553,37 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 17. **上游化**：这一批里有几个是可以回馈的（`battery-headroom` 的 DT 内阻语义、
     `matrix_keypad` 的 held-poll、aw9523 的锁顺序）。要回馈就先在
     `patches/kernel-7.3.5/` 里按上游风格重整。
+18. **cpu|SODI 深睡（等 ixoo 先跑通再照抄）** —— 见 §43.6。
+
+### 43.6 挂起项：等 `ixoo` 把 cpuidle / SODI 调通再照抄（2026-11-19 定）
+
+**决定**：不自己调，等上游跑通再搬。理由与证据写在 `docs/IXOO-REFERENCE-CN.md` §7
+（28 个提交全是调试旋钮；D5r 跑 88 个周期仍挂死、CPU0 当场冻住、无 Oops 只能看门狗复位；
+他们自己的结论是“这颗固件没有 WFI 以下的每核状态”）。
+
+**已经拿到的部分（不要重做）**：SPM `mem` 挂起已经落地 —— 补丁 0107/0110/0111/0112 +
+`gemini-deep-suspend` + `mt6797-spm-sleep.ko`，B 实测 42 mA（s2idle 73 mA）；
+默认合盖仍是 s2idle（深睡要卸整个 CONNSYS），`gemini-config` 里有「合盖 SPM 深睡（实验）」开关。
+
+**重新评估的触发条件**（任一即可）：
+
+1. 他们的 **D5n**（两状态、无资源事件）或 **S2**（suspend 里关 CPU0）跑出**至少一整晚不挂**的记录；
+2. 他们给出一个**可用的状态定义**（DT `idle-states` 条目 / `cpuidle-psci` 能注册的 state id），
+   而不只是又一组调试开关；
+3. 他们把 `mt6797-spm-sleep.c` 的“可选”分支收敛成主线风格（无 `D4_*` 环境变量、无 rc 注入）。
+
+**到时照抄的入口**（已经现成，只需要换实现）：
+
+| 层 | 现在的东西 | 照抄时改哪里 |
+| --- | --- | --- |
+| 内核 | `drivers/soc/mediatek/mt6797-spm-sleep.c`（0107）+ `CONFIG_MT6797_SPM_SLEEP=m` | 换成他们收敛后的版本；DT `idle-states` 按他们的条目补 |
+| 固件 | `pcm_suspend.bin`（厂商文件，构建时从 `~/gemini-spm/` 烤入） | SODI/deep idle 需要各自的 PCM 镜像 |
+| 用户态 | `gemini-deep-suspend`（`gemini-suspend deep`）、`gemini-config` 的合盖深睡开关、`/etc/gemini/lid-power.conf` 的 `LID_SUSPEND` | 多一个「日常 idle 走 SODI」的档位 |
+| 验证 | `tools/device-acceptance-check.sh` + 电流表（`bq25890` 造放电电流那套） | 加「SODI 生效」断言（`/sys/kernel/debug/...` 或 `CPU_IDLE_STA`） |
+
+**同步点**：`ixoo/gemini-pda-mainline` 已审到 `8016e423`（2026-11-19）。
+下次 `git -C sources/reference-ixoo-mainline fetch --filter=blob:none origin main`
+后先看 `git log --oneline 8016e423..origin/main`（只关心**非** `cpuidle:` 前缀的提交）。
 
 ### 43.4 仍然不要碰（§41.3 的结论继续有效）
 

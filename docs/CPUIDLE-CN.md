@@ -478,3 +478,20 @@ SPM `mem` 的入口、PCM 定时器、开盖 EINT 唤醒、醒后 CONNSYS reclai
   不会显示这个开关；
 - 深睡会卸载 CONNSYS，睡眠中 WiFi/BT/GNSS/FM 全断；醒后重载；
 - **无人值守不要开**：>`31 s` 的 deep 必须停 watchdog，PCM 若失败只能长按电源。
+
+---
+
+## 2026-11-19：SODI / 每核 idle 的决定 —— 挂起，等上游调通再照抄
+
+`ixoo/gemini-pda-mainline` 到 `8016e423` 为止又加了 28 个提交（+5 个 proposals `0826`-`0831`），
+**全部**是 `mt6797-spm-sleep.c` 上的"可选"调试分支（记录 `r0/r7`、等/跳过 IM fetch、
+清 `PCM_EVENT_VECTOR_EN`、"到点用 PCM 看门狗收尾卡死的周期"）。他们的最新记录 D5r
+（2026-11-18）仍然是**跑 88 个周期后挂死**：CPU0 进入挂死周期后连 RAM console 都不再打印，
+没有 Oops，只靠 mtk-wdt 复位；换 vendor 的 `r7` 也没解决。
+
+所以：**我们不自己调，等他们跑出可用的状态定义再照抄。**
+触发条件、照抄的入口（内核/固件/用户态/验证四层都已经现成）、以及"同步点 `8016e423`"
+写在 `docs/OPTIMIZE-TODO-CN.md` §43.6；证据与逐条理由在 `docs/IXOO-REFERENCE-CN.md` §7。
+
+已经拿走的可用部分：SPM `mem` 挂起（本文件 §"移植上游 SPM mem 挂起"，0107/0110/0111/0112，
+B 实测 42 mA vs s2idle 73 mA）；`pcm_suspend.bin` 那套基建正是将来 SODI 要复用的东西。
