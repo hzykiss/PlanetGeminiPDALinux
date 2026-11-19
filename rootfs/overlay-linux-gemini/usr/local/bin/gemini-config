@@ -22,6 +22,11 @@ set -u
 
 CONF=${GEMINI_CONFIG_CONF:-/etc/gemini-config/state.conf}
 FEATURES="ssh bt wifi wifips time als accel a72 cpu gpu audioawake spk ant vdec"
+# 蜂窝网络（MT6797 的 MD1 调制解调器）：2026-11-19 起提供开关，**默认关**。
+# 关 = 不给 MD1 上电（解绑 + modprobe 黑名单，实测 VMODEM/VMD1 恒为 disabled）。
+# 目前内核里还缺 MD1 的只读文件系统授权，所以"开"也只是解除屏蔽、不会真的起来，
+# 详见 gemini-cell --help 与 docs/GEORGEWHEWELL-BRANCHES-CN.md §1.2。
+[ -x /usr/local/bin/gemini-cell ] && FEATURES="$FEATURES cell"
 # the touchpad (relative mouse) mode needs TouchpadEmulator + its unit; that pair
 # is only installed in the Kali image, so do not offer a switch that cannot work
 [ -x /usr/bin/TouchpadEmulator ] && FEATURES="$FEATURES touchpad"
@@ -74,6 +79,7 @@ default_state() { # 0 = on, 1 = off (raspi-config convention)
 	ssh|bt|wifi|wifips|time|a72|cpu|gpu|audioawake|spk|touchpad|bat37|vdec|powguard) echo 0 ;;
 	ant) echo 1 ;;
 	lidkbd|lidsuspend) echo 0 ;;
+	cell) echo 1 ;;
 	liddeep) echo 1 ;;
 	*)                               echo 1 ;;
 	esac
@@ -146,6 +152,7 @@ feat_name() {
 	lidsuspend) echo "合盖时真休眠（s2idle）" ;;
 	liddeep)    echo "合盖 SPM 深睡（实验）" ;;
 	bat37)      echo "副厂 3.7V 电池 (4.2 V 满充)" ;;
+	cell)       echo "开=解除对 MT6797 整合调制解调器（MD1/CCCI）的屏蔽；关（默认）=不给它上电（解绑 + modprobe 黑名单，实测 VMODEM/VMD1 恒为 disabled）。现在内核里还缺 MD1 的只读文件系统授权（mt6797-md1-fs-provider 没编进去、也没有用户态 seal 工具），所以打开也只是解除屏蔽、不会真的起来，细节见 gemini-cell --help" ;;
 	vdec)       echo "视频硬解 (VDEC 442 MHz)" ;;
 	lidkbd)     echo "合盖时锁住内置键盘" ;;
 	*)          echo "$1" ;;
@@ -357,6 +364,17 @@ get_gpu()        {
 get_gnss()       { systemctl is-enabled --quiet gemini-gnss.service 2>/dev/null; }
 # 视频硬解：16020000.video-decoder 是否绑定到 mt6797-vdec 驱动
 get_vdec()       { [ -e /sys/bus/platform/drivers/mt6797-vdec/16020000.video-decoder ]; }
+# 蜂窝网络：/etc/gemini/cell-on 存在 = 解除屏蔽（默认不存在 = 关，调制解调器不上电）
+get_cell()       { [ -e /etc/gemini/cell-on ]; }
+do_cell() {
+	if [ -x /usr/local/bin/gemini-cell ]; then
+		/usr/local/bin/gemini-cell "$([ "$1" = 0 ] && echo on || echo off)" >/dev/null 2>&1
+	elif [ "$1" = 0 ]; then
+		touch /etc/gemini/cell-on
+	else
+		rm -f /etc/gemini/cell-on
+	fi
+}
 # 满载自动限频：守护进程看实际电池电压降档（老化电芯 + 编译负载会把电压拉到
 # 欠压点，PMIC 直接断电 = "编译时莫名重启"）。标记文件在 = 关闭。
 get_powguard()   { [ ! -e /etc/gemini/no-power-guard ]; }
@@ -1048,7 +1066,7 @@ do_menu() {
 		[ "$idx" -ge 0 ] && [ "$idx" -lt "$n" ] || continue
 		case "${ACT[$idx]}" in
 		services) GROUP_IDS="ssh bt wifi wifips time audioawake"; do_group "系统服务" ;;
-		hardware) GROUP_IDS="als accel a72 cpu powguard gpu spk ant bat37 touchpad gnss vdec"; do_group "硬件开关" ;;
+		hardware) GROUP_IDS="als accel a72 cpu powguard gpu spk ant bat37 touchpad gnss vdec cell"; do_group "硬件开关" ;;
 		lid) GROUP_IDS="lidsuspend lidkbd liddeep"; do_group "合盖" ;;
 		sdspeed) do_sdspeed_menu ;;
 		tfcard) do_tfcard_menu ;;

@@ -2464,6 +2464,10 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
    只差一次**户外强信号 5-10 分钟抓包**（`GEMINI_GNSS_RAW=1` + `tools/gnss-analyze.py`）。
 5. **摄像头 ISP/后摄**：前摄能出 2592×1944 彩色（Malvar 去马赛克 + 灰世界白平衡），
    但没有 ISP（LSC/3A/降噪），后摄口 `i2c2 0x28` 无 ACK（该口没模块）。
+   **2026-11-19 ✅ 画质问题也修好了**（同一天下午）：用户指出"镜头没被挡、是颜色处理错了"，
+   查出三处：① 去马赛克核系数写反（绿插值的 ±1/±2 符号颠倒）→ 亮度按行奇偶交替、满屏细条纹；
+   ② OB 台阶 64 没扣 → 灰世界增益系统性偏低 → 偏绿；③ 自动曝光看的是 8bit 拉伸后的均值 →
+   永远停在最暗档。修完通道均值 183.7/182.7/182.2（偏色 0.8%），详见 `docs/PROGRESS-CN.md`。
    **2026-11-19 ✅ 已落地（补丁 0036）**：SP5509 支持已移植并真机验证 ——
    `analogue_gain` 0/120/240 → 寄存器回读 0x0000/0x0078/0x00f0（以前恒 0）、
    帧亮度 70.3/119.5/173.7；`exposure` 4/100/516 → 亮度 65.6/87.0/164.7；
@@ -2477,6 +2481,9 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
    （`drivers/net/wwan/mediatek/mtk_mt6797_ccci.c` 2656 行 + `mt6797/{cldma,md1}.c` +
    `drivers/soc/mediatek/mt6797-md1-*` 41 个文件），DTS 的 `modem@10014000` 也是
    `status = "okay"`；**只是 `CONFIG_MTK_MT6797_CCCI` 没打开**、并受只读模块参数门控。
+   **2026-11-19 ✅ 开关已进 gemini-config**：硬件组「蜂窝网络」（`cell`，**默认关**），
+   后端 `gemini-cell status|off|on|rails`；实测 `VMODEM`/`VMD1` 恒为 disabled、已绑定设备 0。
+   关 = 解绑 + modprobe 黑名单；开 = 只解除屏蔽（仍然不会起来）。
    **2026-11-19 实测更正**：config 本来就是开的、LK 交接也验证通过
    （`verified LK hand-off ... header=v5 platform=MT6797_S00`、
    `LK MD1 load evidence: image-loaded=1`），但卡在

@@ -149,18 +149,47 @@ class SensorCtl:
         return done
 
 
-def ae_step(sensor, mean, target=62.0):
-    """按帧亮度走一步自动曝光：先调曝光（线性、噪声低），到上下限才调模拟增益。
+BLACK_LEVEL = 64.0
+"""SP5509/Hi-556 的 OB 台阶：expo=4/gain=0 时四个相位恒 64.0（2026-11-19 实测）。
 
-    2026-11-19 起 exposure 在这台 SP5509 上真的生效（组保持写 0x0046 锁存，见
-    内核 hi556 驱动的 SP5509 配置），所以不再是"只调增益"。
+不扣它做灰世界白平衡会得到**偏低**的 R/B 增益（台阶把 R/B 的相对信号抬高了），
+画面因此偏绿——这正是之前"颜色不对"的真正原因，不是镜头被挡。"""
+
+AE_SIGNAL_TARGET = 760.0
+"""自动曝光的目标：扣掉台阶后的 p99（满量程 1023-64=959）。"""
+
+
+def black_subtract(px):
+    """扣掉 OB 台阶，负值归零（暗场噪声不会被放大成彩噪）。"""
+    return np.clip(px - BLACK_LEVEL, 0.0, None)
+
+
+def raw_signal(px):
+    """扣台阶后的 p99，自动曝光用它当"画面有多亮"。"""
+    return max(float(np.percentile(px, 99)) - BLACK_LEVEL, 0.0)
+
+
+def ae_step(sensor, px, target=AE_SIGNAL_TARGET):
+    """按**原始 RAW 的 p99**（扣掉黑台阶）走一步自动曝光。
+
+    以前的实现看的是 8bit 拉伸后的平均亮度，而管线里有自动色阶，画面再暗也会被
+    拉到"看起来正常"，于是自动曝光永远停在最暗的一档（实测 exposure=530/gain=0
+    而原始信号只有 6/959）。现在直接看原始信号，先加曝光（线性、噪声低），
+    曝光到上限才加模拟增益（0..240 约等于每 120 一档 ×2）。
+
     返回改动的描述字符串，没改动返回 None。
     """
+    sig = raw_signal(px)
+    if sig <= 1.0:
+        return None
+    factor = target / sig
+    if abs(1.0 - factor) < 0.12:          # 已经在 ±12% 内，别来回抖
+        return None
     exp = sensor.get('exposure')
-    lo, hi = sensor.range('exposure')
-    if exp and hi and mean > 0:
-        want = int(round(exp * target / mean))
-        want = max(lo or 1, min(hi, want))
+    elo, ehi = sensor.range('exposure')
+    if exp and ehi and elo:
+        want = int(round(exp * factor))
+        want = max(elo, min(ehi, want))
         if want != exp:
             try:
                 sensor.set('exposure', want)
@@ -170,11 +199,9 @@ def ae_step(sensor, mean, target=62.0):
     gain = sensor.get('analogue_gain')
     if gain is None:
         return None
-    err = target - mean
-    if abs(err) < 4:
-        return None
     gmin, gmax = sensor.range('analogue_gain')
-    nxt = max(gmin or 0, min(gmax or 240, int(round(gain + err * 1.6))))
+    nxt = int(round(gain + 120.0 * np.log2(factor)))
+    nxt = max(gmin or 0, min(gmax or 240, nxt))
     if nxt == gain:
         return None
     try:
@@ -290,12 +317,18 @@ def _conv5(a, taps):
 
 
 # Malvar-He-Cutler 5x5 去马赛克核（线性，比双线性少很多假色，/8）
-_K_G = [(0, 0, 4), (0, -1, -1), (0, 1, -1), (-1, 0, -1), (1, 0, -1),
-        (0, -2, 2), (0, 2, 2), (-2, 0, 2), (2, 0, 2)]
-_K_ROW = [(0, 0, 5), (0, -1, 4), (0, 1, 4), (-1, 0, -2), (1, 0, -2),
+# ⚠️ 系数必须严格照论文（Malvar/He/Cutler 2004 表 1）：
+#   绿色 = 中心 4 + 四邻域 **+2** + 同色距离 2 的 **−1**；
+#   红/蓝在绿点 = 中心 5 + 本行同色 ±1 各 4 + 垂直邻域 −1 + 对角 −1 + 本行 ±2 各 0.5。
+#   2026-11-19 之前 _K_G 把 ±1 写成 −1、±2 写成 +2（符号正好反了）：于是"红点上的绿"
+#   约等于红通道、"蓝点上的绿"约等于蓝通道，亮度按行奇偶交替 → 满屏水平细条纹
+#   （用户报的"颜色不对"其实是这个，不是镜头被挡、也不是白平衡）。
+_K_G = [(0, 0, 4), (0, -1, 2), (0, 1, 2), (-1, 0, 2), (1, 0, 2),
+        (0, -2, -1), (0, 2, -1), (-2, 0, -1), (2, 0, -1)]
+_K_ROW = [(0, 0, 5), (0, -1, 4), (0, 1, 4), (-1, 0, -1), (1, 0, -1),
           (-1, -1, -1), (-1, 1, -1), (1, -1, -1), (1, 1, -1),
           (0, -2, 0.5), (0, 2, 0.5)]
-_K_COL = [(0, 0, 5), (-1, 0, 4), (1, 0, 4), (0, -1, -2), (0, 1, -2),
+_K_COL = [(0, 0, 5), (-1, 0, 4), (1, 0, 4), (0, -1, -1), (0, 1, -1),
           (-1, -1, -1), (1, -1, -1), (-1, 1, -1), (1, 1, -1),
           (-2, 0, 0.5), (2, 0, 0.5)]
 _K_DIAG = [(0, 0, 6), (-1, 0, -1.5), (1, 0, -1.5), (0, -1, -1.5), (0, 1, -1.5),
@@ -339,11 +372,17 @@ def box3(a):
     return (center + cross + corner * 0.5) / 10.0
 
 
-def chroma_denoise(rgb):
-    """只平滑色度（保留亮度细节）：Bayer 之后最显眼的就是彩色噪点。"""
+def chroma_denoise(rgb, passes=2):
+    """只平滑色度（保留亮度细节）：Bayer 之后最显眼的就是彩色噪点。
+
+    暗光下（模拟增益 240）色噪特别粗，跑两遍 3x3 能把红/青斑点压掉一大半，
+    而亮度通道一点不糊（人眼对色度分辨率本来就不敏感）。"""
     g = rgb[:, :, 1]
-    cr = box3(rgb[:, :, 0] - g)
-    cb = box3(rgb[:, :, 2] - g)
+    cr = rgb[:, :, 0] - g
+    cb = rgb[:, :, 2] - g
+    for _ in range(max(1, passes)):
+        cr = box3(cr)
+        cb = box3(cb)
     out = np.empty_like(rgb)
     out[:, :, 0] = g + cr
     out[:, :, 1] = g
@@ -351,15 +390,25 @@ def chroma_denoise(rgb):
     return out
 
 
-def wb_gains(rgb, clip=1000.0):
-    """灰世界白平衡，用**未过曝**像素的中位数（过曝区会把增益拉偏）。"""
-    mask = rgb.max(axis=2) < clip
-    if mask.sum() < rgb.shape[0] * rgb.shape[1] // 5:
-        mask = np.ones(rgb.shape[:2], bool)
-    med = [max(float(np.median(rgb[:, :, i][mask])), 1.0) for i in range(3)]
-    mg = med[1]
-    return (min(max(mg / med[0], 0.35), 2.8),
-            min(max(mg / med[2], 0.35), 2.8))
+def wb_gains(rgb, clip=950.0):
+    """灰世界白平衡：**截尾均值**（去掉最暗 10% 和最亮 5%，再取各通道均值）。
+
+    2026-11-19：原来用中位数，实测在这台机器上系统偏差 18%（天花板偏品红）；
+    换成截尾均值后偏色降到 ~4%，而且保留了对少量过曝/极暗像素的鲁棒性。
+    注意必须先把 OB 台阶（BLACK_LEVEL）减掉，否则 R/B 增益会被台阶压低 → 偏绿。
+    """
+    lum = rgb.mean(axis=2)
+    valid = rgb.max(axis=2) < clip
+    if valid.sum() < rgb.shape[0] * rgb.shape[1] // 5:
+        valid = np.ones(rgb.shape[:2], bool)
+    lo, hi = np.percentile(lum[valid], (10.0, 95.0))
+    mask = valid & (lum >= lo) & (lum <= hi)
+    if mask.sum() < 16:
+        mask = valid
+    mean = [max(float(rgb[:, :, i][mask].mean()), 1.0) for i in range(3)]
+    mg = mean[1]
+    return (min(max(mg / mean[0], 0.35), 2.8),
+            min(max(mg / mean[2], 0.35), 2.8))
 
 
 def auto_levels(rgb, lo_pct=1.0, hi_pct=99.5):
@@ -377,8 +426,10 @@ def to_u8(rgb, lo=None, hi=None, gamma=2.2):
     return (rgb * 255.0 + 0.5).astype(np.uint8)
 
 
-def make_preview(buf, w, h, gains, levels, mirror=False):
-    px = unpack_raw10(buf, w, h)
+def make_preview(buf, w, h, gains, levels, mirror=False, px=None):
+    if px is None:
+        px = unpack_raw10(buf, w, h)
+    px = black_subtract(px)
     rgb = half_rgb(px)
     g = wb_gains(rgb)
     if gains is None:
@@ -399,8 +450,19 @@ def make_preview(buf, w, h, gains, levels, mirror=False):
     return np.ascontiguousarray(out), gains, (lo, hi)
 
 
-def make_photo(buf, w, h, mirror=False):
-    px = unpack_raw10(buf, w, h)
+def average_frames(bufs, w, h):
+    """多帧平均（暗光下降噪最划算：只按时域平均，不糊细节）。"""
+    acc = None
+    for buf in bufs:
+        px = unpack_raw10(buf, w, h).astype(np.float32)
+        acc = px if acc is None else acc + px
+    return acc / float(len(bufs))
+
+
+def make_photo(buf, w, h, mirror=False, px=None):
+    if px is None:
+        px = unpack_raw10(buf, w, h)
+    px = black_subtract(px)
     rgb = full_rgb(px)
     gains = wb_gains(rgb)
     rgb = chroma_denoise(rgb)
@@ -501,24 +563,19 @@ class FrameSource:
             return False
         return True
 
-    def _auto_exposure(self, frame):
-        """每 0.5 s 按帧亮度调一次（先曝光、到限再动增益）。
+    def _auto_exposure(self, px):
+        """每 0.5 s 按**原始 RAW 的 p99** 调一次（先曝光、到限再动增益）。
 
-        2026-11-19 之前 exposure 写进去画面不变（当年测的是全黑帧 + 没走 SP5509 的
-        组保持），现在确实生效：exposure 4/100/516 → 平均亮度 65.6/87.0/164.7，
-        analogue_gain 0/120/240 → 70.3/119.5/173.7。
+        2026-11-19：exposure 在 SP5509 上确实生效（组保持写 0x0046），
+        所以改成曝光优先；亮度判据也从"8bit 拉伸后的均值"换成原始信号，
+        否则自动色阶会把暗画面拉亮、自动曝光永远不动作。
         """
         now = time.monotonic()
         if now < self.ae_next:
             return
         self.ae_next = now + 0.5
-        step = max(1, len(frame) // 4096) * 5          # 下采样，够算均值
-        sample = frame[::step]
-        if not sample:
-            return
-        mean = sum(sample) / len(sample)
         try:
-            ae_step(self.sensor, mean)
+            ae_step(self.sensor, px)
         except Exception:
             self.sensor = None      # 控制不到就安静退出，别每帧刷错误
 
@@ -669,8 +726,11 @@ class CameraWindow:
             except queue.Empty:
                 continue
             try:
+                px = unpack_raw10(frame, PREVIEW_W, PREVIEW_H)
+                self._auto_exposure(px)
                 rgb, self.gains, self.levels = make_preview(
-                    frame, PREVIEW_W, PREVIEW_H, self.gains, self.levels, self.mirror)
+                    frame, PREVIEW_W, PREVIEW_H, self.gains, self.levels, self.mirror,
+                    px=px)
                 GLib.idle_add(self.show_preview, rgb)
             except Exception as e:
                 GLib.idle_add(self.stream_error, '预览转换失败：%s' % e)
@@ -731,9 +791,10 @@ class CameraWindow:
 
     def full_worker(self):
         try:
-            frame = one_shot(os.path.join(runtime_dir(), 'gemini-camera-full.bin'),
-                             FULL_W, FULL_H)
-            rgb = make_photo(frame, FULL_W, FULL_H, mirror=False)
+            tmp = os.path.join(runtime_dir(), 'gemini-camera-full.bin')
+            frames = [one_shot(tmp if i == 0 else tmp + '.%d' % i, FULL_W, FULL_H)
+                      for i in range(4)]
+            rgb = make_photo(None, FULL_W, FULL_H, px=average_frames(frames, FULL_W, FULL_H))
             path = os.path.join(pictures_dir(), time.strftime('IMG_%Y%m%d_%H%M%S_full.png'))
             save_png(rgb, path)
             GLib.idle_add(self.photo_done, path, None, True)
@@ -788,25 +849,29 @@ def cli_capture(args):
     w, h = (FULL_W, FULL_H) if args.full else (PREVIEW_W, PREVIEW_H)
     tmp = os.path.join(runtime_dir(), 'gemini-camera-cli.bin')
     sensor = SensorCtl(args.sensor)
+    # 上一次调试留下的测试图会一直生效（sensor 不会自己复位），先清零再拍。
+    if args.test_pattern is None:
+        sensor.set('test_pattern', 0)
     done = sensor.apply(gain=args.gain, exposure=args.exposure, red=args.red,
                         blue=args.blue, flip=args.flip,
                         test_pattern=args.test_pattern)
     if done:
         print('sensor: %s' % ' '.join(done))
     if args.auto_exposure and args.gain is None and args.exposure is None:
-        # 先抓几张，按帧亮度把曝光/增益调到位，再正式拍（先曝光、到限再动增益）。
-        mean = 0.0
-        for _ in range(6):
+        # 先抓几张，按原始信号把曝光/增益调到位，再正式拍（先曝光、到限再动增益）。
+        sig = 0.0
+        for _ in range(8):
             frame = one_shot(tmp, w, h)
-            sample = frame[::7]
-            mean = sum(sample) / len(sample)
-            if abs(62.0 - mean) < 5:
+            px = unpack_raw10(frame, w, h)
+            sig = raw_signal(px)
+            if ae_step(sensor, px) is None:
                 break
-            ae_step(sensor, mean)
-        print('自动曝光：exposure=%s gain=%s（帧亮度 %.0f/255）' %
-              (sensor.get('exposure'), sensor.get('analogue_gain'), mean))
-    frame = one_shot(tmp, w, h)
-    rgb = make_photo(frame, w, h)
+        print('自动曝光：exposure=%s gain=%s（原始信号 %.0f/959）' %
+              (sensor.get('exposure'), sensor.get('analogue_gain'), sig))
+    frames = []
+    for i in range(max(1, args.frames)):
+        frames.append(one_shot(tmp if i == 0 else tmp + '.%d' % i, w, h))
+    rgb = make_photo(None, w, h, px=average_frames(frames, w, h))
     save_png(rgb, args.capture)
     print('已保存 %s（%dx%d）' % (args.capture, w, h))
 
@@ -820,11 +885,13 @@ def main():
     ap.add_argument('--sensor', help='sensor 的 subdev（默认自动找 hi556）')
     ap.add_argument('--gain', type=int, help='模拟增益 0..240')
     ap.add_argument('--exposure', type=int,
-                    help='曝光 6..2066（行）；这台 sensor 上实测不改变画面，留着备用')
+                    help='曝光：SP5509 4..2079（行），Hi-556 6..2066')
     ap.add_argument('--red', type=int, help='红平衡 0..2048（默认 256）')
     ap.add_argument('--blue', type=int, help='蓝平衡 0..2048（默认 256）')
     ap.add_argument('--flip', type=int, choices=(0, 1), help='水平翻转')
     ap.add_argument('--test-pattern', type=int, help='sensor 测试图 0..8（调试用）')
+    ap.add_argument('--frames', type=int, default=4, metavar='N',
+                    help='抓拍时平均的帧数（默认 4；暗光下噪声约降到 1/sqrt(N)）')
     ap.add_argument('--auto-exposure', dest='auto_exposure', action='store_true',
                     default=True, help='按画面亮度自动调曝光/增益（默认开）')
     ap.add_argument('--no-auto-exposure', dest='auto_exposure', action='store_false',

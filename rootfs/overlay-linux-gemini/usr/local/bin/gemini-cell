@@ -1,0 +1,142 @@
+#!/bin/bash
+# gemini-cell —— MT6797 整合调制解调器（MD1 / CCCI）的电源与安全开关。
+#
+# 背景（2026-11-19 实测，详见 docs/GEORGEWHEWELL-BRANCHES-CN.md §1.2）：
+#   内核里 CONFIG_MTK_MT6797_CCCI=y、MD1_COLD_OWNER=y、LK_HANDOFF_PROBE=y 本来就是开的，
+#   设备树 modem@10014000 也是 okay，LK 交接也验证通过；真正拦住它的是
+#   mt6797-md1-fs-provider（"scoped read-only MD1 filesystem authority"）——那个文件
+#   不在 Makefile 里，而且就算编进去也要用户态把 MD1 的 Z 镜像 seal 进 misc 设备。
+#   所以现在的状态是"调制解调器永远不 bind、永远不上电"，这正好是我们要的默认值。
+#
+# 这个命令做两件事：
+#   off（默认）：撤掉一切可能把 MD1 拉起来的路径（解绑 + modprobe 黑名单 + 标记文件），
+#                并核对 VMODEM / VMD1 两条电源轨确实是 disabled。
+#   on：解除屏蔽。注意：解除后仍然不会起来（还差上面说的 fs authority），
+#       这一步只是给以后做 MD1 支持时留的开关。
+#
+# 用法：
+#   gemini-cell status          # 状态（默认动作）
+#   sudo gemini-cell off        # 关掉（默认状态）
+#   sudo gemini-cell on         # 解除屏蔽（实验，见 --help）
+#   gemini-cell rails           # 只看 MD1 电源轨
+
+set -u
+
+MARK=/etc/gemini/cell-on
+BLACKLIST=/etc/modprobe.d/70-gemini-cell.conf
+DRV_DIRS="/sys/bus/platform/drivers"
+MD1_DRIVERS="mt6797-md1-cold-owner mt6797-ccci mt6797_mt6797_ccci mt6797-md1-cldma-core"
+RAILS="VMODEM VMD1"
+
+
+say() { printf '%s\n' "$*"; }
+is_root() { [ "$(id -u)" = 0 ]; }
+
+rail_state() {   # $1=轨道名 → 打印 enabled/disabled/unknown
+	local r
+	for r in /sys/class/regulator/regulator.*; do
+		[ "$(cat "$r/name" 2>/dev/null)" = "$1" ] && { cat "$r/state" 2>/dev/null; return; }
+	done
+	echo unknown
+}
+
+bound_devices() {  # 打印所有已绑定到 MD1/CCCI 驱动的设备（正常应为空）
+	local d
+	for d in $MD1_DRIVERS; do
+		[ -d "$DRV_DIRS/$d" ] || continue
+		ls "$DRV_DIRS/$d" 2>/dev/null |
+			grep -vE '^(bind|unbind|uevent|module|drivers|driver_|subsystem)' |
+			sed "s/^/$d: /"
+	done
+}
+
+deferred_devices() {
+	[ -r /sys/kernel/debug/devices_deferred ] || return 0
+	grep -iE 'modem|ccci|md1' /sys/kernel/debug/devices_deferred 2>/dev/null
+}
+
+do_rails() {
+	local r
+	for r in $RAILS; do
+		printf '  %-8s %s\n' "$r" "$(rail_state "$r")"
+	done
+}
+
+cmd_status() {
+	local n
+	if [ -e "$MARK" ]; then
+		say "开关状态: on（已解除屏蔽）"
+	else
+		say "开关状态: off（默认，调制解调器不上电）"
+	fi
+	n=$(bound_devices | wc -l)
+	say "已绑定设备: $n"
+	[ "$n" -gt 0 ] && bound_devices | sed 's/^/  /'
+	local d
+	d=$(deferred_devices)
+	if [ -n "$d" ]; then
+		say "延迟探测（这是 off 状态的正常表现）："
+		printf '%s\n' "$d" | sed 's/^/  /'
+	fi
+	say "电源轨:"
+	do_rails
+	if [ -e "$BLACKLIST" ]; then
+		say "modprobe 黑名单: 在（$BLACKLIST）"
+	else
+		say "modprobe 黑名单: 不在"
+	fi
+}
+
+cmd_off() {
+	is_root || { say "需要 root"; exit 1; }
+	mkdir -p /etc/gemini
+	rm -f "$MARK"
+	# 1) 解绑任何已经被拉起来的 MD1/CCCI 设备（正常情况下一个都没有）
+	local dev drv f
+	for drv in $MD1_DRIVERS; do
+		[ -d "$DRV_DIRS/$drv" ] || continue
+		for f in $(ls "$DRV_DIRS/$drv" 2>/dev/null |
+			grep -vE '^(bind|unbind|uevent|module|drivers|driver_|subsystem)'); do
+			echo "$f" > "$DRV_DIRS/$drv/unbind" 2>/dev/null &&
+				say "已解绑 $drv/$f"
+		done
+	done
+	# 2) 以后就算有人加了 fs authority，也别让模块自动加载
+	cat > "$BLACKLIST" <<'EOF'
+# gemini-cell off：调制解调器保持不加载/不上电（gemini-config 的"蜂窝网络"开关）
+# 想用调制解调器就先 `sudo gemini-cell on`，它会删掉这个文件。
+blacklist mtk_mt6797_ccci
+blacklist mt6797-md1-cold-owner
+blacklist mt6797_md1_cold_owner
+EOF
+	say "已写入黑名单 $BLACKLIST"
+	# 3) 核对电源轨
+	say "电源轨:"
+	do_rails
+	say "完成：调制解调器不会上电（若上面有轨道是 enabled，说明还有别的消费者，用 rails 复查）"
+}
+
+cmd_on() {
+	is_root || { say "需要 root"; exit 1; }
+	mkdir -p /etc/gemini
+	touch "$MARK"
+	rm -f "$BLACKLIST"
+	say "已解除屏蔽（$MARK）"
+	say "注意：这次解除**不会**真的把调制解调器拉起来——还缺 MD1 的只读文件系统授权"
+	say "      （mt6797-md1-fs-provider 没编进内核，也没有用户态 seal 工具）。"
+	say "      真要尝试请照着 docs/GEORGEWHEWELL-BRANCHES-CN.md §1.2 的步骤，并且人要在现场。"
+	do_rails
+}
+
+cmd_rails() { do_rails; }
+
+case "${1:-status}" in
+	status|"") cmd_status ;;
+	off|disable|0) cmd_off ;;
+	on|enable|1)   cmd_on ;;
+	rails)         cmd_rails ;;
+	-h|--help|help)
+		sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+		;;
+	*) say "未知子命令: $1（用 --help）"; exit 2 ;;
+esac
