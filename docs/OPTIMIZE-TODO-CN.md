@@ -2916,7 +2916,9 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
     `prune_files 2 "$OUT_DIR" 'gemini-rootfs*.img'` —— **每构建一次删最老的那份**。
   - `scripts/81-spft-flash.sh`：结尾 `prune_dirs 2 $OUT_DIR/spft-flash`（顺带兼容旧的
     `out/spft-flash`）；并且临时目录里的镜像改成 **`ln -f` 硬链接**（失败才 `cp -f`），
-    一次刷机不再多占 6 GiB。硬链接安全：后续构建是"新建文件"，旧链接仍指向旧内容。
+    一次刷机不再多占 6 GiB。硬链接只对 `>64 MiB` 的文件启用：`scripts/72` 打镜像
+    先 `rm -f` 再 mke2fs（inode 变，旧链接保持旧内容）；boot/Image 是原地 `cat >`
+    覆盖，会被连带改，所以小文件仍走 `cp`。
 - **这次手工清掉**（共 **≈472 GB**）：三个 `spft-flash` 裁到各 2 份（610→10 G、106→21 M、
   34→17 G）、过期镜像 12.8 G、过期 zip 3.4 G、打包暂存 4.9 G、`t3.zst` 1.5 G、
   重复 tar 1.5 G、旧 `out/*` 5 G、`.part` 0.3 G。仓库 **876 G → 136 G**，

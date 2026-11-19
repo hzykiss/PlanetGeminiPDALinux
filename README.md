@@ -79,8 +79,9 @@ make kali-image           # → out-kali/gemini-kali.img（Kali NetHunter + XFCE
 **构建产物只留最近两份**（`IMAGE_KEEP`，默认 2；`IMAGE_PRUNE=0` 关掉）：
 `make rootfs-*` 归档 flavour 镜像后自动删掉更老的 `gemini-rootfs*.img`，
 `scripts/81-spft-flash.sh` 结尾把 `out*/spft-flash/<时间戳>-<ip>` 也裁到两份
-（每个目录里都有一份镜像）。闪存临时目录里的镜像是**硬链接**而不是拷贝，
-所以一次刷机不再额外吃 6 GiB。依据：2026-11-19 这套仓库曾堆到 **876 GB**，
+（每个目录里都有一份镜像）。`>64 MiB` 的镜像在临时目录里用**硬链接**而不是拷贝，
+所以一次刷机不再额外吃 6 GiB（安全性靠 `scripts/72` 打镜像时先 `rm -f` 再 mke2fs：
+inode 每次都变，旧链接永远指向当年刷进去的那份；boot 这类小文件仍是拷贝）。依据：2026-11-19 这套仓库曾堆到 **876 GB**，
 其中 750 GB 是 310 个闪存临时目录里的重复镜像。
 
 内核源码树是 **`sources/linux-gemini`**（本地移植树，自带 git 历史，不入库）：

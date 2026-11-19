@@ -111,11 +111,16 @@ flash_one() {
 	# as Enable(0) with an empty path), so the images are copied next to the scatter.
 	for w in "${writes[@]}"; do
 		printf '%s\t%s\n' "${w%%=*}" "$(basename "${w#*=}")" >> "$spec"
-		# 同一文件系统上直接用硬链接：一份 6 GiB 的镜像拷 300 次就是 1.8 TB
-		# （2026-11-19 真的堆到了 610 G）。后续构建是"新建文件"而不是原地改，
-		# 所以旧链接仍指向旧内容，不会被悄悄改写。
-		ln -f "${w#*=}" "$work/$(basename "${w#*=}")" 2>/dev/null \
-			|| cp -f "${w#*=}" "$work/$(basename "${w#*=}")"
+		# 大文件（rootfs 镜像，6 GiB）用硬链接：拷一份就多 6 GiB，历史上堆到过 610 G。
+		# 安全前提：scripts/72-pack-rootfs.sh 打镜像是先 `rm -f` 再 mke2fs（inode 会变），
+		# 所以旧链接永远指向当年刷进去的那份内容。小文件（boot/Image）是原地 `cat >`
+		# 覆盖，硬链接会被一起改，所以只对小文件用拷贝。
+		if [ "$(stat -c %s "${w#*=}" 2>/dev/null || echo 0)" -gt 67108864 ] \
+		   && ln -f "${w#*=}" "$work/$(basename "${w#*=}")" 2>/dev/null; then
+			:
+		else
+			cp -f "${w#*=}" "$work/$(basename "${w#*=}")"
+		fi
 		names+=("${w%%=*}")
 	done
 	log "preparing a scatter for: ${names[*]} in $work"
