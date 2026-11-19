@@ -16,6 +16,11 @@
 #                                            格式化整张卡（重建分区表 + 单个分区），
 #                                            进度以 "百分比\n说明" 形式喂给 whiptail --gauge
 #   gemini-tfcard fslist                     列出本机可用的格式类型
+#   gemini-tfcard selftest [文件数] [MiB]    在**已挂载**的卡上做一次压力自测：
+#                                            建 N 个文件 + N/10 个子目录、写/回读
+#                                            指定大小的随机文件、报告内核错误。
+#                                            用来复现"大卡 FAT32 写目录报
+#                                            Directory bread failed"这类问题。
 #
 # 注意：
 #  - 挂载点是固定目录，创建后交给桌面用户（gemini）所有，直接就能读写。
@@ -347,6 +352,64 @@ do_format() {
 	prog 100 "完成"
 }
 
+# ------------------------------------------------------------------ 自测 ----
+# 为什么要它：2026-11-10 在 A 的 58 GB 卡上 FAT32 写目录报过
+#   FAT-fs (mmcblk1p1): Directory bread(block 12345678) failed
+# （exFAT/ext4 正常），当时只能靠"换 exFAT"绕开。要判断这到底是卡、mkfs 布局
+# 还是 mtk-msdc 的问题，需要一条可重复的命令。自测分为三段：
+#   1) 单个目录里堆 N 个文件（强制目录块增长，Directory bread 就出在这条路径上）；
+#   2) 写 mib MiB 随机数据并回读校验（顺序读写，看 UHS 时序是否掉速/报错）；
+#   3) 报告本段内核日志里新的 msdc / FAT / I/O error 行。
+# 结束时删掉自己建的目录，不碰卡上其它文件。
+do_selftest() {
+	local n=${1:-500} mib=${2:-64} t0 t1 base dir f rc=0
+	require_root
+	case "$n$mib" in *[!0-9]*) say "用法：gemini-tfcard selftest [文件数=500] [MiB=64]"; return 1 ;; esac
+	card_present || { say "没有检测到卡（$DEV）"; return 1; }
+	mountpoint -q "$MP" || { say "卡没挂载（先 gemini-tfcard mount）"; return 1; }
+	dir="$MP/.gemini-selftest"
+	base=$(dmesg 2>/dev/null | wc -l)
+
+	say "文件系统：$(findmnt -no FSTYPE "$MP")  挂载点：$MP"
+	say "1/3 建 $n 个文件 + $((n / 10)) 个子目录 …"
+	rm -rf "$dir"; mkdir -p "$dir" || return 1
+	t0=$(date +%s)
+	for f in $(seq 1 "$n"); do
+		: >"$dir/f$f" || { rc=1; break; }
+		if [ $((f % 10)) = 0 ]; then
+			mkdir -p "$dir/s$f" || { rc=1; break; }
+		fi
+	done
+	sync
+	t1=$(date +%s)
+	[ "$rc" = 0 ] || say "  ✗ 创建阶段就失败了（见下面的内核日志）"
+	say "  完成：$((t1 - t0)) s（$(( n / (t1 - t0 > 0 ? t1 - t0 : 1) )) 个文件/s），"
+	say "  目录里现在有 $(find "$dir" -maxdepth 1 -type f | wc -l) 个文件"
+
+	say "2/3 写 $mib MiB 随机数据并回读校验 …"
+	t0=$(date +%s)
+	dd if=/dev/urandom of="$dir/payload.bin" bs=1M count="$mib" status=none || rc=1
+	sync
+	t1=$(date +%s)
+	if [ "$rc" = 0 ]; then
+		local sum_w sum_r
+		sum_w=$(md5sum "$dir/payload.bin" | cut -d' ' -f1)
+		echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
+		sum_r=$(md5sum "$dir/payload.bin" | cut -d' ' -f1)
+		say "  写 $((t1 - t0)) s（$(( mib / (t1 - t0 > 0 ? t1 - t0 : 1) )) MiB/s），md5 $sum_w"
+		[ "$sum_w" = "$sum_r" ] || { say "  ✗ 回读 md5 不一致：$sum_r"; rc=1; }
+	fi
+
+	say "3/3 清理 …"
+	rm -rf "$dir"; sync
+	say "内核日志里新增的 msdc / FAT / I/O 错误（0 行 = 干净）："
+	dmesg 2>/dev/null | tail -n "+$((base + 1))" |
+		grep -iE "msdc|mmc1|Directory bread|I/O error|FAT-fs|blk_update_request" | tail -20 |
+		sed 's/^/  /'
+	[ "$rc" = 0 ] && say "自测通过 ✓" || say "自测失败 ✗（把上面的输出和 /var/log/gemini-tfcard.log 一起留下）"
+	return "$rc"
+}
+
 # ------------------------------------------------------------------ 入口 ----
 case "${1:-status}" in
 status) do_status ;;
@@ -392,6 +455,7 @@ lazy-umount)
 	;;
 format) shift; require_root; take_lock 20 || exit 1; do_format "${1:-}" "${2:-}" ;;
 fslist) do_fslist ;;
+selftest) shift; do_selftest "${1:-500}" "${2:-64}" ;;
 *)
 	sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
 	exit 1

@@ -1,14 +1,14 @@
 # 内核滚动到 7.3.5（2026-11-19）：做了什么、怎么复现、怎么滚下一个 stable
 
 `sources/linux-gemini` 现在是「**mainline stable v7.3.5** + linux-gemini 7.2.9 的 Gemini 支持」
-的本地移植树，**39 个提交**全部在 v7.3.5 之上（`base-735..master`），内核版本串
+的本地移植树，**40 个提交**全部在 v7.3.5 之上（`base-735..master`），内核版本串
 `7.3.5-gemini-g<源码树 HEAD 前 12 位>`，当前是 **`7.3.5-gemini-g6febacdb8a52`**。
 
 | 内容 | 位置 |
 | --- | --- |
 | 基准 | `config.env` 的 `GEMINI_KERNEL_BASE=v7.3.5` / `_BASE_SHA=305486c64062…`（= `base-735` 分支） |
 | 全部内核改动 | `sources/linux-gemini`（不入库，自带 git 历史，HEAD 进版本串） |
-| **自包含**的补丁序列（39 个） | `patches/kernel-7.3.5/`，见该目录的 `README.md`；`0001` 是整份 delta（7.9 MB） |
+| **自包含**的补丁序列（40 个） | `patches/kernel-7.3.5/`，见该目录的 `README.md`；`0001` 是整份 delta（7.9 MB） |
 | 上一代（7.3.4）的补丁 | `patches/kernel-7.3.4/`（保留作历史；它的 `0001` 没导出，所以那代不自包含） |
 | 第一次 7.3.4 移植的完整配方 | `docs/KERNEL-7.3.4-PORT-CN.md` |
 | 板级 DTS / 电池 dtsi | `patches/dts/`（整份覆盖，唯一权威） |
@@ -25,7 +25,7 @@
   到 `rebase (finish)` 只有 pick，共 8 秒）。
 
 结论：只要上游 stable 没碰 `drivers/{soc,mmc,net/wireless,usb,gpu/drm/mediatek,media}` 里的
-MT6797 代码，滚动一个 stable 就是"重放 39 个提交 + 重编"这么简单。
+MT6797 代码，滚动一个 stable 就是"重放 40 个提交 + 重编"这么简单。
 
 ## 2. 复现 / 滚到下一个 stable 的固定步骤
 
@@ -34,7 +34,7 @@ cd /home/hzy/plant-gemini-pda-linux
 
 # 0) 记录当前基准（以后 --onto 用得上）
 git -C sources/linux-gemini log --oneline -1 base-735          # 305486c64 v7.3.5
-git -C sources/linux-gemini rev-list --count base-735..master   # 39
+git -C sources/linux-gemini rev-list --count base-735..master   # 40
 
 # 1) 取新 stable 的 vanilla tarball（cdn.kernel.org 单连接只有 ~55 KB/s，
 #    用 16 路分段并行，约 5 分钟）
@@ -79,7 +79,7 @@ git -C sources/linux-gemini worktree remove --force /home/hzy/kvfy
 | --- | --- |
 | 内核构建 | 438 s → `out-gemini/boot/Image.gz` 9.8 MB、`mt6797-gemini-pda.dtb` 86 KB |
 | rootfs | `REUSE=1 ROOTFS_REUSE_FORCE=1`，**6m50s**（rootfs 容器 317 s + 原生打包 92 s），镜像里只有 `7.3.5-gemini-g6febacdb8a52` 一个模块目录 |
-| 补丁重建 | 39 个补丁 am 到干净 v7.3.5 后与 `master` 的 **`git diff` 为空**（自包含，这是 7.3.4 那代做不到的） |
+| 补丁重建 | 40 个补丁 am 到干净 v7.3.5 后与 `master` 的 **`git diff` 为空**（自包含，这是 7.3.4 那代做不到的） |
 | 刷机 | A `192.168.88.137` **174 s**、B `192.168.88.184` **190 s**（`--write boot=… --write linux=…` 一次会话） |
 | A 机 | `7.3.5-gemini-g6febacdb8a52`、`running`、0 failed、内核 err 0、背光 1023、声卡 7 个、`/dev/video*` 4 个、`/dev/gnss0`、`/dev/radio0`、摄像头抓拍正常 |
 | B 机 | 同上（`running`、0 failed、内核 err 0、`/usr/lib/modules` 只有 7.3.5 一个目录、WiFi `192.168.88.184/24`） |

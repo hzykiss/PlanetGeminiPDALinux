@@ -22,7 +22,26 @@ ZIP="$PROJECT_ROOT/$OUT_DIR/gemini-archlinux-x25-wifi-spflash$ZIP_SUFFIX.zip"
 [ -f "$ROOTFS" ] || die "missing $ROOTFS (run 'make rootfs')"
 [ -f "$SCATTER" ] || die "missing x25 scatter: $SCATTER"
 
-log "preparing $P29_SIZE rootfs image"
+# p29 的尺寸：默认**沿用镜像本身**（6 GiB）。
+# 以前写死 3G 想省 zip 体积，但 resize2fs 不能移动已有的数据块，只要镜像里有数据
+# 落在 3G 之后就会直接拒绝（2026-11-19 实测：这张 6 GiB 镜像的"最小可缩尺寸"是
+# 6096 MiB —— 等于缩不动，因为 ext4 把文件分散到了所有块组）。于是整个 zip
+# 一个字节都打不出来。想省体积用 P29_SIZE=5G 之类的显式值，缩不动会明确报错；
+# 首启 gemini-firstboot-resize 本来就会把 p29 扩到 57G。
+if [ -z "${P29_SIZE:-}" ]; then
+	P29_MB=$(( ( $(stat -c %s "$ROOTFS") + 1048575 ) / 1048576 ))
+	P29_SIZE="${P29_MB}M"
+	P29_SECTORS=$(( P29_MB * 2048 ))
+	log "p29 尺寸：沿用镜像本身的 ${P29_SIZE}（P29_SIZE=8G 可覆盖）"
+else
+	case "$P29_SIZE" in
+	*[Gg]) P29_MB=$(( ${P29_SIZE%[Gg]} * 1024 )) ;;
+	*[Mm]) P29_MB=${P29_SIZE%[Mm]} ;;
+	*) P29_MB=$(( P29_SIZE / 1048576 )) ;;	# 纯字节
+	esac
+	P29_SECTORS=$(( P29_MB * 2048 ))
+	log "preparing $P29_SIZE rootfs image（显式指定）"
+fi
 # Staging artefacts are removed when the package is done; drop leftovers from
 # interrupted runs and the obsolete hand-made "bootfix" package so only the
 # canonical zip + package directory ever exist.
@@ -35,8 +54,9 @@ rm -f "$PROJECT_ROOT/out/"gemini-archlinux-x25-wifi-spflash.zip \
       "$PROJECT_ROOT/out/"gemini-archlinux-x25-wifi-spflash.zip.sha256
 cp --sparse=always "$ROOTFS" "$SMALL"
 e2fsck -f -y "$SMALL" >/dev/null 2>&1 || true
-resize2fs "$SMALL" "${P29_SIZE:-3G}" >/dev/null
-truncate -s "${P29_SIZE:-3G}" "$SMALL"
+resize2fs "$SMALL" "$P29_SIZE" >/dev/null ||
+	die "缩不到 $P29_SIZE：镜像里有数据块落在该位置之后（resize2fs 不搬数据）。去掉 P29_SIZE 用镜像原大小"
+truncate -s "$P29_SIZE" "$SMALL"
 e2fsck -f -y "$SMALL" >/dev/null 2>&1 || true
 
 log "creating p32 host-key image (NixOS-style reference; Arch rootfs does not depend on it)"
@@ -138,7 +158,7 @@ cat > "$PKG/README-FLASH-CN.txt" <<'TXT'
                   kernel + DTB + initramfs
 
   p29 "linux"  <- gemini-archlinux-p29-rootfs.img
-                  3 GiB ext4，文件系统标签 GEMINIROOT
+                  @P29_SIZE@ ext4，文件系统标签 GEMINIROOT
                   完整 Arch Linux ARM rootfs
 
   p32 "userdata" <- gemini-archlinux-p32-hostkey.img
@@ -192,7 +212,7 @@ GEMINI_A72_CI9_M39 等），并把 root 改成 Arch 的标签：
       sha256 见 SHA256SUMS.txt
 
   gemini-archlinux-p29-rootfs.img
-      3 GiB ext4，标签 GEMINIROOT。
+      @P29_SIZE@ ext4，标签 GEMINIROOT。
       完整 Arch Linux ARM rootfs，包含：
         - NetworkManager / wpa_supplicant / iw
         - MT6797 WiFi 固件和 gemini-wifi.service
@@ -230,7 +250,7 @@ GEMINI_A72_CI9_M39 等），并把 root 改成 Arch 的标签：
   SHA256SUMS.txt
       全部文件校验和。
 
-p29 分区约 57.5 GiB，本包 rootfs 只有 3 GiB。启动后可在线扩展：
+p29 分区约 57.5 GiB，本包 rootfs 只有 @P29_SIZE@。启动后可在线扩展：
 
   sudo resize2fs /dev/mmcblk0p29
 
@@ -253,7 +273,7 @@ p29 分区约 57.5 GiB，本包 rootfs 只有 3 GiB。启动后可在线扩展�
   p29 uevent: PARTNAME=linux
   p32 uevent: PARTNAME=userdata
   p22 size == 32768 sectors
-  p29 size >= 6291456 sectors (3 GiB)
+  p29 size >= @P29_SECTORS@ sectors (@P29_SIZE@)
   p32 size >= 32768 sectors (16 MiB)
 
 如果 p22/p29 start 不是上面的值，**不要刷**。
@@ -431,14 +451,14 @@ Must see:
   p29 uevent: PARTNAME=linux
   p32 uevent: PARTNAME=userdata
   p22 size == 32768 sectors
-  p29 size >= 6291456 sectors
+  p29 size >= @P29_SECTORS@ sectors
   p32 size >= 32768 sectors
 
 STOP if:
   p22 start != 362496
   p29 start != 1376256
   p29 uevent PARTNAME != linux
-  p29 size < 6291456 sectors
+  p29 size < @P29_SECTORS@ sectors
 
 boot/linux/userdata are is_download:true in the generated scatter.
 Set userdata is_download:false if you do not want to overwrite p32.
@@ -473,7 +493,7 @@ SSH: sshd.service enabled; PermitRootLogin yes; PasswordAuthentication yes
 
 Images:
   gemini-archlinux-p22.img           boot (16 MiB partition)
-  gemini-archlinux-p29-rootfs.img    Arch rootfs, 3 GiB ext4 label GEMINIROOT
+  gemini-archlinux-p29-rootfs.img    Arch rootfs, @P29_SIZE@ ext4 label GEMINIROOT
   gemini-archlinux-p32-hostkey.img   16 MiB ext4 label linux (optional reference)
 
 Scatter: MT6797_Android_scatter_x25_x27_LinuxOnly_ARCH.txt
@@ -483,6 +503,9 @@ KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || echo unknown)"
 sed -i "s|@KVER@|$KVER|g" "$PKG/BUILD-INFO.txt" "$PKG/README-FLASH-CN.txt"
 sed -i "s/@BUILT@/$(date -u +%Y-%m-%dT%H:%M:%SZ)/" "$PKG/BUILD-INFO.txt"
 sed -i "s/@PACKAGE_DATE@/$(date -u +%Y-%m-%d)/" "$PKG/README-FLASH-CN.txt"
+# 尺寸是算出来的（见文件开头），heredoc 是单引号不展开，这里统一替换。
+sed -i -e "s|@P29_SIZE@|$P29_SIZE|g" -e "s|@P29_SECTORS@|$P29_SECTORS|g" \
+	"$PKG/README-FLASH-CN.txt" "$PKG/CHECK-LAYOUT.txt" "$PKG/BUILD-INFO.txt"
 cp "$PROJECT_ROOT/patches/authorized_keys" "$PKG/authorized_keys.txt"
 chmod 0644 "$PKG/BUILD-INFO.txt" "$PKG/authorized_keys.txt"
 
@@ -507,6 +530,6 @@ log "package: $ZIP"
 unzip -l "$ZIP"
 
 # Keep a single copy of every artefact: the images live in $PKG and inside the
-# zip, so the 3 GiB staging image and the p32 staging tree are dropped here.
+# zip, so the shrunken staging image and the p32 staging tree are dropped here.
 rm -f "$SMALL" "$P32"
 rm -rf "$P32ROOT"

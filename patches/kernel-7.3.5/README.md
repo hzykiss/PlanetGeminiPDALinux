@@ -1,6 +1,6 @@
 # `patches/kernel-7.3.5/` —— 内核改动（自包含，可逐字节重建）
 
-39 个补丁 = `sources/linux-gemini` 里 `base-735..master` 的全部提交，
+40 个补丁 = `sources/linux-gemini` 里 `base-735..master` 的全部提交，
 用 `git format-patch base-735..master` 导出。
 
 ## 怎么用
@@ -11,8 +11,8 @@ git am /path/to/plant-gemini-pda-linux/patches/kernel-7.3.5/*.patch
 ```
 
 **这一代是自包含的**：`0001` 就是"把 linux-gemini 7.2.9 的 Gemini 支持（988 文件 /
-+19 万行）套到 v7.3.5 上"的整份提交（7.9 MB），后面 38 个是工程自己的改动。
-所以「vanilla v7.3.5 + 本目录 39 个补丁」= 刷进设备的那棵树，已实测：
++19 万行）套到 v7.3.5 上"的整份提交（7.9 MB），后面 39 个是工程自己的改动。
+所以「vanilla v7.3.5 + 本目录 40 个补丁」= 刷进设备的那棵树，已实测：
 
 ```
 git am patches/kernel-7.3.5/*.patch            # 退出码 0
@@ -36,6 +36,7 @@ git diff --stat <sources/linux-gemini 的 master>   # 空
 | 0028-0033 | headroom 充电器双闸门、电量计启动 OCV、`energy_model` margin 50 %、DSI 卡死自愈、VDEC 442 MHz 夹频、FM 九个频点（64 MHz SPI 时钟） |
 | 0034-0036 | MUSB：这颗核心做不了 split（干净 `-ENOTSUPP`）、`force_fs` 实验开关、拒绝信息降到 warn |
 | 0037-0039 | hi556 支持 SP5509 模块、WiFi 被动频道整轮被动、CCCI 导出 MD1 看门狗决策并 dump 寄存器 |
+| 0040 | `battery_headroom` 加 PM notifier：挂起窗口里不再轮询已停掉的 i2c-0（消掉 s2idle 后必现的 `Transfer while suspended` WARN + 验收 FAIL） |
 
 补丁内容按 `patches/kernel-7.3.4/README.md` 的分组说明读即可（同一批改动，只是重放到
 7.3.5 上又多了 0001 这一条）。

@@ -300,14 +300,26 @@ rmdir "$ROOT/home/gemini/.local/share/dbus-1/services" \
 mkdir -p "$ROOT/usr/share/doc/gemini"
 cp -a /docs/. "$ROOT/usr/share/doc/gemini/"
 install -d "$ROOT/usr/lib/modules"
+
+# release 变体（make bootimg-gemini-release）：版本名带 -rel 后缀，与 debug 版
+# **共存**，设备上回滚只换 boot 分区。以前镜像只带 debug 那一套，给 A 刷 release
+# 就会"摄像头/JPEG/VDEC 节点全没、keyd 起不来"（2026-11-19）。
+KVER_REL=""
+if [ -s /out/kernel-version-release.txt ]; then
+	KVER_REL="$(cat /out/kernel-version-release.txt)"
+	[ -d "/out/modules-release/lib/modules/$KVER_REL" ] || KVER_REL=""
+fi
+
 rm -rf "$ROOT/usr/lib/modules/$KVER"
+[ -n "$KVER_REL" ] && rm -rf "$ROOT/usr/lib/modules/$KVER_REL"
 # 换内核版本时旧目录必须清掉：REUSE 构建是在旧树/baseline 上做增量，
 # 留着 7.2.9 之类的目录会让 depmod/udev 抓到两套模块（版本名带提交号，
 # 每次改内核都会产生新目录），镜像白胖而且容易误导排障。
+# 只保留本次要用的两套（debug + 可选 release）。
 for d in "$ROOT"/usr/lib/modules/*; do
 	[ -d "$d" ] || continue
 	case "$(basename "$d")" in
-	"$KVER") continue ;;
+	"$KVER" | "$KVER_REL") continue ;;
 	esac
 	if [ -f "$d/modules.dep" ] || [ -d "$d/kernel" ] || ls "$d"/*.ko >/dev/null 2>&1; then
 		say "removing stale module tree $(basename "$d")"
@@ -319,6 +331,14 @@ cp -a "/out/modules/lib/modules/$KVER" "$ROOT/usr/lib/modules/"
 # 先删掉，等真正的 headers 树装好后再重建。
 rm -f "$ROOT/usr/lib/modules/$KVER/build" "$ROOT/usr/lib/modules/$KVER/source"
 chroot "$ROOT" depmod -a "$KVER" >/dev/null 2>&1 || true
+if [ -n "$KVER_REL" ]; then
+	cp -a "/out/modules-release/lib/modules/$KVER_REL" "$ROOT/usr/lib/modules/"
+	# release 版不装内核头（headers 树是 debug 那份配置生成的，链过去会误导），
+	# 所以 build/source 也删掉：编外部模块请对着 debug 版。
+	rm -f "$ROOT/usr/lib/modules/$KVER_REL/build" "$ROOT/usr/lib/modules/$KVER_REL/source"
+	chroot "$ROOT" depmod -a "$KVER_REL" >/dev/null 2>&1 || true
+	say "release 模块树：$KVER_REL（$(du -sh "$ROOT/usr/lib/modules/$KVER_REL" | cut -f1)）"
+fi
 
 # --- 内核头文件 ------------------------------------------------------------
 # 每个镜像都带一个可用的 /usr/lib/modules/$KVER/build，这样设备上可以编外部模块。
@@ -384,6 +404,9 @@ fi
 install -d "$ROOT/boot"
 [ -f /out/gemini-boot.img ] && install -m 644 /out/gemini-boot.img "$ROOT/boot/gemini-boot.img"
 [ -f /out/boot/Image.gz ] && install -m 644 /out/boot/Image.gz "$ROOT/boot/Image.gz"
+# release 变体的 boot 镜像也带上（设备上 gemini-flash-boot 可以直接切）
+[ -f /out/gemini-boot-release.img ] && \
+	install -m 644 /out/gemini-boot-release.img "$ROOT/boot/gemini-boot-release.img"
 [ -f "/out/boot/mt6797-gemini-pda.dtb" ] && \
 	install -m 644 /out/boot/mt6797-gemini-pda.dtb "$ROOT/boot/mt6797-gemini-pda.dtb"
 

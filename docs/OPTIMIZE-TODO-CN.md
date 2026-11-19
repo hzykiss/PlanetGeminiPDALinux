@@ -1505,9 +1505,12 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
   sudo/su/passwd/pkexec/mount/umount/newgrp 4755、`/etc/shadow` 600、`/etc/sudoers` 440、
   `empty.sshd` 0:0 755、`/home/gemini` 1001:1001、python-cairo 在、
   系统监视器页面 0 处 gpu/，`make manifest-check-rootfs` 一致 ✓。
-- ⚠️ `make arch-x25-spflash`（那个可分享的 zip）目前**不可用**：`scripts/79` 会把 p29
-  缩到 `P29_SIZE=3G`，而我们的镜像用了 4.7G，`resize2fs` 缩不下去。要出 zip 得先改这个
-  默认值（未做）。
+- ✅ `make arch-x25-spflash`（可分享 zip）的尺寸问题**已修（2026-11-19 晚）**：`scripts/79`
+  不再写死 `P29_SIZE=3G`，默认沿用量出来的镜像大小（`stat` 6 GiB），并在文档里写成
+  `@P29_SIZE@` / `@P29_SECTORS@` 占位符（heredoc 是单引号，靠 sed 替换）；
+  显式 `P29_SIZE=8G` 仍可覆盖，缩不动会明确报错。
+  为什么不能"缩到已用大小"：`resize2fs` **不能搬数据块**，这张 6 GiB 镜像的
+  `resize2fs -P` 是 **6096 MiB**（等于缩不动，ext4 把文件摊到了所有块组）。
 
 ### 28.1 刷机结果（2026-11-10 11:0x，设备 A）
 
@@ -1649,9 +1652,15 @@ completion-hide、lid-power.conf 三个文件都登记），仍按规矩做了"�
    `gemini-tfcard mount` 挂回去（注意要先放锁再调，否则自己等自己）。
 4. **刚 mkfs 完立刻 mount 可能报"坏超级块"**（内核还用着旧分区几何）：先 `blockdev --rereadpt`
    再重试，且 `--rereadpt` 只在循环外做一次（每次都会拉一堆 udev 事件反过来抢锁）。
-5. 已知限制：**58 GB 的卡上 FAT32 写目录会报 `Directory bread(block …) failed`**
-   （Linux `mkfs.vfat` 对这么大分区的 FAT 布局 + 这张卡），exFAT/ext4 正常。
-   大卡一律建议 exFAT。
+5. FAT32 在 58 GB 卡上写目录会报 `Directory bread(block …) failed`（2026-11-10 在 A 的
+   SDU1 卡上实测；exFAT/ext4 正常）。**2026-11-19 晚在 B 的 59.7 GB 卡（EC1S5）上复测
+   已经不复现**：`gemini-tfcard format vfat` 后建 300 个目录 × 3 文件 + 单目录 5000 个
+   文件 + 1 GiB 随机写回读（34 MiB/s，md5 一致）全部 0 错误，`fsck.vfat -n` 干净
+   （6203 个文件、0 坏簇），`dmesg` 里没有 msdc/FAT/I-O 错误。所以这条要么是 A 那张卡
+   本身，要么已被 2026-11-10 之后的 SD 时序/重扫改动（SDR104 稳定 37-41 MB/s）顺手修掉。
+   为了下次插卡能一键判定，新增 **`gemini-tfcard selftest [文件数] [MiB]`**（默认
+   500 / 64）：在已挂载的卡上做"目录增长 + 顺序写回读 + 新内核日志"三段测试。
+   大卡仍建议 exFAT（SDXC 规范就是 exFAT）。
 
 ### 已知可接受噪音：触摸屏首次重启 -EIO（偶发，1/5 重试即成功）
 
@@ -2430,7 +2439,10 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 | 43.2-9 | MUSB 全速经 hub | ✅ 结案＝主控做不了 split（ftrace 实证）；改为干净 `-ENOTSUPP`，全速设备直插 |
 | 43.2-10 | X11 会话 | ✅ 结案＝不做（OVL 不能转 90°），X11 程序走 Xwayland |
 | 43.2-11 | A72 PMU | ✅ 已修（`armv8_cortex_a72` 在 `event_source/devices` 里） |
-| 43.3-14 | 开机再挤 4-5 s | ⚠️ 当前 11.3 s 已到结构下限（NetworkManager ≈8.7 s 卡死 multi-user），详见 §41 之后的实测 |
+| 43.3-14 | 开机再挤 4-5 s | ✅ 2026-11-19 晚再拿下 3.4 s（`ldconfig` 那条触发条件），稳态 **A 10.97 s / B 11.63 s**；剩余是 NetworkManager ≈8.7 s 与 KWin/plasmashell，见 §41/§45.3 |
+| 43.3-18 | 开机 `ldconfig` 白扫 3.4 s | ✅ 2026-11-19 已修（drop-in 补非触发条件），两台 `ConditionResult=no`，见 §45.3 |
+| 43.3-19 | release 内核变体进镜像 | ✅ 2026-11-19 已接进 `build.sh`（debug + `-rel` 两套模块共存），两台刷 `-rel`，见 §45.2 |
+| 43.3-20 | 大卡 FAT32 写目录失败 | ✅ 2026-11-19 复测**不复现**（B 59.7 GB 卡：5000 目录项 + 1 GiB 读写 0 错误），新增 `gemini-tfcard selftest`，见 §45.5 |
 | 43.3-15 | plasmashell 内存增长 | ✅ 复测无泄漏（10 分钟 +152 kB，属事件驱动），见 `docs/PROGRESS-CN.md` |
 | 43.3-16 | NextKDE 3-5% 单核 | ⛔ 仅在用 NextKDE 时才值得做 |
 | 43.3-17 | 上游化补丁 | ⛔ 待办（纯体力活，`patches/kernel-7.3.5/` 已按上游风格整理） |
@@ -2585,7 +2597,7 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 下次 `git -C sources/reference-ixoo-mainline fetch --filter=blob:none origin main`
 后先看 `git log --oneline 8016e423..origin/main`（只关心**非** `cpuidle:` 前缀的提交）。
 
-### 43.7 已知问题：`battery_headroom` 的轮询会撞上已挂起的 i2c-0
+### 43.7 ✅ 已修（补丁 0040，2026-11-19 晚两台实测）：`battery_headroom` 的轮询会撞上已挂起的 i2c-0
 
 - **现象**（release 内核上跑 `gemini-suspend test 20` 必现）：
   `i2c i2c-0: Transfer while suspended` + `WARNING: drivers/i2c/i2c-core.h:57 at
@@ -2602,6 +2614,13 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
   重装 `/usr/lib/modules/<新串>`**，还要重新导出 `patches/kernel-7.3.5/`。所以留到下次一起做。
 - 影响面：只有一条 WARN + 一次失败的 i2c 读（充电器状态下次轮询会补上），
   但会让 `tools/device-acceptance-check.sh` 在"挂起过一次"的启动上多 1 条 FAIL。
+- **落地（2026-11-19 晚，`sources/linux-gemini` 提交 `050a4e82951c` =
+  `patches/kernel-7.3.5/0040-*.patch`）**：`register_pm_notifier()` 按上面的修法实现；
+  `bh_update()` / `bh_notify()` / `bh_poll()` 在挂起窗口内直接返回，`bh_poll` 也不再
+  重新排程（醒来由 `PM_POST_SUSPEND` 重新 arm）。两台刷完 `7.3.5-gemini-g050a4e82951c-rel`
+  后各跑 `gemini-suspend test 20`：
+  `journalctl -b -k | grep -c "Transfer while suspended"` = **0**（睡前 0、醒后 0），
+  rc=0，`caps` 仍 1274/1495/1495 MHz，验收 0 FAIL。
 
 ### 43.4 仍然不要碰（§41.3 的结论继续有效）
 
@@ -2676,3 +2695,92 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   在那之前保持保守值（最坏值约实测 2 倍，等于自带裕度）。
 - **上游 0800/0801/0802-0805 明确不跟**（理由见 PROGRESS）：mtu3 device-default 断电、
   按 VBUS 设 USB role 都会动到唯一 USB 调试通道；SPM SODI/cpuidle D4 是 vendor 路线。
+
+## 45. 2026-11-19 晚：A1-A4 + A9 五项落地（两台已刷 `-rel`）
+
+> 五项来自 `docs/PROGRESS-CN.md` 收尾快照的 A 类。全部做完并实测，两台设备
+> 现在是 `7.3.5-gemini-g050a4e82951c-rel`、`running`、0 failed。
+
+### 45.1 A2：`battery_headroom` 挂起期轮询（补丁 0040）✅
+
+- 修法见 §43.7。`sources/linux-gemini` 提交 `050a4e82951c`，
+  导出 `patches/kernel-7.3.5/0040-cpufreq-battery-headroom-stop-polling-across-system-.patch`
+  （补丁序列因此 **39 → 40**，`patches/kernel-7.3.5/README.md` / 内核文档已同步）。
+- 实测（两台，`gemini-suspend test 20`）：
+  `journalctl -b -k | grep -c "Transfer while suspended"` 睡前 0 / 醒后 **0**，
+  rc=0，`caps` 1274/1495/1495 MHz 不变，验收 0 FAIL（以前"挂起过一次"的启动必 1 FAIL）。
+
+### 45.2 A1：release 内核变体进镜像（两台刷 `-rel`）✅
+
+- **以前是个坑**：`make bootimg-gemini-release` 只产出 boot 镜像和
+  `out-gemini/modules-release/`，**rootfs 构建不认它**（`build.sh` stage 3 只拷
+  `$KVER` 那一套，而且会把其它目录当"陈旧"删掉）。所以只能手工往设备推模块，
+  重刷就丢；A 干脆一直没刷 release。
+- 现在 `scripts/rootfs/build.sh` stage 3：
+  1. 读 `/out/kernel-version-release.txt`（`KVER_REL`），陈旧模块清理时**同时保留**
+     `$KVER` 与 `$KVER_REL` 两套（其它照删）；
+  2. 拷 release 模块树、删掉 `build`/`source` 悬空链接、`depmod -a "$KVER_REL"`；
+  3. `/boot` 里同时放 `gemini-boot.img`（debug）与 `gemini-boot-release.img`。
+  release 版**故意不装内核头**（headers 是 debug 那套配置生成的，链过去会误导）。
+- 实测：两台 `uname -r` = `7.3.5-gemini-g050a4e82951c-rel`，
+  `/usr/lib/modules` 里 `7.3.5-gemini-g050a4e82951c` + `...-rel` 两套共存
+  （回滚只换 boot 分区）；A 刷 216 s、B 200 s。
+
+### 45.3 A3：开机 `ldconfig` 白扫 3.4 s ✅
+
+- 上游 `ldconfig.service` 的两条条件是**触发条件**（`ConditionNeedsUpdate=|/etc`、
+  `ConditionFileNotEmpty=|!/etc/ld.so.cache`）：不满足也照跑，只是把结果记给
+  `systemd-update-done`。Gemini 的 eMMC 上它要扫 137 个 `/usr/lib/*`，实测
+  **3.388 s 且在 critical chain 上**（local-fs → ldconfig → sysinit → basic → multi-user）。
+- 新增 drop-in `etc/systemd/system/ldconfig.service.d/50-gemini.conf`：补一条
+  **不带 `|`** 的 `ConditionNeedsUpdate=/etc`，只在 `/etc` 真的需要更新时才跑。
+  缓存不会失修：pacman/libalpm 每次事务后自己调 `ldconfig`（Arch 的既定约定）。
+- 实测：两台 `systemctl show ldconfig.service -p ConditionResult` = **no**，
+  `journalctl -b -u ldconfig.service` 只有 "skipped, unmet condition check"；
+  `systemd-analyze blame` 里**再也没有 ldconfig**。
+  稳态启动 A **10.97 s** / B **11.63 s**（multi-user 8.999 / 9.160 s）。
+  注意：**刷完第一次开机它仍会跑一次**（镜像里 `/etc/.updated` 与
+  `systemd-update-done` 的先后关系，第一次 boot 后条件才算稳定），第二次起才省。
+
+### 45.4 A4：`make arch-x25-spflash` 打不出 zip ✅
+
+- 根因：`scripts/79` 写死 `P29_SIZE=3G`，而镜像已用到 4.7 G，`resize2fs` 拒绝
+  （"new size smaller than existing minimum"）。而且**缩不下去是必然的**：
+  `resize2fs` 不搬数据块，这张 6 GiB 镜像 `resize2fs -P` = **6096 MiB**
+  （ext4 把文件摊到了所有块组）。
+- 现在默认 `P29_SIZE = 镜像文件大小`（`stat`），README/CHECK-LAYOUT 里的
+  "3 GiB" 换成 `@P29_SIZE@` / `@P29_SECTORS@` 占位符（heredoc 是单引号，靠 `sed` 替换）；
+  显式 `P29_SIZE=8G` 仍可覆盖，缩不动会**明确报错**并提示去掉 P29_SIZE。
+  注意 `resize2fs -P` 的输出受 locale 影响，脚本里已加 `LC_ALL=C`。
+- 实测（`DESKTOP=kde scripts/79-make-arch-x25-spflash.sh`）：产物
+  `out-gemini/gemini-archlinux-x25-wifi-spflash.zip` **1.90 GB**（10 个文件、
+  解压后 6.47 GB，含 p22 boot 10.5 MiB / p29 6.00 GiB / p32 16 MiB），
+  `CHECK-LAYOUT.txt` 里的 `p29 size >= 12582912 sectors (6144M)` 与镜像一致。
+  唯一代价是 zip 从"3 GiB 时代"的 ~1 GB 长到 1.9 GB —— 但那时**打不出来**。
+
+### 45.5 A9：58 GB 卡 FAT32 写目录失败 → 复测不复现 + 自测工具 ✅
+
+- 2026-11-10 在 A 的 SDU1 卡上 FAT32 写目录报
+  `FAT-fs (mmcblk1p1): Directory bread(block …) failed`（exFAT/ext4 正常）。
+- 2026-11-19 晚拿 B 的 **59.7 GB 卡（EC1S5-0x40e76389）** 重测（卡上只有
+  `lost+found`，测完已恢复成 ext4 `TFCARD`）：
+  `gemini-tfcard format vfat`（mkfs.vfat -F 32，32 KiB 簇）→ 300 个目录 × 3 文件 →
+  单目录 **5000 个文件**（25 s，24.5 s 系统态）→ **1 GiB 随机写 34 MiB/s + 回读
+  md5 一致**（6.2 s）→ `sync` → `fsck.vfat -n` **干净**（6203 个文件、0 坏簇）；
+  `dmesg` 里除一条 `utf8 is not a recommended IO charset` 外**没有 msdc / FAT / I-O 错误**。
+- 结论：要么是 A 那张卡本身，要么已被 2026-11-10 之后的 microSD 时序/重扫改动
+  （SDR104 稳定 37-41 MB/s）顺手修掉。为了下次插 A 的卡能一键判定，新增
+  **`gemini-tfcard selftest [文件数] [MiB]`**（默认 500 / 64）：在**已挂载**的卡上做
+  "目录增长 + 顺序写回读 + 本次新增的内核日志"三段测试，结束时删掉自建目录。
+  B 上实跑 `selftest 200 32`：4.1 s、md5 一致、0 错误、`自测通过 ✓`。
+- 大卡仍建议 exFAT（SDXC 规范就是 exFAT；FAT32 单文件 ≤4 GiB）。
+
+### 45.6 构建与验证
+
+- `make bootimg-gemini-release` 438 s（原地增量，`.o` 复用）；
+  `make rootfs-kde REUSE=1 ROOTFS_REUSE_FORCE=1` **13m59s**（含原生打包），
+  随后 `ROOTFS_UPDATE_BASE=1 make rootfs-repack` 刷新
+  `cache/rootfs-base-kde.tar.zst`（1.5 G）+ `.meta`，下次 REUSE 不必再 FORCE。
+- `make manifest-check` 与 `make manifest-check-rootfs` 均 **一致 ✓**；
+  镜像里两套模块目录、`/boot/gemini-boot-release.img`、ldconfig drop-in（0644 root）、
+  `gemini-tfcard`（0755）都核对过。

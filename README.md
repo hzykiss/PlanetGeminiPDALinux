@@ -61,6 +61,7 @@ make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img
 make bootimg-gemini-release  # 同上，但关掉 FTRACE/DYNAMIC_DEBUG/KALLSYMS_ALL（版本名带 -rel，体积 −22%）
+                             # 镜像里 debug 与 -rel 两套模块共存 ⇒ 回滚只换 boot 分区；两台设备现在跑 -rel
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
 make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland / xfce / nextkde）
                           #   默认「增量」：上次全量产物与本次输入一致时 ~6 分钟；
@@ -259,7 +260,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | 当前生效的全部内核改动（驱动、DTS、Kconfig） | `sources/linux-gemini` —— 移植树，自带 git 历史；**不入库**（`sources/` 在 `.gitignore` 里） |
 | 滚动步骤（下载 tarball → `git rebase base-735 master` → 构建 → `REUSE_FORCE` 重出 rootfs → `--write boot= --write linux=` → 导出/验证补丁） | [docs/KERNEL-7.3.5-PORT-CN.md](docs/KERNEL-7.3.5-PORT-CN.md) |
 | 第一次 7.3.4 移植的完整配方（套 988 文件 delta、解 16 个 reject） | [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) |
-| **当前一代的内核改动（39 个补丁，自包含）** | `patches/kernel-7.3.5/`（`0001` 是整份 delta；`git am` 到干净 v7.3.5 = 刷机树） |
+| **当前一代的内核改动（40 个补丁，自包含）** | `patches/kernel-7.3.5/`（`0001` 是整份 delta；`git am` 到干净 v7.3.5 = 刷机树） |
 | 上一代（7.3.4）的导出补丁 | `patches/kernel-7.3.4/`（历史；那代 `0001` 没导出，不自包含） |
 | **7.2.9 时代的 113 个补丁（历史，构建不再使用）** | `patches/kernel-archive/` |
 | 板级 DTS（唯一权威，整份覆盖进树） | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` |

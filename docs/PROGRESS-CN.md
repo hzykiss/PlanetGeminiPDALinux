@@ -5288,10 +5288,10 @@ AT+CSQ   → +CSQ: 99,99                                  （无信号）
 
 | 项 | 值 |
 | --- | --- |
-| 内核 | **`7.3.5-gemini-g6febacdb8a52`**（stable v7.3.5 + 39 个移植提交），两台 A `192.168.88.137` / B `192.168.88.184` 都已刷 |
+| 内核 | **`7.3.5-gemini-g050a4e82951c-rel`**（stable v7.3.5 + 40 个移植提交；debug 版 `...g050a4e82951c` 的模块也一起在镜像里，回滚只换 boot 分区），两台 A `192.168.88.137` / B `192.168.88.184` 都已刷（2026-11-19 晚） |
 | 仓库 | `main` = `origin/main`（`github.com:hzykiss/PlanetGeminiPDALinux`），工作树干净 |
-| 体检 | `tools/device-acceptance-check.sh`：A 127 OK / 3 WARN / 0 FAIL，B 129 OK / 1 WARN / 0 FAIL（WARN 全是已滚出 journal 的识别行） |
-| 启动 | 冷启动（首启后）14.6 / 15.6 s，热启动 ~11.3 s（结构下限：NetworkManager ≈8.7 s） |
+| 体检 | `tools/device-acceptance-check.sh`：A 126 OK / 4 WARN / 0 FAIL，B 128 OK / 2 WARN / 0 FAIL（WARN 全是已滚出 journal 的识别行 + 自愈的 WiFi HIF fault） |
+| 启动 | 稳态 **A 10.97 s / B 11.63 s**（`ldconfig` 3.4 s 已拿下，见 §45.3；剩余结构下限是 NetworkManager ≈8.7 s） |
 | 内存 | 稳定态 ~1.28 GB（35%，3.6 GB 可用） |
 | 桌面 | stock KDE Plasma 6.8.2 + 中文 + fcitx5；另有 Kali XFCE / niri / Hyprland / XFCE / NextKDE 镜像 |
 
@@ -5301,12 +5301,12 @@ AT+CSQ   → +CSQ: 99,99                                  （无信号）
 
 | # | 项 | 卡点 / 入口 |
 | --- | --- | --- |
-| A1 | 摄像头曝光**有光场景**复测 | 11-19 只证明了写入落芯片（`0x0074` 逐位一致），两次都是全黑画面；开灯跑 `gemini-camera --exposure 6/500/2066` 看 mean，若不变查 `0x0224`/`0x0202` 的 HDR/DCG 角色 |
-| A2 | `make arch-x25-spflash` 打不出 zip | `scripts/79` 的 `${P29_SIZE:-3G}` 小于镜像实际用量 4.7 G；改成按 `du` 自动算 |
+| A1 | 摄像头曝光**有光场景**复测 | ✅ 2026-11-19 晚复测（固定增益、exposure 4/500/2079）：mean **39.2 / 41.2 / 48.7**、max **92 / 102 / 134**，单调上升 ⇒ 曝光链路有效，结案 |
+| A2 | `make arch-x25-spflash` 打不出 zip | ✅ 2026-11-19 已修：默认沿用量出来的镜像大小（6 GiB），`P29_SIZE=` 可覆盖；`resize2fs` 不搬数据块 ⇒ 缩到 3 G 本来就不可能（见 §45.4） |
 | A3 | 上游化 | 从 `patches/kernel-7.3.5/` 挑 4 组：VDEC/MMDVFS、SPM `mem` 挂起、`matrix_keypad` 自适应轮询、`battery-headroom` 内阻语义 |
-| A4 | 开机再挤 4–5 s | 把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq` 挪到 `graphical.target` 之后（代价：桌面头一秒用默认频率） |
+| A4 | 开机再挤 4–5 s | ✅ 2026-11-19 拿下 3.4 s：`ldconfig.service` 的两条条件是"触发条件"，补一条非触发 `ConditionNeedsUpdate=/etc` 即可跳过（§45.3）。剩余瓶颈是 NM/KWin，未动 |
 | A5 | plasmashell 缓慢增长 | 加定期重启守卫；再往下要砍 systemtray/portals（需用户点头） |
-| A6 | 大卡 FAT32 写目录失败 | 58 GB 卡写目录报 `Directory bread … failed`（exFAT/ext4 正常），低优先 |
+| A6 | 大卡 FAT32 写目录失败 | ✅ 2026-11-19 在 B 的 59.7 GB 卡上复测**不复现**（5000 目录项 + 1 GiB 读写 0 错误、fsck 干净）；新增 `gemini-tfcard selftest` 供插 A 的卡时一键判定（§45.5） |
 | A7 | NextKDE 专享 3–5% | quickshell 定时器 4.8% / 音频栈 3.4% / sugov 3.5%，只在继续维护 NextKDE 时做 |
 
 **B. 卡硬件 / 外场**
@@ -5406,3 +5406,36 @@ debug 版同样存在，只是没撞上）。修法：给 `drivers/cpufreq/batte
 `register_pm_notifier()` —— `PM_SUSPEND_PREPARE` 里 `cancel_delayed_work_sync()` + 置
 `suspending` 标志（`bh_update()` 早退），`PM_POST_SUSPEND` 清标志并重新 arm。
 代价：改内核 ⇒ 版本串变 ⇒ **两台都要重刷 boot + 重装模块**，所以留到下次一起做。
+
+## 2026-11-19 晚：A1–A4 + A9 五项落地（两台已刷 `-rel`）
+
+按用户"把 A1 到 A4、A9 这五项做了"的要求，一晚做完并全部实测。细节表在
+`docs/OPTIMIZE-TODO-CN.md` **§45**，这里只记结论与判据：
+
+| # | 项 | 结果 | 判据 |
+| --- | --- | --- | --- |
+| A2 | `battery_headroom` 挂起期轮询 | 内核提交 `050a4e82951c` + `patches/kernel-7.3.5/0040`（补丁 39→40） | 两台 `gemini-suspend test 20`：`grep -c "Transfer while suspended"` 醒后 **0**、rc=0、caps 不变 |
+| A1 | release 内核变体进镜像 | `build.sh` stage 3 现在同时带 debug + `-rel` 两套模块与两个 boot 镜像；两台 `uname -r` = `7.3.5-gemini-g050a4e82951c-rel` | `/usr/lib/modules` 两个目录；`/boot/gemini-boot-release.img` 在；A 216 s / B 200 s |
+| A3 | 开机 `ldconfig` 3.4 s | 新增 `etc/systemd/system/ldconfig.service.d/50-gemini.conf`（非触发条件） | `ConditionResult=no`、`blame` 里没有 ldconfig；稳态 **A 10.97 s / B 11.63 s** |
+| A4 | `arch-x25-spflash` 尺寸 | `scripts/79` 默认沿用镜像大小、`@P29_SIZE@`/`@P29_SECTORS@` 占位符、`LC_ALL=C` 解析 | `resize2fs -P` = 6096 MiB（缩不动）已写进注释 |
+| A9 | 58 GB 卡 FAT32 | B 的 59.7 GB 卡复测**不复现**（300 目录×3 文件 + 单目录 5000 文件 + 1 GiB 读写 34 MiB/s、md5 一致、fsck 干净） | 新增 `gemini-tfcard selftest [文件数] [MiB]`，B 上实跑 4.1 s 通过 |
+
+构建与收尾：`make bootimg-gemini-release` 438 s；`make rootfs-kde REUSE=1
+ROOTFS_REUSE_FORCE=1` **13m59s**；随后 `ROOTFS_UPDATE_BASE=1 make rootfs-repack`
+刷新 `cache/rootfs-base-kde.{tar.zst,meta}`（下次 REUSE 不再需要 FORCE）；
+`make manifest-check` 与 `make manifest-check-rootfs` 均一致 ✓。
+
+**踩坑记录**：
+
+1. `resize2fs` **不能搬数据块**：`-P` 报的"最小尺寸"就是 6096 MiB（≈原大小），
+   想靠 `P29_SIZE=3G` 省 zip 体积从一开始就不可能。要更小的包只能重打文件系统
+   （`mke2fs -d` 时就把数据摊紧），不是在 zip 脚本里缩。
+2. `resize2fs`/`dumpe2fs` 的输出按 locale 走（本机中文），匹配英文串会静默拿到空值 → 必须 `LC_ALL=C`。
+3. 条件单元的 `|` 前缀是**触发条件**：不满足也照跑；只有**不带 `|`** 的同名条件
+   才会真正阻止启动（`systemctl show -p ConditionResult` 可当场验证）。
+4. 刷完第一次开机 `ldconfig` 仍会跑一次（`/etc/.updated` 与 `systemd-update-done`
+   的先后关系），第二次起才省——别把首启数字当回归。
+5. `make rootfs-repack` **不带 DESKTOP**，会写成 `cache/rootfs-base-none.*`；
+   要刷 kde 的增量基线得 `DESKTOP=kde ROOTFS_UPDATE_BASE=1 make rootfs-repack`
+   （或像这次一样手工 `cp` + 按 `kver/desktop/desktops/*.sh/build.sh/lib.sh`
+   的哈希重写 `.meta`）。
