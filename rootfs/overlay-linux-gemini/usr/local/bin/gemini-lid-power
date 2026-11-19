@@ -182,6 +182,14 @@ kbd_lock() {
 
 kbd_unlock() {
 	kbd_locked || return 0
+	# 幂等：s2idle/suspend 流程里内核自己在 resume 时就把平台设备重新 bind 了，
+	# 这时再写 bind 会得到 -EBUSY，日志里看着像"解锁失败"（2026-11-19 B 上实测，
+	# 键盘其实一直是好的）。已经是绑定状态就直接清标记。
+	if [ -e "$KBD_DRV/$KBD_DEV" ]; then
+		rm -f "$KBD_STATE"
+		log "开盖：内置键盘已是绑定状态（无需 bind）"
+		return 0
+	fi
 	if printf '%s\n' "$KBD_DEV" > "$KBD_DRV/bind" 2>/dev/null; then
 		rm -f "$KBD_STATE"
 		log "开盖：内置键盘已解锁（bind $KBD_DEV）"
@@ -551,6 +559,11 @@ do_opened() {
 	# 长睡之后"背光亮着却全黑、点触摸也点不亮"的那一类：会话还停在屏幕空白状态。
 	# 先发一次 SimulateUserActivity（等价于真人动一下），再走亮度恢复。
 	[ -x /usr/local/bin/gemini-display-wake ] && /usr/local/bin/gemini-display-wake -q || true
+	# 开盖本身就是"用户活动"：不刷新空闲计时的话，合盖前已经空闲超过 IDLE_SECS
+	# （默认 300 s）时，一开盖 gemini-idle-dim 会立刻又把背光压到 0 —— 用户看到的
+	# 就是"开盖黑屏"（2026-11-19 在 B 上实测踩到：日志说亮度恢复 1023，实际是 0）。
+	# idle-dim 暂停期间（$STATE 存在）它自己不动，所以这里写完就一定生效。
+	date +%s > /run/gemini-idle-dim.last 2>/dev/null || true
 	if [ -f "$STATE" ]; then
 		b=$(cat "$STATE" 2>/dev/null || echo 0)
 		rm -f "$STATE"

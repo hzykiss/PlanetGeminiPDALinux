@@ -2806,8 +2806,8 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
 | A1 | 上游化 4 组 | ✅ 新增 `patches/upstream/`：6 个补丁（musb split 拒绝、tphy debugfs 重复建、mmc 单块标志、matrix_keypad 批量读行/自适应轮询、对应 DT 绑定、aw9523 中断线程加锁）+ `README.md`。`checkpatch` **0 errors**，`git am` 到干净 v7.3.5 无 fuzz；注释与 commit message 已改英文；README 写明"提交前还差什么"和"明确不上游"的清单 |
 | A2 | 开机再省 ~1.2 s（udev-settle） | ✅ `gemini-firstboot-resize.service` 去掉 `Wants/After=systemd-udev-settle`。实测：`systemd-udev-settle.service` **inactive / ConditionResult=no**，journal 里 0 条 "is deprecated"；稳态启动 **1.615 + 9.165 = 10.781 s**（此前 10.97 s），`multi-user.target` 8.790 s |
 | A3 | WiFi 唤醒后可服务性 | ⚠️ 实现了但**证明不成立**，见下：内核 `746202342`（补丁 0041）导出 `mt6797_wifi_hif_wcir_ready()`、加 `resume_check_ms`（默认 0）与 debugfs `wcir`。实测健康状态 `wcir` = `ready=1`，醒来 2.5 s 也报 `ready=1`，**但 3 s 后固件重下仍然 -110 → fence**。所以 READY 只代表"芯片起来了"，不代表固件健康 —— 不值得默认打开，保持 0 |
-| A4 | Python 常驻 → C | ✅ `gemini-lid-watch` / `gemini-gnss-nmea` / `gemini-scale-guard` 改写为 C（`tools/device/*.c`）。实测 PSS **137 / 119 / 116 kB**（原 7886 / 7273 / 10167 kB）→ 省 **≈24.7 MB**。合盖/开盖端到端实测通过（背光 1023→0→1023、键盘 1.2 s 后解锁、`事件疑似丢失` 兜底生效）。两个**托盘没改**：`gemini-fm-tray` PSS 25.0 MB、`gemini-gnss-tray` 30.1 MB（GTK+Gio 的 Python 堆），改写成 C 要重做 SNI+dbusmenu（约 1300 行），估值 ≈45 MB，属独立工程 |
-| A5 | 大卡 FAT32 在 A 上复测 | ⛔ 没做：A 里没有 microSD（`gemini-sd-speed` 报"未插入"）。命令已备好：插卡后 `gemini-tfcard selftest 2000 256` |
+| A4 | Python 常驻 → C | ✅ `gemini-lid-watch` / `gemini-gnss-nmea` / `gemini-scale-guard` 改写为 C（`tools/device/*.c`）。实测 PSS **137 / 119 / 116 kB**（原 7886 / 7273 / 10167 kB）→ 省 **≈24.7 MB**。合盖/开盖端到端实测通过（A：背光 1023→0→1023 且 25 s 后仍亮、键盘 1.2 s 后解锁、`事件疑似丢失` 兜底生效；B 同样通过，见 §46.4）。两个**托盘没改**：`gemini-fm-tray` PSS 25.0 MB、`gemini-gnss-tray` 30.1 MB（GTK+Gio 的 Python 堆），改写成 C 要重做 SNI+dbusmenu（约 1300 行），估值 ≈45 MB，属独立工程 |
+| A5 | 大卡 FAT32 在 A 上复测 | ⚠️ A 里没有 microSD（`gemini-sd-speed` 报"未插入"），改在 **B 的 59.7 GB 卡**上跑加强版：`gemini-tfcard selftest 2000 256` → 2000 文件 + 200 子目录 **2 s**、256 MiB 写入 **12 s（21 MiB/s）** + md5 回读一致、**0 条** msdc/FAT/I-O 错误、清理干净，总 23 s rc=0。A 的卡插上后同样一条命令即可复验 |
 | A6 | 摄像头 `0x0224`/`0x0202` | ⚠️ 有结论但需人眼：两者**与分辨率、曝光都无关**（1296x972 与 640x480、exposure 4…2079 读回都是 `0x07a8` / `0x0a30`）→ 不是 HDR/DCG 的曝光寄存器，是初始化表里的定时/PLL 常量。前摄当前帧仍是"合成图案"（解包后 p50≈515、p99≈1014、均值恒定），**不像真实场景**，需要人把镜头对着亮处再看一眼 |
 | A7 | NextKDE 3–5% 单核 | ⛔ 没做：只在 NextKDE 镜像里存在，默认交付是 stock KDE，且要重跑 `nextkde-bake` |
 | A8 | 小项（netconsole 头 1–2 s / 电量计 BATADC / usb-type 0.4 s） | ⛔ 记录在案，本轮不改：三个都是"要盯"级别，改了要重刷且收益不可测 |
@@ -2856,8 +2856,35 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   背光 1023→**0**、`/run/gemini-lid-power.state` 记下 1023；释放后
   `开盖：亮度恢复 1023`、`键盘 1.2 s 后解锁`；这一轮 s2idle 醒来 WiFi 自己回来了
   （`wlan0 192.168.88.137`、数据面 ARP 通、`--check` rc=0、0 条 fence）。
-- B（`0x5b3ff93b`）：同一对镜像刷到 6%，SPFT 报
-  `STATUS_DOWNLOAD_EXCEPTION (-1073414141)` → 设备停在 DA 模式（`0e8d:2001`），
-  **只能长按电源 10 s 冷启动**再刷（这是已知模式，不是镜像问题）。冷启动后
-  重跑同一条命令即可：
-  `DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --write boot=out-gemini/gemini-boot-release.img --write linux=out-gemini/gemini-rootfs-kde.img --reboot 192.168.88.184`
+- B（`0x5b3ff93b`）：同一对镜像刷到 **95%**（5.70 G / 6.00 G）时 SPFT 报
+  `STATUS_DOWNLOAD_EXCEPTION (-1073414141)`，设备停在 DA 模式（`0e8d:2001`），
+  只能长按电源 10 s 冷启动。**意外的好消息**：ext4 的 4.9 GB 实际数据区已经写完，
+  95% 之后那段是镜像尾部的空块，所以冷启动后 B **直接就是新镜像**——
+  先核实再补刷，别盲目重来：`ls /usr/lib/modules`（两个目录）、`ls /usr/src`
+  （两套 headers）、`/boot/gemini-boot-release.img` 9003008 B、
+  `md5sum /usr/local/bin/gemini-lid-watch` 与镜像里 `out-gemini/rootfs/...` 一致。
+  实测完全一致，于是只把两个热修文件（C 版 lid-watch、lid-power）scp 补上即可，
+  **没有再走一遍 6 GiB 刷机**。
+
+### 46.4 合盖/开盖复测踩到的两件事（两台都热修了）
+
+1. **开盖后 `idle-dim` 会立刻把屏幕重新压黑**：`gemini-idle-dim` 只看
+   `/run/gemini-idle-dim.last`（真实输入事件的时间戳），而**开盖不是输入事件**。
+   所以"合盖前已经空闲 >300 s"时，开盖虽然把背光恢复成 1023，几秒后 idle-dim
+   又把它写成 0 —— 用户看到的就是"开盖黑屏"（B 上实测：日志写"亮度恢复 1023"，
+   实际 `backlight=0`）。修法：`do_opened()` 开头写一次
+   `date +%s > /run/gemini-idle-dim.last`。实测 A：开盖后 `backlight=1023`、
+   25 s 后仍 1023、`idle_runtime=14s`（计时被正确重置）。
+2. **"解锁键盘失败（bind keyboard-matrix）"是假警报**：s2idle 返回时**内核自己**
+   已经把平台设备 rebind 了（`journalctl -k` 里 `platform_pm_resume` 之后
+   `input: keyboard-matrix as /devices/.../input13`），这时再写 `bind` 得到
+   `-EBUSY`，看起来像失败（B 上踩到，容易误判成"键盘没了"）。改成
+   "设备节点已存在就只清标记"，日志变 `开盖：内置键盘已是绑定状态（无需 bind）`。
+3. **模拟合盖的物理限制（测试时要知道）**：`lidsim.py` 的 uinput 设备
+   **不能唤醒** s2idle（真实开盖是硬件 SW_LID 中断）。所以"合盖 → 等模拟设备消失 →
+   开盖"这条路径，设备只会在 **RTC 定时器**（默认 300 s 起、每轮翻倍）到点后才醒，
+   期间 ssh 完全不通，别误判成死机。真机上开盖是即时的。
+4. 顺带确认：**键盘当前是"行中断模式"（row interrupt mode），这是 2026-11-08 之后
+   的既定配置**（aw9523 的 `i2c_lock` 修好后幽灵键消失，DT 里删掉了 `poll-interval`，
+   只用 `held-poll-interval = <20>`）。`/sys/module/matrix_keypad/parameters/poll_override`
+   为 0 = 跟随设备树。B 每次 resume 都会重新 bind 并打这条日志，是正常现象。
