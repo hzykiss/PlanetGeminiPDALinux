@@ -1,0 +1,35 @@
+From 8b2908f5af440e739e24bcb0d6eb6c6507375db8 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Thu, 19 Nov 2026 20:32:36 +0800
+Subject: [PATCH 3/6] mmc: core: start every request in multi-block mode
+
+A request that fails is retried, and the retry marks
+mmc_queue_req::flags with MQRQ_XFER_SINGLE_BLOCK.  That structure lives in
+the blk-mq request's private data and is reused with the tag, but the flag
+is never cleared, so after a single failed request every later request that
+reuses the tag is issued one sector at a time - a permanent throughput drop
+until the queue is recreated.
+
+Reset the flags when a request is prepared.
+
+Reproduced on a MediaTek MT6797 Gemini PDA: after one timeout on the
+microSD slot, block reads of that card fell from ~37 MB/s to ~3 MB/s and
+stayed there until reboot.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+ drivers/mmc/core/queue.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/mmc/core/queue.c b/drivers/mmc/core/queue.c
+index 5d187e063..5a153acfd 100644
+--- a/drivers/mmc/core/queue.c
++++ b/drivers/mmc/core/queue.c
+@@ -301,6 +301,7 @@ static blk_status_t mmc_mq_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 
+ 	if (!(req->rq_flags & RQF_DONTPREP)) {
+ 		req_to_mmc_queue_req(req)->retries = 0;
++		req_to_mmc_queue_req(req)->flags = 0;
+ 		req->rq_flags |= RQF_DONTPREP;
+ 	}
+ 

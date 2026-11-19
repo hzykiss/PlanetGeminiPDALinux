@@ -8,8 +8,8 @@
 ## 1. 内核（`sources/linux-gemini` 移植树 + 权威 DTS）
 | 类别 | 内容 |
 | --- | --- |
-| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.5**（gregkh 标签，`305486c64062`）+ linux-gemini 7.2.9 的 Gemini 支持（2026-11-16 移植到 7.3.4，2026-11-19 滚到 7.3.5；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**40 个提交**在 v7.3.5 之上，**版本名带 HEAD 提交号**：`7.3.5-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`） |
-| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名 = 它的 HEAD）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 40 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.5/`，上一代在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.5-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
+| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.5**（gregkh 标签，`305486c64062`）+ linux-gemini 7.2.9 的 Gemini 支持（2026-11-16 移植到 7.3.4，2026-11-19 滚到 7.3.5；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**41 个提交**在 v7.3.5 之上，**版本名带 HEAD 提交号**：`7.3.5-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`） |
+| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名 = 它的 HEAD）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 41 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.5/`，上一代在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.5-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
 | **Release 变体** | `make bootimg-gemini-release` → `out-gemini/gemini-boot-release.img` + `out-gemini/modules-release/`，版本名 **`-rel`** 后缀（`/usr/lib/modules` 下另一个目录，两版共存）。配置来自 `patches/config/gemini-release.fragment`（`RELEASE=1` 时由 `scripts/20` 叠加）：关 `FTRACE`/`FUNCTION_TRACER`/`FUNCTION_GRAPH_TRACER`/`DYNAMIC_DEBUG`/`KALLSYMS_ALL`，**保留** `DEBUG_FS`/`MAGIC_SYSRQ`/`PANIC_ON_OOPS`/`PSTORE_*`/`DEBUG_BUGVERBOSE`。体积：`Image.gz` 9.8→7.8 MiB、boot 镜像 11.0→8.6 MiB、`kallsyms` 135k→53k（启动时间无变化） |
 | **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0042 EMI 窗口开关、0027 bq25890、0044 电量计的 ADC=0/3.0V 下限 → 改了必须重跑 `make bootimg-gemini` |
@@ -258,6 +258,7 @@
 | `tools/build-yay-pkg.sh` | 在宿主用 GitHub release 的预编译二进制打出 `yay-bin` 的 pacman 包（0.5 s，含 `.PKGINFO`/`.MTREE`）→ `out-gemini/cache/pkgs/`，AUR 连不通也能把 yay 装进镜像 |
 | `tools/build-stub-pkg.sh` | 造"只有元数据、`provides` 某个被裁掉的包"的空包（如 `qt6-webengine-stub`），让 `pacman -Dk` 干净、升级依赖者时不会把大包拉回来 |
 | `tools/check-image-ownership.sh` | 用 `debugfs` 直接读镜像 inode，断言 `empty.sshd/sshd/sudo/su/passwd/mount/shadow/passwd` 的属主与模式 —— 属主错了的镜像刷上去 sshd 必然起不来 |
+| `patches/upstream/` | 可回馈上游的 6 个补丁（musb split、tphy debugfs、mmc 单块标志、matrix_keypad 批量读行/自适应轮询、对应 DT 绑定、aw9523 中断线程加锁）+ `README.md`（收件人、提交前还差什么、明确不上游的清单）；**只用于对外提交，不进镜像** |
 | `tools/audit-package-permissions.py` | 按 pacman `mtree` 逐条比对 mode/uid/gid：专抓"该带 setuid 却掉了"（`unix_chkpwd` 6755 → 锁屏输密码永远失败就是这一类）和"该是 root 属主却不是"。`--root DIR` 可体检挂载好的镜像，`--only-setid` 给构建当断言；`scripts/72-pack-rootfs.sh` 打包前强制跑它，不过就拒绝出镜像 |
 | `tools/gemini-remote.sh` | 走 `gemini-remote-exec`（2222，仅 USB 线侧）的应急命令通道，sshd 坏掉时仍能进设备 |
 | `tools/nm-export-wifi.sh` | 主机侧（root）：把家里的 WiFi 档案导到 `~/.pi/agent/.secrets/wifi/`（700/600），构建时以只读挂进容器并去掉 `interface-name`/`bssid`，刷完开机即自动连；PSK 永不进仓库 |
@@ -395,7 +396,6 @@ cmd gemini-flash-boot
 cmd gemini-forward-early-log
 cmd gemini-gnss
 cmd gemini-gnssd
-cmd gemini-gnss-nmea
 cmd gemini-gnss-tray
 cmd gemini-gpu-freq
 cmd gemini-health
@@ -416,7 +416,6 @@ cmd gemini-nextkde
 cmd gemini-output-rotate
 cmd gemini-powermenu
 cmd gemini-pstore-forward
-cmd gemini-scale-guard
 cmd gemini-screenshot
 cmd gemini-session-guard
 cmd gemini-session-type
@@ -424,7 +423,6 @@ cmd gemini-time-sync
 cmd gemini-touchpad-check
 cmd gemini-rdp
 cmd gemini-lid-power
-cmd gemini-lid-watch
 cmd gemini-rdp-certgen
 cmd gemini-swapfile
 cmd gemini-usb-gateway
@@ -440,6 +438,9 @@ cbuild md1-fs-register.py tools/device/md1-fs-register.py
 cbuild gemini-lid-state tools/device/gemini-lid-state.c
 cbuild gemini-input-activity tools/device/gemini-input-activity.c
 cbuild gemini-power-guard tools/device/gemini-power-guard.c
+cbuild gemini-lid-watch tools/device/gemini-lid-watch.c
+cbuild gemini-gnss-nmea tools/device/gemini-gnss-nmea.c
+cbuild gemini-scale-guard tools/device/gemini-scale-guard.c
 cmd gemini-vdec
 cmd gemini-wifi-start
 cmd gemini-fstrim

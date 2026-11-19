@@ -333,32 +333,33 @@ rm -f "$ROOT/usr/lib/modules/$KVER/build" "$ROOT/usr/lib/modules/$KVER/source"
 chroot "$ROOT" depmod -a "$KVER" >/dev/null 2>&1 || true
 if [ -n "$KVER_REL" ]; then
 	cp -a "/out/modules-release/lib/modules/$KVER_REL" "$ROOT/usr/lib/modules/"
-	# release 版不装内核头（headers 树是 debug 那份配置生成的，链过去会误导），
-	# 所以 build/source 也删掉：编外部模块请对着 debug 版。
+	# build/source 指向构建机源码树（镜像里是悬空链接），先删；release 的
+	# headers 树在下面的 install_kernel_headers 里单独生成并重建这两个链接。
 	rm -f "$ROOT/usr/lib/modules/$KVER_REL/build" "$ROOT/usr/lib/modules/$KVER_REL/source"
 	chroot "$ROOT" depmod -a "$KVER_REL" >/dev/null 2>&1 || true
 	say "release 模块树：$KVER_REL（$(du -sh "$ROOT/usr/lib/modules/$KVER_REL" | cut -f1)）"
 fi
 
 # --- 内核头文件 ------------------------------------------------------------
-# 每个镜像都带一个可用的 /usr/lib/modules/$KVER/build，这样设备上可以编外部模块。
+# 每个镜像都带可用的 /usr/lib/modules/<kver>/build，这样设备上能编外部模块。
 # 树由两半合并：
 #   * 源码半边（sources/linux-gemini 只读挂载在 /src）：Makefile、Kbuild、include、
 #     scripts、arch/arm64；
-#   * 生成半边（/out/kernel 这个 O= 目录）：.config、Module.symvers、
-#     include/generated、include/config、arch/arm64/include/generated。
-# 注意 /out/kernel 顶层没有 Kbuild（它是 O= 构建目录），早年只拷它会让
+#   * 生成半边（O= 构建目录：debug 用 /out/kernel，release 用 /out/kernel-release）：
+#     .config、Module.symvers、include/generated、include/config、
+#     arch/arm64/include/generated。
+# 两套内核各有自己的 .config/Module.symvers，所以 headers 也必须各一份
+# （2026-11-19 之前 release 那套没有 headers，`uname -r` 是 -rel 时
+#  `make -C /lib/modules/$(uname -r)/build` 直接找不到目录）。
+# 注意 /out/kernel* 顶层没有 Kbuild（它们是 O= 构建目录），早年只拷它会让
 # find "$HDR/arch" 返回 1，被 set -e 静默杀掉整个阶段。
-if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
-	stage "安装内核头（$KVER）" 4
-	HDR="$ROOT/usr/src/linux-gemini-headers-$KVER"
-	# 换版本名会留下上一版的内核头目录（每个 114 MB），不清就会一路带到镜像里。
-	for old in "$ROOT"/usr/src/linux-gemini-headers-*; do
-		[ -d "$old" ] || continue
-		[ "$(basename "$old")" = "linux-gemini-headers-$KVER" ] && continue
-		say "清理旧内核头：$(basename "$old")"
-		rm -rf "$old"
-	done
+install_kernel_headers() { # $1=版本名  $2=构建目录  $3=标签（debug/release，只用于日志）
+	local kver="$1" bdir="$2" tag="${3:-$1}"
+	local HDR="$ROOT/usr/src/linux-gemini-headers-$kver"
+	if [ ! -d "$bdir/include" ] || [ ! -f "$bdir/Module.symvers" ]; then
+		warn "$tag 缺少构建目录（$bdir），跳过内核头"
+		return 0
+	fi
 	rm -rf "$HDR"
 	install -d "$HDR"
 	# 注意：`cp -a /src/arch/arm64 "$HDR/"` 会拍平成 $HDR/arm64（然后
@@ -373,11 +374,11 @@ if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
 			warn "/src/$item 不存在（headers 树会缺东西）"
 		fi
 	done
-	cp -a /out/kernel/.config /out/kernel/Module.symvers "$HDR/" 2>/dev/null || true
+	cp -a "$bdir/.config" "$bdir/Module.symvers" "$HDR/" 2>/dev/null || true
 	for sub in include/generated include/config arch/arm64/include/generated; do
-		[ -d "/out/kernel/$sub" ] || continue
+		[ -d "$bdir/$sub" ] || continue
 		install -d "$HDR/$sub"
-		cp -a "/out/kernel/$sub/." "$HDR/$sub/" 2>/dev/null || true
+		cp -a "$bdir/$sub/." "$HDR/$sub/" 2>/dev/null || true
 	done
 	# 构建机上编好的 kbuild 辅助程序是 x86-64 的，设备上不能执行（存在就删掉，
 	# 让设备 make modules_prepare 自己重建）。只清理 arch 下的对象文件。
@@ -391,13 +392,31 @@ if [ -d /out/kernel/include ] && [ -f /out/kernel/Module.symvers ]; then
 	install -d "$HDR/include/config"
 	touch "$HDR/include/config/auto.conf" 2>/dev/null || true
 	if [ -f "$HDR/Makefile" ] && [ -f "$HDR/arch/arm64/Makefile" ]; then
-		install -d "$ROOT/usr/lib/modules/$KVER"
-		ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/build"
-		ln -sfn "/usr/src/linux-gemini-headers-$KVER" "$ROOT/usr/lib/modules/$KVER/source"
-		say "kernel headers: $(du -sh "$HDR" | cut -f1) at /usr/src/linux-gemini-headers-$KVER"
+		install -d "$ROOT/usr/lib/modules/$kver"
+		ln -sfn "/usr/src/linux-gemini-headers-$kver" "$ROOT/usr/lib/modules/$kver/build"
+		ln -sfn "/usr/src/linux-gemini-headers-$kver" "$ROOT/usr/lib/modules/$kver/source"
+		say "kernel headers[$tag]: $(du -sh "$HDR" | cut -f1) at /usr/src/linux-gemini-headers-$kver"
 	else
 		warn "headers 树不完整（缺 Makefile 或 arch/arm64/Makefile）"
 	fi
+}
+
+# 换版本名会留下上一版的内核头目录（每个 ~114 MB），不清就会一路带到镜像里。
+# 只保留本次的两套（debug + 可选 release）。
+for old in "$ROOT"/usr/src/linux-gemini-headers-*; do
+	[ -d "$old" ] || continue
+	case "$(basename "$old")" in
+	"linux-gemini-headers-$KVER") continue ;;
+	"linux-gemini-headers-$KVER_REL") [ -n "$KVER_REL" ] && continue ;;
+	esac
+	say "清理旧内核头：$(basename "$old")"
+	rm -rf "$old"
+done
+
+stage "安装内核头（$KVER）" 4
+install_kernel_headers "$KVER" /out/kernel debug
+if [ -n "$KVER_REL" ]; then
+	install_kernel_headers "$KVER_REL" /out/kernel-release release
 fi
 
 # 镜像里也留一份 boot 镜像，方便设备上 gemini-flash-boot 自己更新内核。
@@ -741,7 +760,51 @@ if [ -d /tools/device ]; then
 		"$ROOT/usr/local/bin/md1-fs-register.py" 2>/dev/null || \
 		warn "md1-fs-register.py 没装进镜像（/tools/device 里没有？）"
 else
-	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版 lid-state/input-activity/power-guard"
+	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版设备工具"
+fi
+
+# 设备侧 C 工具（原来多是 python3）：只有缺二进制、或源码比二进制新时才编译，
+# 所以 REUSE 构建也会刷新这一段（它不在 stage 7 的 reuse 守卫里）。
+# qemu 下 collect2 会偶发 internal compiler error，失败重试 3 次。
+if [ -d "$ROOT/tmp/device-src" ]; then
+	if in_root <<'EOS'
+for t in gemini-lid-state gemini-input-activity gemini-power-guard \
+         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard; do
+	src="/tmp/device-src/$t.c"
+	dst="/usr/local/bin/$t"
+	[ -f "$src" ] || continue
+	# 不做"已是最新就跳过"：REUSE 构建是从 base tar 解出来的，所有文件 mtime
+	# 都是解包时间，比源码"新"，跳过就会把旧的 python 版留在镜像里
+	# （2026-11-19 实际踩到：gemini-lid-watch 还是 python）。这 6 个都是一两秒的
+	# 小程序，每次重编最省事；编完再确认是 ELF，不是就告警。
+	libs=""
+	[ "$t" = gemini-gnss-nmea ] && libs="-lm"
+	i=1
+	while [ "$i" -le 3 ]; do
+		if gcc -O2 -s -o "$dst" "$src" $libs; then
+			chmod 755 "$dst"
+			echo "编译 $t" >&2
+			break
+		fi
+		echo "warning: $t 编译失败（第 $i 次），重试" >&2
+		i=$((i + 1))
+		sleep 2
+	done
+	[ -x "$dst" ] || echo "warning: $t 编译失败，镜像里没有它" >&2
+	head -c4 "$dst" 2>/dev/null | grep -q ELF || \
+		echo "warning: $t 编出来不是 ELF（还是旧脚本？）" >&2
+done
+exit 0
+EOS
+	then
+		n=0
+		for f in gemini-lid-watch gemini-gnss-nmea gemini-scale-guard \
+			 gemini-lid-state gemini-input-activity gemini-power-guard; do
+			head -c4 "$ROOT/usr/local/bin/$f" 2>/dev/null | grep -q ELF &&
+				n=$((n + 1))
+		done
+		say "设备侧 C 工具已就绪（ELF $n / 6）"
+	fi
 fi
 
 # GUI/皮肤是纯文件拷贝，任何构建（含 REUSE）都必须刷新一次：
@@ -838,27 +901,6 @@ else
 	echo "warning: /tmp/fm-src 不存在，跳过 FM 工具" >&2
 fi
 
-# --- 设备侧 C 小工具：lid-state / input-activity / power-guard ---------------
-# 源码在 tools/device/（宿主机拷进 /tmp/device-src）。qemu 下 collect2 会偶发
-# internal compiler error，所以和 FM 一样重试 3 次；失败只告警。
-if [ -d /tmp/device-src ]; then
-	for t in gemini-lid-state gemini-input-activity gemini-power-guard; do
-		i=1
-		while [ "$i" -le 3 ]; do
-			if gcc -O2 -s -o "/usr/local/bin/$t" "/tmp/device-src/$t.c"; then
-				chmod 755 "/usr/local/bin/$t"
-				echo "$t 编译完成" >&2
-				break
-			fi
-			echo "warning: $t 编译失败（第 $i 次），重试" >&2
-			i=$((i + 1))
-			sleep 2
-		done
-		[ -x "/usr/local/bin/$t" ] || echo "warning: $t 编译失败，镜像里没有它" >&2
-	done
-else
-	echo "warning: /tmp/device-src 不存在，跳过 C 版 lid-state/input-activity/power-guard" >&2
-fi
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
 EOS

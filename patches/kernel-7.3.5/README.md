@@ -1,6 +1,6 @@
 # `patches/kernel-7.3.5/` —— 内核改动（自包含，可逐字节重建）
 
-40 个补丁 = `sources/linux-gemini` 里 `base-735..master` 的全部提交，
+41 个补丁 = `sources/linux-gemini` 里 `base-735..master` 的全部提交，
 用 `git format-patch base-735..master` 导出。
 
 ## 怎么用
@@ -11,8 +11,8 @@ git am /path/to/plant-gemini-pda-linux/patches/kernel-7.3.5/*.patch
 ```
 
 **这一代是自包含的**：`0001` 就是"把 linux-gemini 7.2.9 的 Gemini 支持（988 文件 /
-+19 万行）套到 v7.3.5 上"的整份提交（7.9 MB），后面 39 个是工程自己的改动。
-所以「vanilla v7.3.5 + 本目录 40 个补丁」= 刷进设备的那棵树，已实测：
++19 万行）套到 v7.3.5 上"的整份提交（7.9 MB），后面 40 个是工程自己的改动。
+所以「vanilla v7.3.5 + 本目录 41 个补丁」= 刷进设备的那棵树，已实测：
 
 ```
 git am patches/kernel-7.3.5/*.patch            # 退出码 0

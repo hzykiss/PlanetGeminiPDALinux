@@ -1,0 +1,49 @@
+From 45c4cc87cb20698c26ad0e413afd5056f4c6b29b Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Thu, 19 Nov 2026 20:33:51 +0800
+Subject: [PATCH 5/6] dt-bindings: input: gpio-matrix-keypad: document polling
+ and filter options
+
+Document the properties added by the matrix_keypad driver changes:
+"held-poll-interval" (slow interval for an idle keypad), "needs-ghost-filter"
+(drop keys that can only come from ghosting) and "linux,capslock-trigger"
+(drive the Caps Lock LED through a LED trigger).
+
+Signed-off-by: hzy <hzy@localhost>
+---
+ .../bindings/input/gpio-matrix-keypad.yaml    | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml b/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
+index 69df24a5a..fd76555ba 100644
+--- a/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
++++ b/Documentation/devicetree/bindings/input/gpio-matrix-keypad.yaml
+@@ -61,6 +61,28 @@ properties:
+       after activating all column gpios.
+     default: 0
+ 
++  poll-interval: true
++
++  held-poll-interval:
++    description:
++      Polling interval in milliseconds used while a key is held down. A held
++      key keeps its row asserted, so a second key in the same row raises no
++      row interrupt; scanning again after this interval reports it.
++
++  needs-ghost-filter:
++    type: boolean
++    description:
++      Drop keys that can only be produced by ghosting: a ghost key shares both
++      its row and its column with keys that are actually pressed. Only useful
++      for matrices without a diode per key; it cannot detect every ghost
++      pattern.
++
++  linux,capslock-trigger:
++    type: boolean
++    description:
++      Register a "capslock" LED trigger for this keypad so that the Caps Lock
++      LED can be driven by the input layer instead of by a GPIO.
++
+   drive-inactive-cols:
+     type: boolean
+     description:

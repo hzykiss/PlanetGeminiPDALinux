@@ -3,9 +3,12 @@ Description=Expand the root filesystem to fill its partition (first boot only)
 Documentation=file:/usr/share/doc/gemini/DESKTOPS-CN.md
 ConditionPathExists=!/var/lib/gemini/firstboot-resize.done
 # The root is already mounted read-write here, so ext4 can grow online.
-After=local-fs.target systemd-udev-settle.service
+# 故意不拉 systemd-udev-settle.service：它是 deprecated 的"等 udev 全部就绪"，
+# 在 33 个分区的 eMMC 上要 1.2 s，而且把 multi-user.target 一起吊住（journal 里
+# systemd 直接点名让本单元别再拉它）。真正需要等块设备时，脚本自己在那一步做
+# 有界等待（partx -u 之后 udevadm settle --timeout=5，且只在真扩了分区时才走）。
+After=local-fs.target
 Before=gemini-config-apply.service
-Wants=systemd-udev-settle.service
 
 [Service]
 Type=oneshot

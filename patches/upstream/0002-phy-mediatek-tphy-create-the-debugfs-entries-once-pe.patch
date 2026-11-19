@@ -1,0 +1,53 @@
+From e0539c8a60b1a535681455fe3704e1f7cd4b2880 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Thu, 19 Nov 2026 20:32:13 +0800
+Subject: [PATCH 2/6] phy: mediatek: tphy: create the debugfs entries once per
+ instance
+
+mtk_phy_xlate() runs on every of_phy_get(), so a consumer that re-probes
+and re-parses its phandles creates the same debugfs entries again.  A
+Type-C controller that re-probes on every system resume does exactly that
+on a MediaTek MT6797 Gemini PDA, and debugfs then logs one error per entry
+on every resume:
+
+  debugfs: 'type' already exists in 'phy-11290000.t-phy.1'
+  ...
+
+Guard phy_debugfs_init() with a per-instance flag so the entries are
+created once per instance.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+ drivers/phy/mediatek/phy-mtk-tphy.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+index acf506529..e5c1beb7e 100644
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -368,6 +368,7 @@ static const char *const u2_phy_files[] = {
+ 	[U2P_EYE_VRT] = "vrt",
+ 	[U2P_EYE_TERM] = "term",
+ 	[U2P_EFUSE_EN] = "efuse",
++	bool dbgfs_done;		/* debugfs entries are created once per instance */
+ 	[U2P_EFUSE_INTR] = "intr",
+ 	[U2P_DISCTH] = "discth",
+ 	[U2P_PRE_EMPHASIS] = "preemph",
+@@ -656,6 +657,17 @@ DEFINE_SHOW_ATTRIBUTE(phy_type);
+ /* these files will be removed when phy is released by phy core */
+ static void phy_debugfs_init(struct mtk_phy_instance *inst)
+ {
++	/*
++	 * mtk_phy_xlate() runs on every of_phy_get(), so a consumer that
++	 * re-probes and re-parses its phandle - a Type-C controller that
++	 * re-probes on every system resume - creates the same debugfs entries
++	 * again, and debugfs logs one error per entry:
++	 *   debugfs: 'type' already exists in 'phy-11290000.t-phy.N'
++	 * Create them once per instance.
++	 */
++	if (inst->dbgfs_done)
++		return;
++	inst->dbgfs_done = true;
+ 	debugfs_create_file("type", 0444, inst->phy->debugfs, inst, &phy_type_fops);
+ 
+ 	switch (inst->type) {

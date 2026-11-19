@@ -1,0 +1,97 @@
+From 62d546137159356d4743f20e786bd51826cbb5e3 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Thu, 19 Nov 2026 20:35:26 +0800
+Subject: [PATCH 6/6] pinctrl: aw9523: hold i2c_lock around the input port
+ reads in the IRQ thread
+
+The regmap is created with disable_locking and instead relies on awi->i2c_lock
+to serialize register access, but the interrupt thread read both input ports
+without taking it.  A GPIO consumer reading the same device at that moment -
+a matrix keypad scanning the rows from the work its row interrupt scheduled -
+then shares regmap's unlocked work buffer with the interrupt thread, and one
+of the reads returns the other's register: on a MediaTek MT6797 Gemini PDA
+the keyboard reported the key of the wrong row (the first read after a column
+was driven returned the contents of the output register).
+
+Take i2c_lock for the two reads and release it before dispatching the nested
+interrupts, whose handlers use the GPIO callbacks themselves and would
+deadlock on the same lock.
+
+Signed-off-by: hzy <hzy@localhost>
+---
+ drivers/pinctrl/pinctrl-aw9523.c | 33 ++++++++++++++++++++++++++++++--
+ 1 file changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pinctrl/pinctrl-aw9523.c b/drivers/pinctrl/pinctrl-aw9523.c
+index a13b1cdb7..d8b5151ed 100644
+--- a/drivers/pinctrl/pinctrl-aw9523.c
++++ b/drivers/pinctrl/pinctrl-aw9523.c
+@@ -457,15 +457,31 @@ static irqreturn_t aw9523_irq_thread_func(int irq, void *dev_id)
+ 	unsigned long changed_gpio;
+ 	unsigned int tmp, port_pin, i, ret;
+ 
++	/*
++	 * The regmap is set up with disable_locking and relies on i2c_lock to
++	 * serialize register access, but this thread read both input ports
++	 * without it.  A GPIO consumer reading at the same moment (a matrix
++	 * keypad scanning in the work its row interrupt scheduled) shared
++	 * regmap's unlocked work buffer, and one read returned the other's
++	 * register: the Gemini keyboard reported the key of the wrong row.
++	 *
++	 * Hold i2c_lock for the two reads only and release it before
++	 * dispatching the nested interrupts, whose handlers use the GPIO
++	 * callbacks themselves and would deadlock on it (upstream 0381).
++	 */
++	mutex_lock(&awi->i2c_lock);
+ 	for (i = 0; i < AW9523_NUM_PORTS; i++) {
+ 		port_pin = i * AW9523_PINS_PER_PORT;
+ 		ret = regmap_read(awi->regmap,
+ 				  AW9523_REG_IN_STATE(port_pin),
+ 				  &tmp);
+-		if (ret)
++		if (ret) {
++			mutex_unlock(&awi->i2c_lock);
+ 			return ret;
++		}
+ 		val |= (u8)tmp << (i * 8);
+ 	}
++	mutex_unlock(&awi->i2c_lock);
+ 
+ 	/* Handle GPIO input release interrupt as well */
+ 	changed_gpio = awi->irq->cached_gpio ^ val;
+@@ -496,6 +512,12 @@ static void aw9523_irq_bus_lock(struct irq_data *d)
+ 	struct aw9523 *awi = gpiochip_get_data(irq_data_get_irq_chip_data(d));
+ 
+ 	mutex_lock(&awi->irq->lock);
++	/*
++	 * The mask bits are cached from here and written by the sync below;
++	 * take i2c_lock for the whole window so that the flush cannot interleave
++	 * with a GPIO consumer's register access on the same unlocked regmap.
++	 */
++	mutex_lock(&awi->i2c_lock);
+ 	regcache_cache_only(awi->regmap, true);
+ }
+ 
+@@ -512,6 +534,7 @@ static void aw9523_irq_bus_sync_unlock(struct irq_data *d)
+ 
+ 	regcache_cache_only(awi->regmap, false);
+ 	regcache_sync(awi->regmap);
++	mutex_unlock(&awi->i2c_lock);
+ 	mutex_unlock(&awi->irq->lock);
+ }
+ 
+@@ -824,7 +847,13 @@ static int aw9523_init_irq(struct aw9523 *awi, int irq)
+ 	girq->parent_handler = NULL;
+ 	girq->num_parents = 0;
+ 	girq->parents = NULL;
+-	girq->default_type = IRQ_TYPE_EDGE_BOTH;
++	/*
++	 * IRQ_TYPE_NONE: with a firmware node gpiolib ignores a default trigger
++	 * anyway and warns "Ignoring 3 default trigger" at probe, and every
++	 * consumer (gpio-matrix-keypad asks for RISING|FALLING) sets its own
++	 * trigger when it requests the pin.
++	 */
++	girq->default_type = IRQ_TYPE_NONE;
+ 	girq->handler = handle_simple_irq;
+ 	girq->threaded = true;
+ 
