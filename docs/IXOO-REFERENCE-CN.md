@@ -239,3 +239,17 @@ SDIO function-0 中断使能而主线没写。
 1. `battery-headroom` 的 `leak_pct` 默认 30 % → 50 %（他们 T11 实测超过 3.10 V 目标
    最多 28 mV）。A 机实测代价是 caps 1391/1625/1677 → 1274/1495/1495 MHz。
 2. 暗屏后 hotplug 掉 A53 大簇/L 簇（约 25–35 mA），我们熄背光后目前不做任何降载。
+
+## 7. 2026-11-19 拉取：`a521f913..8016e423` 全是 cpuidle / SODI，无可采纳项
+
+`git fetch --filter=blob:none origin main` 后对比上次同步点 `a521f913`：
+
+| 项 | 结果 |
+| --- | --- |
+| 新提交 | **28 个，全部 `cpuidle:` 前缀**（D5m → D5r 的一串实验） |
+| 新增 proposals | 0826/0827/0828/0830/0831 —— **都改 `soc/mediatek/mt6797-spm-sleep.c`**（"停在 PCM 周期里"、"从 POWER_ON_VAL1 起 r7"、"记录 r0/r7/POWER_ON_VAL0/1"、"PCM_EVENT_VECTOR_EN"） |
+| 其它文件 | 只动了 `experiments/2026-11-07-mt6797-cpuidle/`（README + d4/d5m 脚本）和 `patches/series*` |
+| 结论 | **没有新的可用优化**。cpuidle/SODI 是我们早已明确不跟的方向（他们最新的 28 个提交仍以 PCM 卡死 / watchdog 复位收尾，vendor r7 也没解决问题）。硬件事实文档这次没有更新。 |
+
+这条同时说明：我们 2026-11-17 同步的 0812-0815（WiFi 802.11 省电 fast/max 档、`set_power_mgmt`
+路径）已经是最新一批"可采纳"的内容；此后上游只在这个我们不跟的方向上继续推进。
