@@ -2558,9 +2558,16 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 
 12. ~~FM 九个频点~~（2026-11-18 已解决，见上文 P2 行）。
 13. ~~VDEC 500 MHz~~：实测 500 MHz 解码即挂死（缺 MMDVFS），442 MHz（1080p 78-84 fps）就是天花板，已加 `MVDEC_SAFE_MAX_MHZ` 护栏。
-14. 开机 13.4 s 再挤 4-5 s：把 `gemini-cpufreq`/`gemini-config-apply`/`gemini-gpu-freq`
-    挪到 `graphical.target` 之后（代价是头一秒用默认频率）。
-15. 内存：plasmashell 仍以 ~30 MB/h 速度长（`gemini-mem-tune` 每 30 min 回收一次）。
+14. 开机：**11.3 s → 10.97/11.63 s（2026-11-19 已拿下 `ldconfig` 的 3.4 s，见 §45.3）**。
+    原来"把 `gemini-cpufreq` 等挪到 `graphical.target` 之后"的设想**已作废**：它们本来就不在
+    关键链上（`gemini-cpufreq` 由 timer 在 A72 上线后才跑，`Type=exec` 已改）。
+    剩下三个真瓶颈：NetworkManager ≈8.7 s（`Type=dbus`，堵 `multi-user.target`）、
+    `systemd-udev-trigger` 33 个分区的 blkid ~1.1 s（砍了会丢模块自动加载，不做）、
+    `gemini-firstboot-resize` 仍会拉 `systemd-udev-settle`（journal 明确让改它，`50-only-firstboot.conf`
+    的条件挡不住 —— 修它大概还能省 1.2 s，**未做**）。
+15. 内存：plasmashell **复测无泄漏**（10 分钟 +152 kB，§43.0-15）；稳定态 ~1.28 GB。
+    还想再降只能砍 systemtray（丢音量/网络/电池/亮度/GNSS 图标，需用户点头）或把 5 个
+    Python 托盘/守卫（约 124 MB）改 C。
 16. NextKDE 专属：定时器/音频栈/sugov 的 3-5% 单核。
 17. **上游化**：这一批里有几个是可以回馈的（`battery-headroom` 的 DT 内阻语义、
     `matrix_keypad` 的 held-poll、aw9523 的锁顺序）。要回馈就先在
