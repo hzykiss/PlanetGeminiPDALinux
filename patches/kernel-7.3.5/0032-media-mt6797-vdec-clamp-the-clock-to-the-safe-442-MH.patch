@@ -1,0 +1,74 @@
+From f965f6d0eaca608882a4d1bf2488e88a98c7d040 Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Wed, 18 Nov 2026 12:28:54 +0800
+Subject: [PATCH 32/39] media: mt6797-vdec: clamp the clock to the safe 442 MHz
+ ceiling
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+500 MHz 下 PLL 能编程（实测 'vdec clock 499999064 Hz'），但解码第一帧就把
+整机挂死（无 Oops、无 pstore，靠 mtk-wdt 复位）—— 厂商抬 VDEC 频率时同时用
+MMDVFS 抬 Vcore，我们的树里没有 MMDVFS。所以 max_clk_mhz 超过 442 时告警并
+夹回，clk_mhz 也先夹到 max_clk_mhz，避免一个模块参数把机器挂掉。
+
+A 机实测：442 MHz 下 1080p H.264 300 帧 77.2-83.6 fps（多次，含冷热）。
+---
+ .../mediatek/mt6797-vdec/mt6797-vdec-core.c   | 26 +++++++++++++++----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-core.c b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-core.c
+index b667effe9..de426397a 100644
+--- a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-core.c
++++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-core.c
+@@ -768,17 +768,25 @@ static const struct media_device_ops mvdec_media_ops = {
+ 
+ /*
+  * 实验用的时钟覆盖：VDEC 规格要 500 MHz（厂商还会同时抬 MMDVFS 的 Vcore），
+- * 我们默认钉在 vdecpll 的 338 MHz。这两个参数让人不用重刷设备树就能试更高主频：
+- *   modprobe mt6797-vdec clk_mhz=442 max_clk_mhz=600
++ * 我们默认钉在 vdecpll 的 442 MHz。这两个参数让人不用重刷设备树就能试别的
++ * 主频：  modprobe mt6797-vdec clk_mhz=442 max_clk_mhz=600
+  * clk_mhz=0（默认）表示沿用设备树/当前值。
++ *
++ * ⚠️ **442 MHz 是硬上限，max_clk_mhz 骗不过它**（2026-11-18 实测）：
++ * PLL 本身能编程到 500/600 MHz（日志会打印 "vdec clock 499999064 Hz"），
++ * 但 500 MHz 下解码第一帧就把整机挂死（无 Oops、无 pstore，靠 mtk-wdt 31 s
++ * 复位）—— 因为厂商在抬频率时同时用 MMDVFS 抬 Vcore，而我们的树里没有
++ * MMDVFS。所以即使把 max_clk_mhz 写大，这里也会夹回 442 并告警。
+  */
++#define MVDEC_SAFE_MAX_MHZ	442
+ static unsigned int clk_mhz;
+ module_param(clk_mhz, uint, 0644);
+ MODULE_PARM_DESC(clk_mhz, "VDEC 时钟（MHz），0=用设备树给的值");
+ 
+-static unsigned int max_clk_mhz = 442;
++static unsigned int max_clk_mhz = MVDEC_SAFE_MAX_MHZ;
+ module_param(max_clk_mhz, uint, 0644);
+-MODULE_PARM_DESC(max_clk_mhz, "允许的 VDEC 时钟上限（MHz），默认 442");
++MODULE_PARM_DESC(max_clk_mhz,
++		 "允许的 VDEC 时钟上限（MHz），高于 442 会被夹回（需要 MMDVFS 抬 Vcore）");
+ 
+ static int mvdec_probe(struct platform_device *pdev)
+ {
+@@ -817,8 +825,16 @@ static int mvdec_probe(struct platform_device *pdev)
+ 	vdev->eng_clk = devm_clk_get_optional(dev, "eng");
+ 	if (IS_ERR(vdev->eng_clk))
+ 		return PTR_ERR(vdev->eng_clk);
+-	if (clk_mhz)
++	if (max_clk_mhz > MVDEC_SAFE_MAX_MHZ) {
++		dev_warn(dev, "max_clk_mhz=%u 超过安全上限 %d MHz（500 MHz 解码会挂死，需要 MMDVFS 抬 Vcore），按 %d MHz 处理\n",
++			 max_clk_mhz, MVDEC_SAFE_MAX_MHZ, MVDEC_SAFE_MAX_MHZ);
++		max_clk_mhz = MVDEC_SAFE_MAX_MHZ;
++	}
++	if (clk_mhz) {
++		if (clk_mhz > max_clk_mhz)
++			clk_mhz = max_clk_mhz;
+ 		clk_set_rate(vdev->vdec_clk, (unsigned long)clk_mhz * 1000000UL);
++	}
+ 	rate = clk_get_rate(vdev->vdec_clk);
+ 	if (!rate || rate > (unsigned long)max_clk_mhz * 1000000UL)
+ 		return dev_err_probe(dev, -ERANGE, "vdec clock %lu Hz（上限 %u MHz）\n",
+-- 
+2.56.0
+

@@ -1,0 +1,91 @@
+From 7a24baeee836448b2c39f94d91e822830bfcf23b Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Wed, 18 Nov 2026 12:09:04 +0800
+Subject: [PATCH 31/39] drm/mediatek: dsi: recover a stuck DSI_BUSY instead of
+ stalling forever
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+X11（modesetting）把 DSI 输出转成 2160x1080 的那次 modeset 之后 DSI_BUSY
+再也不清：每 2 s 一条 'polling dsi wait not busy timeout!'，xrandr 挂死，
+而原来的超时处理（mtk_dsi_enable + reset_engine）清不掉它 —— DSI_START 的
+启动位和 DPHY 的 TX 状态都不在那条复位路径里。
+
+现在超时后清 DSI_START、复位引擎与 DPHY、重新 lane_ready，只再等 200 ms；
+仍忙就返回 -EBUSY，mtk_dsi_host_send_cmd() 放弃这条命令，不再无限重试。
+Wayland 正常路径不进这里（实测 0 条该日志），风险面仅限错误路径。
+A 机复现/验证记录见 docs/PROGRESS-CN.md「2026-11-18 下午：第 2 项」。
+---
+ drivers/gpu/drm/mediatek/mtk_dsi.c | 40 ++++++++++++++++++++++++------
+ 1 file changed, 33 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index 830791afb..e935b9908 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -1141,7 +1141,20 @@ static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
+ 	return 0;
+ }
+ 
+-static void mtk_dsi_wait_for_idle(struct mtk_dsi *dsi)
++/*
++ * 一条命令开始之前等控制器空闲。
++ *
++ * 实测 2026-11-18：X11（modesetting）把 DSI 输出转成 2160x1080 的那次
++ * modeset 之后 DSI_BUSY 就再也不清了 —— 日志每 2 s 一条
++ *   [drm] polling dsi wait not busy timeout!
++ * 而 xrandr 就此挂死（本文件里所有 DCS 命令都堵在这一步）。引擎复位
++ * （DSI_CON_CTRL 的 RESET）清不掉它：DSI_START 里的启动位和 DPHY 的 TX
++ * 状态都不在那条复位路径里。所以这里连 START 和 DPHY 一起复位，并且
++ * **只给一次机会**；仍然忙就返回 -EBUSY，让上层放弃这条命令（面板初始化的
++ * 那条 DCS 会失败一次，但视频输出和整机还能继续跑），而不是每 2 s 重试到
++ * 天荒地老。
++ */
++static int mtk_dsi_wait_for_idle(struct mtk_dsi *dsi)
+ {
+ 	int ret;
+ 	u32 val;
+@@ -1149,12 +1162,24 @@ static void mtk_dsi_wait_for_idle(struct mtk_dsi *dsi)
+ 
+ 	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, val, !(val & DSI_BUSY),
+ 				 4, 2000000);
+-	if (ret) {
+-		drm_warn(drm, "polling dsi wait not busy timeout!\n");
++	if (!ret)
++		return 0;
+ 
+-		mtk_dsi_enable(dsi);
+-		mtk_dsi_reset_engine(dsi);
+-	}
++	drm_warn(drm, "polling dsi wait not busy timeout (INTSTA=0x%08x, START=0x%08x)\n",
++		 val, readl(dsi->regs + DSI_START));
++
++	writel(0, dsi->regs + DSI_START);
++	mtk_dsi_enable(dsi);
++	mtk_dsi_reset_engine(dsi);
++	mtk_dsi_reset_dphy(dsi);
++	dsi->lanes_ready = false;
++	mtk_dsi_lane_ready(dsi);
++
++	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, val, !(val & DSI_BUSY),
++				 4, 200000);
++	if (ret)
++		drm_err(drm, "DSI 仍然忙（INTSTA=0x%08x），放弃这条命令\n", val);
++	return ret;
+ }
+ 
+ static u32 mtk_dsi_recv_cnt(u8 type, u8 *read_data)
+@@ -1235,7 +1260,8 @@ static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
+ 	int attempt;
+ 
+ 	for (attempt = 0; attempt < 2; attempt++) {
+-		mtk_dsi_wait_for_idle(dsi);
++		if (mtk_dsi_wait_for_idle(dsi))
++			return -EBUSY;
+ 		/*
+ 		 * 第一次已经在 transfer 里 lane_ready 过了；重试时 PHY 刚被超时处理
+ 		 * 复位过，必须重新编程（rxtx/DPHY/ULP/HS），否则发出的还是空包。
+-- 
+2.56.0
+

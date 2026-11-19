@@ -1,0 +1,129 @@
+From a57f07a08ab2e2bd5bf5440f995f4f01615050cd Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Wed, 18 Nov 2026 12:50:45 +0800
+Subject: [PATCH 33/39] media: radio-mt6797: tune the nine channels that need
+ the 64 MHz SPI clock
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+九个频点（90.9/91.0/91.1/91.2/103.8/103.9/104.0/104.1/104.2 MHz）在 26 MHz
+公共 SPI 时钟下收不到，厂商在调台中途把 FM PLL 变成 64 MHz 并改用它作总线时钟
+（MT6631 库 mt6631_Tune() 的 mt6631_SPI_hopping_check 分支）：让 TOP2/64M 不睡、
+锁 64M PLL、轮询 0x8002110C D27 就绪、再把 0x81026004 D0 置 1。之前我们直接
+-EINVAL 拒绝这些频点。
+
+- 新增 mt6797_fm_spi_hop()（寄存器顺序/轮询次数照抄厂商，1 ms 超时只告警，
+  厂商也是这样：失败就继续用 26 MHz）；
+- 每次调台的 mt6797_fm_ramp_down() 本来就会把 SPI 时钟切回 26 MHz、解锁并允许
+  64M 睡眠，所以更快的时钟不会漏到下一个频点；
+- s_frequency / s_hw_freq_seek 里去掉了两个针对这九个频点的拒绝。
+
+A 机实测（radio-mt6797.ko 热替换）：九个频点全部 rc=0，内核日志
+'64M PLL ready after 1 poll(s), switching the SPI clock' + 'tune: … done 1: 0'，
+信号读数 10922–22937（与普通频点 12014–20752 同一量级），回到普通频点后
+不再出现 PLL 就绪日志（说明 64M 已经放掉）。
+---
+ drivers/media/radio/radio-mt6797.c | 51 ++++++++++++++++++++++++++----
+ 1 file changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/radio/radio-mt6797.c b/drivers/media/radio/radio-mt6797.c
+index 9a2144786..7e397ce50 100644
+--- a/drivers/media/radio/radio-mt6797.c
++++ b/drivers/media/radio/radio-mt6797.c
+@@ -163,7 +163,7 @@ static const u8 fm_coeff_sha256[SHA256_DIGEST_SIZE] = {
+  * The vendor tune's per-channel extras in 87.5-108 MHz, channels in 10 kHz
+  * units. Ranges use the TDD cell mode instead of FDD; some channels carry a
+  * channel parameter in CHANNEL_SET D15:12. A few switch the common SPI clock to
+- * 64 MHz first, which this version does not do, so it refuses them.
++ * 64 MHz first — see mt6797_fm_spi_hop().
+  */
+ static const struct { u16 first, last; } fm_tdd_ranges[] = {
+ 	{ 9040, 9110 }, { 9790, 9940 }, { 10690, 10800 },
+@@ -780,6 +780,9 @@ static int mt6797_fm_ramp_down(struct mt6797_fm *fm)
+ 	return ret;
+ }
+ 
++static bool fm_spi_hopping(u16 f);
++static int mt6797_fm_spi_hop(struct mt6797_fm *fm);
++
+ /* The vendor's tune for a plain channel; f is in 10 kHz units. */
+ static int mt6797_fm_tune(struct mt6797_fm *fm, u16 f)
+ {
+@@ -802,6 +805,8 @@ static int mt6797_fm_tune(struct mt6797_fm *fm, u16 f)
+ 		ret = fm_set_bits(fm, FM_REG_CHANNEL, (f - 6400) * 2 / 10, 0xfc00);
+ 	if (!ret)
+ 		ret = fm_set_bits(fm, FM_REG_CHANNEL, fm_channel_param(f) << 12, 0x0fff);
++	if (!ret && fm_spi_hopping(f))		/* this channel needs 64 MHz SPI */
++		ret = mt6797_fm_spi_hop(fm);
+ 	if (!ret)
+ 		ret = fm_set_bits(fm, 0x60, 0x0007, 0xfff0);
+ 	if (!ret)
+@@ -858,6 +863,45 @@ static bool fm_spi_hopping(u16 f)
+ 	return false;
+ }
+ 
++/*
++ * The nine channels in fm_spi_hopping_channels[] do not work at the common SPI
++ * clock of 26 MHz; the vendor turns the FM PLL into a 64 MHz one and clocks the
++ * bus from it. The sequence is mt6631_RampDown()/mt6631_Tune() from the MT6631
++ * library (mt6631_fm_lib.c:1083-1116): keep TOP2/64M awake, lock the 64M PLL,
++ * poll its ready bit, then move the common SPI clock over.
++ *
++ * Every tune starts with mt6797_fm_ramp_down(), which switches the bus back to
++ * 26 MHz, unlocks the PLL and lets it sleep again — so the faster clock never
++ * leaks into the next channel. A failure here is only a warning: the vendor
++ * carries on at 26 MHz and lets the tune decide.
++ */
++static int mt6797_fm_spi_hop(struct mt6797_fm *fm)
++{
++	u32 val;
++	int i, ret;
++
++	ret = fm_host_update(fm, 0x81021138, 0, BIT(7));	/* 64M stays awake */
++	if (!ret)
++		ret = fm_host_update(fm, 0x80026000, 0, BIT(28));	/* lock 64M */
++	if (ret)
++		return ret;
++
++	for (i = 0; i < 100; i++) {	/* vendor: PLL_RDY, 10 us per poll */
++		ret = fm_host_read(fm, 0x8002110c, &val);
++		if (ret)
++			return ret;
++		if (val & BIT(27))
++			break;
++		udelay(10);
++	}
++	if (i == 100) {
++		dev_warn(fm->dev, "64M PLL not ready after 1 ms, tuning at 26 MHz\n");
++		return -ETIMEDOUT;
++	}
++	dev_dbg(fm->dev, "64M PLL ready after %d poll(s), switching the SPI clock\n", i + 1);
++	return fm_host_update(fm, 0x81026004, 0, BIT(0));	/* SPI clock 64 MHz */
++}
++
+ static u16 le16_at(const u8 *p, unsigned int i)
+ {
+ 	return p[2 * i] | p[2 * i + 1] << 8;
+@@ -1163,9 +1207,6 @@ static int mt6797_fm_s_frequency(struct file *file, void *priv,
+ 	if (f->tuner || f->type != V4L2_TUNER_RADIO)
+ 		return -EINVAL;
+ 	ch = fm_clamp(f->frequency);
+-	/* The 64 MHz common SPI clock switch is not done yet. */
+-	if (fm_spi_hopping(ch))
+-		return -EINVAL;
+ 	if (fm->powered) {
+ 		mt6797_fm_rds_reset(fm);
+ 		ret = mt6797_fm_tune(fm, ch);
+@@ -1206,8 +1247,6 @@ static int mt6797_fm_s_hw_freq_seek(struct file *file, void *priv,
+ 			ch = ch < low + FM_STEP ? (s->wrap_around ? high : 0) : ch - FM_STEP;
+ 		if (!ch)
+ 			break;
+-		if (fm_spi_hopping(ch))
+-			continue;
+ 		if (signal_pending(current)) {
+ 			ret = -ERESTARTSYS;
+ 			goto retune;
+-- 
+2.56.0
+

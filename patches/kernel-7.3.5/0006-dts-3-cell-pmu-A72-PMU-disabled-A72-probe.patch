@@ -1,0 +1,70 @@
+From dbca8c55ef6d1607dca6c61b219a7fe13930d4e5 Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 17:19:10 +0800
+Subject: [PATCH 06/39] =?UTF-8?q?dts:=20=E5=88=A0=E6=8E=89=203-cell=20?=
+ =?UTF-8?q?=E7=9A=84=E9=80=9A=E7=94=A8=20pmu=20=E8=8A=82=E7=82=B9=EF=BC=8C?=
+ =?UTF-8?q?A72=20PMU=20=E6=A0=87=20disabled=EF=BC=88A72=20=E5=BC=80?=
+ =?UTF-8?q?=E6=9C=BA=E6=97=B6=E7=A6=BB=E7=BA=BF=EF=BC=8Cprobe=20=E5=BF=85?=
+ =?UTF-8?q?=E5=A4=B1=E8=B4=A5=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ arch/arm64/boot/dts/mediatek/mt6797.dtsi | 26 ++++++++++++++----------
+ 1 file changed, 15 insertions(+), 11 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797.dtsi b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+index e4a8d338f..320f3aac0 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -171,6 +171,18 @@ pmu-a72 {
+ 		compatible = "arm,cortex-a72-pmu";
+ 		interrupt-parent = <&gic>;
+ 		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW &ppi_a72>;
++		/*
++		 * MT6797 的两个 A72 核出厂就是离线的，由用户态 gemini-a72-online
++		 * 在开机十几秒后才拉起来；而 armv8pmu_probe_pmu() 必须在该簇
++		 * 至少一个核在线时才能读 PMCNT 之类的寄存器
++		 * （smp_call_function_any(&supported_cpus) 会直接失败），
++		 * 于是 probe 永远报 "failed to probe PMU!"。
++		 * 默认关掉：A53 簇的 PMU（pmu-a53）带 IRQ，perf 正常可用。
++		 * 想让 A72 簇也有 PMU 的话，把 A72 改成常在线（gemini-cpufreq 的
++		 * full 档不会下线它们，但 a72-online 仍然晚于 probe），再把这里
++		 * 的 status 去掉。
++		 */
++		status = "disabled";
+ 	};
+ 
+ 	clk26m: oscillator-26m {
+@@ -270,17 +282,6 @@ xhci: usb@11270000 {
+ 			status = "disabled";
+ 		};
+ 	};
+-	/*
+-	 * All ten cores signal their PMU overflow on PPI 7 (INTID 23) as a
+-	 * level-low per-CPU interrupt.  Without this node the ARMv8 PMU driver
+-	 * never probes and perf only offers software events.
+-	 */
+-	pmu {
+-		compatible = "arm,armv8-pmuv3";
+-		interrupt-parent = <&gic>;
+-		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW>;
+-	};
+-
+ 	timer {
+ 		compatible = "arm,armv8-timer";
+ 		interrupt-parent = <&gic>;
+@@ -1460,6 +1461,9 @@ seninf: seninf@1a040000 {
+ 
+ 
+ 
++
++
++
+ 	larb2: larb@1a001000 {
+ 		compatible = "mediatek,mt6797-smi-larb";
+ 		reg = <0 0x1a001000 0 0x1000>;
+-- 
+2.56.0
+

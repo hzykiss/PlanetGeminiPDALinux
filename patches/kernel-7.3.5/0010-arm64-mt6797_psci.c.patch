@@ -1,0 +1,29 @@
+From 2e48db9023ca4703e7114784850d4accf1e9a5bf Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 18:16:13 +0800
+Subject: [PATCH 10/39] =?UTF-8?q?arm64:=20=E6=B8=85=E6=8E=89=20mt6797=5Fps?=
+ =?UTF-8?q?ci.c=20=E9=87=8C=E6=AE=8B=E7=95=99=E7=9A=84=E8=AF=8A=E6=96=AD?=
+ =?UTF-8?q?=E8=A1=8C?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ arch/arm64/kernel/mt6797_psci.c | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/arch/arm64/kernel/mt6797_psci.c b/arch/arm64/kernel/mt6797_psci.c
+index 5182ee7a7..d2ccaec4e 100644
+--- a/arch/arm64/kernel/mt6797_psci.c
++++ b/arch/arm64/kernel/mt6797_psci.c
+@@ -923,7 +923,6 @@ mt6797_a72_plan_validation_diagnostic(const struct arm64_late_cpu_plan *plan)
+ 		mask |= BIT_ULL(A72_PVD_CPU8);
+ 	if (!cpumask_test_cpu(9, &plan->target_cpus))
+ 		mask |= BIT_ULL(A72_PVD_CPU9);
+-		       plan->classified_local_caps, BITS_TO_LONGS(ARM64_NCAPS) * sizeof(long), false);
+ 	if (!mt6797_a72_bitmap_exact(plan->compiled_local_caps,
+ 				     mt6797_a72_compiled_caps,
+ 				     ARRAY_SIZE(mt6797_a72_compiled_caps)))
+-- 
+2.56.0
+

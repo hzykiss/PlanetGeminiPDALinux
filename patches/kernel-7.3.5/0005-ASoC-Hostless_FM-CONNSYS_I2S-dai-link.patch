@@ -1,0 +1,66 @@
+From a105df20c22b3d3a4d53cc64f717fb88c92ce5fb Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 15:44:05 +0800
+Subject: [PATCH 05/39] =?UTF-8?q?ASoC:=20=E5=8E=BB=E6=8E=89=E9=87=8D?=
+ =?UTF-8?q?=E5=A4=8D=E7=9A=84=20Hostless=5FFM=20/=20CONNSYS=5FI2S=20dai=20?=
+ =?UTF-8?q?link=EF=BC=88=E8=A1=A5=E4=B8=81=E9=87=8D=E5=A4=8D=E5=BA=94?=
+ =?UTF-8?q?=E7=94=A8=E5=AF=BC=E8=87=B4=E5=A3=B0=E5=8D=A1=E6=B3=A8=E5=86=8C?=
+ =?UTF-8?q?=E5=A4=B1=E8=B4=A5=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ arch/arm64/boot/dts/mediatek/mt6797.dtsi  |  1 +
+ sound/soc/mediatek/mt6797/mt6797-mt6351.c | 16 ----------------
+ 2 files changed, 1 insertion(+), 16 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797.dtsi b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+index 95ba5e3dd..e4a8d338f 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -1459,6 +1459,7 @@ seninf: seninf@1a040000 {
+ 
+ 
+ 
++
+ 	larb2: larb@1a001000 {
+ 		compatible = "mediatek,mt6797-smi-larb";
+ 		reg = <0 0x1a001000 0 0x1000>;
+diff --git a/sound/soc/mediatek/mt6797/mt6797-mt6351.c b/sound/soc/mediatek/mt6797/mt6797-mt6351.c
+index 964f4f24d..32c5bcbf1 100644
+--- a/sound/soc/mediatek/mt6797/mt6797-mt6351.c
++++ b/sound/soc/mediatek/mt6797/mt6797-mt6351.c
+@@ -494,15 +494,6 @@ static struct snd_soc_dai_link mt6797_mt6351_dai_links[] = {
+ 		.ignore_suspend = 1,
+ 		SND_SOC_DAILINK_REG(hostless_fm),
+ 	},
+-	{
+-		.name = "Hostless_FM",
+-		.stream_name = "Hostless_FM",
+-		.trigger = {SND_SOC_DPCM_TRIGGER_PRE,
+-			    SND_SOC_DPCM_TRIGGER_PRE},
+-		.dynamic = 1,
+-		.ignore_suspend = 1,
+-		SND_SOC_DAILINK_REG(hostless_fm),
+-	},
+ 	/* BE */
+ 	{
+ 		.name = "Primary Codec",
+@@ -529,13 +520,6 @@ static struct snd_soc_dai_link mt6797_mt6351_dai_links[] = {
+ 		.ignore_suspend = 1,
+ 		SND_SOC_DAILINK_REG(connsys_i2s),
+ 	},
+-	{
+-		.name = "CONNSYS_I2S",
+-		.no_pcm = 1,
+-		.capture_only = 1,
+-		.ignore_suspend = 1,
+-		SND_SOC_DAILINK_REG(connsys_i2s),
+-	},
+ };
+ 
+ static struct snd_soc_card mt6797_mt6351_card = {
+-- 
+2.56.0
+

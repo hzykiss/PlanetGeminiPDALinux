@@ -1,0 +1,43 @@
+From 76aae0de252b0e43ddc6b6312af765ba30d800c9 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 11:04:55 +0800
+Subject: [PATCH 21/39] =?UTF-8?q?wifi:=20=E7=BB=88=E7=AB=AF=E6=95=85?=
+ =?UTF-8?q?=E9=9A=9C=E6=97=B6=E7=9A=84=E6=AF=8F=E9=98=9F=E5=88=97=E8=AE=A1?=
+ =?UTF-8?q?=E6=95=B0=E5=99=A8=E9=99=8D=E5=88=B0=20info=20=E7=BA=A7?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+runtime HIF terminal 路径原来的 17 条 'terminal TX credits/queue=…' 是计数快照，
+每次唤醒固件重启都会打一轮，把 err 级日志刷满（实测一次唤醒 18 行）。
+降成 dev_info（loglevel 7 仍可见），真正的 'runtime HIF fault %d from %pS; WLAN …'
+摘要仍是 dev_err。
+---
+ drivers/net/wireless/mediatek/mt6797/hif_runtime.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+index cb00cca5b..5cc03f19f 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+@@ -481,10 +481,14 @@ static void mt6797_wifi_hif_terminal_work(struct work_struct *work)
+ 	spin_lock_irqsave(&irq->tx_credit_lock, flags);
+ 	credit = irq->tx_credit;
+ 	spin_unlock_irqrestore(&irq->tx_credit_lock, flags);
+-	/* Software counters only: no further HIF accesses after a terminal fault. */
+-	dev_err(irq->dev, "terminal TX credits: available=%llu\n", credit.available);
++	/*
++	 * Software counters only: no further HIF accesses after a terminal fault.
++	 * 这些是每队列的计数器快照（16 条），唤醒时固件重启必打一轮；用 info
++	 * 级别，别让它们把 err 级日志刷满（真正的故障摘要下面那条仍是 err）。
++	 */
++	dev_info(irq->dev, "terminal TX credits: available=%llu\n", credit.available);
+ 	for (queue = 0; queue < MT6797_WIFI_TX_CREDIT_QUEUES; queue++)
+-		dev_err(irq->dev,
++		dev_info(irq->dev,
+ 			"terminal TX queue=%u limit=%u free=%u done=%u preused=%llu released=%llu\n",
+ 			queue, credit.limit[queue], credit.free[queue], credit.done[queue],
+ 			credit.preused[queue],
+-- 
+2.56.0
+
