@@ -1,0 +1,186 @@
+#!/bin/bash
+# gemini-md1 —— MT6797 整合调制解调器（MD1/CCCI）的冷启动与文件系统权威。
+#
+# 背景（2026-11-19 实测，A 机上第一次真的把调制解调器跑起来）：
+#   1. 冷启动候选 `modem-cold-owner@10001000` 的 probe 第一道闸门就是"文件系统权威"：
+#      用户态必须把一个**可写的 ext4 目录**（modem 的 Z/X/Y 根）交给
+#      /dev/mt6797-md1-fs-provider，否则一直 -EPROBE_DEFER。
+#   2. Z/X/Y 不是三个分区本身，而是分区里的 `md/` 子目录：
+#        Z = <nvdata p6>/md      → NVRAM/{NVD_DATA,NVD_CORE,NVD_IMEI,CALIBRAT,IMPORTNT}
+#        X = <protect1 p8>/md    → ST6TA001 / ST33A004 / MP0D_000
+#        Y = <protect2 p9>/md    → ST6TB001 / ST33B004
+#      （用空 tmpfs 也能注册，调制解调器会自己建目录，但**没有校准/IMEI 数据**，
+#       启动到 CCCI HS1 之后就停住，AP 侧握手超时 → 链路被拆。）
+#   3. 注册这个动作就是扣扳机：内核会写 EMI-MPU、MT6351 电源、SPM、看门狗钥匙，
+#      最后写一次 boot vector；随后 CCCI 绑定、/dev/wwan0at0 出现，AT 就能用。
+#      失败会置 fatal latch（要重启才能再试），SoC 挂死只能长按电源 10 秒。
+#
+# 用法：
+#   gemini-md1 status           # 当前状态（挂载 / 电源轨 / 绑定 / AT 端口）
+#   sudo gemini-md1 on          # 挂载 NV 分区 + 注册权威 → 触发冷启动
+#   sudo gemini-md1 on --tmpfs  # 用空 tmpfs 注册（实验用：会在 HS1 之后停住）
+#   sudo gemini-md1 at 'ATI'    # 往 AT 端口发一条命令（默认 /dev/wwan0at0）
+#   sudo gemini-md1 off         # 反注册 + 卸载（真正断电要重启）
+#
+# 配置 /etc/gemini/md1.conf：
+#   WDT_FATAL=0     # 调制解调器看门狗 IRQ 不当致命（固件会在校准期间重新武装它）
+#   Z_ROOT=...      # 覆盖默认的三根（调试用）
+#
+# 关闭开关：gemini-config 硬件组「蜂窝网络」（默认关）→ /etc/gemini/cell-on 不存在。
+
+set -u
+
+CONF=/etc/gemini/md1.conf
+MARK=/etc/gemini/cell-on
+DEV=/dev/mt6797-md1-fs-provider
+BASE=/run/md1
+PART_Z=6       # nvdata
+PART_X=8       # protect1
+PART_Y=9       # protect2
+AT_PORT=/dev/wwan0at0
+CCCI_PARAM=/sys/module/mtk_mt6797_ccci/parameters/wdt_fatal
+REG=/usr/local/bin/md1-fs-register.py
+
+WDT_FATAL=0
+Z_ROOT=
+X_ROOT=
+Y_ROOT=
+[ -r "$CONF" ] && . "$CONF"
+
+say() { printf '%s\n' "$*"; }
+is_root() { [ "$(id -u)" = 0 ]; }
+
+rail() {   # $1=rail 名 → enabled/disabled/unknown
+	local r
+	for r in /sys/class/regulator/regulator.*; do
+		[ "$(cat "$r/name" 2>/dev/null)" = "$1" ] && { cat "$r/state" 2>/dev/null; return; }
+	done
+	echo unknown
+}
+
+bound() { ls "/sys/bus/platform/drivers/$1" 2>/dev/null |
+	grep -vE '^(bind|unbind|uevent|module|drivers|driver_|subsystem)' | head -1; }
+
+cmd_status() {
+	local z x y
+	say "开关: $([ -e "$MARK" ] && echo 'on（开机自动冷启动）' || echo 'off（默认，调制解调器不上电）')"
+	say "已绑定: cold-owner=$([ -n "$(bound mt6797-md1-cold-owner)" ] && echo yes || echo no)" \
+	    " ccci=$([ -n "$(bound mt6797-ccci)" ] && echo yes || echo no)"
+	say "电源轨: VMODEM=$(rail VMODEM) VMD1=$(rail VMD1) VSRAM_MD=$(rail VSRAM_MD)"
+	say "文件系统权威: $(mountpoint -q "$BASE/z" && echo "已挂载 NV" || echo "未挂载")" \
+	    " AT 端口: $([ -e "$AT_PORT" ] && echo yes || echo no)" \
+	    " wdt_fatal=$(cat "$CCCI_PARAM" 2>/dev/null || echo n/a)"
+	[ -e "$AT_PORT" ] && say "AT 自检: 用 gemini-md1 at 'ATI'（status 不碰端口，免得打扰 ModemManager）"
+	[ -r /sys/kernel/debug/devices_deferred ] &&
+		grep -i "modem" /sys/kernel/debug/devices_deferred | sed 's/^/  延迟: /'
+}
+
+mount_part() {  # $1=分区号（6/8/9） $2=挂载点
+	local dev="/dev/mmcblk0p$1"
+	[ -b "$dev" ] || { say "没有 $dev"; return 1; }
+	mkdir -p "$2"
+	mountpoint -q "$2" && return 0
+	mount "$dev" "$2" || { say "挂载 $dev 失败"; return 1; }
+	return 0
+}
+
+cmd_on() {
+	local mode=nv
+	[ "${1:-}" = "--tmpfs" ] && mode=tmpfs
+	is_root || { say "需要 root"; exit 1; }
+	[ -e "$DEV" ] || { say "内核没有 $DEV —— 这不是带 CCCI 的内核"; exit 1; }
+	# 开机时 gemini-config-apply（state.conf 的 cell=）和 gemini-md1.service 都会调这里，
+	# 串行化，避免两次注册撞在一起。
+	exec 9>/run/gemini-md1.lock
+	flock -w 90 9 || { say "等锁超时（另一个 gemini-md1 正在跑）"; exit 1; }
+
+	# 已经注册过就别重复（一机一次，重复注册会被驱动拒绝）
+	if [ -n "$(bound mt6797-md1-cold-owner)" ]; then
+		say "冷启动已经跑过了（cold-owner 已绑定），不重复注册"
+		cmd_status
+		return 0
+	fi
+
+	# 看门狗：固件在校准期间会重新武装 MD WDT，默认不当致命
+	[ -w "$CCCI_PARAM" ] && echo "$WDT_FATAL" > "$CCCI_PARAM"
+
+	if [ "$mode" = tmpfs ]; then
+		local m
+		for m in z x y; do
+			mkdir -p "$BASE/$m"
+			mountpoint -q "$BASE/$m" ||
+				mount -t tmpfs -o size=16M,nr_inodes=1024 "md1$m" "$BASE/$m" || exit 1
+		done
+		say "注意：空 tmpfs 没有校准/IMEI 数据，调制解调器会在 CCCI HS1 之后停住"
+		python3 "$REG" --yes --ram-roots "$BASE/z" "$BASE/x" "$BASE/y" || exit 1
+	else
+		mount_part "$PART_Z" "$BASE/z" || exit 1
+		mount_part "$PART_X" "$BASE/x" || exit 1
+		mount_part "$PART_Y" "$BASE/y" || exit 1
+		local z="${Z_ROOT:-$BASE/z/md}" x="${X_ROOT:-$BASE/x/md}" y="${Y_ROOT:-$BASE/y/md}"
+		[ -d "$z" ] && [ -d "$x" ] && [ -d "$y" ] || { say "找不到 $z / $x / $y"; exit 1; }
+		python3 "$REG" --yes --nv-roots "$z" "$x" "$y" || exit 1
+	fi
+
+	say "正在等冷启动 + CCCI 握手（最多 30 s）..."
+	local i
+	for i in $(seq 1 30); do
+		[ -e "$AT_PORT" ] && break
+		sleep 1
+	done
+	sleep 2
+	if [ -e "$AT_PORT" ]; then
+		say "✓ AT 端口就绪：$AT_PORT"
+	else
+		say "✗ 30 s 内没有 AT 端口；看 journalctl -k -b | grep -iE 'md1|ccci'"
+		return 1
+	fi
+	say "试试：sudo gemini-md1 at 'ATI'"
+}
+
+cmd_at() {
+	local cmd=${1:-AT}
+	[ -e "$AT_PORT" ] || { say "$AT_PORT 不存在（调制解调器没起来）"; exit 1; }
+	python3 - "$cmd" <<'PY'
+import os, select, sys, time
+fd = os.open("/dev/wwan0at0", os.O_RDWR | os.O_NOCTTY)
+os.write(fd, (sys.argv[1] + "\r").encode())
+buf, end = b"", time.time() + 3
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.3)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+    if b"OK" in buf or b"ERROR" in buf:
+        break
+sys.stdout.write(buf.decode("utf-8", "replace"))
+PY
+}
+
+cmd_off() {
+	is_root || { say "需要 root"; exit 1; }
+	rm -f "$MARK"
+	if [ -e "$DEV" ]; then
+		python3 "$REG" --cancel >/dev/null 2>&1 && say "已撤销文件系统权威"
+	fi
+	local m
+	for m in z x y; do
+		mountpoint -q "$BASE/$m" && umount "$BASE/$m" 2>/dev/null && say "已卸载 $BASE/$m"
+	done
+	say "注意：调制解调器仍在运行，要真正断电得重启（DM1 电源由冷启动候选持有）"
+}
+
+case "${1:-status}" in
+	status|"") cmd_status ;;
+	on)   shift; cmd_on "${1:-}" ;;
+	off)  cmd_off ;;
+	at)   shift; cmd_at "${1:-AT}" ;;
+	-h|--help|help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//' ;;
+	*) say "未知子命令: $1（用 --help）"; exit 2 ;;
+esac

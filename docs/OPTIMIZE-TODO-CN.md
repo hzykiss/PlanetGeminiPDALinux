@@ -2424,7 +2424,7 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 | 43.1-3 | 能量模型系数标定 | ⛔ 待办：必须**拔掉 USB** 才能量到电流 |
 | 43.2-4 | GNSS 定位 | ⛔ 待办：只差户外 5-10 分钟强信号抓包标定 `0xFE29` |
 | 43.2-5 | 摄像头 ISP/后摄 | ⛔ 待办：无 ISP；后摄口无模块（硬件） |
-| 43.2-6 | 蜂窝 CCCI/modem | ⛔ 独立大工程（上游也没做） |
+| 43.2-6 | 蜂窝 CCCI/modem | ✅ 2026-11-19 冷启动跑通：调制解调器启动、CCCI/AT 可用、IMEI 可读（`gemini-md1`，默认关，就差插 SIM） |
 | 43.2-7 | BLE 配对 | ✅ 结案＝固件限制（`LE Set Event Mask` 恒 0x0d），见本节 |
 | 43.2-8 | WiFi power_save | ✅ 2026-11-17 已实现（`.set_power_mgmt`，默认 fast 档省 ~27%） |
 | 43.2-9 | MUSB 全速经 hub | ✅ 结案＝主控做不了 split（ftrace 实证）；改为干净 `-ENOTSUPP`，全速设备直插 |
@@ -2477,7 +2477,16 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
    （`grep -c SP5509 hi556.c` = 0），所以 `analogue_gain` 读回恒 0、曝光缺组保持锁存。
    上游 `codex/mt6797-seninf-mainline` 有整套 SP5509 支持（寄存器表/组保持写/
    1296×972@220MHz 与 640×480 高帧率模式），抄法见 `docs/GEORGEWHEWELL-BRANCHES-CN.md` §1.1。
-6. **蜂窝 CCCI/modem** → **2026-11-19 更正**：驱动其实早就在树里
+6. **蜂窝 CCCI/modem** → **2026-11-19 ✅ A 机跑通**（详见 `docs/PROGRESS-CN.md` 同日那节，
+   以及 `docs/GEORGEWHEWELL-BRANCHES-CN.md` §1.2）：闸门是用户态注册 MD1 文件系统权威
+   （`tools/device/md1-fs-register.py`），Z/X/Y = `<nvdata|protect1|protect2>/md`；
+   注册后内核写 MPU/PMIC/SPM/WDT 并释放 boot vector，CCCI 绑定、`/dev/wwan0at0` 出现，
+   `ATI` 回 `MOLY.LR11.W1630.MD.MP.V105.8`、`AT+CGSN` 回 IMEI、`AT+CFUN=1` 可开射频。
+   默认关（`gemini-config` 硬件组「蜂窝网络」），命令 `gemini-md1 status|on|at|off`，
+   开机由 `gemini-md1.service` 在 `/etc/gemini/cell-on` 存在时自动冷启动（约 6 s）。
+   **剩余**：插 SIM 卡（`AT+CPIN?` → READY）、ModemManager/拨号栈、RF 校准实测。
+
+6b. （历史记录）**蜂窝 CCCI/modem** → **2026-11-19 更正**：驱动其实早就在树里
    （`drivers/net/wwan/mediatek/mtk_mt6797_ccci.c` 2656 行 + `mt6797/{cldma,md1}.c` +
    `drivers/soc/mediatek/mt6797-md1-*` 41 个文件），DTS 的 `modem@10014000` 也是
    `status = "okay"`；**只是 `CONFIG_MTK_MT6797_CCCI` 没打开**、并受只读模块参数门控。

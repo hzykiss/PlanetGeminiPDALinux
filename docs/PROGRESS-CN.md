@@ -5178,3 +5178,74 @@ SP5509/Hi-556 的 OB 台阶实测**恒为 64**（`expo=4/gain=0` 时四相位全
 → `radio_fence` → `gemini-wifi-recover` 判定软件救不回来 → 30 秒后自动重启。
 B 机就是这样丢了一次 WiFi。**结论：WiFi 的省电只能在 WiFi 真正不用时才值得，而且必须
 重启**；`nmcli radio wifi off` 只让射频停发，模块和电源轨都留着（这是有意的，不是 bug）。
+
+## 2026-11-19 下午：蜂窝调制解调器（MD1）真的跑起来了 —— A 机首次冷启动成功
+
+这是 §43.2 第 6 项（原记录"卡在 fs authority、上游也没做"）的落地。**结论：调制解调器完整
+启动、CCCI 链路通、AT 口可用、IMEI 能读**，剩下的只是插 SIM 卡和用户态拨号栈。
+
+### 关键链条（每一步都是实测的）
+
+1. **文件系统权威是唯一闸门**：`modem-cold-owner@10001000` 的 probe 第一件事是
+   `mt6797_md1_fs_provider_require()`。内核里 `/dev/mt6797-md1-fs-provider` 一直在
+   （`CONFIG_MTK_MT6797_MD1_FS_PROVIDER=y`），只是**没人注册根目录**，所以永远
+   `-EPROBE_DEFER`（日志 `waiting for scoped read-only MD1 filesystem authority`）。
+   上游确实没有用户态工具 —— 我们补了 `tools/device/md1-fs-register.py`（ioctl 0xf0/0xf2/0xf3/0xf5）。
+2. **Z/X/Y 不是三个分区，是分区里的 `md/` 子目录**（实测对照）：
+
+   | 根 | 分区 | 目录 | 调制解调器会读/写的东西 |
+   | --- | --- | --- | --- |
+   | Z | p6 nvdata | `md/` | `NVRAM/{NVD_DATA,NVD_CORE,NVD_IMEI,CALIBRAT,IMPORTNT}` |
+   | X | p8 protect1 | `md/` | `ST6TA001` `ST33A004` `MP0D_000` |
+   | Y | p9 protect2 | `md/` | `ST6TB001` `ST33B004` |
+
+   用**空 tmpfs** 也能注册（`--ram-roots`），调制解调器会在里面建同样的目录结构 ——
+   但没有校准/IMEI 数据，**启动到 CCCI HS1 之后停住**，AP 侧 25 s 握手超时 → 链路被拆。
+   换成真实 NV 分区后一切正常。
+3. **注册就是扣扳机**：内核随即写 EMI-MPU（多数区域 LK 已锁、值相同就跳过）、
+   MT6351（VMODEM/VMD1 900 mV、VSRAM_MD 1.0 V 上电）、SPM、看门狗钥匙，
+   最后一次写 boot vector（`vector[0x20000024]=0x1`，2 次轮询后 GO）。
+4. **MD 看门狗要特殊处理**：固件在校准/写 NVRAM 期间会把 MD_WDT 重新武装
+   （读回 `MD_RGU[00]=0x20140922`），随后发 `md-wdt` IRQ。驱动原来把这条 IRQ 当"链路已死"
+   直接拆链路；现在加了一个模块参数 `wdt_fatal`（`/sys/module/mtk_mt6797_ccci/parameters/`）：
+   **默认仍按厂商语义当致命**，`wdt_fatal=0` 时打印寄存器证据 + 重写厂商的禁用钥匙
+   （MD `0x55000008` / L1 `0x00002200`，与 `cldma_platform.c` 步骤 5 一致）并继续。
+   有了真实 NVRAM 之后实测 **0 次 WDT IRQ**（5 分钟）。
+5. **CCCI 起来之后**：`MD1 accepted CCCI HS1 v2; runtime reply queued (644 bytes)`、
+   `wwan wwan0: port wwan0at0 attached`、`/dev/wwan0at0` 出现，AT 直接可用。
+
+### AT 实测（A 机，无 SIM）
+
+```
+ATI      → MTK2 / MOLY.LR11.W1630.MD.MP.V105.8          （厂商 LTE 固件）
+AT+CGSN  → 351769090000808                              （IMEI，来自 NVRAM）
+AT+CGMR  → MOLY.LR11.W1630.MD.MP.V105.8, 2018/12/08
+AT+CFUN=1→ OK（射频打开；随后收到 +EUSIM/+EIND 的 SIM 检测事件）
+AT+CPIN? → ERROR                                        （没插 SIM）
+AT+CSQ   → +CSQ: 99,99                                  （无信号）
+```
+即：**调制解调器是活的，缺的只是 SIM 卡**（Gemini 有两个卡槽）。
+
+### 用户态开关（默认关）
+
+- `gemini-config` 硬件组「蜂窝网络」（`cell`，**默认关**）→ `/etc/gemini/cell-on` 标记。
+- 新命令 `gemini-md1`：`status` / `on`（挂载 NV + 注册 + 等 AT 口）/ `on --tmpfs`（实验）/
+  `at 'ATI'` / `off`（反注册 + 卸载；真正断电要重启）。
+- 新单元 `gemini-md1.service`（`ConditionPathExists=/etc/gemini/cell-on`），开机自动冷启动；
+  `gemini-cell on` 也会立即调它。参数 `/etc/gemini/md1.conf`（`WDT_FATAL=0`）。
+- 实测：**冷启动到 AT 可用约 6 s**，`gemini-md1 at ATI` 直接回答固件版本。
+
+### 风险与回退
+
+- 冷启动会写 MPU/PMIC/SPM/看门狗/boot vector；失败会置 fatal latch（`reset/reboot required`），
+  SoC 若挂死只能长按电源 10 秒。**因为是用户态触发，重启一次就回到安全状态**（默认不注册）。
+- NV 三个分区在第一次尝试前已整盘备份到 A 机 `/root/md1-backup/{p6,p8,p9}.img`。
+- 开关关掉（`gemini-config nonint do_cell 1`）时：撤注册、卸载分区、写 modprobe 黑名单；
+  调制解调器在本次启动内仍带电（电源由冷启动候选持有），**下次重启才不再上电**。
+
+### 还没做（要硬件/时间）
+
+- **插 SIM 卡**：`AT+CPIN?` 变 READY 之后才有网络注册、短信、通话、数据。
+- **用户态拨号栈**：ModemManager 已装（`mmcli`）但默认 disabled；接 SIM 后可以试
+  `systemctl enable --now ModemManager` + `mmcli -L`。数据还要 APN（`nmcli` 的 gsm 连接或 mmcli bearer）。
+- **RF 校准**：`CALIBRAT` 目录里是出厂数据，未经真机发射验证（没有 SIM 无法测）。

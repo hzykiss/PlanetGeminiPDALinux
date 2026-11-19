@@ -831,6 +831,8 @@ if [ -d /tmp/device-src ]; then
 else
 	echo "warning: /tmp/device-src 不存在，跳过 C 版 lid-state/input-activity/power-guard" >&2
 fi
+# 纯 python 的设备工具（不需要编译器，直接装）：MD1 冷启动的文件系统权威注册器
+install -Dm755 /tmp/device-src/md1-fs-register.py /usr/local/bin/md1-fs-register.py 2>/dev/null || true
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
 EOS

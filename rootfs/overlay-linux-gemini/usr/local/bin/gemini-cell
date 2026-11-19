@@ -110,7 +110,11 @@ blacklist mt6797-md1-cold-owner
 blacklist mt6797_md1_cold_owner
 EOF
 	say "已写入黑名单 $BLACKLIST"
-	# 3) 核对电源轨
+	# 3) 撤销文件系统权威并卸载（真正断电要重启：电源由冷启动候选持有）
+	if [ -x /usr/local/bin/gemini-md1 ]; then
+		/usr/local/bin/gemini-md1 off >/dev/null 2>&1 || true
+	fi
+	# 4) 核对电源轨
 	say "电源轨:"
 	do_rails
 	say "完成：调制解调器不会上电（若上面有轨道是 enabled，说明还有别的消费者，用 rails 复查）"
@@ -122,9 +126,16 @@ cmd_on() {
 	touch "$MARK"
 	rm -f "$BLACKLIST"
 	say "已解除屏蔽（$MARK）"
-	say "注意：这次解除**不会**真的把调制解调器拉起来——还缺 MD1 的只读文件系统授权"
-	say "      （mt6797-md1-fs-provider 没编进内核，也没有用户态 seal 工具）。"
-	say "      真要尝试请照着 docs/GEORGEWHEWELL-BRANCHES-CN.md §1.2 的步骤，并且人要在现场。"
+	# 真正的冷启动由 gemini-md1 完成：把 nvdata/protect1/protect2 的 md/ 目录注册成
+	# MD1 的 Z/X/Y 文件系统权威，内核随即写 MPU/电源/看门狗并释放 boot vector。
+	if [ -x /usr/local/bin/gemini-md1 ]; then
+		say "启动调制解调器（gemini-md1 on）..."
+		if /usr/local/bin/gemini-md1 on; then
+			say "✓ 调制解调器已起来；AT 端口 /dev/wwan0at0"
+		else
+			say "✗ 调制解调器没能起来，见 journalctl -k -b | grep -iE 'md1|ccci'"
+		fi
+	fi
 	do_rails
 }
 

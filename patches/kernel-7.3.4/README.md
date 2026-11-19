@@ -83,3 +83,15 @@ SETUP 也发了（`Start TX0 pio`），但硬件 40 µs 内就把 `CSR0` 的 ERR
 | 0037 | `wifi: mt6797` 被动频道（`IEEE80211_CHAN_NO_IR`，即 DFS/室内）整轮走被动扫描。来源：`01c9480`（原在 `main.c` 的发送路径，我们树里对应 `radio.c` 的 `mt6797_radio_scan_probe()`） |
 
 刷机用的版本串现在是 `7.3.4-gemini-g46964cf8582b`（= 0037 之后的 HEAD，两台已刷）。
+
+## 2026-11-19 下午追加：0038（MD1 看门狗决策可配 + 寄存器证据）
+
+| 文件 | 内容 |
+| --- | --- |
+| `0038-net-wwan-mt6797-ccci-export-the-MD1-watchdog-decisio.patch` | `mtk_mt6797_ccci` 新增 `wdt_fatal` 模块参数（默认 true，保持厂商语义）；false 时打印 `MD_RGU`/`L1_RGU`/boot status 并重写厂商禁用钥匙后继续。probe 建三处只读映射。 |
+
+配套的用户态（同一次提交，主仓库）：`tools/device/md1-fs-register.py`、
+`rootfs/overlay-linux-gemini/usr/local/bin/gemini-md1`、`gemini-md1.service`、
+`/etc/gemini/md1.conf`、`gemini-cell` 接上 `gemini-md1`。
+冷启动链路本身（EMI-MPU/PMIC/SPM/boot vector/CCCI）在这之前就已经在树里，
+这条补丁只是让"调制解调器健康时的 WDT IRQ"不再被误判成链路死亡。

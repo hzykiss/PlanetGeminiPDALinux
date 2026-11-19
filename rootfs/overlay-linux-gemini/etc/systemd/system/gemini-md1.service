@@ -1,0 +1,18 @@
+[Unit]
+Description=MT6797 MD1 整合调制解调器冷启动（文件系统权威 + CCCI）
+Documentation=file:/usr/local/bin/gemini-md1
+# 开关状态在 /etc/gemini/cell-on（gemini-config 的"蜂窝网络"，默认关）。
+# 没有这个标记就什么都不做，调制解调器保持不上电。
+ConditionPathExists=/etc/gemini/cell-on
+After=multi-user.target network.target
+Wants=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gemini-md1 on
+# 冷启动 + CCCI 握手实测约 6 s，给足余量；失败也不阻塞开机
+TimeoutStartSec=120
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

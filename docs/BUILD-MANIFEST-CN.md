@@ -349,6 +349,7 @@ cfg etc/gemini/completion-hide
 cfg etc/gemini/lid-power.conf
 cfg etc/gemini/wifi-recover.conf
 cfg etc/gemini/idle-dim.conf
+cfg etc/gemini/md1.conf
 cfg etc/gemini/idle-park.conf
 cfg etc/gemini/audio/route-speaker.state
 cfg etc/gemini/audio/route-headphone.state
@@ -357,6 +358,7 @@ cfg etc/gemini/audio/route-antenna-nospk.state
 cfg etc/gemini/audio/antenna-off.state
 cfg etc/gemini/audio/route-capture.state
 unit gemini-idle-dim.service
+unit gemini-md1.service
 unit gemini-idle-park.service
 unit gemini-battery-headroom.service
 unit gemini-capslock-led.service
@@ -370,6 +372,7 @@ cmd gemini-capslock-led
 cmd gemini-battery
 cmd gemini-brightness
 cmd gemini-battery-profile
+cmd gemini-md1
 cmd gemini-cell
 cmd gemini-camera
 cmd gemini-charge-guard
@@ -430,6 +433,7 @@ cmd gemini-display-watch
 cmd gemini-display-wake
 cmd gemini-idle-dim
 cmd gemini-idle-park
+cbuild md1-fs-register.py tools/device/md1-fs-register.py
 cbuild gemini-lid-state tools/device/gemini-lid-state.c
 cbuild gemini-input-activity tools/device/gemini-input-activity.c
 cbuild gemini-power-guard tools/device/gemini-power-guard.c
