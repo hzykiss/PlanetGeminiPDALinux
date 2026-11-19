@@ -2847,11 +2847,17 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   headers），`make manifest-check[-rootfs]` 一致 ✓；两边模块目录、两套头文件、
   `/boot/gemini-boot-release.img`、ldconfig drop-in、6 个 C 工具的 ELF 都已
   `debugfs` 抽查过。
-- A（`0x22da8f3a`）：boot+linux 一次刷完 **178 s**，起在
-  `7.3.5-gemini-g746202342fa0-rel`；首启做了 firstboot-resize，第二次启动才拿到
-  上面的 10.781 s。
+- A（`0x22da8f3a`）：第一版镜像 178 s 刷完，实测发现 C 版 lid-watch 的设备路径
+  bug（见 §46.1）→ 修好后重出镜像再刷一次 **200 s**，最终状态：
+  `running`、0 failed、验收 **127 OK / 3 WARN / 0 FAIL**（WARN 是已滚出 journal 的
+  面板/触摸/Hi-556 识别行）、`/usr/local/bin/gemini-lid-watch` 68008 B（chroot 编的
+  动态 ELF）、`systemd-udev-settle` inactive。
+- **A 上的 lid 端到端复测（刷完的镜像上）**：`lidsim.py closed 6` →
+  背光 1023→**0**、`/run/gemini-lid-power.state` 记下 1023；释放后
+  `开盖：亮度恢复 1023`、`键盘 1.2 s 后解锁`；这一轮 s2idle 醒来 WiFi 自己回来了
+  （`wlan0 192.168.88.137`、数据面 ARP 通、`--check` rc=0、0 条 fence）。
 - B（`0x5b3ff93b`）：同一对镜像刷到 6%，SPFT 报
   `STATUS_DOWNLOAD_EXCEPTION (-1073414141)` → 设备停在 DA 模式（`0e8d:2001`），
-  **只能长按电源 10 s 冷启动**再刷（这是已知模式，不是镜像问题）。
-- A 上额外做了两件事（B 刷完也要做）：`echo 2500 > .../resume_check_ms` 的 A3 实验
-  （重启后已回默认 0）；C 版 `gemini-lid-watch` 的合盖/开盖端到端验证。
+  **只能长按电源 10 s 冷启动**再刷（这是已知模式，不是镜像问题）。冷启动后
+  重跑同一条命令即可：
+  `DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --write boot=out-gemini/gemini-boot-release.img --write linux=out-gemini/gemini-rootfs-kde.img --reboot 192.168.88.184`
