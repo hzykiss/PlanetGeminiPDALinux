@@ -2899,3 +2899,28 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
    的既定配置**（aw9523 的 `i2c_lock` 修好后幽灵键消失，DT 里删掉了 `poll-interval`，
    只用 `held-poll-interval = <20>`）。`/sys/module/matrix_keypad/parameters/poll_override`
    为 0 = 跟随设备树。B 每次 resume 都会重新 bind 并打这条日志，是正常现象。
+
+### 46.5 构建产物保留策略（2026-11-19 深夜，仓库曾堆到 876 GB）
+
+- **发现**：`du -sh .` = **876 G**，其中
+  `out/spft-flash` **610 G**（310 个目录，每个里面 cp 了一份 6 GiB 镜像）、
+  `out-gemini/spft-flash` 106 G（68 个）、`out-kali/spft-flash` 34 G、
+  `out-gemini` 里还有 hyprland/nextkde 两个 11-05 之前的过期镜像 12.8 G、
+  两个过期 zip 3.4 G、`archlinux-x25-spflash-package` 打包暂存 4.9 G、
+  `t3.zst` 1.5 G、`gemini-rootfs.tar.zst`（与 cache 里的 base tar 重复）1.5 G，
+  以及构建迁到 `out-gemini` 之前遗留的 `out/{kernel,kernel-734,734,modules,cache,boot,…}` ~5 G。
+- **已做**（脚本层面，以后自动生效）：
+  - `scripts/lib.sh` 新增 `prune_files <keep> <dir> <glob>` / `prune_dirs <keep> <dir>`，
+    按 mtime 倒序保留、超出即删并打日志；开关 `IMAGE_KEEP`（默认 2）/`IMAGE_PRUNE=0`。
+  - `scripts/60-rootfs.sh`：归档 `gemini-rootfs-<flavour>.img` 之后
+    `prune_files 2 "$OUT_DIR" 'gemini-rootfs*.img'` —— **每构建一次删最老的那份**。
+  - `scripts/81-spft-flash.sh`：结尾 `prune_dirs 2 $OUT_DIR/spft-flash`（顺带兼容旧的
+    `out/spft-flash`）；并且临时目录里的镜像改成 **`ln -f` 硬链接**（失败才 `cp -f`），
+    一次刷机不再多占 6 GiB。硬链接安全：后续构建是"新建文件"，旧链接仍指向旧内容。
+- **这次手工清掉**（共 **≈472 GB**）：三个 `spft-flash` 裁到各 2 份（610→10 G、106→21 M、
+  34→17 G）、过期镜像 12.8 G、过期 zip 3.4 G、打包暂存 4.9 G、`t3.zst` 1.5 G、
+  重复 tar 1.5 G、旧 `out/*` 5 G、`.part` 0.3 G。仓库 **876 G → 136 G**，
+  可用空间 241 G → **689 G**；`make manifest-check` 与 `manifest-check-rootfs` 仍一致 ✓。
+- 保留的两份镜像是同一次构建的 `gemini-rootfs.img` 与 `gemini-rootfs-kde.img`
+  （23:25，两台设备就是这一份）；`out-kali/gemini-kali.img` 与 `out-gemini/cache`
+  （REUSE 基线、pacman/pkg 缓存、交叉编译 stash）**故意保留**，它们是能省下几十分钟的输入。

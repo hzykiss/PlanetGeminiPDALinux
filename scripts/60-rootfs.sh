@@ -314,5 +314,8 @@ if [ "${DESKTOP:-none}" != none ] && [ -f "$OUT_DIR/gemini-rootfs.img" ]; then
 	progress_summary
 fi
 
+# 镜像一份 6 GiB：只保留最近 IMAGE_KEEP 份（默认 2），每构建一次删最老的，
+# 免得 out-gemini 涨到几百 G（2026-11-19 实际堆到 876 G，其中 700 G 是镜像拷贝）。
+prune_files "${IMAGE_KEEP:-2}" "$OUT_DIR" 'gemini-rootfs*.img'
 log "rootfs built: $ROOTFS_DIR"
 du -sh "$ROOTFS_DIR" 2>/dev/null || true

@@ -111,7 +111,11 @@ flash_one() {
 	# as Enable(0) with an empty path), so the images are copied next to the scatter.
 	for w in "${writes[@]}"; do
 		printf '%s\t%s\n' "${w%%=*}" "$(basename "${w#*=}")" >> "$spec"
-		cp -f "${w#*=}" "$work/$(basename "${w#*=}")"
+		# 同一文件系统上直接用硬链接：一份 6 GiB 的镜像拷 300 次就是 1.8 TB
+		# （2026-11-19 真的堆到了 610 G）。后续构建是"新建文件"而不是原地改，
+		# 所以旧链接仍指向旧内容，不会被悄悄改写。
+		ln -f "${w#*=}" "$work/$(basename "${w#*=}")" 2>/dev/null \
+			|| cp -f "${w#*=}" "$work/$(basename "${w#*=}")"
 		names+=("${w%%=*}")
 	done
 	log "preparing a scatter for: ${names[*]} in $work"
@@ -270,4 +274,9 @@ else
 		flash_one "$h" || rc=1
 	done
 fi
+
+# 闪存临时目录（每个里面都有一份镜像）只留最近 IMAGE_KEEP 份
+prune_dirs "${IMAGE_KEEP:-2}" "$OUT_DIR/spft-flash"
+# 老脚本曾经默认 OUT_DIR=out，那里也可能攒了一堆
+[ "$OUT_DIR" != out ] && prune_dirs "${IMAGE_KEEP:-2}" out/spft-flash
 exit "$rc"

@@ -19,6 +19,40 @@ log()  { printf '\033[1;34m==> [%ss]\033[0m %s\n' "${PROGRESS_T0:+$((SECONDS - P
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
+# ---------------------------------------------------------------------------
+# 构建产物保留策略：镜像一份 6 GiB，闪存盘很容易被吃满。
+#   IMAGE_KEEP  保留几份（默认 2；0 = 不删）
+#   IMAGE_PRUNE 0 = 完全关掉自动清理
+# 只按 mtime 倒序保留，超出的删掉并打日志（不碰符号链接、不碰目录）。
+prune_files() {
+	local keep="${1:-${IMAGE_KEEP:-2}}" dir="$2" glob="$3" f n=0
+	[ "${IMAGE_PRUNE:-1}" = 0 ] && return 0
+	[ "$keep" -gt 0 ] 2>/dev/null || return 0
+	[ -d "$dir" ] || return 0
+	# shellcheck disable=SC2044
+	for f in $(find "$dir" -maxdepth 1 -type f -name "$glob" -printf '%T@ %p\n' 2>/dev/null \
+			| sort -rn | awk '{ $1=""; sub(/^ /, ""); print }'); do
+		n=$((n + 1))
+		[ "$n" -le "$keep" ] && continue
+		rm -f "$f" && log "清理旧构建产物（保留最近 ${keep} 份）：${f#$PWD/}"
+	done
+}
+
+# 保留最近 N 个子目录（闪存临时目录 out*/spft-flash/<时间戳>-<ip> 里各有一份镜像拷贝）
+prune_dirs() {
+	local keep="${1:-${IMAGE_KEEP:-2}}" dir="$2" d n=0
+	[ "${IMAGE_PRUNE:-1}" = 0 ] && return 0
+	[ "$keep" -gt 0 ] 2>/dev/null || return 0
+	[ -d "$dir" ] || return 0
+	# shellcheck disable=SC2044
+	for d in $(find "$dir" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null \
+			| sort -rn | awk '{ $1=""; sub(/^ /, ""); print }'); do
+		n=$((n + 1))
+		[ "$n" -le "$keep" ] && continue
+		rm -rf "$d" && log "清理旧的闪存临时目录（保留最近 ${keep} 份）：${d#$PWD/}"
+	done
+}
+
 need_cmd() {
 	local c
 	for c in "$@"; do

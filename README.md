@@ -27,7 +27,7 @@
 | 项目 | 实测值 |
 | --- | --- |
 | 内核 | `7.3.5-gemini-g<sha12>`：主线 **stable v7.3.5** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5） |
-| 启动 | **kernel 2.07 s + userspace 11.56 s ≈ 13.6 s** 到 multi-user（A 机 7.2.9 同口径 13.7 s） |
+| 启动 | **A `1.60 + 9.33 = 10.94 s`、B `2.82 + 8.97 = 11.79 s`**（multi-user 8.91 / 8.79 s；含 `ldconfig` 不再跑、`systemd-udev-settle` 已从链路摘掉的收益） |
 | 适配体检 | `tools/device-acceptance-check.sh`：**A 127 OK / 3 WARN / 0 FAIL、B 129 OK / 1 WARN / 0 FAIL**（显示/键盘/音频/FM/相机/硬解/GNSS/电量/CPU 三簇/GPU/休眠/网络/内核配置；WARN = 滚出 journal 的识别日志） |
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
 | 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略，`policy0/4/8`；A72 由 fail-closed 的 admission 计划上线，见 §5.1） |
@@ -69,12 +69,19 @@ make rootfs-kde           # 同上 + KDE Plasma 桌面（另有 niri / hyprland 
 # 刷机压缩包是**可选**的，默认构建不会打（压缩 6 GiB 要几分钟，而且日常刷机
 # 用的是 scripts/81-spft-flash.sh 直接写分区，不需要 zip）：
 make arch-x25-spflash     # → out-gemini/gemini-archlinux-x25-wifi-spflash.zip
-                          #   ⚠️ 该目标把 p29 缩到 P29_SIZE=3G，而现在的 rootfs 已用约 4.7 GB，
-                          #   要出包得先 P29_SIZE=5G（日常直接用 rootfs 镜像刷机，不必打包）
+                          #   p29 的大小按镜像**实际字节数**自动算（resize2fs 不搬数据块，
+                          #   缩不下去），要改就 P29_SIZE=8G 显式覆盖
 make arch-x25-spflash-nextkde  # NextKDE 版本：rootfs + 主机交叉编译 + 打包
 make rootfs-repack        # 只把改过的 rootfs 树重新打成 ext4 镜像（不重建 rootfs）
 make kali-image           # → out-kali/gemini-kali.img（Kali NetHunter + XFCE）
 ```
+
+**构建产物只留最近两份**（`IMAGE_KEEP`，默认 2；`IMAGE_PRUNE=0` 关掉）：
+`make rootfs-*` 归档 flavour 镜像后自动删掉更老的 `gemini-rootfs*.img`，
+`scripts/81-spft-flash.sh` 结尾把 `out*/spft-flash/<时间戳>-<ip>` 也裁到两份
+（每个目录里都有一份镜像）。闪存临时目录里的镜像是**硬链接**而不是拷贝，
+所以一次刷机不再额外吃 6 GiB。依据：2026-11-19 这套仓库曾堆到 **876 GB**，
+其中 750 GB 是 310 个闪存临时目录里的重复镜像。
 
 内核源码树是 **`sources/linux-gemini`**（本地移植树，自带 git 历史，不入库）：
 `make prepare-gemini` 只做"装板级 DTS + 电池 dtsi + DTS 去重 + 生成 config + 断言 CONFIG"，
@@ -260,13 +267,14 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | 当前生效的全部内核改动（驱动、DTS、Kconfig） | `sources/linux-gemini` —— 移植树，自带 git 历史；**不入库**（`sources/` 在 `.gitignore` 里） |
 | 滚动步骤（下载 tarball → `git rebase base-735 master` → 构建 → `REUSE_FORCE` 重出 rootfs → `--write boot= --write linux=` → 导出/验证补丁） | [docs/KERNEL-7.3.5-PORT-CN.md](docs/KERNEL-7.3.5-PORT-CN.md) |
 | 第一次 7.3.4 移植的完整配方（套 988 文件 delta、解 16 个 reject） | [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) |
-| **当前一代的内核改动（40 个补丁，自包含）** | `patches/kernel-7.3.5/`（`0001` 是整份 delta；`git am` 到干净 v7.3.5 = 刷机树） |
+| **当前一代的内核改动（41 个补丁，自包含）** | `patches/kernel-7.3.5/`（`0001` 是整份 delta；`git am` 到干净 v7.3.5 = 刷机树） |
+| **可以回馈上游的 6 个补丁**（不进镜像，只作提交素材） | `patches/upstream/`（musb split 拒绝 / tphy debugfs 一次性 / mmc 单块标志 / matrix_keypad 批量读行+自适应轮询 / 对应 DT 绑定 / aw9523 i2c_lock；`checkpatch` 0 errors，README 里写明提交前还差什么） |
 | 上一代（7.3.4）的导出补丁 | `patches/kernel-7.3.4/`（历史；那代 `0001` 没导出，不自包含） |
 | **7.2.9 时代的 113 个补丁（历史，构建不再使用）** | `patches/kernel-archive/` |
 | 板级 DTS（唯一权威，整份覆盖进树） | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` |
 
 为什么归档：那些补丁的效果**已经全部在移植树里**（树的 git 历史 + `patches/kernel-7.3.5/`
-的 39 个导出提交），构建时再套一遍既没必要，也会因为 7.3.4/7.3.5 的代码变化产生误判
+的 41 个导出提交），构建时再套一遍既没必要，也会因为 7.3.4/7.3.5 的代码变化产生误判
 （批量重套会把"集成树已有"的代码再插一遍，造成重复定义）。归档保留了每条的原始内容与
 历史，查"当初为什么这么改"或要回退到 7.2.9 时直接翻。
 
@@ -297,7 +305,8 @@ scripts/                      # 00-deps … 99-status，全部可单独运行
 scripts/rootfs/               # 镜像构建分层：build.sh（公共）+ desktops/<flavour>.sh（各桌面）
 initramfs/init                # watchdog / usb0 / netconsole / pstore / 找根分区
 patches/kernel/               # 已清空（见 §5）：内核改动在 sources/linux-gemini 里
-patches/kernel-7.3.5/         # 当前一代的 39 个内核改动（自包含，git am 可重放）
+patches/kernel-7.3.5/         # 当前一代的 41 个内核改动（自包含，git am 可重放）
+patches/upstream/             # 可回馈上游的 6 个补丁（不进镜像）
 patches/kernel-7.3.4/         # 上一代（7.3.4）的导出补丁（历史）
 patches/kernel-archive/       # 7.2.9 时代的 113 个补丁（历史，构建不再使用）
 patches/dts/                  # mt6797-gemini-pda-linux-gemini.dts = 权威板级 DTS
