@@ -100,7 +100,7 @@ static int lid_devices(char devs[][32], int max)
 {
 	glob_t g;
 	size_t i;
-	int n = 0;
+	int n = 0, k;
 
 	if (glob("/sys/class/input/event*/device/capabilities/sw", 0, NULL, &g))
 		return 0;
@@ -121,19 +121,15 @@ static int lid_devices(char devs[][32], int max)
 		mask = strtoull(buf, NULL, 16);
 		if (!(mask & (1ULL << SW_LID)))
 			continue;
-		/* .../event*\/device/capabilities/sw → eventN */
-		slash = strrchr(g.gl_pathv[i], '/');	/* sw */
-		if (!slash)
-			continue;
-		*slash = '\0';
-		slash = strrchr(g.gl_pathv[i], '/');	/* capabilities */
-		if (!slash)
-			continue;
-		*slash = '\0';
-		slash = strrchr(g.gl_pathv[i], '/');	/* device */
-		if (!slash)
-			continue;
-		name = slash + 1;
+		/* .../eventN/device/capabilities/sw → eventN（去掉三层再取最后一段） */
+		for (k = 0; k < 3; k++) {
+			slash = strrchr(g.gl_pathv[i], '/');
+			if (!slash)
+				break;
+			*slash = '\0';
+		}
+		slash = strrchr(g.gl_pathv[i], '/');
+		name = slash ? slash + 1 : g.gl_pathv[i];
 		snprintf(devs[n], sizeof(devs[0]), "/dev/input/%s", name);
 		n++;
 	}

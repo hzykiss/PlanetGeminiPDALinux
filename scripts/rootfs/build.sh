@@ -763,49 +763,6 @@ else
 	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版设备工具"
 fi
 
-# 设备侧 C 工具（原来多是 python3）：只有缺二进制、或源码比二进制新时才编译，
-# 所以 REUSE 构建也会刷新这一段（它不在 stage 7 的 reuse 守卫里）。
-# qemu 下 collect2 会偶发 internal compiler error，失败重试 3 次。
-if [ -d "$ROOT/tmp/device-src" ]; then
-	if in_root <<'EOS'
-for t in gemini-lid-state gemini-input-activity gemini-power-guard \
-         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard; do
-	src="/tmp/device-src/$t.c"
-	dst="/usr/local/bin/$t"
-	[ -f "$src" ] || continue
-	# 不做"已是最新就跳过"：REUSE 构建是从 base tar 解出来的，所有文件 mtime
-	# 都是解包时间，比源码"新"，跳过就会把旧的 python 版留在镜像里
-	# （2026-11-19 实际踩到：gemini-lid-watch 还是 python）。这 6 个都是一两秒的
-	# 小程序，每次重编最省事；编完再确认是 ELF，不是就告警。
-	libs=""
-	[ "$t" = gemini-gnss-nmea ] && libs="-lm"
-	i=1
-	while [ "$i" -le 3 ]; do
-		if gcc -O2 -s -o "$dst" "$src" $libs; then
-			chmod 755 "$dst"
-			echo "编译 $t" >&2
-			break
-		fi
-		echo "warning: $t 编译失败（第 $i 次），重试" >&2
-		i=$((i + 1))
-		sleep 2
-	done
-	[ -x "$dst" ] || echo "warning: $t 编译失败，镜像里没有它" >&2
-	head -c4 "$dst" 2>/dev/null | grep -q ELF || \
-		echo "warning: $t 编出来不是 ELF（还是旧脚本？）" >&2
-done
-exit 0
-EOS
-	then
-		n=0
-		for f in gemini-lid-watch gemini-gnss-nmea gemini-scale-guard \
-			 gemini-lid-state gemini-input-activity gemini-power-guard; do
-			head -c4 "$ROOT/usr/local/bin/$f" 2>/dev/null | grep -q ELF &&
-				n=$((n + 1))
-		done
-		say "设备侧 C 工具已就绪（ELF $n / 6）"
-	fi
-fi
 
 # GUI/皮肤是纯文件拷贝，任何构建（含 REUSE）都必须刷新一次：
 # 否则 REUSE 时会走进下面的"已装好就跳过"分支，改了 gemini-radio.py 也进不了镜像。
@@ -834,18 +791,22 @@ for pair in "gemini-fm-audio.c:/usr/local/bin/gemini-fm-audio" \
 	[ -f "/tmp/fm-src/$src" ] || continue
 	[ -x "$dst" ] && [ "$dst" -nt "/tmp/fm-src/$src" ] || stale=1
 done
-# 设备侧 C 小工具：同样"源文件比装好的二进制新就重编"
-for pair in "gemini-lid-state.c:/usr/local/bin/gemini-lid-state" \
-            "gemini-input-activity.c:/usr/local/bin/gemini-input-activity" \
-            "gemini-power-guard.c:/usr/local/bin/gemini-power-guard"; do
-	src=${pair%%:*}; dst=${pair##*:}
-	[ -f "/tmp/device-src/$src" ] || continue
-	[ -x "$dst" ] && [ "$dst" -nt "/tmp/device-src/$src" ] || stale=1
+# 设备侧 C 小工具：同样"源文件比装好的二进制新就重编"；另外只要装好的不是
+# ELF（还是旧 python 脚本 / 编译失败留下的残缺）也必须重编。
+for t in gemini-lid-state gemini-input-activity gemini-power-guard \
+         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard; do
+	src=/tmp/device-src/$t.c
+	dst=/usr/local/bin/$t
+	if [ -f "$src" ]; then
+		[ -x "$dst" ] && [ "$dst" -nt "$src" ] || stale=1
+	fi
+	head -c4 "$dst" 2>/dev/null | grep -q ELF || stale=1
 done
 [ -e /.gemini-reuse ] && [ -x /usr/bin/TouchpadEmulator ] && [ "$stale" = 0 ] && \
 	[ -x /usr/local/bin/gemini-fm-audio ] && [ -x /usr/local/bin/fm ] && \
 	[ -x /usr/local/bin/gemini-lid-state ] && [ -x /usr/local/bin/gemini-input-activity ] && \
-	[ -x /usr/local/bin/gemini-power-guard ] && \
+	[ -x /usr/local/bin/gemini-power-guard ] && [ -x /usr/local/bin/gemini-lid-watch ] && \
+	[ -x /usr/local/bin/gemini-gnss-nmea ] && [ -x /usr/local/bin/gemini-scale-guard ] && \
 	[ -x /usr/local/bin/gemini-radio ] && [ -f /usr/local/bin/gemini-radio-skins.py ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	gcc make pkgconf git dbus-glib >/dev/null
@@ -900,6 +861,33 @@ if [ -d /tmp/fm-src ]; then
 else
 	echo "warning: /tmp/fm-src 不存在，跳过 FM 工具" >&2
 fi
+
+# --- 设备侧 C 小工具 ---------------------------------------------------------
+# 源码在 tools/device/（宿主机拷进 /tmp/device-src）。必须在 gcc 装好之后编，
+# 所以放在这一段（stage 7 的 chroot 里）；不能按"二进制比源码新"就跳过 ——
+# REUSE 从 base tar 解出来的旧文件也可能是 python（2026-11-19 踩过），
+# 所以 reuse 守卫里用的是"不是 ELF 就重编"。
+for t in gemini-lid-state gemini-input-activity gemini-power-guard \
+         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard; do
+	src="/tmp/device-src/$t.c"
+	dst="/usr/local/bin/$t"
+	[ -f "$src" ] || { echo "warning: 缺源码 $src" >&2; continue; }
+	libs=""
+	[ "$t" = gemini-gnss-nmea ] && libs="-lm"
+	i=1
+	while [ "$i" -le 3 ]; do
+		if gcc -O2 -s -o "$dst" "$src" $libs; then
+			chmod 755 "$dst"
+			echo "编译 $t" >&2
+			break
+		fi
+		echo "warning: $t 编译失败（第 $i 次），重试" >&2
+		i=$((i + 1))
+		sleep 2
+	done
+	head -c4 "$dst" 2>/dev/null | grep -q ELF || \
+		echo "warning: $t 编出来不是 ELF（还是旧脚本？）" >&2
+done
 
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true

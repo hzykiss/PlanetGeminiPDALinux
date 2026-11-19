@@ -2443,6 +2443,9 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 | 43.3-18 | 开机 `ldconfig` 白扫 3.4 s | ✅ 2026-11-19 已修（drop-in 补非触发条件），两台 `ConditionResult=no`，见 §45.3 |
 | 43.3-19 | release 内核变体进镜像 | ✅ 2026-11-19 已接进 `build.sh`（debug + `-rel` 两套模块共存），两台刷 `-rel`，见 §45.2 |
 | 43.3-20 | 大卡 FAT32 写目录失败 | ✅ 2026-11-19 复测**不复现**（B 59.7 GB 卡：5000 目录项 + 1 GiB 读写 0 错误），新增 `gemini-tfcard selftest`，见 §45.5 |
+| 43.3-21 | 上游化（能回馈上游的 6 个补丁） | ✅ 2026-11-19 第二轮：`patches/upstream/`，checkpatch 0 errors、am 到干净 v7.3.5 无 fuzz，见 §46 A1 |
+| 43.3-22 | 开机 `systemd-udev-settle` 1.2 s | ✅ `gemini-firstboot-resize` 不再拉它；实测 inactive，稳态启动 10.78 s，见 §46 A2 |
+| 43.3-23 | 三个 Python 常驻守护改 C | ✅ PSS 7.9/7.3/10.2 MB → 137/119/116 kB（省 24.7 MB）；两个托盘仍在 Python，见 §46 A4 |
 | 43.3-15 | plasmashell 内存增长 | ✅ 复测无泄漏（10 分钟 +152 kB，属事件驱动），见 `docs/PROGRESS-CN.md` |
 | 43.3-16 | NextKDE 3-5% 单核 | ⛔ 仅在用 NextKDE 时才值得做 |
 | 43.3-17 | 上游化补丁 | ⛔ 待办（纯体力活，`patches/kernel-7.3.5/` 已按上游风格整理） |
@@ -2791,3 +2794,64 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
 - `make manifest-check` 与 `make manifest-check-rootfs` 均 **一致 ✓**；
   镜像里两套模块目录、`/boot/gemini-boot-release.img`、ldconfig drop-in（0644 root）、
   `gemini-tfcard`（0755）都核对过。
+
+## 46. 2026-11-19 第二轮：A1–A9 全做（内核 7.3.5-gemini-g746202342fa0-rel）
+
+> 用户要求"把 A1 到 A9 全做了，顺序自己定"。九项里 7 项落地、2 项因外部原因没动
+> （A5 需要往 A 里插卡、A7 只影响 NextKDE）。两台设备中 **A 已刷**、**B 在刷机时
+> 掉进 DA 模式（`0e8d:2001`），需要长按电源 10 s 冷启动后再刷**。
+
+| # | 项 | 结果 |
+| --- | --- | --- |
+| A1 | 上游化 4 组 | ✅ 新增 `patches/upstream/`：6 个补丁（musb split 拒绝、tphy debugfs 重复建、mmc 单块标志、matrix_keypad 批量读行/自适应轮询、对应 DT 绑定、aw9523 中断线程加锁）+ `README.md`。`checkpatch` **0 errors**，`git am` 到干净 v7.3.5 无 fuzz；注释与 commit message 已改英文；README 写明"提交前还差什么"和"明确不上游"的清单 |
+| A2 | 开机再省 ~1.2 s（udev-settle） | ✅ `gemini-firstboot-resize.service` 去掉 `Wants/After=systemd-udev-settle`。实测：`systemd-udev-settle.service` **inactive / ConditionResult=no**，journal 里 0 条 "is deprecated"；稳态启动 **1.615 + 9.165 = 10.781 s**（此前 10.97 s），`multi-user.target` 8.790 s |
+| A3 | WiFi 唤醒后可服务性 | ⚠️ 实现了但**证明不成立**，见下：内核 `746202342`（补丁 0041）导出 `mt6797_wifi_hif_wcir_ready()`、加 `resume_check_ms`（默认 0）与 debugfs `wcir`。实测健康状态 `wcir` = `ready=1`，醒来 2.5 s 也报 `ready=1`，**但 3 s 后固件重下仍然 -110 → fence**。所以 READY 只代表"芯片起来了"，不代表固件健康 —— 不值得默认打开，保持 0 |
+| A4 | Python 常驻 → C | ✅ `gemini-lid-watch` / `gemini-gnss-nmea` / `gemini-scale-guard` 改写为 C（`tools/device/*.c`）。实测 PSS **137 / 119 / 116 kB**（原 7886 / 7273 / 10167 kB）→ 省 **≈24.7 MB**。合盖/开盖端到端实测通过（背光 1023→0→1023、键盘 1.2 s 后解锁、`事件疑似丢失` 兜底生效）。两个**托盘没改**：`gemini-fm-tray` PSS 25.0 MB、`gemini-gnss-tray` 30.1 MB（GTK+Gio 的 Python 堆），改写成 C 要重做 SNI+dbusmenu（约 1300 行），估值 ≈45 MB，属独立工程 |
+| A5 | 大卡 FAT32 在 A 上复测 | ⛔ 没做：A 里没有 microSD（`gemini-sd-speed` 报"未插入"）。命令已备好：插卡后 `gemini-tfcard selftest 2000 256` |
+| A6 | 摄像头 `0x0224`/`0x0202` | ⚠️ 有结论但需人眼：两者**与分辨率、曝光都无关**（1296x972 与 640x480、exposure 4…2079 读回都是 `0x07a8` / `0x0a30`）→ 不是 HDR/DCG 的曝光寄存器，是初始化表里的定时/PLL 常量。前摄当前帧仍是"合成图案"（解包后 p50≈515、p99≈1014、均值恒定），**不像真实场景**，需要人把镜头对着亮处再看一眼 |
+| A7 | NextKDE 3–5% 单核 | ⛔ 没做：只在 NextKDE 镜像里存在，默认交付是 stock KDE，且要重跑 `nextkde-bake` |
+| A8 | 小项（netconsole 头 1–2 s / 电量计 BATADC / usb-type 0.4 s） | ⛔ 记录在案，本轮不改：三个都是"要盯"级别，改了要重刷且收益不可测 |
+| A9 | release 内核也带 headers | ✅ `install_kernel_headers()` 提成函数，debug 用 `/out/kernel`、release 用 `/out/kernel-release` 各一套；实测镜像里 `/usr/src` 两个头文件树（114 + 113 MB）、`/usr/lib/modules/<kver>{,-rel}/{build,source}` 都指向自己的那套 |
+
+### 46.1 这一轮踩的四个坑（都值得记住）
+
+1. **别把"编译产物"写成 overlay 里的 python 脚本再指望 REUSE 覆盖**：把
+   `gemini-lid-watch`/`gemini-gnss-nmea`/`gemini-scale-guard` 从 overlay 删掉、改成
+   构建时编译之后，REUSE 的 base tar 里仍留着旧 python 版本；第一版按 mtime 判断
+   "二进制比源码新就跳过"，结果连 python 都不编译。现在这一段**每次构建都重编**、
+   并在 reuse 守卫里用"不是 ELF 就重建"兜底。
+2. **编译块必须放在 gcc 装好之后**：第一版把它放在 stage 3（`/tools/device` 拷贝旁边），
+   日志里全是 `gcc: command not found`（chroot 里那时还没装 gcc），但只打 warning，
+   镜像照样"成功"。现在它在 stage 7 的 FM 编译之后。
+3. **构建跑着的时候不要改 `scripts/rootfs/build.sh`**：bash 按字节偏移增量读脚本，
+   改文件会让它从错位置继续执行（这次表现为构建卡在 13 分钟、日志停在打包）。
+   要么等它结束，要么先 `pkill` 再改。
+4. **`make rootfs-kde REUSE=1` 期间别指望 base tar 带新二进制**：`ROOTFS_UPDATE_BASE`
+   默认 0，所以新编译的工具不会回写缓存；下次 REUSE 又是旧 base（再被第 1 条的
+   "不是 ELF 就重编"救回来）。要固化就 `ROOTFS_UPDATE_BASE=1 make rootfs-repack`
+   并手动刷新 `cache/rootfs-base-kde.{tar.zst,meta}`（见 §45.6）。
+
+### 46.2 A3 的结论（值得单列，别再重复试）
+
+- `WCIR.READY`（bit21）在健康状态恒为 1，醒来 2.5 s 后也是 1；
+- 但同一轮 `gemini-suspend test 20` 之后 3 s，驱动重下固件仍然 `failed to start
+  verified WLAN firmware: -110` → `radio_fence` → `gemini-wifi-recover` 判定
+  "软件救不回来" → 30 s 后自动重启（`RECOVER_REBOOT=1`），重启后 WiFi 24 s 回来。
+- 所以"读 READY 提前发现坏状态"这条假设被实测否定：坏的是**固件下载/握手**，
+  不是芯片有没有起来。`resume_check_ms` 保持默认 0；`wcir` 留作现场判据
+  （`n/a (-errno)` 说明射频不在 RUNTIME 模式）。
+
+### 46.3 刷机记录
+
+- 镜像 `out-gemini/gemini-rootfs-kde.img` 5247 MB / 6.0 GiB（+113 MB 是 release
+  headers），`make manifest-check[-rootfs]` 一致 ✓；两边模块目录、两套头文件、
+  `/boot/gemini-boot-release.img`、ldconfig drop-in、6 个 C 工具的 ELF 都已
+  `debugfs` 抽查过。
+- A（`0x22da8f3a`）：boot+linux 一次刷完 **178 s**，起在
+  `7.3.5-gemini-g746202342fa0-rel`；首启做了 firstboot-resize，第二次启动才拿到
+  上面的 10.781 s。
+- B（`0x5b3ff93b`）：同一对镜像刷到 6%，SPFT 报
+  `STATUS_DOWNLOAD_EXCEPTION (-1073414141)` → 设备停在 DA 模式（`0e8d:2001`），
+  **只能长按电源 10 s 冷启动**再刷（这是已知模式，不是镜像问题）。
+- A 上额外做了两件事（B 刷完也要做）：`echo 2500 > .../resume_check_ms` 的 A3 实验
+  （重启后已回默认 0）；C 版 `gemini-lid-watch` 的合盖/开盖端到端验证。
