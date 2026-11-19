@@ -1,0 +1,48 @@
+From 46964cf8582bfc7af4ca22b99eaccbc9a65c6188 Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Thu, 19 Nov 2026 08:44:49 +0800
+Subject: [PATCH 38/38] =?UTF-8?q?wifi:=20mt6797:=20=E8=A2=AB=E5=8A=A8?=
+ =?UTF-8?q?=E9=A2=91=E9=81=93=EF=BC=88NO=5FIR/DFS=EF=BC=89=E6=95=B4?=
+ =?UTF-8?q?=E8=BD=AE=E8=B5=B0=E8=A2=AB=E5=8A=A8=E6=89=AB=E6=8F=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+移植上游 georgewhewell 01c9480：固件对整张频道表只接受一种扫描类型，我们在
+5 GHz DFS 频道上一直发 probe request（违规，且在这些频道上拿不到结果）。
+列表里只要有一个 IEEE80211_CHAN_NO_IR 频道就整轮用 SAE/passive 类型（active=0）。
+---
+ drivers/net/wireless/mediatek/mt6797/radio.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt6797/radio.c b/drivers/net/wireless/mediatek/mt6797/radio.c
+index 5309e208e..a01a87f17 100644
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -513,12 +513,22 @@ static int mt6797_radio_scan_probe(struct cfg80211_scan_request *request,
+ 	struct mt6797_wifi_scan_ssid ssids[MT6797_WIFI_SCAN_MAX_SSIDS])
+ {
+ 	unsigned int index;
++	bool passive_only = false;
+ 
+ 	if (request->n_ssids > MT6797_WIFI_SCAN_MAX_SSIDS ||
+ 	    (request->n_ssids && !request->ssids))
+ 		return -EINVAL;
++	/*
++	 * 上游 01c9480：固件对整张频道表只接受一种扫描类型，而 DFS/被动频道
++	 * （IEEE80211_CHAN_NO_IR）上不能发 probe request。列表里只要有一个被动
++	 * 频道就整轮走被动扫描——否则在 5 GHz DFS 频道上会违规主动探测。
++	 */
++	for (index = 0; index < request->n_channels; index++)
++		if (request->channels[index]->flags & IEEE80211_CHAN_NO_IR)
++			passive_only = true;
++
+ 	*probe = (struct mt6797_wifi_scan_probe) {
+-		.active = request->n_ssids != 0,
++		.active = request->n_ssids != 0 && !passive_only,
+ 		.ssids = ssids,
+ 		.ssid_count = request->n_ssids,
+ 		.ies = request->ie,
+-- 
+2.56.0
+

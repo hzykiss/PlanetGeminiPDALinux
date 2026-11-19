@@ -2189,7 +2189,8 @@
 	 * CMMCLK1 = SENINF 的 TG1。
 	 */
 	camera_sub: camera@20 {
-		compatible = "hynix,hi556";
+		/* SUB 口焊的是 SiliconFile SP5509（Hi-556 寄存器兼容，链路 440 MHz）。 */
+		compatible = "siliconfile,sp5509", "hynix,hi556";
 		reg = <0x20>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&camera_sub_pins>;

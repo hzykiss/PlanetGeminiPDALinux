@@ -5009,3 +5009,88 @@ hub 本身在 Windows 上带全速设备也正常。⇒ **这颗 MUSB 核心的 
 - 内核版本名变成 `-gemini-g8634e6576002`，模块同步安装；**换版本名必须 boot+模块
   一起更新**（只刷 boot 会出现"驱动全没了"的假象）。
 - 全速设备要么直插右侧 Type-C，要么换一个 USB 1.1 hub。
+
+## 2026-11-19 上午：照抄 georgewhewell 分支（A1 SP5509 落地、A2 蜂窝定位、B/C 评估）
+
+用户不在家，自主迭代。清单与依据见 `docs/GEORGEWHEWELL-BRANCHES-CN.md`。
+
+### A1 ✅ SP5509 摄像头（唯一直接改善体验的一项，已真机验证）
+
+按上游 `codex/mt6797-seninf-mainline` 的 419fa91 / 9ffdd7d / 018e57d / c09e814 移植进
+`drivers/media/i2c/hi556.c`（补丁 **0036**）：
+
+- `hi556_config` 抽象：per-module 的 `analog_gain_reg` / `exposure_min` / `exposure_margin` /
+  `supports_digital_gain` / `sequential_power`；Hi-556 与 SP5509 各一套寄存器表。
+- SP5509：全局表 + **2592×1944@440 MHz / 1296×972@220 MHz / 640×480@110 MHz** 三个模式，
+  MCLK 24 MHz，曝光 min/margin 4/4（Hi-556 是 6/2）。
+- 曝光/模拟增益按 SP5509 的**组保持**写：`0x0046 ← 0x0100` → 写值 → `0x0046 ← 0x0000`。
+- 保留本树已有的 hflip、红/蓝平衡、数字增益控件（`gemini-camera` 在用）。
+- `config_override` 模块参数（0=按 compatible，1=Hi-556，2=SP5509，**默认 2**），
+  这样不刷 boot 也能验证；DTS 的 `camera_sub` 已改成
+  `compatible = "siliconfile,sp5509", "hynix,hi556"`（下次刷机后按兼容串选同一份配置）。
+
+**真机实测（A 机，640×480 流中直接回读 I2C）**
+
+| 设置 | 寄存器回读 | 帧亮度（中央区域均值/1023） |
+| --- | --- | --- |
+| `analogue_gain` 0 / 120 / 240 | `0x0076` = 0x0000 / 0x0078 / 0x00f0 | 70.3 / 119.5 / 173.7 |
+| `exposure` 4 / 100 / 516 | `0x0074` = 0x0004 / 0x0064 / 0x0204 | 65.6 / 87.0 / 164.7 |
+| `red_balance` 256 / 1024 | `0x007c` = 0x0100 / 0x0400 | — |
+| `horizontal_flip` 1 | `0x000e` = 0x0000（默认 0x0100） | — |
+
+**关键**：改之前 `analogue_gain` 写 0x0076 **读回恒 0**（等于没生效），曝光写进去画面不变；
+现在两者都线性响应。**帧率**：640×480 400 帧 3.71 s（**108 fps**）、1296×972 50 帧 2.5 s
+（20 fps）、2592×1944 30 帧 1.4 s（21 fps）。
+
+顺手改了 `gemini-camera` 的自动曝光：从"只调 analogue_gain"改成**先曝光、到限再动增益**
+（`ae_step()`），预览和抓拍两条路径都用；实测一次抓拍打印
+`自动曝光：exposure=60 gain=240（帧亮度 75/255）`。
+
+两个移植时的坑：
+- 板级 DT 的 `link-frequencies` 是 Hi-556 的 437 MHz，SP5509 是 440 MHz → 检查改为**告警不 fail**；
+- 板级 DT 没有 `clock-names`，`devm_v4l2_sensor_clk_get(dev, "clk")` 会 -ENOENT → 退回按第一个时钟取。
+
+### A2 ⛔ 蜂窝（CCCI/MD1）：代码全在树里，但被"文件系统授权"闸门挡住，未强行激活
+
+实测链条（A 机）：
+
+```
+10001000.modem-cold-owner  deferred: waiting for scoped read-only MD1 filesystem authority
+10014000.modem (CCCI)      deferred: CCCI lifecycle handoff is not valid
+```
+
+- `CONFIG_MTK_MT6797_CCCI=y` / `MD1_COLD_OWNER=y` / `MD1_LK_HANDOFF_PROBE=y` **本来就是开的**
+  （`out-gemini/kernel/.config` 可查），`modem@10014000` 的 DTS 也是 `okay`。
+- LK 交接探针已经验证成功：`verified LK hand-off: table=0x88000000/0xa20
+  MD1=0xb4000000/0x8000000 smem=0x88000000/0x600000 ... header=v5 platform=MT6797_S00`，
+  且 `LK MD1 load evidence: flags=0x5 image-loaded=1 execution=unknown`。
+- 卡点是 `mt6797-md1-fs-provider.c`：它提供"只读 MD1 文件系统授权"（misc 设备
+  `/dev/mt6797-md1-fs-provider`，`device_initcall`），但**这个文件不在 `drivers/soc/mediatek/Makefile`
+  里**，所以 provider 从未注册 → cold-owner 永远 defer → CCCI 的 lifecycle 判定失败。
+- 即使把它编进去，还需要**用户态**把 MD1 的 Z 镜像封进 provider（seal）才会授权；
+  上游那个分支**也没有提供这个用户态工具**（我给了 `git ls-tree` 证据）。
+
+结论：**这是刻意留的 staging 闸门，不是 bug**。激活等于真机跑一次调制解调器冷启动
+（MD1 上电/复位/时钟/EMI-MPU），无人值守时失败可能挂死整机、只能长按电源，
+所以这轮**只定位不动手**。以后要尝试的完整步骤写在
+`docs/GEORGEWHEWELL-BRANCHES-CN.md` §1.2。
+
+### B 类：评估后这轮不做（记录原因）
+
+| 项 | 为什么不做 |
+| --- | --- |
+| HEVC（`vdec_hevc_req_mt6797`，+752 行） | 属 **mtk-vcodec** 的 request-API 驱动，我们树里没有该解码器；我们的 VDEC 是独立的 `mt6797-vdec`（H.264 已 442 MHz/77 fps、与软解逐字节一致）。整体移植是中型项目，且只有 HEVC 片源受益 |
+| 显示走 M4U（`integration/mt6797-iommu-production`） | `CONFIG_MTK_IOMMU=y` 已开但不接管显示；改 DTS 走 M4U 若出错会**黑屏**，无人值守时无法现场恢复 → 不做 |
+| 音频拓扑从 DT 解析 | 纯整理，我们音频（含 FM 桥）已经工作 |
+
+### C 类
+
+- ✅ **被动扫描（C1，补丁 0037）**：上游 01c9480。我们原来 `active = request->n_ssids != 0`，
+  在 5 GHz DFS（`IEEE80211_CHAN_NO_IR`）频道上照样发 probe request。现在频道表里只要有一个
+  被动频道就整轮走被动扫描（固件对整张表只接受一种类型）。
+- ✅ **DA9214（C2）不用抄**：我们的树已经用另一个驱动绑上了 ——
+  `7-0068: name=da9214-legacy driver=da9213-legacy-regulator`，
+  `vproc-little` 1.1 V enabled、`vproc-big` 1.0 V disabled（`/sys/class/regulator`）。
+  之前记的 4 条永久 deferred probe 现在也不在了（只剩 cold-owner 和 modem 两条，属 A2 的闸门）。
+- ⛔ WCIR/HIF 证据解码（`w0-hif-node-fix`）、BMI120 IMU 识别、novatek NT36772 加固、
+  振动马达：都是诊断/健壮性/新功能，这轮不做（振动马达还需要 DTS + 无法远程验证手感）。

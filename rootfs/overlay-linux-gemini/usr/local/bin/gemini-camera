@@ -96,6 +96,7 @@ class SensorCtl:
     def __init__(self, dev=None):
         self.dev = dev or find_sensor_dev()
         self.cache = {}
+        self.cache_range = {}
 
     def get(self, name):
         if not self.dev:
@@ -107,6 +108,23 @@ class SensorCtl:
             return None
         self.cache[name] = int(m.group(1))
         return self.cache[name]
+
+    def range(self, name):
+        """返回控件的 (min, max)；拿不到就当 (None, None)。"""
+        if name in self.cache_range:
+            return self.cache_range[name]
+        r = run_ctl(['-d', self.dev, '--list-ctrls'], 10)
+        text = (r.stdout or '') + (r.stderr or '')
+        lo = hi = None
+        for line in text.splitlines():
+            if re.match(r'\s*%s\s' % re.escape(name), line):
+                mlo = re.search(r'min=(-?\d+)', line)
+                mhi = re.search(r'max=(-?\d+)', line)
+                lo = int(mlo.group(1)) if mlo else None
+                hi = int(mhi.group(1)) if mhi else None
+                break
+        self.cache_range[name] = (lo, hi)
+        return lo, hi
 
     def set(self, name, value):
         if not self.dev:
@@ -129,6 +147,41 @@ class SensorCtl:
             self.set(name, value)
             done.append('%s=%d' % (name, value))
         return done
+
+
+def ae_step(sensor, mean, target=62.0):
+    """按帧亮度走一步自动曝光：先调曝光（线性、噪声低），到上下限才调模拟增益。
+
+    2026-11-19 起 exposure 在这台 SP5509 上真的生效（组保持写 0x0046 锁存，见
+    内核 hi556 驱动的 SP5509 配置），所以不再是"只调增益"。
+    返回改动的描述字符串，没改动返回 None。
+    """
+    exp = sensor.get('exposure')
+    lo, hi = sensor.range('exposure')
+    if exp and hi and mean > 0:
+        want = int(round(exp * target / mean))
+        want = max(lo or 1, min(hi, want))
+        if want != exp:
+            try:
+                sensor.set('exposure', want)
+                return 'exposure=%d' % want
+            except Exception:
+                pass
+    gain = sensor.get('analogue_gain')
+    if gain is None:
+        return None
+    err = target - mean
+    if abs(err) < 4:
+        return None
+    gmin, gmax = sensor.range('analogue_gain')
+    nxt = max(gmin or 0, min(gmax or 240, int(round(gain + err * 1.6))))
+    if nxt == gain:
+        return None
+    try:
+        sensor.set('analogue_gain', nxt)
+        return 'analogue_gain=%d' % nxt
+    except Exception:
+        return None
 
 
 def runtime_dir():
@@ -449,11 +502,11 @@ class FrameSource:
         return True
 
     def _auto_exposure(self, frame):
-        """每 0.5 s 按帧亮度调一次模拟增益（这台 sensor 的 exposure 寄存器实测无效）。
+        """每 0.5 s 按帧亮度调一次（先曝光、到限再动增益）。
 
-        hi556 上 exposure 写进去也不改变画面（2026-11-17 实测 6 与 2066 平均亮度
-        59.3 / 60.3），analogue_gain 有效（0 → 240 时 43.0 → 78.3）。所以自动曝光
-        实际调的是增益；到达上下限就不再动。
+        2026-11-19 之前 exposure 写进去画面不变（当年测的是全黑帧 + 没走 SP5509 的
+        组保持），现在确实生效：exposure 4/100/516 → 平均亮度 65.6/87.0/164.7，
+        analogue_gain 0/120/240 → 70.3/119.5/173.7。
         """
         now = time.monotonic()
         if now < self.ae_next:
@@ -464,21 +517,8 @@ class FrameSource:
         if not sample:
             return
         mean = sum(sample) / len(sample)
-        if self.ae_gain is None:
-            self.ae_gain = self.sensor.get('analogue_gain')
-        gain = self.ae_gain
-        if gain is None:
-            return
-        target, gain_max = 62.0, 240
-        err = target - mean
-        if abs(err) < 4:
-            return
-        nxt = max(0, min(gain_max, int(round(gain + err * 1.6))))
-        if nxt == gain:
-            return
         try:
-            self.sensor.set('analogue_gain', nxt)
-            self.ae_gain = nxt
+            ae_step(self.sensor, mean)
         except Exception:
             self.sensor = None      # 控制不到就安静退出，别每帧刷错误
 
@@ -753,19 +793,18 @@ def cli_capture(args):
                         test_pattern=args.test_pattern)
     if done:
         print('sensor: %s' % ' '.join(done))
-    if args.auto_exposure and args.gain is None:
-        # 先抓几张，按帧亮度把模拟增益调到位，再正式拍（exposure 在这台 sensor 上无效）。
-        gain = sensor.get('analogue_gain') or 0
+    if args.auto_exposure and args.gain is None and args.exposure is None:
+        # 先抓几张，按帧亮度把曝光/增益调到位，再正式拍（先曝光、到限再动增益）。
         mean = 0.0
-        for _ in range(4):
+        for _ in range(6):
             frame = one_shot(tmp, w, h)
             sample = frame[::7]
             mean = sum(sample) / len(sample)
             if abs(62.0 - mean) < 5:
                 break
-            gain = max(0, min(240, int(round(gain + (62.0 - mean) * 1.6))))
-            sensor.set('analogue_gain', gain)
-        print('自动增益：analogue_gain=%d（帧亮度 %.0f/255）' % (gain, mean))
+            ae_step(sensor, mean)
+        print('自动曝光：exposure=%s gain=%s（帧亮度 %.0f/255）' %
+              (sensor.get('exposure'), sensor.get('analogue_gain'), mean))
     frame = one_shot(tmp, w, h)
     rgb = make_photo(frame, w, h)
     save_png(rgb, args.capture)
