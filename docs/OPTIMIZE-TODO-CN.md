@@ -2852,6 +2852,17 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
   `running`、0 failed、验收 **127 OK / 3 WARN / 0 FAIL**（WARN 是已滚出 journal 的
   面板/触摸/Hi-556 识别行）、`/usr/local/bin/gemini-lid-watch` 68008 B（chroot 编的
   动态 ELF）、`systemd-udev-settle` inactive。
+- **最终镜像 `out-gemini/gemini-rootfs-kde.img` 23:25 / 6442450944 B** 里两处热修
+  已确认（`md5sum` 前 12 位：`gemini-lid-power 01fc82aa07b1`、`gemini-lid-watch
+  e7753f57e028`），A 再刷一次 **194 s** 落地，`make manifest-check-rootfs` 一致 ✓。
+- **稳态启动（各重启一次后）**：A `1.604 + 9.333 = 10.937 s`（multi-user 8.909 s）、
+  B `2.815 + 8.974 = 11.789 s`（multi-user 8.793 s）；两台 `systemd-udev-settle`
+  都是 `inactive / ConditionResult=no`，`ldconfig` 已不在 blame 里。blame 前几名
+  只剩 `gemini-cpufreq`（5.6 s，等 A72 上线，不在关键链上）、`dev-mmcblk0p29` 2.3-2.4 s、
+  `systemd-udev-trigger` 1.55-1.61 s、`user@1001` 1.57 s、`upower` 1.2 s
+  （B 多一条 `gemini-sd-speed` 6.1 s，是 boot+40 s 的 timer，也不在链上）。
+- **验收**：A **127 OK / 3 WARN / 0 FAIL**、B **128 OK / 2 WARN / 0 FAIL**；
+  B 重启后 0 failed、`fenced|reboot required` 0 条。
 - **A 上的 lid 端到端复测（刷完的镜像上）**：`lidsim.py closed 6` →
   背光 1023→**0**、`/run/gemini-lid-power.state` 记下 1023；释放后
   `开盖：亮度恢复 1023`、`键盘 1.2 s 后解锁`；这一轮 s2idle 醒来 WiFi 自己回来了
