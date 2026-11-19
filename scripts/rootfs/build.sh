@@ -712,6 +712,11 @@ if [ -d /tools/device ]; then
 	install -d "$ROOT/tmp/device-src"
 	cp -a /tools/device/. "$ROOT/tmp/device-src/"
 	chmod -R a+rX "$ROOT/tmp/device-src"
+	# 纯 python 的设备工具（不需要编译器）：MD1 冷启动的文件系统权威注册器。
+	# 放在 chroot 块之外——REUSE 构建会整体跳过那个块，但文件安装必须每次都跑。
+	install -Dm755 "$ROOT/tmp/device-src/md1-fs-register.py" \
+		"$ROOT/usr/local/bin/md1-fs-register.py" 2>/dev/null || \
+		warn "md1-fs-register.py 没装进镜像（/tools/device 里没有？）"
 else
 	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版 lid-state/input-activity/power-guard"
 fi
@@ -831,8 +836,6 @@ if [ -d /tmp/device-src ]; then
 else
 	echo "warning: /tmp/device-src 不存在，跳过 C 版 lid-state/input-activity/power-guard" >&2
 fi
-# 纯 python 的设备工具（不需要编译器，直接装）：MD1 冷启动的文件系统权威注册器
-install -Dm755 /tmp/device-src/md1-fs-register.py /usr/local/bin/md1-fs-register.py 2>/dev/null || true
 # 保持镜像精简：工具链只为上面这一次编译存在
 pacman -Rns --noconfirm gcc make pkgconf >/dev/null 2>&1 || true
 EOS
