@@ -2464,8 +2464,16 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
    只差一次**户外强信号 5-10 分钟抓包**（`GEMINI_GNSS_RAW=1` + `tools/gnss-analyze.py`）。
 5. **摄像头 ISP/后摄**：前摄能出 2592×1944 彩色（Malvar 去马赛克 + 灰世界白平衡），
    但没有 ISP（LSC/3A/降噪），后摄口 `i2c2 0x28` 无 ACK（该口没模块）。
-6. **蜂窝 CCCI/modem**：`drivers/net/wwan` 里没有 MT6797 CCCI，`modem@10014000` 只是
-   观察节点。属独立大工程（上游 ixoo 也没有）。
+   **2026-11-19 追加**：前摄是 SP5509 模块，但驱动用的是 Hi-556 寄存器表
+   （`grep -c SP5509 hi556.c` = 0），所以 `analogue_gain` 读回恒 0、曝光缺组保持锁存。
+   上游 `codex/mt6797-seninf-mainline` 有整套 SP5509 支持（寄存器表/组保持写/
+   1296×972@220MHz 与 640×480 高帧率模式），抄法见 `docs/GEORGEWHEWELL-BRANCHES-CN.md` §1.1。
+6. **蜂窝 CCCI/modem** → **2026-11-19 更正**：驱动其实早就在树里
+   （`drivers/net/wwan/mediatek/mtk_mt6797_ccci.c` 2656 行 + `mt6797/{cldma,md1}.c` +
+   `drivers/soc/mediatek/mt6797-md1-*` 41 个文件），DTS 的 `modem@10014000` 也是
+   `status = "okay"`；**只是 `CONFIG_MTK_MT6797_CCCI` 没打开**、并受只读模块参数门控。
+   下一步是「只开 config 编译一次，看 stock LK 能否给出 MD1 交接」，可行性评估见
+   `docs/GEORGEWHEWELL-BRANCHES-CN.md` §1.2。
 7. **BLE 配对** → 2026-11-18 实测：**扫描 ✅、LE 链路 ✅、配对 ❌**。
    btmon 抓包显示 A→B 的 `LE Create Connection` → `LE Connection Complete Success`
    （handle 512）→ `ATT Exchange MTU 517` → `LE Read Remote Features` 全成功；

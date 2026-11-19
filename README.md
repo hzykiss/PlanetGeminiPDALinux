@@ -362,6 +362,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) | **两种屏幕（NT36672 / SSD2092）的识别、时序、黑屏排查顺序** |
 | [docs/NETCONSOLE-DEBUG-CN.md](docs/NETCONSOLE-DEBUG-CN.md) | netconsole + pstore 调试手册（含真实 panic 案例） |
 | [docs/IXOO-REFERENCE-CN.md](docs/IXOO-REFERENCE-CN.md) | 同类工程 `ixoo/gemini-pda-mainline` 的对照与取舍 |
+| [docs/GEORGEWHEWELL-BRANCHES-CN.md](docs/GEORGEWHEWELL-BRANCHES-CN.md) | 同一基线的 `georgewhewell/linux-gemini` 52 个分支逐项对比：SP5509 摄像头、蜂窝 CCCI、HEVC、M4U 等哪些能照抄 |
 | [docs/SPFLASH.md](docs/SPFLASH.md) | SP Flash Tool 全流程（含 Linux console mode 自动化） |
 | [docs/FLASHING.md](docs/FLASHING.md) | 备份、recovery 槽试刷、eMMC 操作 |
 | [docs/SERIAL.md](docs/SERIAL.md) | 串口调试（左侧 USB 口切 UART） |
