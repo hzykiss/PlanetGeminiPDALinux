@@ -74,6 +74,16 @@ include "dms/alttab.kdl"
 include "dms/wpblur.kdl"
 
 // ===== 本机覆盖（必须放在 include 之后才生效）=====
+// 底色：niri 一起来就先铺这块深蓝，别让用户在 DMS 首帧之前盯着一片灰。
+// DMS 在 MT6797 上要 30-40 s 才画出第一帧（QML 冷启动），这段空窗期由这里兜。
+layout {
+    background-color "#0b1022"
+}
+
+// 壁纸：swaybg 是极轻量的 layer-shell 客户端，13 s 就能把图铺上；
+// DMS 自己的壁纸层起来之后会盖住它，两者用的是同一张图，所以没有跳变。
+spawn-at-startup "swaybg" "-i" "/home/gemini/Pictures/wallpapers/gemini-cosmos.png" "-m" "fill"
+
 // 设置类小窗口默认浮动（否则会被铺成一列，改完还得手动挪）
 window-rule {
     match app-id=r#"^(pavucontrol|nm-connection-editor|blueman-manager|fcitx5-configtool|xdg-desktop-portal-gtk)$"#

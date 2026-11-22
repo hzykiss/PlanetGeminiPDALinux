@@ -22,6 +22,8 @@ inter-font
 ttf-material-symbols-variable
 # 按壁纸生成 Material You 配色（DMS 的 optdep，缺了只能选内置调色板）
 matugen
+# 壁纸兜底：DMS 首帧要 30-40 s，这期间由 swaybg 先把图铺上（配置里 spawn）
+swaybg
 wl-clipboard
 cliphist
 brightnessctl
