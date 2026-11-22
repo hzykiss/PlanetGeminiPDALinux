@@ -12,6 +12,24 @@
 | 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名 = 它的 HEAD）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 41 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.5/`，上一代在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.5-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
 | **Release 变体** | `make bootimg-gemini-release` → `out-gemini/gemini-boot-release.img` + `out-gemini/modules-release/`，版本名 **`-rel`** 后缀（`/usr/lib/modules` 下另一个目录，两版共存）。配置来自 `patches/config/gemini-release.fragment`（`RELEASE=1` 时由 `scripts/20` 叠加）：关 `FTRACE`/`FUNCTION_TRACER`/`FUNCTION_GRAPH_TRACER`/`DYNAMIC_DEBUG`/`KALLSYMS_ALL`，**保留** `DEBUG_FS`/`MAGIC_SYSRQ`/`PANIC_ON_OOPS`/`PSTORE_*`/`DEBUG_BUGVERBOSE`。体积：`Image.gz` 9.8→7.8 MiB、boot 镜像 11.0→8.6 MiB、`kallsyms` 135k→53k（启动时间无变化） |
+
+> **用 release 内核出 rootfs**：`scripts/60-rootfs.sh` 的 KVER 取自 `out-gemini/kernel-release.txt`，
+> 而容器里只挂 `/out`、只认 `/out/modules`。所以只建了 release 变体时，要临时造这几样
+> （建完还原，否则以后 `make kernel-gemini` 会写进 release 目录）：
+>
+> ```bash
+> cd out-gemini
+> cp -n kernel-release.txt kernel-release.txt.debug
+> cp kernel-version-release.txt kernel-release.txt        # KVER 换成 -rel
+> mv modules modules-debug; ln -s modules-release modules
+> mv kernel  kernel-debug;  ln -s kernel-release  kernel
+> cd .. && DESKTOP=kde MODULES_DIR=out-gemini/modules-release RELEASE=1 \
+>   OUT_DIR=out-gemini CACHE_DIR=out-gemini/cache OVERLAY_DIR=rootfs/overlay-linux-gemini \
+>   ROOTFS_DIR=out-gemini/rootfs bash scripts/60-rootfs.sh
+> ```
+>
+> 忘了造 `modules` 链接的报错是 `cp: cannot stat '/out/modules/lib/modules/7.3.5-gemini-...-rel'`，
+> 构建会在 [3/11] overlay 阶段直接退出（2026-11-23 实测踩过一次）。
 | **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0042 EMI 窗口开关、0027 bq25890、0044 电量计的 ADC=0/3.0V 下限 → 改了必须重跑 `make bootimg-gemini` |
 | **内建**补丁 | 0035 ASoC、0038 mtk-scpsys、0040 mtk-wmt → 随 Image 走 |
 
@@ -27,7 +45,7 @@
 | `gemini-usb-addr` | RNDIS 网卡 `usb0` 的 IPv4 看门狗（`apply`/`status`）：地址平时只在 initramfs 里配一次，USB 重新枚举（拔插线、s2idle 后 fusb301 重探测）后就会丢，丢了主机就 ssh 不进来；由 `gemini-usb-addr.timer` 每 20 s 检查一次，按 eMMC 序列号补回 10.15.19.82 / 10.15.20.83 |
 | `gemini-usb-mac` | 按 eMMC 序列号给 USB RNDIS gadget 派生**每台不同**的 MAC / USB 序列号（`dev_addr=02:0a:<序列号>`、`host_addr=02:0b:<序列号>`），写 `/etc/modprobe.d/10-gemini-usb-gadget.conf` 并加载 `g_ether`；原因：`g_ether.*` 原来写死在 `CONFIG_CMDLINE` 里，两台机器 MAC 相同、宿主机分不清两个 gadget 口。由 `gemini-usb-mac.service`（`basic.target.wants`）在开机早期执行，`gemini-usb-mac status|show` 可查 |
 | `gemini-wifi-mac` | 钉死 WiFi 站地址（固件每次开机给随机 MAC → DHCP 每次发新 IP），由 `gemini-wifi-mac.service` 在 `gemini-wifi.service` 之前执行 |
-| `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单。`gemini-audio` 的路由是**一次 `alsactl restore -f /etc/gemini/audio/route-*.state`**（20-50 ms），不再逐条 `amixer cset`（20+ 个 fork，140-210 ms）；`status` 用一次 `amixer contents` + awk（780 → 73 ms），另有 `verify [auto\|speaker\|headphone]` 读回控件自检 |
+| `gemini-audio` / `gemini-keymap` / `gemini-touchpad-check` / `gemini-powermenu` | 音频/键盘/触摸/电源菜单。`gemini-audio` 的路由是**一次 `alsactl restore -f /etc/gemini/audio/route-*.state`**（20-50 ms），不再逐条 `amixer cset`（20+ 个 fork，140-210 ms）；`status` 用一次 `amixer contents` + awk（780 → 73 ms），另有 `verify [auto\|speaker\|headphone]` 读回控件自检。**路由前后会保住用户音量**：state 文件里带 `Headphone/Lineout Volume` 这类增益控件，本机 sink 走硬件音量，重设后 PipeWire 读成 100%（实测 0.40 → 1.00），所以 `apply_state` 前后用 `wpctl get/set-volume` 接一下；拿不到用户会话就跳过 |
 | `gemini-swapfile` | 兜底 swapfile（默认 4 GiB，优先级 10，低于 zram）：zram 只有 ~1.8 GB 且本身占内存，yay 本地编译 C++ 包时链接阶段会 OOM。首次开机长完 rootfs 后由 `gemini-swapfile.service` 创建并启用；`/etc/gemini/no-swapfile` 关闭，`GEMINI_SWAP_MB` 改大小 |
 | `gemini-rdp` | 开/关 Gemini 上的 RDP 服务端（krdp）：`on` / `off` / `status`（默认）。**默认是关的**：镜像不建 enable 链接、`krdpserverrc` 里 `Autostart=false`，要远程桌面得显式 `sudo gemini-rdp on`；开起来后 Windows mstsc / `xfreerdp3` 能连当前已登录的 KDE 会话；客户端必须关 NLA（krdp 不支持 CredSSP）。⚠️ 本机无防火墙、密码是系统口令（初始 `gemini`），只在可信网络里开 |
 | `gemini-rdp-certgen` | 给 krdp 生成自签 TLS 证书（`~/.local/share/krdpserver/krdp.{crt,key}`，幂等）。krdpserver **自己不会生成**，缺证书会直接退出；由用户单元的 `ExecStartPre=-` 和 `gemini-rdp on` 调用 |
@@ -229,6 +247,7 @@
 | `gemini-display-watch` | 每次 s2idle 唤醒后给显示子系统拍"体检照"（背光/DPMS/连接器/DSI 寄存器/会话状态 + 一张 spectacle 截图），存 `/var/log/gemini-display/`（保留最近 12 次），用于区分"开盖黑屏"是 do_opened 没跑 / 面板没初始化 / 合成器没画；`--now` 立刻拍一次 |
 | `gemini-idle-dim` | 空闲一段时间后把背光关掉（"软熄屏"）：判据是**真实输入事件**（`gemini-input-activity` 读 `/dev/input/event*`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB；logind `IdleHint` 在本机不会清零，2026-11-15 实测会误熄），只写 `/sys/class/backlight`、不动 DRM DPMS（mtk-drm 面板不响应 DPMS 关，会"背光还亮、画面冻住"）；有 `idle` 抑制锁（播放器放视频）时不熄；合盖时让路给 gemini-lid-power。`status`/`once`/`restore`/`loop`；配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），`/etc/gemini/no-idle-dim` 关闭 |
 | `gemini-idle-park` | 熄屏满 `GRACE`（默认 30 s）后把 A53 大簇 + A72（`PARK_CPUS=4-9`）下线，亮屏立刻上线（上游 ixoo 实测 A72 -34.5 mA、A53 大簇 -25.6 mA；暗屏只剩 CPU0 时整机 77-80 mA）。不动的情况：有 PCM 在播（`pcm_running`）、有 RDP 会话（`/proc/net/tcp*` 里 3389 的 ESTABLISHED）、CPU 忙 >20 %、合盖中、背光还亮着。判据/`read_b`/`first_word` 全部走 bash 内建（这台机器 fork 一次 4.6 ms，`sleep` 一次 12 ms，所以用 FIFO + `read -t` 当睡、读 `/proc` 用 `readarray`）；常驻实测 0.13 % 单核。`status`/`once`/`park`/`restore`/`loop`；配置 `/etc/gemini/idle-park.conf`（`PARK_CPUS`/`GRACE`/`POLL`/`MEDIA_SECS`），`/etc/gemini/no-idle-park` 关闭 |
+| `gemini-backlight` | 亮度持久化的唯一入口：`save` 把 `/sys/class/backlight/backlight/brightness` 写进 `/var/lib/gemini/backlight`，`restore` 写回。sysfs 的值不在磁盘上，冷启动必然回到 `max`；`systemd-backlight@` 在这台机上是 static 单元、只被 udev 拉起跑 load，关机时没人 save（实测 `/var/lib/systemd/backlight` 一直是空的），所以自己做了 `gemini-backlight-persist.service`（oneshot：ExecStart restore / ExecStop save）。`save` 有防呆：当前值低于 `max` 的 5% 时不覆盖旧值，免得 `gemini-idle-dim` 熄屏时关机把「几乎全黑」存下来 |
 | `gemini-input-activity` | **C（`tools/device/gemini-input-activity.c`，构建时编译）**：读 `/dev/input/event*` 的真实输入活动：`[秒数]` 等一次输入（0=有/1=超时），`--watch FIFO` 常驻并在有输入时写一个字节，供 `gemini-idle-dim` 立即恢复背光；只统计 `EV_KEY/EV_REL/EV_ABS`，忽略 `EV_SYN/EV_MSC/EV_SW` |
 | `gemini-vdec` | 视频解码走硬件（VDEC，默认）还是软件：`on` = 删掉 modprobe 黑名单 + 加载模块 + bind 平台设备；`off` = unbind + 卸载模块 + 写 `/etc/modprobe.d/50-gemini-vdec.conf` 黑名单（重启也不加载），VA-API 随之没有解码器、ffmpeg/mpv 自动退回软解；`status` 看模式/模块/VA-API/开机是否加载 |
 | `gemini-wifi-watch` | WiFi 看门狗（timer 每 90 s）：网卡在、但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；覆盖"s2idle 返回后驱动 restart 过、扫描能用却永远关联不上"的状态（A 机 2026-11-14 20:37 实测，重载驱动即恢复）。`touch /etc/gemini/no-wifi-watch` 可关 |
@@ -361,6 +380,7 @@ cfg etc/gemini/audio/route-antenna.state
 cfg etc/gemini/audio/route-antenna-nospk.state
 cfg etc/gemini/audio/antenna-off.state
 cfg etc/gemini/audio/route-capture.state
+unit gemini-backlight-persist.service
 unit gemini-idle-dim.service
 unit gemini-md1.service
 unit gemini-idle-park.service
@@ -370,6 +390,7 @@ unit gemini-power-guard.service
 cmd gemini-a72-online
 cmd gemini-audio
 cmd gemini-audio-jack
+cmd gemini-backlight
 cmd gemini-audit
 cmd gemini-battery-headroom
 cmd gemini-capslock-led
