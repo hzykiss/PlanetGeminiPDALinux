@@ -122,11 +122,47 @@ else
 	log "WiFi：没有 ~/.pi/agent/.secrets/wifi 档案，镜像不含 WiFi 密码"
 fi
 
+# 厂商私有件（FM / GNSS / SPM 共 6 个文件）不进仓库：分发权不明，仓库里只留
+# vendor-blobs/README.md 的清单（文件名 + 字节数 + sha256）。
+#
+# 查找顺序（第一个存在的赢）：
+#   1. $VENDOR_BLOBS（显式指定，可指向任何地方，包括另一个仓库）
+#   2. $PROJECT_ROOT/vendor-blobs（约定位置，.gitignore 里排除）
+#   3. 旧的 ~/gemini-fm、~/gemini-gnss、~/gemini-spm（兼容老构建机）
+#
+# 2026-11-22 的教训：这些文件原来只放在构建机家目录，目录一没了，
+# 连续几次重建就悄悄少掉 FM / GNSS 数据面 / SPM 挂起三样功能，直到用户发现
+# FM 不能用才暴露。所以现在有约定位置 + 清单校验 + make status 报缺。
+VENDOR_BLOBS="${VENDOR_BLOBS:-}"
+if [ -z "$VENDOR_BLOBS" ]; then
+	for _vb in "$PROJECT_ROOT/vendor-blobs" "$PWD/vendor-blobs"; do
+		if [ -d "$_vb" ]; then
+			VENDOR_BLOBS="$_vb"
+			break
+		fi
+	done
+fi
+vb_fm=""; vb_gnss=""; vb_spm=""
+if [ -n "$VENDOR_BLOBS" ]; then
+	vb_fm="$VENDOR_BLOBS/fm"
+	vb_gnss="$VENDOR_BLOBS/gnss"
+	vb_spm="$VENDOR_BLOBS/spm"
+	[ -f "$vb_gnss/dsp-image.bin" ] || vb_gnss="$HOME/gemini-gnss"
+	compgen -G "$vb_fm/mt6631_fm_v1_*.bin" >/dev/null 2>&1 || vb_fm="$HOME/gemini-fm"
+	[ -f "$vb_spm/pcm_suspend.bin" ] || vb_spm="$HOME/gemini-spm"
+	log "厂商私有件：$VENDOR_BLOBS（缺失则各自回落到 ~/gemini-*）"
+else
+	vb_fm="$HOME/gemini-fm"
+	vb_gnss="$HOME/gemini-gnss"
+	vb_spm="$HOME/gemini-spm"
+	log "厂商私有件：没有 vendor-blobs/，回落到 ~/gemini-{fm,gnss,spm}"
+fi
+
 GNSS_MOUNT="" GNSS_ENV=""
-if [ -f "$HOME/gemini-gnss/dsp-image.bin" ]; then
-	GNSS_MOUNT="-v $HOME/gemini-gnss:/gnss:ro"
+if [ -f "$vb_gnss/dsp-image.bin" ]; then
+	GNSS_MOUNT="-v $vb_gnss:/gnss:ro"
 	GNSS_ENV="-e GNSS_IMAGE=/gnss/dsp-image.bin"
-	log "GNSS：把 $HOME/gemini-gnss/dsp-image.bin 一起烤进镜像"
+	log "GNSS：把 $vb_gnss/dsp-image.bin 一起烤进镜像"
 	# 内核固件（header + 镜像）在宿主拼，容器里没有 python3。
 	mkdir -p "$PWD/$OUT_DIR"
 	if python3 "$PWD/tools/gnss-dsp-firmware.py" \
@@ -141,18 +177,18 @@ else
 fi
 
 FM_MOUNT="" FM_ENV=""
-if [ -f "$HOME/gemini-fm/mt6631_fm_v1_patch.bin" ] && \
-   [ -f "$HOME/gemini-fm/mt6631_fm_v1_coeff.bin" ]; then
-	FM_MOUNT="-v $HOME/gemini-fm:/fm:ro"
+if [ -f "$vb_fm/mt6631_fm_v1_patch.bin" ] && \
+   [ -f "$vb_fm/mt6631_fm_v1_coeff.bin" ]; then
+	FM_MOUNT="-v $vb_fm:/fm:ro"
 	FM_ENV="-e FM_FIRMWARE_DIR=/fm"
-	log "FM：把 $HOME/gemini-fm 里的 MT6631 补丁/系数固件烤进镜像"
+	log "FM：把 $vb_fm 里的 MT6631 补丁/系数固件烤进镜像"
 else
-	log "FM：宿主没有 ~/gemini-fm 固件，镜像不带 FM 数据面（驱动器会报 -ENOENT）"
+	log "FM：没有找到 MT6631 固件（$vb_fm），镜像不带 FM 数据面（驱动器会报 -ENOENT）"
 fi
 
 # SPM PCM 程序（厂商固件，不进仓库）：mem 挂起要跑 pcm_suspend.bin，另外两张
 # 只给 mt6797-spm 的只读诊断用。容器里没有这些文件，先在宿主拷到 /out。
-SPM_PCM_DIR="${SPM_PCM_DIR:-$HOME/gemini-spm}"
+SPM_PCM_DIR="${SPM_PCM_DIR:-$vb_spm}"
 mkdir -p "$PWD/$OUT_DIR"
 spm_pcm=0
 for f in pcm_suspend.bin pcm_sodi.bin pcm_deepidle.bin; do
