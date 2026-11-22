@@ -1,0 +1,23 @@
+# 缺失固件立刻失败，不要走「用户态固件加载」的 60 秒兜底
+#
+# 背景（2026-11-22 实测，导致关机卡住）：
+#   /dev/radio0 是 mt6797 的 FM 收音机 V4L2 设备。任何进程 open() 它都会进
+#   mt6797_fm_open -> mt6797_fm_download -> request_firmware("mediatek/mt6797/
+#   mt6631_fm_v1_patch.bin")。这份固件是厂商私有文件（docs/FM-CN.md 里有来路和
+#   sha256），不在 linux-firmware 里，也不进仓库，所以镜像里通常没有。
+#
+#   固件缺失时，内核先尝试 direct load（-ENOENT），然后**回落到 userspace helper**，
+#   在 /sys/class/firmware/ 里挂一条请求并等最多 60 秒。这段时间里 open() 的进程
+#   处于 D 状态（uninterruptible），SIGTERM/SIGKILL 都杀不掉。
+#
+#   后果非常具体：开机时 udev 的 60-persistent-v4l.rules 会跑
+#   `v4l_id /dev/radio0` 做持久化命名，于是每次开机都有一个 v4l_id 粘 60 秒；
+#   关机正好撞上它，systemd-shutdown 就会打印 "Waiting for process: ... (v4l_id)"
+#   干等，看起来就是「关机卡很久」。
+#
+#   往 /sys/class/firmware/<name>/loading 写 -1 是内核承认的「中止请求」语义，
+#   立刻释放等待者。一条规则全局生效，比逐个设备打补丁干净。
+#
+# 实测效果：修复前 `v4l_id /dev/radio0` 阻塞 60 s，修复后 0.08 s 且 exit=0。
+# 注意：FM 收音机本身仍然需要那两份固件才能工作；这条规则只是让它别拖住系统。
+SUBSYSTEM=="firmware", ACTION=="add", ATTR{loading}="-1"
