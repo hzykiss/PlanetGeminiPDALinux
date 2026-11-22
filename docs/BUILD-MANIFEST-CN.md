@@ -482,7 +482,8 @@ unit gemini-gnss.service
 ### GPS（CONSYS/BORA DSP）的数据面与托盘图标（2026-11-07）
 
 * `gemini-gnss.service` = `Type=simple` 跑 `/usr/local/bin/gemini-gnssd`；`ConditionPathExists=/dev/gnss0`。
-* **DSP 镜像不在仓库里**（厂商固件）：构建时如果 `~/gemini-gnss/dsp-image.bin`
+* **DSP 镜像随仓库维护**（厂商固件）：放在 `vendor-blobs/gnss/dsp-image.bin`（也认
+  `$GNSS_IMAGE`、`~/gemini-gnss/dsp-image.bin`）；构建时如果
   （或 `$GNSS_IMAGE`）存在且 sha256 = `898a5cca…`（61440 字节），`scripts/rootfs/build.sh`
   会烤进 `/etc/gemini/gnss/dsp-image.bin`；设备上也可以
   `sudo gemini-gnss provision <你的厂商 libmnl.so>` 自己配。

@@ -35,7 +35,7 @@ set_power/transmit/release` 的 lease 模型），那套 API 在本机不存在�
 ## 固件文件怎么来
 
 ```bash
-# 厂商镜像不在仓库里，默认在 ~/gemini-gnss/dsp-image.bin（sha256 898a5cca…）
+# 厂商镜像随仓库维护：vendor-blobs/gnss/dsp-image.bin（sha256 898a5cca…）
 python3 tools/gnss-dsp-firmware.py /tmp/gnss_dsp_6797.bin
 # 构建时 scripts/rootfs/build.sh 会把它装成
 #   /lib/firmware/mediatek/mt6797/gnss_dsp_6797.bin

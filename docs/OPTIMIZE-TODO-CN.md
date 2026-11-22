@@ -2034,7 +2034,7 @@ GNSS 的下一步仍是一次**户外强信号抓包**（第 7 节第 2/4 行）
 - 新增 `patches/kernel/0107-soc-mediatek-add-MT6797-SPM-mem-suspend.patch`
   （上游 0667+0679+0688+0689 合并，`CONFIG_MT6797_SPM_SLEEP=m`）、
   `0108`（`mtk_wdt.suspend_keep_running` 改 0644，测试时能拿 31 s 看门狗当保险）。
-- 固件 `pcm_suspend.bin` 不进仓库：构建时从 `~/gemini-spm/` 取，装到
+- 固件 `pcm_suspend.bin` 随仓库维护（`vendor-blobs/spm/`）：构建时从那里取，装到
   `/lib/firmware/mediatek/mt6797/`（`scripts/60-rootfs.sh` + `scripts/rootfs/build.sh`）。
 - 设备 A（新 boot，`7.2.9-gemini-da921x-lkro`）实测：模块加载成功、
   carveout `0xbfdd0000`、`mem_sleep` 出现 `[deep]`；第一次因为 mtu3 拒绝休眠

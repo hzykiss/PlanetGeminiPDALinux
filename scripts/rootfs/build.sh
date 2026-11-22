@@ -444,7 +444,7 @@ if [ -x "$ROOT/usr/bin/ssh-keygen" ]; then
 fi
 
 # ===========================================================================
-# GNSS 的 DSP 镜像（厂商固件）：仓库里不存，但构建机上有就烤进镜像，
+# GNSS 的 DSP 镜像（厂商固件）：vendor-blobs/gnss/ 里有就烤进镜像，
 # 这样 gemini-gnss 开箱即用。来源：$GNSS_IMAGE 或 ~/gemini-gnss/dsp-image.bin。
 # 校验长度与 sha256，不符就不装（宁可缺，也不要装错图）。
 _gnss_img="${GNSS_IMAGE:-$HOME/gemini-gnss/dsp-image.bin}"
@@ -495,9 +495,10 @@ else
 fi
 
 # ===========================================================================
-# FM 收音机的 MT6631 DSP 补丁与系数（厂商文件，仓库里不存）。linux-firmware 也
+# FM 收音机的 MT6631 DSP 补丁与系数（厂商文件，随仓库维护）。linux-firmware 也
 # 不带它们，所以构建机上有就烤进镜像，radio-mt6797 打开 /dev/radio0 时才加载得到。
-# 来源：$FM_FIRMWARE_DIR 或 ~/gemini-fm。两个文件都按 sha256 校验，不符就不装。
+# 来源：$FM_FIRMWARE_DIR、vendor-blobs/fm 或 ~/gemini-fm。两个文件都按 sha256
+# 校验，不符就不装。
 _fm_dir="${FM_FIRMWARE_DIR:-$HOME/gemini-fm}"
 _fm_ok=0
 if [ -f "$_fm_dir/mt6631_fm_v1_patch.bin" ] && \

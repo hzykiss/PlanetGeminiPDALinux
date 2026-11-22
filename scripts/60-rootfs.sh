@@ -113,7 +113,7 @@ log "building rootfs in arm64 container (DESKTOP=${DESKTOP:-none})"
 stage "arm64 容器：装包 + overlay + 配置 + 打包（qemu，慢）"
 beat_start "rootfs 构建中（arm64 容器）" \
 	'echo "$(ls "$ROOTFS_DIR/var/lib/pacman/local" 2>/dev/null | wc -l) 个包"' 5
-# 厂商 DSP 固件不进仓库（授权问题），构建时从宿主家目录挂进去；没有就跳过。
+# 厂商 DSP 固件随仓库维护（vendor-blobs/），兼容旧的宿主家目录；没有就跳过。
 WIFI_MOUNT=""
 if compgen -G "$HOME/.pi/agent/.secrets/wifi/*.nmconnection" >/dev/null 2>&1; then
 	WIFI_MOUNT="-v $HOME/.pi/agent/.secrets/wifi:/secrets/wifi:ro"
@@ -122,8 +122,8 @@ else
 	log "WiFi：没有 ~/.pi/agent/.secrets/wifi 档案，镜像不含 WiFi 密码"
 fi
 
-# 厂商私有件（FM / GNSS / SPM 共 6 个文件）不进仓库：分发权不明，仓库里只留
-# vendor-blobs/README.md 的清单（文件名 + 字节数 + sha256）。
+# 厂商私有件（FM / GNSS / SPM 共 6 个文件）随仓库维护：二进制放在 vendor-blobs/，
+# 同目录 README.md 是清单（文件名 + 字节数 + sha256）。
 #
 # 查找顺序（第一个存在的赢）：
 #   1. $VENDOR_BLOBS（显式指定，可指向任何地方，包括另一个仓库）
@@ -186,7 +186,7 @@ else
 	log "FM：没有找到 MT6631 固件（$vb_fm），镜像不带 FM 数据面（驱动器会报 -ENOENT）"
 fi
 
-# SPM PCM 程序（厂商固件，不进仓库）：mem 挂起要跑 pcm_suspend.bin，另外两张
+# SPM PCM 程序（厂商固件，vendor-blobs/spm/）：mem 挂起要跑 pcm_suspend.bin，另外两张
 # 只给 mt6797-spm 的只读诊断用。容器里没有这些文件，先在宿主拷到 /out。
 SPM_PCM_DIR="${SPM_PCM_DIR:-$vb_spm}"
 mkdir -p "$PWD/$OUT_DIR"

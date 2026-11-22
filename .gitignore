@@ -27,6 +27,5 @@ tools/gnss-capture/ptrace-dump
 tools/gnss-capture/trig
 tools/gnss-minihost/emu_dsp
 
-# 厂商私有件（FM/GNSS/SPM）：二进制不入库，只提交清单
-vendor-blobs/**
-!vendor-blobs/README.md
+# 厂商私有件（FM/GNSS/SPM）随仓库维护（见 vendor-blobs/README.md）。
+# 凭据类仍然不入库：~/.pi/agent/.secrets/（API key）与 WiFi PSK。

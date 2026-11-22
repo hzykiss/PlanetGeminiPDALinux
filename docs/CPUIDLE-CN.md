@@ -145,7 +145,7 @@ ping 正常（USB gadget 还在应答），SSH 能建连但用户态不再执行
   （`drivers/soc/mediatek/mt6797-spm-sleep.c`，941 行，`CONFIG_MT6797_SPM_SLEEP=m`）
 - `patches/kernel/0108-watchdog-mtk_wdt-let-suspend_keep_running-be-toggled.patch`
   （`suspend_keep_running` 从 0400 改成 0644，测试时可以把 31 s 看门狗当复位保险）
-- 固件：厂商 `pcm_suspend.bin` 不进仓库，构建时从 `~/gemini-spm/` 烤到
+- 固件：厂商 `pcm_suspend.bin` 随仓库维护（`vendor-blobs/spm/`），构建时从那里烤到
   `/lib/firmware/mediatek/mt6797/`（`scripts/60-rootfs.sh` + `scripts/rootfs/build.sh`）。
 - 模块**默认不加载**：`spm_enter()` 要求 MD1/C2K/CONNSYS 都断电，必须先停射频。
 

@@ -24,9 +24,10 @@ co-clock，而公共上电已经带起 VCN28）。
 `patches/config/gemini-arch-linux-gemini.fragment` 里打开
 `CONFIG_MEDIA_RADIO_SUPPORT=y`、`CONFIG_RADIO_MT6797=m`。
 
-## 固件（不进仓库）
+## 固件（随仓库维护）
 
-厂商文件，linux-firmware 不带，仓库也不存（分发权不明）：
+厂商文件，linux-firmware 不带。2026-11-23 起随仓库一起维护，放在
+`vendor-blobs/fm/`，清单与 sha256 见 `vendor-blobs/README.md`：
 
 | 文件 | 大小 | sha256 |
 | --- | --- | --- |
