@@ -1,10 +1,13 @@
 // ============================================================
-//  niri 配置 —— Catppuccin Mocha 主题（Gemini PDA / MT6797 版）
+//  niri 配置 —— "Gemini Night" / Catppuccin Mocha（Gemini PDA / MT6797 版）
 //  移植自 Sunniwell Z96A（RK3568）的 niri 配置，按本机硬件调整：
 //   * 面板是 DSI-1，原生竖屏 1080x2160，transform 90 转成 2160x1080
 //   * MT6797 没有 VPU，删除 v4l2_request 的 VA-API 设置（软解更快）
 //   * 没有 DMS（AUR 包），锁屏/通知/壁纸改用 swaylock/mako/swaybg
-//  性能裁剪：动画关闭、无窗口阴影、无模糊、圆角半径 8
+//  性能裁剪（Mali-G52 + kms_swrast 软件合成）：动画关闭、无窗口阴影、无模糊；
+//  圆角 12、聚焦环渐变、浮动小工具都由合成器直接画，不额外增加每帧开销。
+//  视觉伙伴：waybar/style.css（浮岛顶栏）、kitty/（终端）、mako（通知）、
+//  fuzzel（启动器）、swaylock（锁屏）、gtk-3.0 / gtk-4.0（应用配色）
 //  完整文档：https://niri-wm.github.io/niri/
 // ============================================================
 
@@ -26,7 +29,9 @@ input {
 
     touchpad {
         tap
-        dwt
+        // 不要 dwt（disable-while-typing）：这台机器没有真正的触摸板，
+        // 相对鼠标模式下的 "Touchpad Emulator" 是 uinput 造的虚拟设备，
+        // 打字时把它禁掉只会让指针在输入过程中突然失灵。
         drag-lock
         natural-scroll
     }
@@ -49,7 +54,7 @@ output "DSI-1" {
 }
 
 layout {
-    gaps 8
+    gaps 10
     center-focused-column "never"
 
     preset-column-widths {
@@ -60,19 +65,25 @@ layout {
 
     default-column-width { proportion 0.5; }
 
-    // Catppuccin Mocha：淡紫色聚焦环，无边框、无阴影（省 GPU）
+    // 「星海」：焦点环用琥珀 → 珊瑚的暖色渐变（和壁纸地平线的落日辉光同色系），
+    // 无边框、无阴影（kms_swrast 上最省）
     focus-ring {
         width 3
-        active-color "#b4befe"
-        inactive-color "#313244"
+        active-color "#ffb26b"
+        active-gradient from="#ffb26b" to="#ff7f50" angle=45
+        inactive-color "#242a42"
+    }
+
+    // 顶部标签栏（窗口多时出现）也跟着换成琥珀色
+    tab-indicator {
+        active-color "#ffb26b"
+        inactive-color "#242a42"
+        urgent-color "#ff7b9c"
     }
 
     border {
         off
     }
-
-    // 圆角是 Catppuccin 风格的关键，clip-to-geometry 会略微增加 GPU 合成成本
-    // 若觉得卡顿，把下面这条 window-rule 整段删掉即可
 }
 
 // 让客户端尽量不用自己的客户端装饰（CSD 标题栏）：
@@ -84,12 +95,24 @@ prefer-no-csd
 
 // 所有窗口统一圆角
 window-rule {
-    geometry-corner-radius 8
+    geometry-corner-radius 12
     clip-to-geometry true
     // 关键：niri 默认会把 border / focus-ring 画成窗口背后的「实心矩形」，
     // 半透明窗口（如 kitty/foot）就会透出这块纯色而不是壁纸。
     // 设为 false 后只画窗口四周的环，透明窗口才能真正透出壁纸。
     draw-border-with-background false
+}
+
+// 设置类小窗口默认浮动（否则会被铺成一列，改完还得手动挪）
+window-rule {
+    match app-id=r#"^(pavucontrol|nm-connection-editor|blueman-manager|fcitx5-configtool|xdg-desktop-portal-gtk)$"#
+    open-floating true
+}
+
+// 终端轻微透明，让壁纸透出来（kms_swrast 下 alpha 混合代价可忽略，实测无掉帧）
+window-rule {
+    match app-id=r#"^(kitty|foot)$"#
+    opacity 0.97
 }
 
 // 动画全部关闭：Mali-G52 上最省 CPU/GPU 的一项
@@ -106,27 +129,62 @@ screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 // ============ 开机自启 ============
 // 顶栏 / 壁纸 / 通知
 spawn-at-startup "waybar"
-spawn-at-startup "swaybg" "-i" "/home/gemini/Pictures/wallpapers/catppuccin-mocha.png" "-m" "fill"
+// 壁纸：2160x1080 Catppuccin Mocha 极光（rootfs/desktop-configs/wallpapers/gemini-niri.png）
+spawn-at-startup "swaybg" "-i" "/home/gemini/Pictures/wallpapers/gemini-cosmos.png" "-m" "fill"
 spawn-at-startup "fcitx5" "-d"
+// GTK4/libadwaita 不吃 gtk.css，暗色 + 琥珀强调色只能通过 gsettings 下发。
+// gtk-theme 必须显式设成 adw-gtk3-dark：GTK4 的 GtkSettings 后端是 gsettings，
+// 它的默认值 Adwaita 会压过 ~/.config/gtk-4.0/settings.ini，pavucontrol 这类
+// 非 libadwaita 的 GTK4 应用就会白得刺眼（2026-11-22 实测）。
+spawn-sh-at-startup "gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'"
+spawn-sh-at-startup "gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3-dark'"
+spawn-sh-at-startup "gsettings set org.gnome.desktop.interface icon-theme 'Papirus-Dark'"
+spawn-sh-at-startup "gsettings set org.gnome.desktop.interface accent-color 'orange'"
 spawn-at-startup "mako"
 spawn-at-startup "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"
 spawn-sh-at-startup "cliphist wipe; wl-paste --type text --watch cliphist store"
 spawn-sh-at-startup "wl-paste --type image --watch cliphist store"
-// 空闲管理：5 分钟锁屏。（原来看 7 分钟 `power-off-monitors`；这台机器的 DSI 面板
-// 不响应 DPMS 关、背光也不灭，关屏后屏幕停在最后一帧，看起来像死机，所以去掉。）
+// 空闲管理：5 分钟锁屏（配色在 ~/.config/swaylock/config）。
+// 原来看 7 分钟 `power-off-monitors`；这台机器的 DSI 面板不响应 DPMS 关、背光也不灭，
+// 关屏后屏幕停在最后一帧，看起来像死机，所以去掉。
 spawn-at-startup "swayidle" "-w" \
-    "timeout" "300" "swaylock -f -c 1e1e2e"
+    "timeout" "300" "swaylock -f"
 
+// ============ 快捷键 ============
+//
+// 为什么不是 niri 默认的 Mod（Super）体系：
+//   Gemini 的键盘上**没有 Super/Win 键**。唯一上报 KEY_LEFTMETA 的是 Fn 键，
+//   而它已经被 keyd 拿去当符号层（/etc/keyd/default.conf 的 [main]
+//   leftmeta = layer(fn)），合成器根本收不到 Super。所以默认的 Mod+T /
+//   Mod+方向键在这台机器上**一个都按不出来**。
+//
+//   这里整套改成 Ctrl+Alt+…：
+//     * Ctrl / Alt 都是物理键，keyd 不碰；
+//     * 两键都在键盘左下/右侧，单手能压住，剩下的手指去按字母/方向键；
+//     * Ctrl+Alt+数字 在 Wayland 下不会和 VT 切换（那是 Ctrl+Alt+F1…F12）冲突。
+//   Fn 层原有的媒体键（音量/亮度/播放/Fn+R 截图）保持不变，niri 仍然认
+//   XF86Audio*/XF86MonBrightness* 那几条。
+//
+//   以后接 USB/蓝牙键盘（有真 Super 键）想用默认那套，把下面的 Ctrl+Alt
+//   前缀换成 Mod 即可，动词不用改。
 binds {
-    Mod+Shift+Slash { show-hotkey-overlay; }
+    Ctrl+Alt+Slash hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
 
-    // 终端：kitty 支持输入法（foot 不支持中文输入）
-    Mod+T hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
-    Mod+Shift+T hotkey-overlay-title="终端 (foot 轻量)" { spawn "foot"; }
-    Mod+D hotkey-overlay-title="应用启动器 (fuzzel)" { spawn "fuzzel"; }
-    Mod+E hotkey-overlay-title="文件管理器 (yazi)" { spawn "foot" "-e" "yazi"; }
-    Mod+Shift+L hotkey-overlay-title="锁屏 (swaylock)" { spawn "swaylock" "-f" "-c" "1e1e2e"; }
+    // ---- 启动 ----
+    Ctrl+Alt+Return   hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
+    Ctrl+Alt+T        hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
+    Ctrl+Alt+Shift+T  hotkey-overlay-title="终端 (foot 轻量)" { spawn "foot"; }
+    Ctrl+Alt+D        hotkey-overlay-title="应用启动器 (fuzzel)" { spawn "fuzzel"; }
+    Ctrl+Alt+E        hotkey-overlay-title="文件管理器 (yazi)" { spawn "foot" "-e" "yazi"; }
+    Ctrl+Alt+Shift+L  hotkey-overlay-title="锁屏 (swaylock)" { spawn "swaylock" "-f"; }
 
+    // ---- 会话 ----
+    Ctrl+Alt+O repeat=false hotkey-overlay-title="总览 (overview)" { toggle-overview; }
+    Ctrl+Alt+Q repeat=false hotkey-overlay-title="关闭窗口" { close-window; }
+    Ctrl+Alt+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
+    Ctrl+Alt+Shift+E { quit; }
+
+    // ---- 媒体 / 亮度（Fn+Q/W/E、Fn+C/V、Fn+B/N 由 keyd 直接发 XF86 键） ----
     XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05+ -l 1.0"; }
     XF86AudioLowerVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05-"; }
     XF86AudioMute        allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
@@ -138,109 +196,91 @@ binds {
     XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+5%"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "5%-"; }
 
-    Mod+O repeat=false { toggle-overview; }
-    Mod+Q repeat=false { close-window; }
+    // ---- 焦点：方向键（物理方向键在右下，Ctrl+Alt+方向 双手可完成） ----
+    Ctrl+Alt+Left  { focus-column-left; }
+    Ctrl+Alt+Down  { focus-window-down; }
+    Ctrl+Alt+Up    { focus-window-up; }
+    Ctrl+Alt+Right { focus-column-right; }
 
-    Mod+Left  { focus-column-left; }
-    Mod+Down  { focus-window-down; }
-    Mod+Up    { focus-window-up; }
-    Mod+Right { focus-column-right; }
-    Mod+H     { focus-column-left; }
-    Mod+J     { focus-window-down; }
-    Mod+K     { focus-window-up; }
-    Mod+L     { focus-column-right; }
+    // ---- 移动窗口 / 列 ----
+    Ctrl+Alt+Shift+Left  { move-column-left; }
+    Ctrl+Alt+Shift+Down  { move-window-down; }
+    Ctrl+Alt+Shift+Up    { move-window-up; }
+    Ctrl+Alt+Shift+Right { move-column-right; }
 
-    Mod+Ctrl+Left  { move-column-left; }
-    Mod+Ctrl+Down  { move-window-down; }
-    Mod+Ctrl+Up    { move-window-up; }
-    Mod+Ctrl+Right { move-column-right; }
-    Mod+Ctrl+H     { move-column-left; }
-    Mod+Ctrl+J     { move-window-down; }
-    Mod+Ctrl+K     { move-window-up; }
-    Mod+Ctrl+L     { move-column-right; }
+    // hjkl 别名：给外接键盘用（Gemini 上 j/k/l 的 Fn 层被符号占了，但
+    // Ctrl+Alt+j 是普通层，物理照样能按 —— 当作方向键的替代）
+    Ctrl+Alt+H { focus-column-left; }
+    Ctrl+Alt+J { focus-window-down; }
+    Ctrl+Alt+K { focus-window-up; }
+    Ctrl+Alt+L { focus-column-right; }
+    Ctrl+Alt+Shift+H { move-column-left; }
+    Ctrl+Alt+Shift+J { move-window-down; }
+    Ctrl+Alt+Shift+K { move-window-up; }
 
-    Mod+Home { focus-column-first; }
-    Mod+End  { focus-column-last; }
-    Mod+Ctrl+Home { move-column-to-first; }
-    Mod+Ctrl+End  { move-column-to-last; }
+    // ---- 工作区：Ctrl+Alt+数字 直达，Ctrl+Alt+Tab 顺序切 ----
+    Ctrl+Alt+1 { focus-workspace 1; }
+    Ctrl+Alt+2 { focus-workspace 2; }
+    Ctrl+Alt+3 { focus-workspace 3; }
+    Ctrl+Alt+4 { focus-workspace 4; }
+    Ctrl+Alt+5 { focus-workspace 5; }
+    Ctrl+Alt+6 { focus-workspace 6; }
+    Ctrl+Alt+7 { focus-workspace 7; }
+    Ctrl+Alt+8 { focus-workspace 8; }
+    Ctrl+Alt+9 { focus-workspace 9; }
+    Ctrl+Alt+0 { focus-workspace 10; }
 
-    Mod+Shift+Left  { focus-monitor-left; }
-    Mod+Shift+Down  { focus-monitor-down; }
-    Mod+Shift+Up    { focus-monitor-up; }
-    Mod+Shift+Right { focus-monitor-right; }
+    Ctrl+Alt+Shift+1 { move-column-to-workspace 1; }
+    Ctrl+Alt+Shift+2 { move-column-to-workspace 2; }
+    Ctrl+Alt+Shift+3 { move-column-to-workspace 3; }
+    Ctrl+Alt+Shift+4 { move-column-to-workspace 4; }
+    Ctrl+Alt+Shift+5 { move-column-to-workspace 5; }
+    Ctrl+Alt+Shift+6 { move-column-to-workspace 6; }
+    Ctrl+Alt+Shift+7 { move-column-to-workspace 7; }
+    Ctrl+Alt+Shift+8 { move-column-to-workspace 8; }
+    Ctrl+Alt+Shift+9 { move-column-to-workspace 9; }
 
-    Mod+Page_Down { focus-workspace-down; }
-    Mod+Page_Up   { focus-workspace-up; }
-    Mod+U         { focus-workspace-down; }
-    Mod+I         { focus-workspace-up; }
-    Mod+Ctrl+Page_Down { move-column-to-workspace-down; }
-    Mod+Ctrl+Page_Up   { move-column-to-workspace-up; }
-    Mod+Ctrl+U         { move-column-to-workspace-down; }
-    Mod+Ctrl+I         { move-column-to-workspace-up; }
+    Ctrl+Alt+Tab       { focus-workspace-down; }
+    Ctrl+Alt+Shift+Tab { focus-workspace-up; }
 
-    Mod+Shift+Page_Down { move-workspace-down; }
-    Mod+Shift+Page_Up   { move-workspace-up; }
+    // ---- 滚轮（接鼠标时可用） ----
+    Ctrl+Alt+WheelScrollDown      cooldown-ms=150 { focus-workspace-down; }
+    Ctrl+Alt+WheelScrollUp        cooldown-ms=150 { focus-workspace-up; }
+    Ctrl+Alt+Shift+WheelScrollDown cooldown-ms=150 { move-column-to-workspace-down; }
+    Ctrl+Alt+Shift+WheelScrollUp   cooldown-ms=150 { move-column-to-workspace-up; }
+    Ctrl+Alt+WheelScrollRight      { focus-column-right; }
+    Ctrl+Alt+WheelScrollLeft       { focus-column-left; }
+    Ctrl+Alt+Shift+WheelScrollRight { move-column-right; }
+    Ctrl+Alt+Shift+WheelScrollLeft  { move-column-left; }
 
-    Mod+WheelScrollDown      cooldown-ms=150 { focus-workspace-down; }
-    Mod+WheelScrollUp        cooldown-ms=150 { focus-workspace-up; }
-    Mod+Ctrl+WheelScrollDown cooldown-ms=150 { move-column-to-workspace-down; }
-    Mod+Ctrl+WheelScrollUp   cooldown-ms=150 { move-column-to-workspace-up; }
-    Mod+WheelScrollRight      { focus-column-right; }
-    Mod+WheelScrollLeft       { focus-column-left; }
-    Mod+Ctrl+WheelScrollRight { move-column-right; }
-    Mod+Ctrl+WheelScrollLeft  { move-column-left; }
+    // ---- 列 / 窗口布局 ----
+    // 下面几个键要看清（symbols/gemini 实测）：<AB08>=[slash, comma]，<AB09>=[period,
+    // question]，也就是说 `,` 必须带 Shift、`.` 不用；`-` `=` `[` `]` 不在主层，得走
+    // keyd 的 Fn 层（Fn+O / Fn+P / Fn+7 / Fn+8）。所以带逗号那条要用 Shift+Comma。
+    Ctrl+Alt+BracketLeft  { consume-or-expel-window-left; }
+    Ctrl+Alt+BracketRight { consume-or-expel-window-right; }
+    Ctrl+Alt+Shift+Comma  { consume-window-into-column; }
+    Ctrl+Alt+Period       { expel-window-from-column; }
 
-    Mod+1 { focus-workspace 1; }
-    Mod+2 { focus-workspace 2; }
-    Mod+3 { focus-workspace 3; }
-    Mod+4 { focus-workspace 4; }
-    Mod+5 { focus-workspace 5; }
-    Mod+6 { focus-workspace 6; }
-    Mod+7 { focus-workspace 7; }
-    Mod+8 { focus-workspace 8; }
-    Mod+9 { focus-workspace 9; }
-    Mod+Ctrl+1 { move-column-to-workspace 1; }
-    Mod+Ctrl+2 { move-column-to-workspace 2; }
-    Mod+Ctrl+3 { move-column-to-workspace 3; }
-    Mod+Ctrl+4 { move-column-to-workspace 4; }
-    Mod+Ctrl+5 { move-column-to-workspace 5; }
-    Mod+Ctrl+6 { move-column-to-workspace 6; }
-    Mod+Ctrl+7 { move-column-to-workspace 7; }
-    Mod+Ctrl+8 { move-column-to-workspace 8; }
-    Mod+Ctrl+9 { move-column-to-workspace 9; }
+    Ctrl+Alt+R       { switch-preset-column-width; }
+    Ctrl+Alt+Shift+R { switch-preset-column-width-back; }
+    Ctrl+Alt+F       { maximize-column; }
+    Ctrl+Alt+Shift+F { fullscreen-window; }
+    Ctrl+Alt+M       { maximize-window-to-edges; }
+    Ctrl+Alt+C       { center-column; }
+    Ctrl+Alt+Shift+C { center-visible-columns; }
 
-    Mod+BracketLeft  { consume-or-expel-window-left; }
-    Mod+BracketRight { consume-or-expel-window-right; }
-    Mod+Comma  { consume-window-into-column; }
-    Mod+Period { expel-window-from-column; }
+    Ctrl+Alt+Minus { set-column-width "-10%"; }
+    Ctrl+Alt+Equal { set-column-width "+10%"; }
+    Ctrl+Alt+Shift+Minus { set-window-height "-10%"; }
+    Ctrl+Alt+Shift+Equal { set-window-height "+10%"; }
 
-    Mod+R { switch-preset-column-width; }
-    Mod+Shift+R { switch-preset-column-width-back; }
-    Mod+Ctrl+Shift+R { switch-preset-window-height; }
-    Mod+Ctrl+R { reset-window-height; }
+    Ctrl+Alt+V       { toggle-window-floating; }
+    Ctrl+Alt+Shift+V { switch-focus-between-floating-and-tiling; }
+    Ctrl+Alt+W       { toggle-column-tabbed-display; }
 
-    Mod+F { maximize-column; }
-    Mod+Shift+F { fullscreen-window; }
-    Mod+M { maximize-window-to-edges; }
-    Mod+Ctrl+F { expand-column-to-available-width; }
-    Mod+C { center-column; }
-    Mod+Ctrl+C { center-visible-columns; }
-
-    Mod+Minus { set-column-width "-10%"; }
-    Mod+Equal { set-column-width "+10%"; }
-    Mod+Shift+Minus { set-window-height "-10%"; }
-    Mod+Shift+Equal { set-window-height "+10%"; }
-
-    Mod+V       { toggle-window-floating; }
-    Mod+Shift+V { switch-focus-between-floating-and-tiling; }
-    Mod+W       { toggle-column-tabbed-display; }
-
+    // 外接键盘（有 Print 键时）的截图，Fn+R 走 keyd→gemini-screenshot
     Print { screenshot; }
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
-
-    Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
-    Mod+Shift+E { quit; }
-    Ctrl+Alt+Delete { quit; }
-    Mod+Shift+P { power-off-monitors; }
 }

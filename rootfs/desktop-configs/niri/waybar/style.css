@@ -1,111 +1,150 @@
-/* Catppuccin Mocha — waybar
-   配色：base 1e1e2e / mantle 181825 / surface0 313244 / lavender b4befe
-   为省 CPU：只保留纯色与圆角，无渐变、无阴影、无动画 */
+/* ============================================================
+   waybar —— 「星海」双胶囊顶栏
+   ink #070a18 / 胶囊 rgba(8,11,26,.66) / 边框 rgba(255,255,255,.075)
+   text #e6ebfb · dim #929ab8 · amber #ffb26b · deep #ff9a4d
+   性能：纯色 + 圆角 + 1px 边框，无阴影、无渐变、无动画（kms_swrast）
+   ============================================================ */
 
 * {
   font-family: "JetBrainsMono Nerd Font", "Symbols Nerd Font", "Noto Sans CJK SC", sans-serif;
   font-size: 13px;
+  font-weight: 500;
   min-height: 0;
+  border: none;
 }
 
 window#waybar {
-  background: alpha(#1e1e2e, 0.94);
-  color: #cdd6f4;
-  border-radius: 10px;
-  border: 1px solid #313244;
+  background: transparent;
+  color: #e6ebfb;
 }
 
 tooltip {
-  background: #1e1e2e;
-  border: 1px solid #45475a;
-  border-radius: 8px;
+  background: rgba(7, 10, 24, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  padding: 4px 6px;
 }
 tooltip label {
-  color: #cdd6f4;
+  color: #e6ebfb;
 }
 
-/* 工作区 */
+/* ---------- 三块胶囊浮岛 ----------
+   注意选择器：group 的 CSS id 是「斜杠后面那段」，不是 #group-xxx
+   （官方文档：group/hardware -> #hardware）。写成 #group-left 会静默不生效。 */
+#left,
+#center,
+#right {
+  background: rgba(11, 16, 36, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 999px;
+  margin: 4px 0;
+  padding: 0 6px;
+}
+
+/* ---------- 左岛 ---------- */
+#custom-launcher {
+  padding: 0 8px 0 6px;
+  color: #ffb26b;
+  font-size: 15px;
+}
+#custom-launcher:hover {
+  color: #ffd0a0;
+}
+
+#window {
+  padding: 0 10px 0 2px;
+  color: #929ab8;
+  font-style: italic;
+  font-weight: 400;
+}
+window#waybar.empty #window {
+  padding: 0;
+}
+
+/* ---------- 工作区：胶囊点 ---------- */
 #workspaces {
-  margin: 4px 6px;
-  padding: 0 4px;
-  background: #181825;
-  border-radius: 8px;
+  padding: 0 2px;
 }
 #workspaces button {
-  padding: 0 8px;
+  min-width: 20px;
+  padding: 0 6px;
   margin: 3px 2px;
-  color: #6c7086;
+  border-radius: 999px;
+  color: #8d95b6;
   background: transparent;
-  border-radius: 6px;
-  border: none;
-  min-width: 14px;
+}
+#workspaces button:hover {
+  color: #e6ebfb;
+  background: rgba(255, 255, 255, 0.08);
 }
 #workspaces button.focused,
 #workspaces button.active {
-  color: #1e1e2e;
-  background: #b4befe;
-  font-weight: bold;
+  color: #14100a;
+  background: #ffb26b;
+  font-weight: 700;
 }
 #workspaces button.urgent {
-  color: #1e1e2e;
-  background: #f38ba8;
+  color: #14100a;
+  background: #ff7b9c;
 }
 
-/* 标题 */
-#window {
-  padding: 0 10px;
-  color: #bac2de;
-  font-style: italic;
-}
-
-/* 居中时钟 */
-#clock {
-  padding: 0 14px;
-  color: #b4befe;
-  font-weight: bold;
-  letter-spacing: 1px;
-}
-
-/* 右侧模块 */
+/* ---------- 右岛状态区 ---------- */
 #tray,
-#network,
-#pulseaudio,
 #cpu,
 #memory,
-#battery,
-#custom-power {
-  padding: 0 10px;
-  margin: 4px 0;
-  background: #181825;
-  border-radius: 8px;
-  color: #cdd6f4;
+#pulseaudio,
+#network,
+#battery {
+  padding: 0 7px;
+  color: #a8b0cc;
 }
 
-#network          { color: #89b4fa; }
-#pulseaudio       { color: #cba6f7; }
-#pulseaudio.muted { color: #6c7086; }
-#cpu              { color: #a6e3a1; }
-#memory           { color: #f9e2af; }
-#battery          { color: #94e2d5; }
-#battery.charging { color: #a6e3a1; }
-#battery.warning  { color: #fab387; }
-#battery.critical {
-  color: #f38ba8;
-  animation: none;
+#tray {
+  padding: 0 6px 0 2px;
 }
-
-/* 右上角电源按钮 */
-#custom-power {
-  color: #f38ba8;
-  font-size: 16px;
-  padding: 0 12px;
-}
-#custom-power:hover {
-  background: #f38ba8;
-  color: #1e1e2e;
-}
-
 #tray > .passive { -gtk-icon-effect: dim; }
 #tray > .needs-attention { -gtk-icon-effect: highlight; }
 
-#network.disconnected { color: #f38ba8; }
+#cpu    { color: #8f97b6; }
+#memory { color: #8f97b6; }
+
+#pulseaudio          { color: #b39bff; }
+#pulseaudio.muted    { color: #6d7595; }
+
+#network             { color: #7fd4ff; }
+#network.disconnected { color: #ff7b9c; }
+
+#battery             { color: #cdd5ee; }
+#battery.charging,
+#battery.plugged     { color: #9be8c0; }
+#battery.warning     { color: #ffb26b; }
+#battery.critical {
+  color: #14100a;
+  background: #ff7b9c;
+  border-radius: 999px;
+  animation: none;
+}
+
+/* ---------- 中岛：时钟独占一块 ----------
+   参考图里时钟是中间一颗小胶囊，不再跟状态图标挤在右岛。 */
+#clock {
+  margin: 0;
+  padding: 0 12px;
+  border: none;
+  color: #f2f5ff;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+}
+
+/* ---------- 电源：琥珀实心圆 ---------- */
+#custom-power {
+  margin: 4px 2px 4px 4px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #ff9a4d;
+  color: #14100a;
+  font-size: 14px;
+}
+#custom-power:hover {
+  background: #ffb26b;
+}

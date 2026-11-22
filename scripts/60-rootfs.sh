@@ -27,6 +27,13 @@ KVER="$(cat "$OUT_DIR/kernel-release.txt" 2>/dev/null || kernel_version)"
 mkdir -p "$ROOTFS_DIR"
 OVERLAY_DIR="${OVERLAY_DIR:-rootfs/overlay}"
 
+# Windows 上检出仓库（core.symlinks=false，drvfs 无 metadata）会把 50 个符号链接
+# 写成文本文件、把每个文件报成 0777。容器里 `cp -a /overlay/.` 照原样搬进镜像后：
+# systemd 认为所有 gemini-* 单元是 disabled（触摸板模拟、USB gadget 全部不启动），
+# sudo 又因为 /etc/sudoers.d/10-wheel 是 0777 而忽略它。构建前统一修一次。
+bash "$PWD/tools/fix-overlay-fidelity.sh" --quiet \
+	"$OVERLAY_DIR" rootfs/desktop-configs || die "overlay 权限/符号链接修复失败"
+
 # 桌面相关的差异都在 scripts/rootfs/desktops/<DESKTOP>.sh 里；build.sh 只放
 # "所有镜像共用"的流程。DESKTOP=none 时不装图形栈。
 [ -f "scripts/rootfs/desktops/${DESKTOP:-none}.sh" ] || \

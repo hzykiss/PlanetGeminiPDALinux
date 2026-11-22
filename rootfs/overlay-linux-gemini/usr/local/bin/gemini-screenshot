@@ -22,6 +22,23 @@ fi
 # wlroots fallback (grim).
 uid=$(id -u "$user" 2>/dev/null) || exit 1
 home=$(getent passwd "$user" | cut -d: -f6)
+
+# niri: use its own screenshot action -- it writes to the configured
+# screenshot-path (~/Pictures/Screenshots/Screenshot from ....png), which is
+# where the user expects Fn+R to land.
+# `niri msg` does NOT derive the IPC socket from WAYLAND_DISPLAY: the socket is
+# named niri.<wayland-display>.<pid>.sock, so derive from WAYLAND_DISPLAY gives
+# "error connecting to the niri socket" (measured 2026-11-22).  Glob it instead
+# and hand it over as NIRI_SOCKET.  screenshot-screen = full screen (the plain
+# `screenshot` action opens the interactive region picker).
+for sock in /run/user/"$uid"/niri.*.sock; do
+	[ -S "$sock" ] || continue
+	if runuser -u "$user" -- env XDG_RUNTIME_DIR=/run/user/"$uid" \
+		NIRI_SOCKET="$sock" niri msg action screenshot-screen >/dev/null 2>&1; then
+		exit 0
+	fi
+done
+
 out="$home/screenshot-$(date +%Y%m%d-%H%M%S).png"
 for sock in /run/user/"$uid"/wayland-[0-9]*; do
 	case "$sock" in *.lock) continue ;; esac

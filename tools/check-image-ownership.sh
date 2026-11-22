@@ -62,11 +62,35 @@ check /usr/bin/mount.cifs 0 0 6755
 check /usr/lib/utempter/utempter 0 0 2711
 check /etc/shadow 0 0 600
 check /etc/passwd 0 0 644
+# 2026-11-22：在 Windows 上检出仓库（core.symlinks=false）会把这些软链接变成
+# "内容就是目标路径"的普通文件，镜像里于是没有 /etc/localtime 链接、也没有任何
+# systemd enable 关系；drvfs 的 0777 还会让 sudo 直接忽略 sudoers.d。两条都查。
+check /etc/sudoers.d/10-wheel 0 0 440
+
+link_check() { # link_check <path>
+	local p=$1
+	if [ -z "$(stat_of "$p")" ]; then
+		echo "[image-check] 缺链接 $p" >&2
+		fail=1
+		return
+	fi
+	if ! debugfs -R "stat $p" "$IMG" 2>/dev/null | grep -q 'Type: symlink'; then
+		echo "[image-check] $p 应为符号链接（现在是普通文本文件：Windows 检出丢了链接）" >&2
+		echo "[image-check] 修复：bash tools/fix-overlay-fidelity.sh rootfs/overlay-linux-gemini 后重新构建" >&2
+		fail=1
+	fi
+}
+link_check /etc/localtime
+link_check /etc/systemd/system/multi-user.target.wants/gemini-touchpad.service
+link_check /etc/systemd/system/multi-user.target.wants/gemini-config-apply.service
+link_check /etc/systemd/system/getty.target.wants/getty@tty1.service
+link_check /etc/systemd/system/basic.target.wants/gemini-usb-mac.service
 
 if [ "$fail" -ne 0 ]; then
-	echo "[image-check] $IMG 不能用：属主/setuid 不对，刷上去会 sshd 起不来（黑屏只剩鼠标）" >&2
+	echo "[image-check] $IMG 不能用：属主/setuid/链接不对，刷上去会 sshd 起不来或服务全 disabled" >&2
 	echo "[image-check] 修复：sudo tools/fix-rootfs-ownership.sh <rootfs-dir> 后重新打包" >&2
+	echo "[image-check]       bash tools/fix-overlay-fidelity.sh <overlay-dir>（Windows 检出丢的符号链接与权限）" >&2
 	exit 1
 fi
-echo "[image-check] $IMG 属主与 setuid 位正常"
+echo "[image-check] $IMG 属主、setuid、sudoers 与 systemd 链接正常"
 exit 0

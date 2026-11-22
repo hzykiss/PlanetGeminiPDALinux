@@ -1,0 +1,126 @@
+/* ============================================================
+   GTK4 用户样式 —— 覆盖 Adwaita 的命名色，做出「星海」暗色 + 琥珀强调
+   为什么需要它：adw-gtk3 / adw-gtk3-dark 只是 **GTK3** 主题，GTK4 完全不吃
+   gtk-theme-name。GTK4 应用（pavucontrol 6.x 就是 gtkmm-4.0 编的）在没有
+   libadwaita 的情况下只会回落到内置 Adwaita 亮色，白得刺眼（2026-11-22 实测）。
+   GTK4 一定会加载 ~/.config/gtk-4.0/gtk.css，所以在这里重新定义命名色最稳。
+   颜色：bg #0b1022 / surface #111834 / fg #e6ebfb / accent #ff9a4d
+   ============================================================ */
+
+@define-color window_bg_color #0b1022;
+@define-color window_fg_color #e6ebfb;
+@define-color view_bg_color #0d1226;
+@define-color view_fg_color #e6ebfb;
+@define-color headerbar_bg_color #111834;
+@define-color headerbar_fg_color #e6ebfb;
+@define-color headerbar_border_color rgba(255, 255, 255, 0.08);
+@define-color headerbar_backdrop_color #0d1226;
+@define-color headerbar_shade_color rgba(0, 0, 0, 0.36);
+@define-color sidebar_bg_color #0d1226;
+@define-color sidebar_fg_color #e6ebfb;
+@define-color sidebar_backdrop_color #0b1022;
+@define-color card_bg_color #151d3d;
+@define-color card_fg_color #e6ebfb;
+@define-color dialog_bg_color #111834;
+@define-color dialog_fg_color #e6ebfb;
+@define-color popover_bg_color #151d3d;
+@define-color popover_fg_color #e6ebfb;
+@define-color accent_bg_color #ff9a4d;
+@define-color accent_fg_color #14100a;
+@define-color accent_color #ffb26b;
+@define-color destructive_bg_color #ff7b9c;
+@define-color destructive_fg_color #14100a;
+@define-color destructive_color #ff7b9c;
+@define-color success_color #9be8c0;
+@define-color warning_color #ffd9a0;
+@define-color error_color #ff7b9c;
+@define-color theme_bg_color #0b1022;
+@define-color theme_fg_color #e6ebfb;
+@define-color theme_base_color #0d1226;
+@define-color theme_text_color #e6ebfb;
+@define-color borders rgba(255, 255, 255, 0.10);
+
+/* 兜底：有些应用直接画 window / view，不走命名色。
+   注意权重：Adwaita 用 `window.background`（元素+类，0-1-1），只写 `window`
+   (0-0-1) 会输给它，背景色根本不生效（2026-11-22 实测）。所以这里必须写成
+   同样带 .background 的选择器，靠「用户 CSS 在主题之后加载」取胜。 */
+window.background,
+window.background.csd,
+window.csd {
+  background-color: #0b1022;
+  color: #e6ebfb;
+}
+
+headerbar,
+headerbar.titlebar {
+  background-color: #111834;
+  color: #e6ebfb;
+  box-shadow: none;
+}
+
+.view,
+listview,
+scrolledwindow > viewport,
+textview > text {
+  background-color: #0d1226;
+  color: #e6ebfb;
+}
+
+/* 强调色：GTK4 内置 Adwaita 的 accent 是编译进主题的常量（#3584e4），
+   @define-color 覆盖不了，只能逐控件改。这里挑「一眼能看到」的几个：
+   滑块、进度条、Notebook 标签下划线、输入焦点、开关/复选。 */
+scale > trough > highlight,
+progressbar > trough > progress,
+levelbar > trough > block.filled {
+  background-color: #ff9a4d;
+}
+scale > trough > slider {
+  background-color: #ffb26b;
+  border: 1px solid #ff9a4d;
+}
+notebook > header > tabs > tab:checked {
+  box-shadow: inset 0 -3px #ff9a4d;
+  color: #ffb26b;
+}
+notebook > header > tabs > tab:hover {
+  box-shadow: inset 0 -3px rgba(255, 178, 107, 0.45);
+}
+entry:focus,
+spinbutton:focus,
+dropdown:focus,
+button:focus-visible {
+  outline-color: #ffb26b;
+}
+switch:checked,
+checkbutton check:checked,
+radiobutton radio:checked {
+  background-color: #ff9a4d;
+  color: #14100a;
+}
+button:checked,
+togglebutton:checked {
+  background-color: #ff9a4d;
+  color: #14100a;
+}
+
+/* 滚动条：细、暗、琥珀滑块 */
+scrollbar slider {
+  background-color: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  min-width: 6px;
+  min-height: 6px;
+}
+scrollbar slider:hover {
+  background-color: #ffb26b;
+}
+
+/* 选中文本与焦点环统一成琥珀 */
+selection,
+*:selected {
+  background-color: #ff9a4d;
+  color: #14100a;
+}
+
+*:focus-visible {
+  outline-color: #ffb26b;
+}
