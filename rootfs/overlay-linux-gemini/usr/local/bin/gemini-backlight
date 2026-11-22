@@ -1,0 +1,51 @@
+#!/bin/bash
+# gemini-backlight —— 屏幕亮度的持久化
+#
+# 为什么要它：这块板的背光是 `backlight` 类设备（/sys/class/backlight/backlight，
+# max=1023）。sysfs 的值**不在磁盘上**，冷启动时驱动回到 max，所以用户每次
+# 断电开机都是最亮。热重启有时看起来"保住了"，那只是背光控制器的寄存器没掉电，
+# 不能依赖（2026-11-22 实测：热重启 512 保住了，但 /var/lib/systemd/backlight 一直
+# 是空的——systemd-backlight@ 是 static 单元、只被 udev 拉起来跑 load，
+# 关机时并没有人执行 save）。
+#
+# 用法（由 gemini-backlight-persist.service 调用）：
+#   gemini-backlight save     把当前值写进 /var/lib/gemini/backlight
+#   gemini-backlight restore  把存的值写回 sysfs
+#
+# save 有一条防呆：当前值低于 max 的 5% 时不覆盖旧值。niri 的 idle-dim 会把
+# 屏幕压到很暗，如果正好在暗屏时关机，存下来的就成了"几乎全黑"，下次开机
+# 会以为用户就喜欢这么暗。
+set -u
+
+DEV=/sys/class/backlight/backlight
+STATE=/var/lib/gemini/backlight
+
+read_val() { local v=; { read -r v < "$1"; } 2>/dev/null; printf '%s' "$v"; }
+
+case "${1:-}" in
+save)
+	cur=$(cat "$DEV/brightness" 2>/dev/null) || exit 0
+	max=$(cat "$DEV/max_brightness" 2>/dev/null) || exit 0
+	[ -n "$cur" ] && [ -n "$max" ] || exit 0
+	# 低于 5% 视为"暗屏/待机中"，保留上一次的正常值
+	if [ "$cur" -lt $((max / 20)) ] && [ -r "$STATE" ]; then
+		prev=$(read_val "$STATE")
+		[ -n "$prev" ] && exit 0
+	fi
+	install -d -m 755 "$(dirname "$STATE")"
+	printf '%s\n' "$cur" > "$STATE"
+	;;
+restore)
+	[ -r "$STATE" ] || exit 0
+	v=$(read_val "$STATE")
+	[ -n "$v" ] || exit 0
+	max=$(cat "$DEV/max_brightness" 2>/dev/null) || exit 0
+	# 存的值超过当前设备上限（换了面板）就夹一下，别写非法值
+	[ "$v" -le "$max" ] || v=$max
+	printf '%s\n' "$v" > "$DEV/brightness" 2>/dev/null || true
+	;;
+*)
+	echo "用法: $0 save|restore" >&2
+	exit 2
+	;;
+esac

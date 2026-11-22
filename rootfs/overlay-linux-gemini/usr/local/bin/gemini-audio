@@ -81,13 +81,34 @@ legacy_apply() { # 兜底：state 文件缺失时按老办法逐条 cset（慢�
 	fi
 }
 
+# --- 音量保全 --------------------------------------------------------------
+# 路由用的 state 文件里带增益控件（Headphone Volume / Lineout Volume 等），
+# 一次 alsactl restore 会把 codec 增益重设成 state 里的值。如果 sink 走的是
+# 硬件音量（本机就是），PipeWire 读回来就变成 100% —— 用户看到的现象是
+# "切一次路由/重启一次，音量就被拉满"（2026-11-22 实测：0.40 -> 1.00）。
+# 所以在 apply_state 前后把用户音量接过来。拿不到用户会话（开机早期、root 跑）
+# 就静默跳过，那时候由 PipeWire 自己的 default-routes 负责恢复。
+pwctl() {
+	local u=${GEMINI_AUDIO_USER:-gemini} uid
+	uid=$(id -u "$u" 2>/dev/null) || return 1
+	[ -d "/run/user/$uid" ] || return 1
+	if [ "$(id -u)" = 0 ]; then
+		runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" "$@"
+	else
+		env XDG_RUNTIME_DIR="/run/user/$uid" "$@"
+	fi
+}
+
 apply_state() { # apply_state <文件名>；缺失时退回逐条 amixer
+	local _vol
+	_vol=$(pwctl wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{print $2}')
 	if [ -r "$SDIR/$1" ]; then
 		alsactl restore -f "$SDIR/$1" "$CARD" >/dev/null 2>&1 || true
-		return 0
+	else
+		if [ -t 2 ]; then echo "gemini-audio: 缺 $SDIR/$1，退回逐条 amixer" >&2; fi
+		legacy_apply "$1"
 	fi
-	if [ -t 2 ]; then echo "gemini-audio: 缺 $SDIR/$1，退回逐条 amixer" >&2; fi
-	legacy_apply "$1"
+	[ -n "${_vol:-}" ] && pwctl wpctl set-volume @DEFAULT_AUDIO_SINK@ "$_vol" >/dev/null 2>&1
 	return 0
 }
 

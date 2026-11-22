@@ -1,0 +1,15 @@
+[Unit]
+Description=Gemini: 保存/恢复屏幕亮度（冷启动 sysfs 会回到 max）
+Documentation=https://github.com/hzykiss/PlanetGeminiPDALinux
+# 背光设备由 udev 建好后才有，等它就绪；关机时要在 umount 之前把值存下来。
+After=systemd-udev-settle.service
+DefaultDependencies=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gemini-backlight restore
+ExecStop=/usr/local/bin/gemini-backlight save
+
+[Install]
+WantedBy=multi-user.target
