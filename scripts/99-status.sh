@@ -40,7 +40,7 @@ if [ -f "$OUT_DIR/gemini-rootfs.img" ] && command -v blkid >/dev/null 2>&1; then
 	echo "rootfs label    : $(blkid -s LABEL -o value "$OUT_DIR/gemini-rootfs.img" 2>/dev/null || echo unknown)"
 fi
 echo
-echo "vendor blobs（厂商私有件，不入库；缺失 → 对应功能退化）"
+echo "vendor blobs（厂商私有件，随仓库维护；缺失 → 对应功能退化）"
 _vb="${VENDOR_BLOBS:-}"
 [ -n "$_vb" ] || { [ -d "$PROJECT_ROOT/vendor-blobs" ] && _vb="$PROJECT_ROOT/vendor-blobs"; }
 _vb_fm="$_vb/fm";   [ -f "$_vb_fm/mt6631_fm_v1_patch.bin" ] || _vb_fm="$HOME/gemini-fm"
