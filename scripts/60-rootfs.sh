@@ -316,9 +316,29 @@ fi
 # gemini-rootfs.img, and rebuilding a flavour takes ~30 min (qemu + mke2fs), so
 # switching desktops is much cheaper if the images are archived.
 if [ "${DESKTOP:-none}" != none ] && [ -f "$OUT_DIR/gemini-rootfs.img" ]; then
-	cp -f "$OUT_DIR/gemini-rootfs.img" "$OUT_DIR/gemini-rootfs-$DESKTOP.img"
-	log "archived $OUT_DIR/gemini-rootfs-$DESKTOP.img"
+	# 用硬链接而不是 cp：两张 6 GiB 的镜像内容完全一样，拷一份就白扔 6 GiB
+	# （ext4 没有 reflink）。安全前提与 81-spft-flash.sh 里同一条：72-pack-rootfs.sh
+	# 打镜像是先 rm -f 再 mke2fs，inode 会变，旧链接永远指向当年那份内容。
+	if ln -f "$OUT_DIR/gemini-rootfs.img" "$OUT_DIR/gemini-rootfs-$DESKTOP.img" 2>/dev/null; then
+		log "archived $OUT_DIR/gemini-rootfs-$DESKTOP.img (hardlink)"
+	else
+		cp -f "$OUT_DIR/gemini-rootfs.img" "$OUT_DIR/gemini-rootfs-$DESKTOP.img"
+		log "archived $OUT_DIR/gemini-rootfs-$DESKTOP.img (copy)"
+	fi
 	progress_summary
+fi
+
+# 只留「当前桌面」的产物：换桌面后，别的 flavour 的旧镜像当天就删，不攒历史。
+# （同一 flavour 每次构建是原地覆盖，所以正常情况下 out-gemini 里永远是
+#  gemini-rootfs.img + gemini-rootfs-<当前桌面>.img 两份，共 12 GiB。）
+if [ "${DESKTOP:-none}" != none ]; then
+	for f in "$OUT_DIR"/gemini-rootfs-*.img; do
+		[ -e "$f" ] || continue
+		case "$f" in
+		*"-${DESKTOP}.img") continue ;;
+		esac
+		rm -f "$f" && log "pruned stale flavour image $(basename "$f")"
+	done
 fi
 
 # 镜像一份 6 GiB：只保留最近 IMAGE_KEEP 份（默认 2），每构建一次删最老的，
