@@ -85,6 +85,7 @@ link_check /etc/systemd/system/multi-user.target.wants/gemini-touchpad.service
 link_check /etc/systemd/system/multi-user.target.wants/gemini-config-apply.service
 link_check /etc/systemd/system/getty.target.wants/getty@tty1.service
 link_check /etc/systemd/system/basic.target.wants/gemini-usb-mac.service
+link_check /etc/systemd/system/multi-user.target.wants/gemini-backlight-persist.service
 
 if [ "$fail" -ne 0 ]; then
 	echo "[image-check] $IMG 不能用：属主/setuid/链接不对，刷上去会 sshd 起不来或服务全 disabled" >&2
