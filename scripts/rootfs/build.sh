@@ -479,6 +479,16 @@ fi
 # pcm_sodi/deepidle 供 mt6797-spm 的只读诊断；构建机上没有就跳过。
 for f in pcm_suspend.bin pcm_sodi.bin pcm_deepidle.bin; do
 	[ -f "/out/$f" ] || continue
+	case "$f" in
+	pcm_suspend.bin)  want=d6e8a0b8851e78e95891c995605ffbf210eade56583b14cf6b4a67e7d770f4e0 ;;
+	pcm_sodi.bin)     want=dda8cca1e110d57137afb8ef4957da758c19d38db45ea2bb30bc7133cc122ae4 ;;
+	pcm_deepidle.bin) want=e9066110b607379cd73560804bf195f2cd9ea1e799f130f5638c09c446eedcd8 ;;
+	esac
+	got=$(sha256sum "/out/$f" | cut -d" " -f1)
+	if [ "$got" != "$want" ]; then
+		warn "SPM：$f 的 sha256 不符（$got），跳过"
+		continue
+	fi
 	install -d -m 755 "$ROOT/lib/firmware/mediatek/mt6797"
 	install -m 644 "/out/$f" "$ROOT/lib/firmware/mediatek/mt6797/$f"
 	say "SPM：$f 已装（$(stat -c %s "$ROOT/lib/firmware/mediatek/mt6797/$f") 字节）"

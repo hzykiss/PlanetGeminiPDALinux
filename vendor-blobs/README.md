@@ -37,12 +37,12 @@ vendor-blobs/
 | `fm/mt6631_fm_v1_patch.bin` | 1028 | `ba35c74d26660729caf83b41a567e700f633b6c99384dfa6cbb3c17ceb767e26` | `/lib/firmware/mediatek/mt6797/` | FM 不可用（`open(/dev/radio0)` → `-ENOENT`） |
 | `fm/mt6631_fm_v1_coeff.bin` | 1092 | `d32f4a16b35f950ed1a57f2ae88f77ac4b5674d5c4210b65f6fe7912901fd8db` | 同上 | 同上 |
 | `gnss/dsp-image.bin` | 61440 | `898a5cca5aa3011d119a7c92a1c74720753a2b1c03e253cfd88bad4f8966f603` | `/etc/gemini/gnss/` | GPS 用户态解算没有数据面 |
-| `spm/pcm_suspend.bin` | — | — | `/lib/firmware/mediatek/mt6797/` | `mem` 挂起失败 → 合盖/睡眠不可用 |
-| `spm/pcm_sodi.bin` | — | — | 同上 | 只影响 `mt6797-spm` 只读诊断 |
-| `spm/pcm_deepidle.bin` | — | — | 同上 | 同上 |
+| `spm/pcm_suspend.bin` | 7378 | `d6e8a0b8851e78e95891c995605ffbf210eade56583b14cf6b4a67e7d770f4e0` | `/lib/firmware/mediatek/mt6797/` | `mem` 挂起失败 → 合盖/睡眠不可用 |
+| `spm/pcm_sodi.bin` | 6423 | `dda8cca1e110d57137afb8ef4957da758c19d38db45ea2bb30bc7133cc122ae4` | 同上 | 只影响 `mt6797-spm` 只读诊断 |
+| `spm/pcm_deepidle.bin` | 6723 | `e9066110b607379cd73560804bf195f2cd9ea1e799f130f5638c09c446eedcd8` | 同上 | 同上 |
 
-SPM 的三张 PCM 程序构建脚本不校验 sha256（历史原因），FM 与 GNSS 会在装进镜像
-后按上表校验，不符就从镜像里删掉——**宁可缺，也不要装错图**。
+六份文件现在都在装进镜像时按上表校验 sha256，不符就跳过并告警——
+**宁可缺，也不要装错图**。
 
 ## 校验
 
