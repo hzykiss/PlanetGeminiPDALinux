@@ -11,12 +11,17 @@ niri
 xwayland-satellite
 foot
 kitty
-fuzzel
-waybar
-mako
-swaybg
-swaylock
-swayidle
+# DMS = Dux Modular Shell（原 DankMaterialShell）。ALARM 的 extra 里就有 aarch64 原生包，
+# 不用编译也不用 AUR：dux-shell 依赖 quickshell（QtQuick 场景图，走 panfrost）。
+# 顶栏 / 通知 / 锁屏 / 启动器 / 壁纸取色全部由它接管，waybar+mako+swaylock+fuzzel+swayidle
+# 这一整套（以及各自的配色配置）在 2026-11-22 全部删除。
+quickshell
+dux-shell
+# DMS 的默认字体：Inter（界面）、Material Symbols（图标）、Fira Code（等宽）
+inter-font
+ttf-material-symbols-variable
+# 按壁纸生成 Material You 配色（DMS 的 optdep，缺了只能选内置调色板）
+matugen
 wl-clipboard
 cliphist
 brightnessctl
@@ -32,8 +37,7 @@ adw-gtk-theme
 papirus-icon-theme
 gsettings-desktop-schemas
 dconf
-# 主题字体：config.kdl / waybar / kitty 全部按 JetBrainsMono Nerd Font 排版
-# （以前只有 ttf-nerd-fonts-symbols，正文会回退成 DejaVu，字重和图标对不齐）
+# 主题字体：config.kdl / kitty 按 JetBrainsMono Nerd Font 排版
 ttf-jetbrains-mono-nerd
 btop
 # images are expected to carry these two (KDE pulls them transitively; niri does
@@ -50,11 +54,10 @@ EOF
 }
 
 desktop_system_units() {
-	# 中文界面。niri 走 GTK（waybar/mako/fuzzel），没有 zh_CN.UTF-8 时后果很具体：
-	#   * waybar 直接禁用 clock 模块 —— "locale::facet::_S_create_c_locale name not
-	#     valid"，顶栏上的时钟整块消失；
-	#   * 所有 GTK 应用打印 "Locale not supported by C library, using fallback 'C'"，
-	#     日期/月份/排序全变英文，CJK 字体回退也退化。
+	# 中文界面。DMS 的日期/星期、GTK 应用、输入法都需要 zh_CN.UTF-8：
+	#   * 缺了它 DMS 的时钟只会退化成英文日期，GTK 应用打印
+	#     "Locale not supported by C library, using fallback 'C'"；
+	#   * （换 DMS 之前这条更致命：waybar 会直接禁用 clock 模块。）
 	# 只有 kde.sh / nextkde.sh 调过这个函数，niri 之前漏了（2026-11-22 实测发现）。
 	common_zh_cn_locale
 }
@@ -63,7 +66,8 @@ desktop_profile() {
 	cat <<'PROF'
 
 # Start niri on the panel console (no display manager).  The rotation is part
-# of ~/.config/niri/config.kdl (output DSI-1, transform 90).
+# of ~/.config/niri/config.kdl (output DSI-1, transform normal -- the panel
+# orientation in the device tree already accounts for the 90 deg).
 # environment.d/*.conf is normally consumed by the systemd *user manager*,
 # but this session is started straight from the login shell, so those files
 # would never reach the compositor (KWIN_DRM_DEVICES, LIBGL_ALWAYS_SOFTWARE, ...).

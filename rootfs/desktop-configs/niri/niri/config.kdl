@@ -1,21 +1,23 @@
 // ============================================================
-//  niri 配置 —— "Gemini Night" / Catppuccin Mocha（Gemini PDA / MT6797 版）
-//  移植自 Sunniwell Z96A（RK3568）的 niri 配置，按本机硬件调整：
-//   * 面板是 DSI-1，原生竖屏 1080x2160，transform 90 转成 2160x1080
-//   * MT6797 没有 VPU，删除 v4l2_request 的 VA-API 设置（软解更快）
-//   * 没有 DMS（AUR 包），锁屏/通知/壁纸改用 swaylock/mako/swaybg
-//  性能裁剪（Mali-G52 + kms_swrast 软件合成）：动画关闭、无窗口阴影、无模糊；
-//  圆角 12、聚焦环渐变、浮动小工具都由合成器直接画，不额外增加每帧开销。
-//  视觉伙伴：waybar/style.css（浮岛顶栏）、kitty/（终端）、mako（通知）、
-//  fuzzel（启动器）、swaylock（锁屏）、gtk-3.0 / gtk-4.0（应用配色）
-//  完整文档：https://niri-wm.github.io/niri/
+//  niri 配置 —— 纯净 niri + DMS（Dux Modular Shell / 原 DankMaterialShell）
+//  Gemini PDA / MT6797 版
+//
+//  设计原则（2026-11-22 重做）：
+//   * 一切外观（顶栏、通知、锁屏、启动器、壁纸取色、圆角、gaps）都交给 DMS，
+//     本文件只管「合成器本身 + 这台机器的硬件适配 + 键盘可达性」。
+//     以前手搓的 waybar / mako / fuzzel / swaylock / GTK4 覆盖已全部删除，
+//     存档在 git 分支 archive/niri-custom（commit e683183），需要可回滚。
+//   * DMS 会把自己的片段写进 ~/.config/niri/dms/*.kdl 并在下面 include；
+//     镜像里预置了同名空文件，保证 DMS 首次运行前 niri 也能起来。
+//   * 本机硬件的三处非默认：面板转屏、触摸板不要 dwt、niri 自身渲染走软光栅。
 // ============================================================
 
-// 给 niri 启动的子进程设置环境变量（立即生效，无需重新登录）
+// 给 niri 及其子进程设置环境变量。
+// 面板：扫描输出在 card0（mediatek DRM），渲染节点是 card1/renderD128（panfrost）。
+// niri 只用一个 DRM 设备，所以它自己必须走 Mesa 的软件光栅（kms_swrast）才起得来。
+// 注意：这会把子进程也一起拖成软光栅，DMS/Quickshell 需要硬件 GL 时在 spawn 里
+// 显式覆盖（见下面的 spawn-at-startup dms）。
 environment {
-    // 面板：扫描输出在 card0（mediatek DRM），渲染在 card1（panfrost）。
-    // niri 只用一个 DRM 设备，所以用 Mesa 的软件光栅（kms_swrast）保证能起来；
-    // 如果以后 niri 支持渲染节点分离，把下面两行删掉即可。
     LIBGL_ALWAYS_SOFTWARE "1"
 }
 
@@ -23,132 +25,70 @@ input {
     keyboard {
         xkb {
             layout "us"
-            // options "ctrl:nocaps"
         }
     }
 
     touchpad {
         tap
-        // 不要 dwt（disable-while-typing）：这台机器没有真正的触摸板，
-        // 相对鼠标模式下的 "Touchpad Emulator" 是 uinput 造的虚拟设备，
-        // 打字时把它禁掉只会让指针在输入过程中突然失灵。
         drag-lock
         natural-scroll
-    }
-
-    mouse {
-        // natural-scroll
+        // 这里**故意不写 dwt**：niri 的 dwt 是开关式标志（写出来就是启用，没有 off），
+        // 而这台机器没有真正的触摸板，相对鼠标模式下的 Touchpad Emulator 是 uinput
+        // 造的虚拟设备，打字时禁掉它只会让指针在输入过程中突然失灵。
+        // 同理，下面不 include DMS 的 input.kdl —— 那份文件默认带 dwt。
     }
 }
 
 // 内屏：DSI-1 原生竖屏 1080x2160。
-//
-// 注意：面板在设备树里带 "rotation 90"（panel orientation），niri 会先按这个
-// 把它摆正，所以这里的 transform 是**相对**的：transform "normal" 出来就是
-// 2160x1080 横屏（实测 Transform: 90° counter-clockwise）。
-// 写 "90" 会得到 180°（倒立的竖屏），别被名字骗了。
+// 设备树里面板带 "rotation 90"（panel orientation），niri 会先按这个摆正，
+// 所以这里用 "normal" 出来就是 2160x1080 横屏；写 "90" 会得到倒立的竖屏。
 output "DSI-1" {
     mode "1080x2160"
     transform "normal"
     scale 1.0
 }
 
-layout {
-    gaps 10
-    center-focused-column "never"
-
-    preset-column-widths {
-        proportion 0.33333
-        proportion 0.5
-        proportion 0.66667
-    }
-
-    default-column-width { proportion 0.5; }
-
-    // 「星海」：焦点环用琥珀 → 珊瑚的暖色渐变（和壁纸地平线的落日辉光同色系），
-    // 无边框、无阴影（kms_swrast 上最省）
-    focus-ring {
-        width 3
-        active-color "#ffb26b"
-        active-gradient from="#ffb26b" to="#ff7f50" angle=45
-        inactive-color "#242a42"
-    }
-
-    // 顶部标签栏（窗口多时出现）也跟着换成琥珀色
-    tab-indicator {
-        active-color "#ffb26b"
-        inactive-color "#242a42"
-        urgent-color "#ff7b9c"
-    }
-
-    border {
-        off
-    }
-}
-
-// 让客户端尽量不用自己的客户端装饰（CSD 标题栏）：
-// niri 本身完全不画标题栏/按钮，所以「prefer-no-csd」= 告诉应用别自己画。
-// 生效范围：支持 xdg-decoration 且愿意配合的程序（Qt/KDE、foot 等）。
-// 不生效：GTK3/GTK4（libadwaita）应用，它们坚持自绘 headerbar，只能靠应用内设置或全屏。
-// 改完需要重启对应应用才生效。
+// niri 自己不画标题栏，告诉应用也别自绘（DMS 窗口才不会出现双层边框）
 prefer-no-csd
 
-// 所有窗口统一圆角
-window-rule {
-    geometry-corner-radius 12
-    clip-to-geometry true
-    // 关键：niri 默认会把 border / focus-ring 画成窗口背后的「实心矩形」，
-    // 半透明窗口（如 kitty/foot）就会透出这块纯色而不是壁纸。
-    // 设为 false 后只画窗口四周的环，透明窗口才能真正透出壁纸。
-    draw-border-with-background false
-}
-
-// 设置类小窗口默认浮动（否则会被铺成一列，改完还得手动挪）
-window-rule {
-    match app-id=r#"^(pavucontrol|nm-connection-editor|blueman-manager|fcitx5-configtool|xdg-desktop-portal-gtk)$"#
-    open-floating true
-}
-
-// 终端轻微透明，让壁纸透出来（kms_swrast 下 alpha 混合代价可忽略，实测无掉帧）
-window-rule {
-    match app-id=r#"^(kitty|foot)$"#
-    opacity 0.97
-}
-
-// 动画全部关闭：Mali-G52 上最省 CPU/GPU 的一项
-animations {
-    off
-}
-
+// 启动时不弹快捷键帮助（第一次上手想看可以按 Ctrl+Alt+Slash）
 hotkey-overlay {
     skip-at-startup
 }
 
 screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 
-// ============ 开机自启 ============
-// 顶栏 / 壁纸 / 通知
-spawn-at-startup "waybar"
-// 壁纸：2160x1080 Catppuccin Mocha 极光（rootfs/desktop-configs/wallpapers/gemini-niri.png）
-spawn-at-startup "swaybg" "-i" "/home/gemini/Pictures/wallpapers/gemini-cosmos.png" "-m" "fill"
+// ===== DMS 托管的外观片段 =====
+// 由 DMS 自动生成/覆盖（文件头写着 DO NOT EDIT），这里只负责挂进来：
+//   colors      焦点环 / 边框配色（跟随壁纸取色）
+//   layout      gaps / 边框宽度 / 圆角
+//   windowrules DMS 自己的窗口规则（浮动、不透明）
+//   alttab      Alt-Tab 切窗 UI
+//   wpblur      壁纸模糊层规则
+// 注意：**不 include input.kdl** —— DMS 那份默认开 dwt，会废掉本机的虚拟触摸板，
+// 输入参数一律以本文件顶部为准。镜像里预置了空占位文件，DMS 首启后会写满。
+include "dms/colors.kdl"
+include "dms/layout.kdl"
+include "dms/windowrules.kdl"
+include "dms/alttab.kdl"
+include "dms/wpblur.kdl"
+
+// ===== 本机覆盖（必须放在 include 之后才生效）=====
+// 设置类小窗口默认浮动（否则会被铺成一列，改完还得手动挪）
+window-rule {
+    match app-id=r#"^(pavucontrol|nm-connection-editor|blueman-manager|fcitx5-configtool|xdg-desktop-portal-gtk)$"#
+    open-floating true
+}
+
+// ===== 开机自启 =====
+// DMS：顶栏 / 通知 / 锁屏 / 启动器 / 壁纸取色全在这一个进程里。
+// LIBGL_ALWAYS_SOFTWARE=0 覆盖上面的全局软光栅，让 Quickshell 走 panfrost，
+// 否则 DMS 的模糊和过渡动画在 llvmpipe 上会卡成幻灯片。
+spawn-sh-at-startup "LIBGL_ALWAYS_SOFTWARE=0 exec dms run"
 spawn-at-startup "fcitx5" "-d"
-// GTK4/libadwaita 不吃 gtk.css，暗色 + 琥珀强调色只能通过 gsettings 下发。
-// gtk-theme 必须显式设成 adw-gtk3-dark：GTK4 的 GtkSettings 后端是 gsettings，
-// 它的默认值 Adwaita 会压过 ~/.config/gtk-4.0/settings.ini，pavucontrol 这类
-// 非 libadwaita 的 GTK4 应用就会白得刺眼（2026-11-22 实测）。
-spawn-sh-at-startup "gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'"
-spawn-sh-at-startup "gsettings set org.gnome.desktop.interface gtk-theme 'adw-gtk3-dark'"
-spawn-sh-at-startup "gsettings set org.gnome.desktop.interface icon-theme 'Papirus-Dark'"
-spawn-sh-at-startup "gsettings set org.gnome.desktop.interface accent-color 'orange'"
-spawn-at-startup "mako"
 spawn-at-startup "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"
 spawn-sh-at-startup "cliphist wipe; wl-paste --type text --watch cliphist store"
 spawn-sh-at-startup "wl-paste --type image --watch cliphist store"
-// 空闲管理：5 分钟锁屏（配色在 ~/.config/swaylock/config）。
-// 原来看 7 分钟 `power-off-monitors`；这台机器的 DSI 面板不响应 DPMS 关、背光也不灭，
-// 关屏后屏幕停在最后一帧，看起来像死机，所以去掉。
-spawn-at-startup "swayidle" "-w" \
-    "timeout" "300" "swaylock -f"
 
 // ============ 快捷键 ============
 //
@@ -158,15 +98,11 @@ spawn-at-startup "swayidle" "-w" \
 //   leftmeta = layer(fn)），合成器根本收不到 Super。所以默认的 Mod+T /
 //   Mod+方向键在这台机器上**一个都按不出来**。
 //
-//   这里整套改成 Ctrl+Alt+…：
-//     * Ctrl / Alt 都是物理键，keyd 不碰；
-//     * 两键都在键盘左下/右侧，单手能压住，剩下的手指去按字母/方向键；
-//     * Ctrl+Alt+数字 在 Wayland 下不会和 VT 切换（那是 Ctrl+Alt+F1…F12）冲突。
-//   Fn 层原有的媒体键（音量/亮度/播放/Fn+R 截图）保持不变，niri 仍然认
-//   XF86Audio*/XF86MonBrightness* 那几条。
+//   这里整套改成 Ctrl+Alt+…：Ctrl / Alt 都是物理键、keyd 不碰，两键在键盘
+//   左下/右侧单手能压住；Ctrl+Alt+数字在 Wayland 下不会和 VT 切换冲突。
+//   Fn 层原有的媒体键（音量/亮度/播放/Fn+R 截图）保持不变。
 //
-//   以后接 USB/蓝牙键盘（有真 Super 键）想用默认那套，把下面的 Ctrl+Alt
-//   前缀换成 Mod 即可，动词不用改。
+//   接 USB/蓝牙键盘（有真 Super 键）想用默认那套，把 Ctrl+Alt 前缀换成 Mod 即可。
 binds {
     Ctrl+Alt+Slash hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
 
@@ -174,9 +110,10 @@ binds {
     Ctrl+Alt+Return   hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
     Ctrl+Alt+T        hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
     Ctrl+Alt+Shift+T  hotkey-overlay-title="终端 (foot 轻量)" { spawn "foot"; }
-    Ctrl+Alt+D        hotkey-overlay-title="应用启动器 (fuzzel)" { spawn "fuzzel"; }
+    // 启动器 / 文件管理器 / 锁屏：交给 DMS 的 spotlight、文件选择器、锁屏
+    Ctrl+Alt+D        hotkey-overlay-title="应用启动器 (DMS)" { spawn "dms" "ipc" "call" "spotlight" "toggle"; }
     Ctrl+Alt+E        hotkey-overlay-title="文件管理器 (yazi)" { spawn "foot" "-e" "yazi"; }
-    Ctrl+Alt+Shift+L  hotkey-overlay-title="锁屏 (swaylock)" { spawn "swaylock" "-f"; }
+    Ctrl+Alt+Shift+L  hotkey-overlay-title="锁屏 (DMS)" { spawn "dms" "ipc" "call" "lock" "lock"; }
 
     // ---- 会话 ----
     Ctrl+Alt+O repeat=false hotkey-overlay-title="总览 (overview)" { toggle-overview; }
@@ -208,8 +145,7 @@ binds {
     Ctrl+Alt+Shift+Up    { move-window-up; }
     Ctrl+Alt+Shift+Right { move-column-right; }
 
-    // hjkl 别名：给外接键盘用（Gemini 上 j/k/l 的 Fn 层被符号占了，但
-    // Ctrl+Alt+j 是普通层，物理照样能按 —— 当作方向键的替代）
+    // hjkl 别名（外接键盘用；Gemini 上 Ctrl+Alt+j/k/l 是普通层，物理照样能按）
     Ctrl+Alt+H { focus-column-left; }
     Ctrl+Alt+J { focus-window-down; }
     Ctrl+Alt+K { focus-window-up; }
@@ -254,9 +190,8 @@ binds {
     Ctrl+Alt+Shift+WheelScrollLeft  { move-column-left; }
 
     // ---- 列 / 窗口布局 ----
-    // 下面几个键要看清（symbols/gemini 实测）：<AB08>=[slash, comma]，<AB09>=[period,
-    // question]，也就是说 `,` 必须带 Shift、`.` 不用；`-` `=` `[` `]` 不在主层，得走
-    // keyd 的 Fn 层（Fn+O / Fn+P / Fn+7 / Fn+8）。所以带逗号那条要用 Shift+Comma。
+    // symbols/gemini 实测：<AB08>=[slash, comma]，<AB09>=[period, question]，
+    // 所以 `,` 必须带 Shift、`.` 不用；`-` `=` `[` `]` 不在主层，要走 keyd 的 Fn 层。
     Ctrl+Alt+BracketLeft  { consume-or-expel-window-left; }
     Ctrl+Alt+BracketRight { consume-or-expel-window-right; }
     Ctrl+Alt+Shift+Comma  { consume-window-into-column; }
