@@ -8,8 +8,8 @@
 ## 1. 内核（`sources/linux-gemini` 移植树 + 权威 DTS）
 | 类别 | 内容 |
 | --- | --- |
-| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.5**（gregkh 标签，`305486c64062`）+ linux-gemini 7.2.9 的 Gemini 支持（2026-11-16 移植到 7.3.4，2026-11-19 滚到 7.3.5；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**41 个提交**在 v7.3.5 之上。**版本名默认 `7.3.5-gemini`（不带提交号）**，`KERNEL_LOCALVERSION_SHA=1` 才变成 `7.3.5-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`）；提交号无论哪种模式都写到 `$OUT_DIR/kernel-source-sha.txt`，`make status` 会列。默认不带是为了让改内核不改变 `/usr/lib/modules/<KVER>`，从而不必反复全量构建/重装模块 |
-| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名默认只见 `-gemini`，提交号看 `out-gemini/kernel-source-sha.txt`）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 41 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.5/`，上一代在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.5-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
+| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.6**（gregkh 标签；本地 vanilla 提交 `7a6845e50665`，tarball sha256 `8183d475…`）+ linux-gemini 7.2.9 的 Gemini 支持（2026-11-16 移植到 7.3.4，2026-11-19 滚到 7.3.5，2026-11-24 滚到 7.3.6；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**42 个提交**在 v7.3.6 之上。**版本名默认 `7.3.6-gemini`（不带提交号）**，`KERNEL_LOCALVERSION_SHA=1` 才变成 `7.3.6-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`）；提交号无论哪种模式都写到 `$OUT_DIR/kernel-source-sha.txt`，`make status` 会列。默认不带是为了让改内核不改变 `/usr/lib/modules/<KVER>`，从而不必反复全量构建/重装模块 |
+| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名默认只见 `-gemini`，提交号看 `out-gemini/kernel-source-sha.txt`）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 42 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.6/`，上一代在 `patches/kernel-7.3.5/`，更早在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.6-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
 | **Release 变体** | `make bootimg-gemini-release` → `out-gemini/gemini-boot-release.img` + `out-gemini/modules-release/`，版本名 **`-rel`** 后缀（`/usr/lib/modules` 下另一个目录，两版共存）。配置来自 `patches/config/gemini-release.fragment`（`RELEASE=1` 时由 `scripts/20` 叠加）：关 `FTRACE`/`FUNCTION_TRACER`/`FUNCTION_GRAPH_TRACER`/`DYNAMIC_DEBUG`/`KALLSYMS_ALL`，**保留** `DEBUG_FS`/`MAGIC_SYSRQ`/`PANIC_ON_OOPS`/`PSTORE_*`/`DEBUG_BUGVERBOSE`。体积：`Image.gz` 9.8→7.8 MiB、boot 镜像 11.0→8.6 MiB、`kallsyms` 135k→53k（启动时间无变化） |
 
@@ -28,7 +28,7 @@
 >   ROOTFS_DIR=out-gemini/rootfs bash scripts/60-rootfs.sh
 > ```
 >
-> 忘了造 `modules` 链接的报错是 `cp: cannot stat '/out/modules/lib/modules/7.3.5-gemini-...-rel'`，
+> 忘了造 `modules` 链接的报错是 `cp: cannot stat '/out/modules/lib/modules/7.3.6-gemini-...-rel'`，
 > 构建会在 [3/11] overlay 阶段直接退出（2026-11-23 实测踩过一次）。
 | **模块**补丁 | 0033 wifi CQM、0041 GNSS EMI、0042 EMI 窗口开关、0027 bq25890、0044 电量计的 ADC=0/3.0V 下限 → 改了必须重跑 `make bootimg-gemini` |
 | **内建**补丁 | 0035 ASoC、0038 mtk-scpsys、0040 mtk-wmt → 随 Image 走 |
@@ -245,12 +245,14 @@
 | `/etc/gemini/wifi-recover.conf` | `WAIT=8`（网卡缺失先等几秒）、`CONNECT_WAIT=40`（等 NM 自己连） |
 | `gemini-display-wake` | 唤醒/开盖后调 `org.freedesktop.ScreenSaver.SimulateUserActivity`，清掉"屏幕已空白"的会话状态（长睡后背光 1023、DPMS On、无 DSI 报错却全黑、点触摸不亮的那一类）；`-q` 静默 |
 | `gemini-display-watch` | 每次 s2idle 唤醒后给显示子系统拍"体检照"（背光/DPMS/连接器/DSI 寄存器/会话状态 + 一张 spectacle 截图），存 `/var/log/gemini-display/`（保留最近 12 次），用于区分"开盖黑屏"是 do_opened 没跑 / 面板没初始化 / 合成器没画；`--now` 立刻拍一次 |
-| `gemini-idle-dim` | 空闲一段时间后把背光关掉（"软熄屏"）：判据是**真实输入事件**（`gemini-input-activity` 读 `/dev/input/event*`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB；logind `IdleHint` 在本机不会清零，2026-11-15 实测会误熄），只写 `/sys/class/backlight`、不动 DRM DPMS（mtk-drm 面板不响应 DPMS 关，会"背光还亮、画面冻住"）；有 `idle` 抑制锁（播放器放视频）时不熄；合盖时让路给 gemini-lid-power。`status`/`once`/`restore`/`loop`；配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），`/etc/gemini/no-idle-dim` 关闭 |
+| `gemini-idle-dim` | 空闲一段时间后把背光关掉（"软熄屏"）：判据是**真实输入事件**（`gemini-input-activity` 读 `/dev/input/event*`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB；logind `IdleHint` 在本机不会清零，2026-11-15 实测会误熄），只写 `/sys/class/backlight`、不动 DRM DPMS（mtk-drm 面板不响应 DPMS 关，会"背光还亮、画面冻住"）；有 `idle` 抑制锁（播放器放视频）时不熄；合盖时让路给 gemini-lid-power。`status`/`once`/`restore`/`loop`；配置 `/etc/gemini/idle-dim.conf`（`IDLE_SECS=300`、`POLL=15`），`/etc/gemini/no-idle-dim` 关闭。**2026-11-25 起阈值优先取 `/run/gemini-power.policy` 的 `BLANK_SECS`**（KDE「关闭显示器」超时减 5 s，由 `gemini-power-bridge` 写），没有策略文件才用 `IDLE_SECS` |
 | `gemini-idle-park` | 熄屏满 `GRACE`（默认 30 s）后把 A53 大簇 + A72（`PARK_CPUS=4-9`）下线，亮屏立刻上线（上游 ixoo 实测 A72 -34.5 mA、A53 大簇 -25.6 mA；暗屏只剩 CPU0 时整机 77-80 mA）。不动的情况：有 PCM 在播（`pcm_running`）、有 RDP 会话（`/proc/net/tcp*` 里 3389 的 ESTABLISHED）、CPU 忙 >20 %、合盖中、背光还亮着。判据/`read_b`/`first_word` 全部走 bash 内建（这台机器 fork 一次 4.6 ms，`sleep` 一次 12 ms，所以用 FIFO + `read -t` 当睡、读 `/proc` 用 `readarray`）；常驻实测 0.13 % 单核。`status`/`once`/`park`/`restore`/`loop`；配置 `/etc/gemini/idle-park.conf`（`PARK_CPUS`/`GRACE`/`POLL`/`MEDIA_SECS`），`/etc/gemini/no-idle-park` 关闭 |
+| `gemini-power-bridge` | **KDE 电源管理联动**（2026-11-25）：常驻每 5 s 读 `~/.config/powerdevilrc`（KCM 写的）与 `kscreenlockerrc`，按 AC/电池档位解出策略写 `/run/gemini-power.policy`，让 KCM 成为唯一的**控制面板**而执行仍由我们做：`TurnOffDisplayIdleTimeoutSec` → `gemini-idle-dim` 提前 `BLANK_LEAD`(5 s) 把背光写 0（PowerDevil 的 DPMS 关到来时屏幕已黑，DSI 冻帧看不见）；`DimDisplayIdleTimeoutSec` 交给 PowerDevil（只写背光，安全）；`AutoSuspendIdleTimeoutSec` 由 PowerDevil 发起、经 logind 进 `systemd-suspend.service`，而它的 `ExecStart` 已被 drop-in 换成 `gemini-suspend enter 1800`；合盖动作记成意图写 `/run/gemini-power.lid-action`（`gemini-lid-power` 读它决定 休眠/锁定/关屏/默认），并把 KDE 那份 `LidAction` 删掉避免双重动作；有真实输入时调 `ScreenSaver.SimulateUserActivity`（keyd/TouchpadEmulator 抓走了设备，KWin 看不到按键，否则 kscreenlocker 会在打字时锁屏）。`status`/`once`/`loop`；配置 `/etc/gemini/power-bridge.conf`，`/etc/gemini/no-power-bridge` 关闭，`gemini-config` →「系统服务 → KDE 电源联动」 |
 | `gemini-backlight` | 亮度持久化的唯一入口：`save` 把 `/sys/class/backlight/backlight/brightness` 写进 `/var/lib/gemini/backlight`，`restore` 写回。sysfs 的值不在磁盘上，冷启动必然回到 `max`；`systemd-backlight@` 在这台机上是 static 单元、只被 udev 拉起跑 load，关机时没人 save（实测 `/var/lib/systemd/backlight` 一直是空的），所以自己做了 `gemini-backlight-persist.service`（oneshot：ExecStart restore / ExecStop save）。`save` 有防呆：当前值低于 `max` 的 5% 时不覆盖旧值，免得 `gemini-idle-dim` 熄屏时关机把「几乎全黑」存下来 |
 | `gemini-input-activity` | **C（`tools/device/gemini-input-activity.c`，构建时编译）**：读 `/dev/input/event*` 的真实输入活动：`[秒数]` 等一次输入（0=有/1=超时），`--watch FIFO` 常驻并在有输入时写一个字节，供 `gemini-idle-dim` 立即恢复背光；只统计 `EV_KEY/EV_REL/EV_ABS`，忽略 `EV_SYN/EV_MSC/EV_SW` |
 | `gemini-vdec` | 视频解码走硬件（VDEC，默认）还是软件：`on` = 删掉 modprobe 黑名单 + 加载模块 + bind 平台设备；`off` = unbind + 卸载模块 + 写 `/etc/modprobe.d/50-gemini-vdec.conf` 黑名单（重启也不加载），VA-API 随之没有解码器、ffmpeg/mpv 自动退回软解；`status` 看模式/模块/VA-API/开机是否加载 |
 | `gemini-wifi-watch` | WiFi 看门狗（timer 每 90 s）：网卡在、但连续 2 次没有 IPv4 → 调 `gemini-wifi-recover`；覆盖"s2idle 返回后驱动 restart 过、扫描能用却永远关联不上"的状态（A 机 2026-11-14 20:37 实测，重载驱动即恢复）。`touch /etc/gemini/no-wifi-watch` 可关 |
+| `/etc/systemd/system/systemd-suspend.service.d/50-gemini.conf` | 把 `systemd-suspend.service` 的 `ExecStart` 换成 `/usr/local/bin/gemini-suspend enter 1800`：KDE 的自动挂起、Kickoff 的休眠、`loginctl suspend`、`systemctl suspend` 全部落到我们的休眠流程（mtu3 每轮解绑、RTC 唤醒、醒后补背光/usb0/WiFi/FM）。默认的 `systemd-sleep` 在这台机器上会因 mtu3 返回 -EBUSY 而失败 |
 | `/etc/systemd/logind.conf.d/50-gemini-lid.conf` | `HandleLidSwitch=ignore` / `HandleLidSwitchExternalPower=ignore` / `HandleLidSwitchDocked=ignore`——合盖由 `gemini-lid-power` 自己处理，logind 去 suspend 一个已 mask 的 target 只会刷错误日志 |
 
 `gemini-lid-power.service` 是普通 systemd 单元（已在上面 `unit` 块里登记），
@@ -339,6 +341,8 @@ cfg etc/systemd/user/plasma-plasmashell.service.d/50-gemini-logging.conf
 cfg etc/systemd/system/getty@.service.d/10-keep-boot-logo.conf
 cfg etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf
 cfg etc/systemd/system/fstrim.timer.d/50-gemini.conf
+cfg etc/systemd/system/systemd-suspend.service.d/50-gemini.conf
+cfg etc/gemini/power-bridge.conf
 cfg etc/systemd/system/fstrim.service.d/50-gemini.conf
 cfg etc/wireplumber/wireplumber.conf.d/52-gemini-btcvsd.conf
 cfg etc/systemd/system/systemd-udev-settle.service.d/50-only-firstboot.conf
@@ -382,6 +386,7 @@ cfg etc/gemini/audio/antenna-off.state
 cfg etc/gemini/audio/route-capture.state
 unit gemini-backlight-persist.service
 unit gemini-idle-dim.service
+unit gemini-power-bridge.service
 unit gemini-md1.service
 unit gemini-idle-park.service
 unit gemini-battery-headroom.service
@@ -454,6 +459,7 @@ cmd gemini-wifi-watch
 cmd gemini-display-watch
 cmd gemini-display-wake
 cmd gemini-idle-dim
+cmd gemini-power-bridge
 cmd gemini-idle-park
 cbuild md1-fs-register.py tools/device/md1-fs-register.py
 cbuild gemini-lid-state tools/device/gemini-lid-state.c

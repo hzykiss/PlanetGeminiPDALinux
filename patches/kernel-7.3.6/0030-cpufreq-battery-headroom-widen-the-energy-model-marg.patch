@@ -1,0 +1,40 @@
+From 7fe542915fafa7a496f31a6432a973cf0eb35f99 Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Wed, 18 Nov 2026 11:45:02 +0800
+Subject: [PATCH 30/42] =?UTF-8?q?cpufreq:=20battery-headroom:=20widen=20th?=
+ =?UTF-8?q?e=20energy=20model=20margin=20to=2050=20%=20(=E4=B8=8A=E6=B8=B8?=
+ =?UTF-8?q?=202c0f6ed1)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+上游 T11 实测：30 % 时 headroom 把自己的 3.10 V 地板超了最多 28 mV，而 L 簇
+一档 33-47 mV；按那次 headroom，50 % 能把最低样本压在 3.12 V。本机电芯同为
+2018 年老化电芯，跟着改。A 机实测代价：caps 1391/1625/1677 → 1274/1495/1495 MHz。
+---
+ drivers/cpufreq/battery-headroom.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/cpufreq/battery-headroom.c b/drivers/cpufreq/battery-headroom.c
+index bab03e078..91c424d80 100644
+--- a/drivers/cpufreq/battery-headroom.c
++++ b/drivers/cpufreq/battery-headroom.c
+@@ -99,7 +99,14 @@ static unsigned int vmin_uv = 3100000;
+ module_param(vmin_uv, uint, 0444);
+ MODULE_PARM_DESC(vmin_uv, "battery voltage the CPU current is reckoned at (uV)");
+ 
+-static unsigned int leak_pct = 30;
++/*
++ * The margin on the energy model's power.  It covers the difference between
++ * the model and a warmed, aged cell: the T11 experiment on an aged Gemini cell
++ * measured the headroom overshooting its own 3.10 V floor by up to 28 mV at
++ * 30 %, and one L step is worth 33-47 mV (upstream 0785/2c0f6ed1).  At the
++ * headrooms of that run, 50 % would have held the lowest sample at 3.12 V.
++ */
++static unsigned int leak_pct = 50;
+ module_param(leak_pct, uint, 0644);
+ MODULE_PARM_DESC(leak_pct, "margin on the energy model's power (percent)");
+ 
+-- 
+2.56.0
+

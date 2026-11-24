@@ -825,7 +825,10 @@ rm -rf /tmp/TouchpadEmulator
 git clone -q https://github.com/CalcProgrammer1/TouchpadEmulator /tmp/TouchpadEmulator
 cd /tmp/TouchpadEmulator
 git checkout -q aa6a4871658177880dcb7f140d15563546c1a2d6
-make >/dev/null
+# 指令集：两簇 A53/A72 都是 ARMv8.0-A + CRC + Crypto，所以这三个扩展可以直接用；
+# 不要上 armv8.2/sve/sve2（A72 不支持）。上游 Makefile 用 `CC ?= gcc`、没有 CFLAGS
+# 变量，所以从 CC 里带优化参数最稳（不会覆盖它自己的 pkg-config 标志）。
+make CC="gcc -O2 -march=armv8-a+crc+crypto" >/dev/null
 install -Dm755 TouchpadEmulator /usr/bin/TouchpadEmulator
 cd /
 rm -rf /tmp/TouchpadEmulator
@@ -850,14 +853,14 @@ if [ -d /tmp/fm-src ]; then
 	}
 	fm_ok=1
 	for f in fm fmscan; do
-		if fm_gcc gcc -O2 -o "/usr/local/bin/$f" "/tmp/fm-src/fmtools/$f.c" \
+		if fm_gcc gcc -O2 -march=armv8-a+crc+crypto -o "/usr/local/bin/$f" "/tmp/fm-src/fmtools/$f.c" \
 			/tmp/fm-src/fmtools/fmlib.c -lm -DVERSION='"2.0.8"'; then
 			chmod 755 "/usr/local/bin/$f"
 		else
 			fm_ok=0
 		fi
 	done
-	if [ "$fm_ok" = 1 ] && fm_gcc gcc -O2 -o /usr/local/bin/gemini-fm-audio /tmp/fm-src/gemini-fm-audio.c; then
+	if [ "$fm_ok" = 1 ] && fm_gcc gcc -O2 -march=armv8-a+crc+crypto -o /usr/local/bin/gemini-fm-audio /tmp/fm-src/gemini-fm-audio.c; then
 		chmod 755 /usr/local/bin/gemini-fm-audio
 		install -Dm755 /tmp/fm-src/gemini-radio.py /usr/local/bin/gemini-radio
 		# 皮肤定义（界面显示与功能分离）：脚本按同目录找它
@@ -887,7 +890,7 @@ for t in gemini-lid-state gemini-input-activity gemini-power-guard \
 	[ "$t" = gemini-gnss-nmea ] && libs="-lm"
 	i=1
 	while [ "$i" -le 3 ]; do
-		if gcc -O2 -s -o "$dst" "$src" $libs; then
+		if gcc -O2 -s -march=armv8-a+crc+crypto -o "$dst" "$src" $libs; then
 			chmod 755 "$dst"
 			echo "编译 $t" >&2
 			break

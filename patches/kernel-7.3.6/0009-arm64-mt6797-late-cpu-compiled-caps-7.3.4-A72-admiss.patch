@@ -1,0 +1,69 @@
+From 024e4545eb295551b6fc2343d05d57c88134dd64 Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 18:08:49 +0800
+Subject: [PATCH 09/42] =?UTF-8?q?arm64:=20mt6797=20late-cpu=20=E7=9A=84=20?=
+ =?UTF-8?q?compiled=20caps=20=E8=A1=A5=E4=B8=8A=207.3.4=20=E7=9A=84?=
+ =?UTF-8?q?=E4=B8=A4=E4=B8=AA=E6=96=B0=E8=83=BD=E5=8A=9B=EF=BC=88A72=20adm?=
+ =?UTF-8?q?ission=20=E4=B9=8B=E5=89=8D=E8=A2=AB=20fail-closed=20=E6=8C=A1?=
+ =?UTF-8?q?=E4=BD=8F=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ arch/arm64/kernel/mt6797_psci.c | 25 ++++++++-----------------
+ 1 file changed, 8 insertions(+), 17 deletions(-)
+
+diff --git a/arch/arm64/kernel/mt6797_psci.c b/arch/arm64/kernel/mt6797_psci.c
+index d2693ec8f..5182ee7a7 100644
+--- a/arch/arm64/kernel/mt6797_psci.c
++++ b/arch/arm64/kernel/mt6797_psci.c
+@@ -194,6 +194,13 @@ mt6797_a72_classify_local_cap(const struct arm64_cpu_capabilities *cap,
+ 
+ static const u16 mt6797_a72_compiled_caps[] __initconst = {
+ 	ARM64_HAS_AMU_EXTN,
++	/*
++	 * 7.3.4 新增的两个 SCOPE_LOCAL_CPU cap。这张表必须与内核算出的
++	 * compiled_local_caps 逐位相同（连权重都要相等），少一个就 fail-closed：
++	 * "arm64-late-cpu-profile: blocked: required evidence is incomplete
++	 * (proof mask 0x35008)"，A72 永远上不了线。
++	 */
++	ARM64_HAS_BBML3,
+ 	ARM64_HAS_GICV5_LEGACY,
+ 	ARM64_HAS_ICH_HCR_EL2_TDIR,
+ 	ARM64_HW_DBM,
+@@ -222,6 +229,7 @@ static const u16 mt6797_a72_compiled_caps[] __initconst = {
+ 	ARM64_WORKAROUND_CAVIUM_30115,
+ 	ARM64_WORKAROUND_CAVIUM_TX2_219_PRFM,
+ 	ARM64_WORKAROUND_CAVIUM_TX2_219_TVM,
++	ARM64_WORKAROUND_NVIDIA_OLYMPUS_1027,
+ 	ARM64_WORKAROUND_CLEAN_CACHE,
+ 	ARM64_WORKAROUND_DEVICE_LOAD_ACQUIRE,
+ 	ARM64_WORKAROUND_DISABLE_CNP,
+@@ -915,23 +923,6 @@ mt6797_a72_plan_validation_diagnostic(const struct arm64_late_cpu_plan *plan)
+ 		mask |= BIT_ULL(A72_PVD_CPU8);
+ 	if (!cpumask_test_cpu(9, &plan->target_cpus))
+ 		mask |= BIT_ULL(A72_PVD_CPU9);
+-	/* TEMP-DIAG: 打印实际位图，用来对齐 7.3.4 的 caps 集合 */
+-	pr_info("A72CAPS w=%u compiled=%u early=%u target=%u required=%u classified=%u\n",
+-		ARM64_NCAPS,
+-		bitmap_weight(plan->compiled_local_caps, ARM64_NCAPS),
+-		bitmap_weight(plan->early_local_caps, ARM64_NCAPS),
+-		bitmap_weight(plan->target_local_caps, ARM64_NCAPS),
+-		bitmap_weight(plan->required_local_caps, ARM64_NCAPS),
+-		bitmap_weight(plan->classified_local_caps, ARM64_NCAPS));
+-	print_hex_dump(KERN_INFO, "A72CAPS compiled ", DUMP_PREFIX_NONE, 16, 8,
+-		       plan->compiled_local_caps, BITS_TO_LONGS(ARM64_NCAPS) * sizeof(long), false);
+-	print_hex_dump(KERN_INFO, "A72CAPS early ", DUMP_PREFIX_NONE, 16, 8,
+-		       plan->early_local_caps, BITS_TO_LONGS(ARM64_NCAPS) * sizeof(long), false);
+-	print_hex_dump(KERN_INFO, "A72CAPS target ", DUMP_PREFIX_NONE, 16, 8,
+-		       plan->target_local_caps, BITS_TO_LONGS(ARM64_NCAPS) * sizeof(long), false);
+-	print_hex_dump(KERN_INFO, "A72CAPS required ", DUMP_PREFIX_NONE, 16, 8,
+-		       plan->required_local_caps, BITS_TO_LONGS(ARM64_NCAPS) * sizeof(long), false);
+-	print_hex_dump(KERN_INFO, "A72CAPS classified ", DUMP_PREFIX_NONE, 16, 8,
+ 		       plan->classified_local_caps, BITS_TO_LONGS(ARM64_NCAPS) * sizeof(long), false);
+ 	if (!mt6797_a72_bitmap_exact(plan->compiled_local_caps,
+ 				     mt6797_a72_compiled_caps,
+-- 
+2.56.0
+

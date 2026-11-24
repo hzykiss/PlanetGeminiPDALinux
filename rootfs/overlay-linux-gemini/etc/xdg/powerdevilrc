@@ -1,26 +1,38 @@
-# Gemini：这台机器当桌面/手持终端用，屏幕不应该因为"闲置"而变得不可用。
+# Gemini：KDE「设置 → 电源管理」是这台机器电源策略的**控制面板**，但执行由我们
+# 自己的程序做（见 /usr/local/bin/gemini-power-bridge）。
 #
-# 缺这个文件时 PowerDevil 用 KDE 默认值：约 5 分钟把背光压到 26/1023（几乎全黑），
-# 约 10 分钟关 DPMS。mtk-drm 的 DSI 面板**不响应 DPMS 关**（背光也不灭），于是屏幕
-# 停在最后一帧：时钟、电池、任务栏全部冻住，看起来像"桌面卡死"，而且要先点亮屏幕
-# 才能操作。2026-11-05 在设备 B（纯 stock Plasma）上确认。
+# 为什么不能交给 PowerDevil 直接做：
+#   * 关屏：PowerDevil 走 DRM DPMS，mtk-drm 的 DSI 面板不响应 DPMS 关，
+#     背光不灭、画面冻在最后一帧，看起来像桌面卡死（2026-11-05 实测）；
+#   * 休眠：必须走 gemini-suspend（每轮解绑 mtu3、arm RTC 唤醒、醒后恢复
+#     背光/USB 地址/WiFi/FM），裸 systemctl suspend 会 EBUSY 或醒不回来。
 #
-# 这里：不调暗、不关屏、不挂起。自动锁屏仍由 kscreenlockerrc 决定（已设永不自动锁）。
+# 现在的分工：这里给的是 KCM 里能直接看到/修改的默认值，bridge 每 5 s 读一次并
+# 翻译成我们自己的策略：
+#   TurnOffDisplayIdleTimeoutSec → 提前 5 s 由 gemini-idle-dim 把背光写 0，
+#                                 等 PowerDevil 真去 DPMS 关时屏幕已经黑了，不冻帧
+#   DimDisplayIdleTimeoutSec     → PowerDevil 自己执行（只写背光，安全）
+#   AutoSuspendIdleTimeoutSec    → PowerDevil 发起，经 logind 进 systemd-suspend，
+#                                  而它已被 drop-in 换成 gemini-suspend
+#   LidAction                    → gemini-lid-power 执行（bridge 会把 KDE 那份删掉）：
+#                                  这里默认写 0（"什么也不做"），PowerDevil 就不会和陈
+#                                  盖逻辑各动作一次；KCM 里选的值由 bridge 记到
+#                                  /var/lib/gemini/power-lid-action 并翻译给 lid-power
 [AC][Display]
-DimDisplayWhenIdle=false
-DimDisplayIdleTimeoutSec=-1
-TurnOffDisplayWhenIdle=false
-TurnOffDisplayIdleTimeoutSec=-1
+DimDisplayWhenIdle=true
+DimDisplayIdleTimeoutSec=300
+TurnOffDisplayWhenIdle=true
+TurnOffDisplayIdleTimeoutSec=600
 LockBeforeTurnOffDisplay=false
 [AC][SuspendAndShutdown]
 AutoSuspendIdleTimeoutSec=-1
 LidAction=0
 PowerButtonAction=16
 [BAT][Display]
-DimDisplayWhenIdle=false
-DimDisplayIdleTimeoutSec=-1
-TurnOffDisplayWhenIdle=false
-TurnOffDisplayIdleTimeoutSec=-1
+DimDisplayWhenIdle=true
+DimDisplayIdleTimeoutSec=120
+TurnOffDisplayWhenIdle=true
+TurnOffDisplayIdleTimeoutSec=300
 LockBeforeTurnOffDisplay=false
 [BAT][SuspendAndShutdown]
 AutoSuspendIdleTimeoutSec=-1

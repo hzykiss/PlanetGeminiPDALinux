@@ -5477,3 +5477,76 @@ ROOTFS_REUSE_FORCE=1` **13m59s**；随后 `ROOTFS_UPDATE_BASE=1 make rootfs-repa
 - `make manifest-check` / `manifest-check-rootfs` / `check-image-ownership.sh` 全过；
 - 版本串仍是 `7.3.5-gemini`（2026-11-24 起默认不带提交号），所以**这次刷机不需要重装模块**，
   只要 `--write boot=… --write linux=…` 成对刷一次即可。
+
+## 2026-11-25：滚到 v7.3.6 + CPU 指令集优化 + KDE 电源管理接管
+
+### 一、stable v7.3.6
+
+`sources/linux-gemini` 从 v7.3.5 rebase 到 vanilla **v7.3.6**
+（`base-736` = `7a6845e5066577…`，tarball sha256 `8183d475…`，与 kernel.org 的
+`sha256sums.asc` 一致）。上游这版动了 2508 个文件、我们 delta 涉及 1057 个，
+重迭 21 个；19 个自动合上，冲突只有 4 个文件、全在 `0001`
+（panfrost 的 `panfrost_gpu_power_on`/`panfrost_device_reset` 被上游改成 `void`，
+我们的 `panfrost_gpu_prepare_power_on()` 钩子保留在 soft_reset 之前；
+`mt6797-afe-clk.c` 是 delta 里纯错误标签重命名，取上游）。
+完整步骤/坑见 `docs/KERNEL-7.3.6-PORT-CN.md`，补丁导出在 `patches/kernel-7.3.6/`（42 个）。
+
+**关键坑**：prep 树是 `git init` 出来的无关历史，必须
+`git rebase --onto base-736 base-735 master`；写成 `git rebase base-736 master`
+会把 vanilla 的 7.3.4/7.3.5 提交重放一遍，几百个文件 add/add 冲突。
+
+### 二、CPU 指令集优化（按评估结论只做真正有收益的三处）
+
+评估：两簇都是 ARMv8.0-A（A53×8 + A72×2），**没有** ARMv8.2 的 SVE/dotprod/fp16，
+所以能加的只有基线之上大家都支持的 **CRC + Crypto**（crc32/crc32c、aes、sha1/sha2、pmull）；
+`-mcpu=cortex-a72` 对 A53 会生成不最优的调度，且需 per-cluster 编译，收益/复杂度比不划算。
+
+1. **内核 -O2**：`patches/config/gemini-arch-linux-gemini.fragment` 把
+   `CONFIG_CC_OPTIMIZE_FOR_SIZE`（厂商 defconfig 的选择）改成
+   `CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE`。注意 `merge_config.sh` 只认 `CONFIG_X=n`，
+   写 `# CONFIG_X is not set` 是空操作（第一次就这么白改了）。
+   顺带记一笔：`patches/config/gemini.fragment` 是 **vanilla 目标**用的另一份配置，
+   gemini 目标读的是 `gemini-arch-linux-gemini.fragment`。
+2. **我们自己的 C 工具**：`scripts/rootfs/build.sh` 里 TouchpadEmulator（`CC="gcc -O2
+   -march=armv8-a+crc+crypto"`，上游 Makefile 只有 `CC ?= gcc`，从 CC 带参数最稳）、
+   fmtools 的 `fm`/`fmscan`、`gemini-fm-audio`、`tools/device/*.c`（lid-state /
+   input-activity / power-guard / lid-watch / gnss-nmea / scale-guard）全部加
+   `-march=armv8-a+crc+crypto`。
+3. **本地编译（yay/makepkg）**：`/etc/makepkg.conf` 的 `CFLAGS` 由
+   `-march=armv8-a` 改成 `-march=armv8-a+crc+crypto`。这是**包内文件**，升级 `pacman`
+   包会被覆盖，所以走既有机制：`gemini-image-patches` 新增 `patch_makepkg_flags`，
+   `90-gemini-image-patches.hook` 的 Target 加 `pacman`，清单已登记。
+
+不改的部分（记下来免得反复评估）：系统里 800 多个包仍是 ALARM 的通用 `-march`，
+要全局开得自建仓库或全量重编，收益只在少数热点（zstd/aes-gcm/ffmpeg 的 crc 类循环），
+代价是构建时间翻倍 + 失去二进制缓存；LTO 同理（`OPTIONS` 里 `!lto` 保持）。
+
+### 三、KDE 电源管理接管（`gemini-power-bridge`）
+
+需求：KDE「系统设置 → 电源管理 / 屏幕锁定」应该是**控制面板**，
+但执行必须是我们的程序（PowerDevil 的 DPMS 关屏会让 mtk-drm 的 DSI 面板冻在最后一帧，
+裸 `systemctl suspend` 在这台机器上会 EBUSY / 醒不回来）。
+
+新的分工：
+
+| KCM 里的项 | 谁执行 | 怎么接到我们这边 |
+| --- | --- | --- |
+| 关闭显示器（超时） | `gemini-idle-dim` | bridge 每 5 s 写 `/run/gemini-power.policy` 的 `BLANK_SECS` = KCM 超时 **−5 s**，先把背光写 0；等 PowerDevil 真去 DPMS 关时屏幕已经黑了，冻帧看不见 |
+| 调暗显示器 | PowerDevil 自己 | 只写背光，安全；不重复做 |
+| 自动挂起 | `gemini-suspend` | PowerDevil→logind→`systemd-suspend.service`，其 `ExecStart` 被 drop-in 换成 `gemini-suspend enter 1800`（mtu3 每轮解绑、RTC 唤醒、醒后补背光/usb0/WiFi/FM） |
+| 合盖时 | `gemini-lid-power` | bridge 把 KCM 的值记到 `/var/lib/gemini/power-lid-action` + `/run/gemini-power.lid-action`，并**删掉** KDE 那份 `LidAction`（否则两套逻辑各动作一次）；1/2=休眠、4=锁定、5=关屏、0=只黑屏 |
+| 自动锁定 | kscreenlocker | 不改它的配置；bridge 在有真实输入时调 `ScreenSaver.SimulateUserActivity`（keyd/TouchpadEmulator 抓走了设备，KWin 看不到按键，否则打字时会被锁屏） |
+
+- 镜像 `/etc/xdg/powerdevilrc` 从"全部不动作"改成 KDE 合理默认：AC 调暗 300 s / 关屏
+  600 s、电池 120 s / 300 s、自动挂起从不、`LidAction=0`（合盖由我们执行，
+  KCM 里选了值才会被中和并翻译）。`gemini-config` →「系统服务 → KDE 电源联动」
+  （`kdepm`，默认开）可整套关掉，回到 `idle-dim.conf` / `lid-power.conf`。
+- 兜底：bridge 还看 `card*-DSI-1/dpms`，发现"DPMS 关了但背光还亮"（手动点了关闭显示器）
+  就切回 `On`，避免冻帧。
+- 文件：`usr/local/bin/gemini-power-bridge`、`etc/gemini/power-bridge.conf`、
+  `gemini-power-bridge.service`、`systemd-suspend.service.d/50-gemini.conf`；
+  `gemini-idle-dim` 的阈值、`gemini-lid-power` 的合盖判定都改成读 bridge 的运行时文件。
+- 验证方式（不需要真人）：`gemini-power-bridge status` 看解出来的策略；
+  改 KCM 里"关闭显示器=1 分钟"后 `cat /run/gemini-power.policy` 应出现 `BLANK_SECS=55`；
+  `systemctl suspend` 后 `journalctl -b -t gemini-suspend` 应出现我们的休眠日志
+  （而不是 `systemd-sleep` 的 EBUSY）。

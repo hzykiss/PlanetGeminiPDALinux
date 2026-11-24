@@ -1,0 +1,40 @@
+From 0bf16659742905fa560e5b3253368b31297d5a08 Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Wed, 18 Nov 2026 10:38:42 +0800
+Subject: [PATCH 29/42] =?UTF-8?q?power:=20supply:=20mt6351-fuel-gauge:=20c?=
+ =?UTF-8?q?ount=20the=20start-up=20OCV=20for=20learning=20(=E4=B8=8A?=
+ =?UTF-8?q?=E6=B8=B8=200823)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+取自上电时、还没带载的 OCV 采样不依赖内阻，可以当静置值用来学内阻，
+不必等第一次静置或充满。本机这颗 PMIC 的 AUXADC_ADC21 读到 3.62 V 与
+端电压 4.28 V 差太多，前面的可信度闸门会拒掉，所以本机上仍是 no-op
+（与 2026-11-17 的实测一致，见 docs/PROGRESS-CN.md）。
+---
+ drivers/power/supply/mt6351-fuel-gauge.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6351-fuel-gauge.c
+index a2528df3d..02960b8b9 100644
+--- a/drivers/power/supply/mt6351-fuel-gauge.c
++++ b/drivers/power/supply/mt6351-fuel-gauge.c
+@@ -1162,7 +1162,13 @@ static void mt6351_fg_pwron_anchor(struct mt6351_fg *fg)
+ 	fg->anchor_uah = div_s64(fg->full_uah * clamp(pct, 0, 100), 100);
+ 	fg->anchor_car = fg->car;
+ 	fg->anchor_time = ktime_get_boottime();
+-	fg->anchor_trusted = false;
++	/*
++	 * 取自上电时、还没带载的采样，它不依赖内阻，所以可以当静置值用来
++	 * 学内阻（上游 0823）。本机的 AUXADC_ADC21 不可信（3.62 V vs 电池
++	 * 4.29 V，见上面的闸门），所以这里实际走不到；闸门哪天能过，学习
++	 * 也就从开机第一个 OCV 起算，不必等第一次静置或充满。
++	 */
++	fg->anchor_trusted = true;
+ 	fg->anchored = true;
+ 	dev_info(fg->dev, "start-up OCV %d uV: %d %% of the OCV table\n", uv, pct);
+ }
+-- 
+2.56.0
+

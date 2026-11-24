@@ -177,3 +177,27 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
 | 实测 | **2026-11-19 晚重刷 release 变体**：A（216 s）、B（200 s）都是 `7.3.5-gemini-g050a4e82951c-rel`、`running`、0 failed；`/usr/lib/modules` 里 **debug + `-rel` 两套共存**（回滚只换 boot 分区）；`device-acceptance-check.sh` A 126 OK/4 WARN/0 FAIL、B 128 OK/2 WARN/0 FAIL（WARN = 已滚出 journal 的面板/触摸/Hi-556 识别行 + 两条自愈的 WiFi HIF fault）；稳态启动 A 10.97 s / B 11.63 s |
 | 无回归 | 7.3.4 那批修正（A72 admission、GPU 夹频 442.5、VDEC 442 MHz、PMU 只留 A53、电量计 latch 重试、WiFi 省电、MUSB 干净拒绝）全部原样带过来 |
 | 后续 | 滚下一个 stable 的固定步骤写在 `docs/KERNEL-7.3.5-PORT-CN.md` §2（下载 tarball → rebase → 构建 → `REUSE_FORCE` 重出 rootfs → `--write boot= --write linux=` 一次刷机 → 导出补丁 → worktree `git am` 验证 diff 为空） |
+
+## 2026-11-25：滚到 stable v7.3.6（rebase 到干净 tarball，4 个冲突全在 0001）
+
+- **基座**：`sources/linux-gemini` 新增分支 `base-736` = vanilla v7.3.6
+  （本地提交 `7a6845e5066577bd58b5b98aa38b009b35d75ffe`，tarball 162613036 字节，
+  sha256 `8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723`，
+  与 `.../v7.x/sha256sums.asc` 里的官方值一致；`sha256sums.txt` 在 cdn 上是 404）。
+  `config.env` 的 `GEMINI_KERNEL_BASE` / `_BASE_SHA` 已改到这一版，
+  `patches/kernel-7.3.6/` 是新的自包含导出（42 个补丁，`0001` = 整份 delta）。
+- **rebase 必须带 `--onto`**：prep 树是 `git init` 出来的无关历史，所以
+  `git rebase base-736 master` 会把 vanilla 的 7.3.4/7.3.5 提交一起重放、
+  几百个文件 add/add 冲突；正确写法 `git rebase --onto base-736 base-735 master`。
+- **冲突 4 个、全在 0001**（`gemini: apply linux-gemini 7.2.9 delta onto v7.3.4`）：
+  panfrost 三个文件 + `mt6797-afe-clk.c`。上游把 `panfrost_gpu_power_on()` 和
+  `panfrost_device_reset()` 改成了 `void`（reset 内部改成 `guard(rwsem_write)` 顺序），
+  我们的 `panfrost_gpu_prepare_power_on()`（vendor `power_on` 钩子）保留在 soft_reset
+  之前，签名跟着上游走；AFE 那个是 7.2.9 delta 里纯粹的错误标签重命名，直接取上游。
+  之后还修了两个"跟上游 API 对齐"的编译错误（`panfrost_device.h` / `panfrost_gpu.h`
+  的声明仍返回 int，调用点 `runtime_resume` / `panfrost_job.c:746` 不再取返回值）。
+- **优化等级**：`patches/config/gemini-arch-linux-gemini.fragment` 加
+  `CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y` + `CONFIG_CC_OPTIMIZE_FOR_SIZE=n`
+  （`gemini_defconfig` 原先是 SIZE，厂商为了省空间；这台 10 核机器不需要）。
+  注意 `patches/config/gemini.fragment` 是 **vanilla 目标**用的另一份，别改错。
+- 详见 `docs/KERNEL-7.3.6-PORT-CN.md`（含下载、套 delta、解 reject、验证的完整步骤）。

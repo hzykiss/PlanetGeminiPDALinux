@@ -1,0 +1,52 @@
+From cabd8db6c1e69ae1a9bdbb3cf36edb2560c51e82 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 10:22:14 +0800
+Subject: [PATCH 20/42] =?UTF-8?q?phy:=20mtk-tphy=20=E8=B0=83=E8=AF=95?=
+ =?UTF-8?q?=E6=96=87=E4=BB=B6=E5=8F=AA=E5=BB=BA=E4=B8=80=E6=AC=A1=EF=BC=88?=
+ =?UTF-8?q?xlate=20=E8=A2=AB=E5=8F=8D=E5=A4=8D=E8=B0=83=E7=94=A8=E4=BC=9A?=
+ =?UTF-8?q?=E9=87=8D=E5=A4=8D=E5=BB=BA=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+mtk_phy_xlate() 对每次 of_phy_get() 都会调 phy_debugfs_init()，本机的 Type-C
+控制器每次唤醒都重探并重新解析 phandle，于是同一批 debugfs 文件被建第二遍，
+内核每次唤醒打 6 条 err：
+  debugfs: 'type' already exists in 'phy-11290000.t-phy.1'
+加 dbgfs_done 标记，每个 instance 只建一次。实测唤醒后 err 归零。
+---
+ drivers/phy/mediatek/phy-mtk-tphy.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+index 7f210dad5..30b124692 100644
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -368,6 +368,7 @@ struct mtk_phy_instance {
+ 	int discth;
+ 	int pre_emphasis;
+ 	bool bc12_en;
++	bool dbgfs_done;		/* 调试文件只能建一次（xlate 会被反复调用） */
+ 	bool force_b_session_valid;
+ 	bool force_a_session_valid;
+ 	bool type_force_mode;
+@@ -738,6 +739,16 @@ DEFINE_SHOW_ATTRIBUTE(phy_type);
+ /* these files will be removed when phy is released by phy core */
+ static void phy_debugfs_init(struct mtk_phy_instance *inst)
+ {
++	/*
++	 * mtk_phy_xlate() 对每次 of_phy_get() 都会走到这里，而消费者（本机上
++	 * 是每次唤醒都重探的 Type-C 控制器）会重复解析 phandle，于是同一批
++	 * debugfs 文件被建第二遍，内核打一串
++	 * "debugfs: 'type' already exists in 'phy-11290000.t-phy.N'"。
++	 * 每个 instance 只建一次。
++	 */
++	if (inst->dbgfs_done)
++		return;
++	inst->dbgfs_done = true;
+ 	debugfs_create_file("type", 0444, inst->phy->debugfs, inst, &phy_type_fops);
+ 
+ 	switch (inst->type) {
+-- 
+2.56.0
+

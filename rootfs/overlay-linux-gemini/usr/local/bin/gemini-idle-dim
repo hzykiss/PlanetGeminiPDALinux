@@ -30,11 +30,14 @@ STATE=/run/gemini-idle-dim.state      # "dimmed <saved>" 或 "awake <idle_secs>"
 LAST=/run/gemini-idle-dim.last        # 最后一次输入事件的 epoch 秒
 PIPE=/run/gemini-idle-dim.pipe        # gemini-input-activity --watch 写这里
 LID_STATE=/run/gemini-lid-power.state
+POLICY=/run/gemini-power.policy          # gemini-power-bridge 按 KDE 设置写的运行时策略
+DIMSTATE=/run/gemini-idle-dim.dim        # "dim <原亮度>" = 处于"部分调暗"档
 BL=/sys/class/backlight/backlight
 ACT=/usr/local/bin/gemini-input-activity
 LOG_TAG=gemini-idle-dim
 
 IDLE_SECS=300
+DIM_SECS=0        # 部分调暗阈值（0=不调暗；KDE 里配了"调暗"时由 bridge 覆盖）
 POLL=15
 SKIP_RDP=1          # 有 RDP 会话时不熄屏（远程输入不经过 /dev/input）
 # shellcheck disable=SC1090
@@ -67,6 +70,96 @@ idle_inhibited() {
 }
 
 dimmed() { [ -r "$STATE" ] && [ "$(cut -d' ' -f1 "$STATE" 2>/dev/null)" = dimmed ]; }
+
+# 有效熄屏阈值：KDE「电源管理」里配了"关闭显示器"时由 gemini-power-bridge 写
+# /run/gemini-power.policy（比 KDE 的 DPMS 超时提前几秒，冻帧就看不见）；没有策略
+# 文件时退回本文件的 IDLE_SECS。0 = 不熄屏。
+eff_idle() {
+	local v
+	if [ -r "$POLICY" ]; then
+		v=$(sed -n 's/^BLANK_SECS=//p' "$POLICY" 2>/dev/null | tail -1)
+		case "${v:-}" in
+		'' | *[!0-9]*) ;;
+		*) printf '%s' "$v"; return 0 ;;
+		esac
+	fi
+	printf '%s' "$IDLE_SECS"
+}
+
+# 部分调暗：KDE「调暗显示器」的超时也由这里执行（值来自 bridge 写的 DIM_SECS）。
+# PowerDevil 自己也会在同一个超时点调暗一次；两者都只写背光、都只写一次，
+# 谁先谁后不影响观感，醒来时两边的恢复路径也都会把亮度还回去。
+eff_dim() {
+	local v
+	if [ -r "$POLICY" ]; then
+		v=$(sed -n 's/^DIM_SECS=//p' "$POLICY" 2>/dev/null | tail -1)
+		case "${v:-}" in '' | *[!0-9]*) ;; *) printf '%s' "$v"; return 0 ;; esac
+	fi
+	printf '%s' "${DIM_SECS:-0}"
+}
+eff_dim_pct() {
+	local v
+	if [ -r "$POLICY" ]; then
+		v=$(sed -n 's/^DIM_PCT=//p' "$POLICY" 2>/dev/null | tail -1)
+		case "${v:-}" in '' | *[!0-9]*) ;; *) [ "$v" -gt 0 ] && [ "$v" -lt 100 ] && { printf '%s' "$v"; return 0; } ;; esac
+	fi
+	printf '30'
+}
+
+dim_active() { [ -r "$DIMSTATE" ] && [ "$(cut -d' ' -f1 "$DIMSTATE" 2>/dev/null)" = dim ]; }
+dim_saved()  { cut -d' ' -f2 "$DIMSTATE" 2>/dev/null; }
+
+soft_dim() {  # <空闲秒> <百分比>
+	local cur want
+	dim_active && return 0
+	dimmed && return 0
+	cur=$(cur_b)
+	[ "${cur:-0}" -gt 0 ] 2>/dev/null || return 0
+	want=$(( $(max_b) * ${2:-30} / 100 ))
+	[ "$want" -ge 1 ] || want=1
+	[ "$want" -lt "$cur" ] || return 0
+	if set_b "$want"; then
+		echo "dim $cur" >"$DIMSTATE"
+		log "空闲 ${1}s：调暗 ${cur}→${want}（$2%）"
+	fi
+}
+
+soft_undo() {
+	dim_active || return 0
+	local s cur
+	s=$(dim_saved)
+	echo "awake 0" >"$DIMSTATE"
+	[ -n "${s:-}" ] && [ "$s" -gt 0 ] 2>/dev/null || return 0
+	cur=$(cur_b 2>/dev/null)
+	# 用户已经自己调过亮度就别跳回去
+	if [ "${cur:-0}" -gt 0 ] 2>/dev/null && [ "$cur" != "$(($(max_b) * $(eff_dim_pct) / 100))" ]; then
+		log "调暗结束：背光已被改为 ${cur}，不覆盖"
+		return 0
+	fi
+	set_b "$s" && log "调暗结束：背光恢复为 ${s}"
+}
+
+# 一份空闲时长 -> 该做什么（熄屏优先于调暗）
+apply_idle() {  # <空闲秒> [刚有输入=1]
+	local idle=$1 acted=${2:-0} b d p
+	b=$(eff_idle); d=$(eff_dim); p=$(eff_dim_pct)
+	if [ "$b" -le 0 ] 2>/dev/null && [ "$d" -le 0 ] 2>/dev/null; then
+		dimmed && do_restore
+		soft_undo
+		return
+	fi
+	if [ "$b" -gt 0 ] 2>/dev/null && [ "$idle" -ge "$b" ] 2>/dev/null; then
+		if ! dimmed; then
+			soft_undo          # 先把亮度还回去，do_dim 才记到真实值
+			do_dim "$idle"
+		fi
+	elif [ "$d" -gt 0 ] 2>/dev/null && [ "$idle" -ge "$d" ] 2>/dev/null; then
+		dimmed || soft_dim "$idle" "$p"
+	elif [ "$acted" = 1 ] || dimmed || dim_active; then
+		dimmed && do_restore
+		soft_undo
+	fi
+}
 
 # 远程桌面（krdpserver，3389）的输入走 libei，不产生 /dev/input 事件；
 # 有活动会话时不要因为"没有物理输入"就把屏幕关掉。
@@ -149,15 +242,16 @@ wait_activity() {
 
 one_round() {
 	local wait=${1:-1} acted=0 now last idle
-	[ -e "$KILL" ] && { dimmed && do_restore; return; }
-	if [ "$IDLE_SECS" -le 0 ] 2>/dev/null; then
+	[ -e "$KILL" ] && { dimmed && do_restore; soft_undo; return; }
+	if [ "$(eff_idle)" -le 0 ] 2>/dev/null; then
 		dimmed && do_restore
 		return
 	fi
 	# 合盖（真休眠或黑屏待机）由 gemini-lid-power 负责，这里让路
 	if [ -e "$LID_STATE" ]; then
-		if dimmed; then
-			do_restore   # 把亮度还回去，免得 lid-power 记下 0 当"原本亮度"
+		if dimmed || dim_active; then
+			dimmed && do_restore   # 把亮度还回去，免得 lid-power 记下 0 当"原本亮度"
+			soft_undo
 			log "检测到合盖状态，交接给 gemini-lid-power"
 		fi
 		return
@@ -169,6 +263,7 @@ one_round() {
 	if idle_inhibited || rdp_active; then
 		# 有程序在放视频/做演示，或有人通过 RDP 在操作：不算空闲
 		dimmed && do_restore
+		soft_undo
 		echo "$(date +%s)" > "$LAST"
 		return
 	fi
@@ -176,12 +271,7 @@ one_round() {
 	last=$(last_activity)
 	[ "$last" -gt 0 ] 2>/dev/null || last=$now
 	idle=$((now - last))
-	if [ "$idle" -ge "$IDLE_SECS" ] && ! dimmed; then
-		do_dim "$idle"
-	fi
-	if [ "$acted" = 1 ] && dimmed; then
-		do_restore
-	fi
+	apply_idle "$idle" "$acted"
 }
 
 loop() {
@@ -191,12 +281,17 @@ loop() {
 	if dimmed && [ "$(cur_b)" -gt 0 ] 2>/dev/null; then
 		echo "awake 0" > "$STATE"
 	fi
+	dim_active && ! dimmed && [ "$(cur_b)" != "$(($(max_b) * $(eff_dim_pct) / 100))" ] 2>/dev/null &&
+		echo "awake 0" > "$DIMSTATE"
 	echo "$(date +%s)" > "$LAST"
-	log "启动：空闲 ${IDLE_SECS}s 后熄屏（每 ${POLL}s 检查一次；kill switch $KILL）"
-	local acted rc now last idle
+	local acted rc now last idle bs
+	bs=$(eff_idle)
+	log "启动：空闲 ${bs}s 后熄屏（每 ${POLL}s 检查一次；KDE 配置优先；kill switch $KILL）"
 	while :; do
-		if [ -e "$KILL" ] || [ "$IDLE_SECS" -le 0 ] 2>/dev/null || [ -e "$LID_STATE" ]; then
+		bs=$(eff_idle)
+		if [ -e "$KILL" ] || { [ "$bs" -le 0 ] 2>/dev/null && [ "$(eff_dim)" -le 0 ]; } || [ -e "$LID_STATE" ]; then
 			dimmed && do_restore
+			soft_undo
 			sleep 1
 			continue
 		fi
@@ -222,6 +317,7 @@ loop() {
 
 		if idle_inhibited || rdp_active; then
 			dimmed && do_restore
+			soft_undo
 			echo "$(date +%s)" > "$LAST"
 			continue
 		fi
@@ -229,12 +325,7 @@ loop() {
 		last=$(last_activity)
 		[ "$last" -gt 0 ] 2>/dev/null || last=$now
 		idle=$((now - last))
-		if [ "$idle" -ge "$IDLE_SECS" ] && ! dimmed; then
-			do_dim "$idle"
-		fi
-		if [ "$acted" = 1 ] && dimmed; then
-			do_restore
-		fi
+		apply_idle "$idle" "$acted"
 	done
 }
 
@@ -244,7 +335,9 @@ status)
 	now=$(date +%s)
 	[ "$last" -gt 0 ] 2>/dev/null || last=$now
 	echo "输入活动 : $((now - last))s 前（$LAST）"
-	echo "熄屏阈值 : ${IDLE_SECS}s（0=不熄屏）"
+	echo "熄屏阈值 : $(eff_idle)s（0=不熄屏；$( [ -r "$POLICY" ] && echo "来自 KDE 电源管理 / $POLICY" || echo "来自 idle-dim.conf")）"
+	echo "调暗阈值 : $(eff_dim)s / $(eff_dim_pct)%（0=不调暗）"
+	echo "调暗状态 : $(cat "$DIMSTATE" 2>/dev/null || echo 无)"
 	echo "当前背光 : $(cur_b)/$(max_b)"
 	echo "状态     : $(cat "$STATE" 2>/dev/null || echo 无)"
 	echo "开关     : $([ -e "$KILL" ] && echo '已关闭（存在 /etc/gemini/no-idle-dim）' || echo 开)"
@@ -258,6 +351,7 @@ status)
 once) one_round "${2:-1}" ;;
 restore)
 	if dimmed; then do_restore; else echo "awake 0" > "$STATE"; fi
+	soft_undo
 	;;
 loop) loop ;;
 *)

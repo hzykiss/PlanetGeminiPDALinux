@@ -294,11 +294,46 @@ deep_lid_sleep() {
 	return 0
 }
 
+# KDE「电源管理 → 合盖时」：gemini-power-bridge 把 KCM 里选的值写到
+# /run/gemini-power.lid-action（0=什么也不做 1=休眠 2=休眠 3=关机 4=锁定 5=关屏）。
+# 没有文件时用本文件 lid-power.conf 的 LID_SUSPEND。关机在这里**不执行**
+# （合盖就关机太危险），退化成默认的黑屏待机。
+lock_session() {
+	local sid
+	sid=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$3 != "" {print $1}' | head -1)
+	[ -n "${sid:-}" ] || return 0
+	loginctl lock-session "$sid" 2>/dev/null && log "合盖：已锁定会话 $sid"
+}
+
+lid_policy() { cat /run/gemini-power.lid-action 2>/dev/null || true; }
+lid_policy_name() {
+	case "$(lid_policy)" in
+	'') echo "未设置（用 lid-power.conf）" ;;
+	0) echo "什么也不做（只黑屏，不睡）" ;;
+	1 | 2) echo "休眠" ;;
+	3) echo "关机（这里不执行）" ;;
+	4) echo "锁定" ;;
+	5) echo "关屏" ;;
+	*) echo "未知（$(lid_policy)）" ;;
+	esac
+}
+
 do_closed() {
 	local max_dark=$MAX_DARK_SEC
 	if [ "${1:-}" = "--max-dark" ] && [ -n "${2:-}" ]; then
 		max_dark=$2
 	fi
+	local suspend=${LID_SUSPEND:-0} lock_on_lid=0 act
+	act=$(lid_policy)
+	case "${act:-}" in
+	1 | 2) suspend=1 ;;
+	4) suspend=0; lock_on_lid=1 ;;
+	5) suspend=0 ;;
+	# KCM 里选了"什么也不做"：尊重它 —— 只黑屏（背光 0 + 锁键盘），不睡。
+	# 没有这个文件（用户没动过 KCM）时才按 lid-power.conf 的 LID_SUSPEND。
+	0) suspend=0 ;;
+	3) log "KDE 合盖动作选了“关机”，合盖不执行关机，按默认处理" ;;
+	esac
 
 	if [ -f "$STATE" ]; then
 		log "已经是合盖状态，仅重新 arm 定时器"
@@ -342,7 +377,8 @@ do_closed() {
 	# 真休眠（s2idle）优先：SoC 整个停下来了，GPU/CPU 变频、关无线电这些深省电动作
 	# 全都没有意义，只保留"背光 0 + 锁键盘"（合着的盖子会压住按键，醒来那一瞬间
 	# 可能往聚焦窗口灌字符）。休眠失败才退回下面的深省电，免得合着盖还全速跑。
-	if [ "${LID_SUSPEND:-0}" = 1 ] && [ -x /usr/local/bin/gemini-suspend ]; then
+	[ "$lock_on_lid" = 1 ] && lock_session
+	if [ "$suspend" = 1 ] && [ -x /usr/local/bin/gemini-suspend ]; then
 		# 救生定时器必须比 RTC 晚：两者取同一个 max_dark 时，RTC 一醒它就同时到点，
 		# 于是"盖还合着"却被 opened 强行点亮、把合盖状态清掉（2026-11-12 实测踩到）。
 		# 休眠期间的安全网是 RTC + 硬件看门狗 + gemini-suspend 的醒后兜底，
@@ -662,6 +698,7 @@ status)
 	echo "守护进程 : $(systemctl is-active gemini-lid-power.service 2>/dev/null)"
 	echo "最长黑屏 : ${MAX_DARK_SEC}s（$CONF）"
 	echo "真休眠   : $([ "${LID_SUSPEND:-0}" = 1 ] && echo "开（合盖进 s2idle）" || echo "关（合盖只黑屏待机）")"
+	echo "KDE 合盖 : $(lid_policy_name)"
 	echo "SPM 深睡 : $([ "${LID_DEEP:-0}" = 1 ] && echo "实验开（每轮 ${LID_DEEP_SEC:-300}s，优先于 s2idle）" || echo 关)"
 	echo "锁键盘   : $([ "$LID_KB_LOCK" = 1 ] && echo "开（开盖后 ${LID_KB_GRACE}s 解锁）" || echo 关)"
 	echo "唤醒救网 : $([ "${LID_WIFI_RECOVER:-1}" = 1 ] && echo 开 || echo 关)"

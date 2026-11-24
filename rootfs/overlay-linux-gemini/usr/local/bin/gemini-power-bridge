@@ -1,0 +1,255 @@
+#!/bin/bash
+# gemini-power-bridge：把 KDE「系统设置 → 电源管理 / 屏幕锁定」的设置在运行时翻译成
+# 我们自己的执行器，让 KCM 成为唯一的控制面板。
+#
+# 为什么需要这一层：这台机器的电源动作不能交给 PowerDevil 直接做 ——
+#   ① 关屏：PowerDevil 走 DRM DPMS，mtk-drm 的 DSI 面板不响应 DPMS 关，
+#      结果是"画面冻在最后一帧、背光还亮着"，看起来像桌面死了（2026-11-05 实测）；
+#   ② 休眠：必须由 gemini-suspend 做（每轮解绑 mtu3、arm RTC 唤醒、醒后兜底定时器、
+#      恢复背光/USB 地址/WiFi/FM），裸 systemctl suspend 会 EBUSY 或醒不回来。
+#
+# 分工（KCM 里改，我们执行）：
+#   关闭显示器 → 化简成"背光 0"（gemini-idle-dim 按 /run/gemini-power.policy 的
+#                BLANK_SECS 执行），比 KDE 的 DPMS 超时提前几秒，这样 DPMS 真关的时候
+#                屏幕已经是黑的，冻帧看不见；
+#   调暗显示器 → gemini-idle-dim 按 policy 的 DIM_SECS 做（只写背光，安全）；PowerDevil
+#              也会做同一个动作，两者写同一个背光值，谁先谁后都不影响观感；
+#   自动挂起 → 由 PowerDevil 发起，经 logind → systemd-suspend.service，而
+#              /etc/systemd/system/systemd-suspend.service.d/50-gemini.conf 把
+#              ExecStart 换成 gemini-suspend，所以走的仍是我们的休眠流程；
+#   合盖动作 → 我们执行（gemini-lid-power），这里把 KCM 的值记成意图，并把 KDE 自己
+#              那份 LidAction 删掉，避免 PowerDevil 也动作一次（双重休眠）；
+#   自动锁定 → 仍由 kscreenlocker 执行；这里在有真实输入时调 SimulateUserActivity，
+#              因为 keyd/TouchpadEmulator 抓走了设备，KWin 看不到按键，否则
+#              kscreenlocker 会在你打字时把屏幕锁上。
+#
+#   gemini-power-bridge status   看一眼当前解出来的策略
+#   gemini-power-bridge once     只跑一轮（调试）
+#   gemini-power-bridge loop     常驻（systemd 服务用）
+#
+# 配置 /etc/gemini/power-bridge.conf：POLL / BLANK_LEAD / CHARGER / NEUTRALISE_LID
+# 关闭：touch /etc/gemini/no-power-bridge 或 systemctl disable --now gemini-power-bridge
+set -u
+
+CONF=${GEMINI_POWER_BRIDGE_CONF:-/etc/gemini/power-bridge.conf}
+KILL=/etc/gemini/no-power-bridge
+POLICY=/run/gemini-power.policy          # 给 gemini-idle-dim 读
+LIDACTION=${GEMINI_LIDACTION_FILE:-/run/gemini-power.lid-action}   # 给 gemini-lid-power 读
+INTENT=${GEMINI_LID_INTENT:-/var/lib/gemini/power-lid-action}  # KCM 合盖动作的意图（持久）
+ACT=/usr/local/bin/gemini-input-activity
+LOG_TAG=gemini-power-bridge
+
+POLL=5              # 轮询秒数（同时是"这段时间内有没有输入"的窗口）
+BLANK_LEAD=5        # 我们的熄屏比 KDE 的关屏超时提前多少秒
+CHARGER=bq25890-charger-0
+NEUTRALISE_LID=1    # 把 KDE 的 LidAction 删掉，避免双重动作
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+log() { logger -t "$LOG_TAG" -- "$*"; }
+say() { printf '%s\n' "$*"; }
+
+# ---- 会话用户 ---------------------------------------------------------------
+# 桌面是 tty1 autologin 起的，seat0 上第一个非 root 用户就是它。
+sess_user() {
+	local u
+	u=$(loginctl list-sessions --no-legend 2>/dev/null |
+		awk '$3 != "" {print $3}' | grep -v '^root$' | head -1)
+	[ -n "${u:-}" ] || return 1
+	echo "$u"
+}
+
+# ---- KConfig 读取 -----------------------------------------------------------
+# ini_val <file> "<Group>" <Key>：只认该组下的第一个匹配（KConfig 组名就是
+# 文件里的 [AC][Display] 那种写法，所以组参数传 "AC][Display"）。
+ini_val() {
+	local f=$1 grp="[$2]" k=$3
+	[ -r "$f" ] || return 1
+	awk -v s="$grp" -v k="$k" '
+		/^\[/ { cur = $0; next }
+		cur == s {
+			i = index($0, "=")
+			if (i > 1 && substr($0, 1, i - 1) == k) { print substr($0, i + 1); exit }
+		}' "$f"
+}
+
+# KDE 的"从不"是 -1（也有 0 的写法），统一成 0
+secs_or_never() {
+	local v=${1:--1}
+	case "$v" in ''|-*|*[!0-9]*) echo 0; return ;; esac
+	echo "$v"
+}
+
+cfg_true() { case "${1:-}" in true|1|yes|on) return 0 ;; esac; return 1; }
+
+power_profile() {
+	local c
+	c=$(cat "/sys/class/power_supply/$CHARGER/online" 2>/dev/null)
+	if [ "${c:-0}" = 1 ]; then
+		echo AC
+	else
+		echo BAT
+	fi
+}
+
+# ---- 局部状态 ---------------------------------------------------------------
+PROFILE= U= HOME_DIR= PD= KS=
+DIM_SECS=0 BLANK_SECS=0 LOCK_SECS=0 SUSP_SECS=0 LID_ACTION=
+
+read_config() {
+	local pf k
+	U=$(sess_user) || { U=""; }
+	if [ -n "$U" ]; then
+		HOME_DIR=$(getent passwd "$U" | cut -d: -f6)
+	fi
+	[ -n "${HOME_DIR:-}" ] || HOME_DIR=/home/gemini
+	# 测试钩子：GEMINI_PD_FILE / GEMINI_KS_FILE / GEMINI_POWER_PROFILE 可以指向
+	# 假文件，用来在主机上验证解析与策略生成（此时不做 LidAction 中和）。
+	PD=${GEMINI_PD_FILE:-$HOME_DIR/.config/powerdevilrc}
+	KS=${GEMINI_KS_FILE:-$HOME_DIR/.config/kscreenlockerrc}
+	PROFILE=${GEMINI_POWER_PROFILE:-$(power_profile)}
+
+	# 关闭显示器：只有当 WhenIdle 为真时超时才有效
+	k="TurnOffDisplayIdleTimeoutSec"
+	BLANK_SECS=$(secs_or_never "$(ini_val "$PD" "$PROFILE][Display" "$k")")
+	if ! cfg_true "$(ini_val "$PD" "$PROFILE][Display" TurnOffDisplayWhenIdle)"; then
+		BLANK_SECS=0
+	fi
+	# 调暗：PowerDevil 自己执行（只动背光），这里只做状态展示
+	DIM_SECS=$(secs_or_never "$(ini_val "$PD" "$PROFILE][Display" DimDisplayIdleTimeoutSec)")
+	if ! cfg_true "$(ini_val "$PD" "$PROFILE][Display" DimDisplayWhenIdle)"; then
+		DIM_SECS=0
+	fi
+	SUSP_SECS=$(secs_or_never "$(ini_val "$PD" "$PROFILE][SuspendAndShutdown" AutoSuspendIdleTimeoutSec)")
+	# 自动锁定：kscreenlocker 执行，Timeout 单位是分钟
+	LOCK_SECS=0
+	if cfg_true "$(ini_val "$KS" Daemon Autolock)"; then
+		k=$(ini_val "$KS" Daemon Timeout)
+		case "${k:-}" in ''|*[!0-9]*) ;; *) LOCK_SECS=$((k * 60)) ;; esac
+	fi
+
+	# ---- 合盖动作：记意图 + 删掉 KDE 那份（避免双重动作）------------------
+	local raw
+	raw=$(ini_val "$PD" "$PROFILE][SuspendAndShutdown" LidAction)
+	if [ -n "${raw:-}" ]; then
+		mkdir -p "$(dirname "$INTENT")" 2>/dev/null || true
+		printf '%s\n' "$raw" >"$INTENT" 2>/dev/null || true
+		if [ "${NEUTRALISE_LID:-1}" = 1 ] && [ -z "${GEMINI_PD_FILE:-}" ] && [ -n "$U" ] &&
+			command -v kwriteconfig6 >/dev/null 2>&1; then
+			runuser -u "$U" -- env HOME="$HOME_DIR" kwriteconfig6 --file powerdevilrc \
+				--group "$PROFILE" --group SuspendAndShutdown --key LidAction --delete \
+				>/dev/null 2>&1 &&
+				log "合盖动作 $raw 由 gemini-lid-power 执行（已删掉 KDE 那份 LidAction）"
+		fi
+	fi
+	LID_ACTION=$(cat "$INTENT" 2>/dev/null || true)
+}
+
+write_runtime() {
+	local pol tmp pol_path
+	# 提前 BLANK_LEAD 秒熄背光：等 PowerDevil 真去 DPMS 关的时候，屏幕已经黑了，
+	# 面板冻帧就看不见了（这是"既能用 KDE 设置、又不踩 DPMS 冻屏"的关键）。
+	if [ "$BLANK_SECS" -gt 0 ] 2>/dev/null; then
+		pol=$((BLANK_SECS - BLANK_LEAD))
+		[ "$pol" -ge 5 ] || pol=5
+	else
+		pol=0
+	fi
+	tmp=$(printf 'SOURCE=kde\nPROFILE=%s\nDIM_SECS=%s\nBLANK_SECS=%s\nLOCK_SECS=%s\nSUSPEND_SECS=%s\nLID_ACTION=%s\n' \
+		"$PROFILE" "$DIM_SECS" "$pol" "$LOCK_SECS" "$SUSP_SECS" "${LID_ACTION:-}")
+	pol_path=${GEMINI_POLICY_FILE:-$POLICY}
+	if [ "$(cat "$pol_path" 2>/dev/null)" != "$tmp" ]; then
+		printf '%s\n' "$tmp" >"$pol_path.tmp" 2>/dev/null && mv -f "$pol_path.tmp" "$pol_path"
+		log "策略 $PROFILE：调暗 ${DIM_SECS}s / 熄屏 ${pol}s / 锁定 ${LOCK_SECS}s / 挂起 ${SUSP_SECS}s / 合盖 ${LID_ACTION:-KDE默认}"
+	fi
+	if [ -n "${LID_ACTION:-}" ]; then
+		[ "$(cat "$LIDACTION" 2>/dev/null)" = "$LID_ACTION" ] || printf '%s\n' "$LID_ACTION" >"$LIDACTION"
+	else
+		rm -f "$LIDACTION"
+	fi
+}
+
+# 有真实输入时告诉会话"用户还在"：keyd/TouchpadEmulator 抓走了设备，KWin 看不到
+# 按键，kscreenlocker 会以为没人动过、在打字时把屏幕锁上。
+simulate_activity() {
+	[ -n "${U:-}" ] || return 0
+	local uid rt
+	uid=$(id -u "$U" 2>/dev/null) || return 0
+	rt=/run/user/$uid
+	[ -d "$rt" ] || return 0
+	busctl --user --machine="${U}@.host" call org.freedesktop.ScreenSaver /ScreenSaver \
+		org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1 && return 0
+	runuser -u "$U" -- env XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus" \
+		busctl --user call org.freedesktop.ScreenSaver /ScreenSaver \
+		org.freedesktop.ScreenSaver SimulateUserActivity >/dev/null 2>&1
+}
+
+# 兜底：PowerDevil 有时会把 DPMS 关掉而背光还亮着（比如用户手动点了"关闭显示器"）。
+# 这种情况下画面是冻住的，直接点亮 DPMS 让合成器重画。
+dpms_guard() {
+	local f v
+	for f in /sys/class/drm/card*-DSI-1/dpms; do
+		[ -r "$f" ] || continue
+		v=$(cat "$f" 2>/dev/null)
+		[ "$v" = Off ] || continue
+		# 背光是 0 说明是我们主动熄的，DPMS 关着正合适，别动它
+		[ "$(cat /sys/class/backlight/backlight/brightness 2>/dev/null || echo 0)" = 0 ] && continue
+		printf 'On\n' >"$f" 2>/dev/null &&
+			log "PowerDevil 把 DPMS 关了而背光还亮着（会冻屏），已切回 On"
+	done
+}
+
+refresh() {
+	read_config
+	write_runtime
+}
+
+one_round() {
+	refresh
+	dpms_guard
+	"$ACT" 1 >/dev/null 2>&1 && simulate_activity
+}
+
+loop() {
+	refresh
+	log "启动：按 KDE 电源管理设置生成策略（每 ${POLL}s 轮询；kill switch $KILL）"
+	local last_act=0 now
+	while :; do
+		if [ -e "$KILL" ]; then
+			# 关掉时把运行时策略撤掉，让 idle-dim 回到自己的 idle-dim.conf
+			rm -f "$POLICY" "$LIDACTION"
+			sleep 5
+			continue
+		fi
+		refresh
+		if "$ACT" "$POLL" >/dev/null 2>&1; then
+			now=$(date +%s)
+			if [ "$last_act" = 0 ] || [ $((now - last_act)) -ge 10 ]; then
+				simulate_activity
+				last_act=$now
+			fi
+		fi
+		dpms_guard
+	done
+}
+
+status() {
+	read_config
+	say "会话用户 : ${U:-无}"
+	say "电源档位 : $PROFILE（$CHARGER online=$(cat /sys/class/power_supply/$CHARGER/online 2>/dev/null || echo ?)）"
+	say "KDE 设置 : 调暗 ${DIM_SECS}s / 关屏 ${BLANK_SECS}s / 自动挂起 ${SUSP_SECS}s / 自动锁定 ${LOCK_SECS}s"
+	say "实际执行 : 关屏 → gemini-idle-dim（policy）；挂起 → gemini-suspend（systemd-suspend drop-in）；锁定 → kscreenlocker"
+	say "合盖动作 : ${LID_ACTION:-未设置（用 gemini-lid-power 的 lid-power.conf）}"
+	say "运行时   : $(tr '\n' ' ' <"$POLICY" 2>/dev/null || echo 无策略文件)"
+	say "开关     : $([ -e "$KILL" ] && echo '已关闭（存在 /etc/gemini/no-power-bridge）' || echo 开)"
+}
+
+case "${1:-status}" in
+status) status ;;
+once) one_round ;;
+loop) loop ;;
+*)
+	sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+	exit 2
+	;;
+esac

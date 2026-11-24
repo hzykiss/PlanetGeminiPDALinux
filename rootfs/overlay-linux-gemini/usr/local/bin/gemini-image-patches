@@ -317,6 +317,33 @@ PYEOF
 	changed=1
 }
 
+patch_makepkg_flags() {
+	local conf="${P}/etc/makepkg.conf"
+	# 本地编译（yay / makepkg / 自己编 C 工具）走的都是这一行。默认是 ALARM 的
+	# 通用 -march=armv8-a：两簇核都支持 CRC 与 Crypto，加上去让编译器敢用
+	# crc32/crc32c、aes、sha1/sha2、pmull（内核里的 crc32/ghash 也走同一条路）。
+	# 不要上 armv8.2 的 sve/sve2：A72 不支持。
+	local want='-march=armv8-a+crc+crypto'
+	[ -f "$conf" ] || { say "跳过 makepkg.conf：$conf 不存在"; return; }
+	if grep -q -- "$want" "$conf"; then
+		say "makepkg.conf 的 CFLAGS 已带 +crc+crypto"
+		return
+	fi
+	if [ "$CHECK" = 1 ]; then
+		echo "[gemini-patches] ✗ makepkg.conf 的 CFLAGS 又回到通用 armv8-a（本地编译不会用 CRC/Crypto）"
+		needs=1
+		return
+	fi
+	# 只改 CFLAGS 那一行；CXXFLAGS 引用 $CFLAGS，不需要单独改。
+	sed -i 's/^\(CFLAGS="-march=armv8-a\)/\1+crc+crypto/' "$conf"
+	if grep -q -- "$want" "$conf"; then
+		log "makepkg.conf: CFLAGS 加上 +crc+crypto"
+		changed=1
+	else
+		echo "[gemini-patches] ! makepkg.conf 的 CFLAGS 格式不认识，没有改动" >&2
+	fi
+}
+
 check_noextract() {
 	local conf="${P}/etc/pacman.conf"
 	[ -f "$conf" ] || return
@@ -333,6 +360,7 @@ patch_kwallet_portal
 patch_ksplash
 patch_ksysguard_pages
 check_noextract
+patch_makepkg_flags
 
 if [ "$CHECK" = 1 ]; then
 	if [ "$needs" = 1 ]; then

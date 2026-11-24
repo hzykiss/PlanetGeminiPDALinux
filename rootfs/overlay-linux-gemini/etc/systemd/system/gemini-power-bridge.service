@@ -1,0 +1,16 @@
+[Unit]
+Description=Gemini：把 KDE 电源管理设置翻译成我们自己的执行器
+Documentation=file:/usr/local/bin/gemini-power-bridge
+ConditionPathExists=!/etc/gemini/no-power-bridge
+After=systemd-logind.service
+Wants=systemd-logind.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-power-bridge loop
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,113 @@
+From 34c10dd14cded29d26dc380eac61e343241f8524 Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Thu, 19 Nov 2026 01:21:03 +0800
+Subject: [PATCH 34/42] =?UTF-8?q?usb:=20musb:=20=E8=BF=99=E9=A2=97?=
+ =?UTF-8?q?=E6=A0=B8=E5=BF=83=E5=81=9A=E4=B8=8D=E4=BA=86=20split=20?=
+ =?UTF-8?q?=E4=BA=8B=E5=8A=A1=EF=BC=9B=E9=BB=98=E8=AE=A4=E5=B9=B2=E5=87=80?=
+ =?UTF-8?q?=E6=8B=92=E7=BB=9D=EF=BC=8C=E5=B9=B6=E5=8A=A0=20force=5Ffs=20?=
+ =?UTF-8?q?=E8=AE=A9=E5=85=A8=E9=80=9F=E8=AE=BE=E5=A4=87=E8=83=BD=E7=BB=8F?=
+ =?UTF-8?q?=20hub=20=E7=94=A8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ftrace(musb_log) 实证：全速设备挂高速 hub 后，驱动把 hub 地址/端口正确写进
+TXHUBADDR/TXHUBPORT（--> hw0 spd2 dev0 ep0out h_addr02 h_port04 bytes 8），
+SETUP 也发出（Start TX0 pio），硬件当场置起 CSR0 ERROR（<== csr0 0010 =
+MUSB_CSR0_H_ERROR）→ -EPROTO，约 40us。同 hub 的高速读卡器正常，该 hub 在
+Windows 上带全速设备也正常，所以不是 hub 的 TT 也不是驱动没编程。
+
+- split_supported（默认 0）：全速/低速设备挂高速 hub 时返回 -ENOTSUPP，
+  usbcore 立刻放弃重试，不再 attempt power cycle（共享取电 hub 一断电会把
+  读卡器一起断开重枚举）。
+- force_fs（默认 0）：清 MUSB_POWER_HSENAB 把根端口锁全速，hub 以全速工作后
+  其后的全速设备不需要 split，代价是整条总线 12 Mbps。
+---
+ drivers/usb/musb/musb_core.c | 13 +++++++++++++
+ drivers/usb/musb/musb_host.c | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 45 insertions(+)
+
+diff --git a/drivers/usb/musb/musb_core.c b/drivers/usb/musb/musb_core.c
+index 73ac25f53..0ade98194 100644
+--- a/drivers/usb/musb/musb_core.c
++++ b/drivers/usb/musb/musb_core.c
+@@ -1200,6 +1200,14 @@ void musb_start(struct musb *musb)
+ 	if (musb->config->maximum_speed == USB_SPEED_HIGH ||
+ 			musb->config->maximum_speed == USB_SPEED_UNKNOWN)
+ 		power |= MUSB_POWER_HSENAB;
++	/*
++	 * force_fs：根端口锁在全速。这样插上的 hub 以全速工作，其后的全速设备
++	 * 不需要 split —— 这颗 MUSB 核心做不了 split（见 musb_host.c 文件头的实证），
++	 * 所以这是"要把无线鼠标/键盘插在 hub 上"时唯一的可行办法，代价是整条总线
++	 * 12 Mbps（读卡器约从 7 MB/s 掉到 1 MB/s）。改完要重新枚举（拔插 hub）。
++	 */
++	if (force_fs)
++		power &= ~MUSB_POWER_HSENAB;
+ 	musb_writeb(regs, MUSB_POWER, power);
+ 
+ 	musb->is_active = 0;
+@@ -1797,6 +1805,11 @@ static bool use_dma = true;
+ module_param(use_dma, bool, 0644);
+ MODULE_PARM_DESC(use_dma, "enable/disable use of DMA");
+ 
++bool force_fs;
++module_param(force_fs, bool, 0644);
++MODULE_PARM_DESC(force_fs,
++		 "force the root port to full speed so full-speed devices work behind a hub");
++
+ void musb_dma_completion(struct musb *musb, u8 epnum, u8 transmit)
+ {
+ 	/* called with controller lock already held */
+diff --git a/drivers/usb/musb/musb_host.c b/drivers/usb/musb/musb_host.c
+index 31b061248..aa93dbfdf 100644
+--- a/drivers/usb/musb/musb_host.c
++++ b/drivers/usb/musb/musb_host.c
+@@ -22,6 +22,27 @@
+ #include "musb_host.h"
+ #include "musb_trace.h"
+ 
++/*
++ * 2026-11-19（Gemini/MT6797 实测结论）：这颗 MUSB 核心**完成不了 split 事务**。
++ *
++ * 全速设备挂高速 hub 后面时，驱动确实把 hub 地址/端口写进了 TXHUBADDR/TXHUBPORT
++ * （ftrace 的 musb_log 实证：`--> hw0 urb ... spd2 dev0 ep0out h_addr02 h_port04 bytes 8`），
++ * SETUP 也发出去了（`Start TX0 pio`），但硬件当场置起 CSR0 的 ERROR 位：
++ * `<== csr0 0010`（0x0010 = MUSB_CSR0_H_ERROR）→ 内核收到 -EPROTO(-71)，约 40 µs。
++ * 同一个 hub 下的高速设备（读卡器）一切正常，该 hub 带全速设备在 Windows 上也正常，
++ * 所以不是 hub 的 TT、也不是驱动没编程，是主控的 split 状态机做不了。
++ *
++ * split_supported=0（默认）：遇到"全速/低速设备挂在高速 hub 后面"直接返回 -ENOTSUPP。
++ * usbcore 见到 -ENOTSUPP 会立刻跳出重试循环（hub.c 的 hub_port_connect），
++ * 因此**不会**再 attempt power cycle —— 那是共享取电的 hub，一断电会把同 hub 上的
++ * 读卡器/网卡一起断开重枚举。
++ * 想做对照实验（换主控或换 hub）时：echo 1 > /sys/module/musb_hdrc/parameters/split_supported
++ */
++static bool split_supported;
++module_param(split_supported, bool, 0644);
++MODULE_PARM_DESC(split_supported,
++		 "allow full/low-speed devices behind a high-speed hub (this MUSB core cannot)");
++
+ /* MUSB HOST status 22-mar-2006
+  *
+  * - There's still lots of partial code duplication for fault paths, so
+@@ -2140,6 +2161,17 @@ static int musb_urb_enqueue(
+ 	if (!is_host_active(musb) || !musb->is_active)
+ 		return -ENODEV;
+ 
++	/*
++	 * 全速/低速设备经高速 hub 需要 split 事务，这颗核心做不到（见文件头的实证）。
++	 * 用 -ENOTSUPP 让 usbcore 立刻放弃：既不重试、也不给整个 hub 断电。
++	 */
++	if (!split_supported && urb->dev->tt &&
++	    urb->dev->speed < USB_SPEED_HIGH) {
++		dev_err_once(&urb->dev->dev,
++			     "full/low-speed device behind a high-speed hub needs split transactions, which this MUSB core cannot do; plug it directly (or set musb_hdrc.force_fs=1 to run the whole bus at full speed)\n");
++		return -ENOTSUPP;
++	}
++
+ 	trace_musb_urb_enq(musb, urb);
+ 
+ 	spin_lock_irqsave(&musb->lock, flags);
+-- 
+2.56.0
+
