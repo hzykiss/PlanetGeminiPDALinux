@@ -189,19 +189,30 @@ if grep -qx 'CONFIG_CMDLINE_EXTEND=y' "$f"; then
 	die "CONFIG_CMDLINE_EXTEND is still enabled; Arch cmdline would be appended"
 fi
 
-# 版本名带源码树提交号：7.3.5-gemini-g<sha12>（RELEASE 构建加 -rel 后缀，
-# 两版内稃的 /usr/lib/modules 目录因此不同，可以共存）。gemini_defconfig 里那个
-# "-gemini-da921x-lkro" 是历史遗留，会被这里覆盖（LOCALVERSION_AUTO 保持关闭，
-# 否则树上有补丁时会变成 -dirty）。
+# 版本名：默认 "-gemini"（RELEASE 构建再加 -rel，两版内核的 /usr/lib/modules
+# 目录因此不同，可以共存）。gemini_defconfig 里那个 "-gemini-da921x-lkro" 是历史
+# 遗留，会被这里覆盖（LOCALVERSION_AUTO 保持关闭，否则树上有改动时会变成 -dirty）。
+#
+# 源码树 HEAD 提交号默认**不**进版本名：版本串一变 /usr/lib/modules/<KVER> 就跟着变，
+# rootfs 的 REUSE 基线（meta 里有 KVER）与镜像里的模块目录都要重建、设备上的模块也
+# 得重装 —— 调内核时每次提交都多一轮全量构建。要用提交号区分构建（A/B 对比、存档）
+# 时加 KERNEL_LOCALVERSION_SHA=1 → "-gemini-g<sha12>"。提交号无论是否进版本名，
+# 都会写一份到 $OUT_DIR/kernel-source-sha.txt，便于事后追溯。
+case "${KERNEL_LOCALVERSION_SHA:-0}" in
+1 | [yYtT]* | [oO][nN]) sha_tag=1 ;;
+*) sha_tag=0 ;;
+esac
 rev="$(kernel_scm_rev)"
-rel_suffix=""
-if [ "${RELEASE:-0}" = 1 ] || [ "${RELEASE:-0}" = true ]; then
-	rel_suffix="-rel"
+printf '%s\n' "${rev:-unknown}" >"$OUT_DIR/kernel-source-sha.txt"
+localversion="-gemini"
+if [ "$sha_tag" = 1 ] && [ -n "$rev" ]; then
+	localversion="$localversion-g$rev"
 fi
-if [ -n "$rev" ]; then
-	"$LINUX_DIR/scripts/config" --file "$f" --set-str LOCALVERSION "-gemini-g$rev$rel_suffix"
-	make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" olddefconfig </dev/null
-	log "kernel localversion: -gemini-g$rev$rel_suffix (源码树 HEAD)"
-fi
+case "${RELEASE:-0}" in
+1 | [yYtT]* | [oO][nN]) localversion="$localversion-rel" ;;
+esac
+"$LINUX_DIR/scripts/config" --file "$f" --set-str LOCALVERSION "$localversion"
+make -s -C "$LINUX_DIR" ARCH=arm64 LLVM=1 O="$PWD/$KERNEL_OUT" olddefconfig </dev/null
+log "kernel localversion: $localversion (源码树 ${rev:-unknown})"
 
 log "kernel configuration ready: $f"

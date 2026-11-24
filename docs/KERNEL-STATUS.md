@@ -136,7 +136,7 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
 | 做法 | `v7.3.4` 全量源码 + 把 7.2.9 相对 vanilla 7.2.9 的 Gemini 支持（988 文件 / +190915 行）当补丁套上去，再套本工程 `patches/kernel/` 与权威 DTS |
 | 规模 | 移植补丁 7.5 MB；其中 748 个是新增文件，**只有 14 个文件出现 reject**（手工合了 16 处） |
 | 三方冲突 | 双方都改过的文件只有 74 个（纯 `git diff` 统计），实际冲突集中在 cpufeature/smp/mtk-sd/vpu/mipi-dsi/pwm/dma-Kconfig/lib-Makefile/hci_sync/MAINTAINERS 等 |
-| 版本名 | **`7.3.4-gemini-g<12 位提交号>`**，提交号来自 `sources/linux-gemini` 的 HEAD（`config.env` 的 `GEMINI_KERNEL_SHA` 是兜底）。`20-prepare-kernel-gemini.sh` 写 `CONFIG_LOCALVERSION`，`lib.sh:kernel_scm_rev()` 取值；构建时传 `LOCALVERSION=` 防止 `setlocalversion` 再追加 `+` |
+| 版本名 | 当时是 **`7.3.4-gemini-g<12 位提交号>`**，提交号来自 `sources/linux-gemini` 的 HEAD（`config.env` 的 `GEMINI_KERNEL_SHA` 是兜底）。`20-prepare-kernel-gemini.sh` 写 `CONFIG_LOCALVERSION`，`lib.sh:kernel_scm_rev()` 取值；构建时传 `LOCALVERSION=` 防止 `setlocalversion` 再追加 `+`。**2026-11-24 起默认改成 `-gemini`（不带提交号），要带就 `KERNEL_LOCALVERSION_SHA=1`**——版本串不再随提交变，`/usr/lib/modules/<KVER>` 稳定，调试时不必每次全量构建 |
 | 编译期适配 | `REPEAT_TLBI`→`REPEAT_TLBI_SYNC`、`WORKAROUND_2457168`→`BROKEN_AMU_CONSTCNT`、BBML2 分支删除（上游已移除该能力）、`cfg80211_ops::mgmt_tx` 的 cookie 改传值、`MMSYS_ROUTE` 多了 fsid/tsid 两个参数、上游删掉 `of_drm_get_panel_orientation()`（panel 改为本地读 DT `rotation`）、`MODULE_IMPORT_NS("IIO_CONSUMER")` |
 | 补丁去重 | 有 10 个文件被"fork 已有 + 我们的补丁又打一遍"搞成重复定义（consys 参数、mfd chrdet、ADDA 格式宏、ais_join、radio、data_rx、rx_metadata、spm-sleep、matrix_keypad、font_ter12x24），已逐个去掉重复体 |
 | 实测（B 机 `0x5b3ff93b`） | `uname -r` = `7.3.4-gemini-gc6b7bd46cebf`；`is-system-running=running`、0 failed；WiFi `wlan0 192.168.88.184`、蓝牙 hci0、键盘 keyd + matrix-keypad（自适应轮询日志正常）、触摸、DSI 面板 1080x2160 背光正常、声卡 `mt6797mt6351` 注册 + `speaker-test` 出声、`/dev/gnss0`、`/dev/radio0`、VDEC 模块注册 `/dev/video0`（442 MHz）、`/dev/dma_heap` 正常；内核 err 级只剩 `armv8-pmu pmu-a72: failed to probe PMU!` 与 `debugfs: '11240000.mmc' already exists`（老熟人） |
@@ -172,7 +172,7 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
 | --- | --- |
 | 做法 | 把 vanilla v7.3.5 作为新 `base-735` 分支，然后 `git rebase base-735 master` —— **39 个提交原样重放，零冲突**（reflog 里 `rebase (start)` → `rebase (finish)` 共 8 秒，没有任何 conflict 步骤） |
 | 为什么这么干净 | stable 点发布只改了 **466 个文件**（x86/arm64 KVM、`drivers/gpu/drm` 70 个、nvme、xfs、smb、iommu、thermal/intel、realtek/broadcom 无线），**没有一条 MT6797 的**；我们这棵树改了 1057 个文件，**两边同时碰到的只有 1 个**：`net/bluetooth/hci_sync.c`（stable 修 advertising resume，我们加 `HCI_QUIRK_BROKEN_LE_FEATURES` 跳过 `LE Set Event Mask`，相距几百行，git 自动合上） |
-| 版本名 | `7.3.5-gemini-g746202342fa0`（debug）/ `...-rel`（release）；41 个提交里的 HEAD；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA` 已同步 |
+| 版本名 | 当时是 `7.3.5-gemini-g746202342fa0`（debug）/ `...-rel`（release）；**2026-11-24 起默认 `7.3.5-gemini`（不带提交号，`KERNEL_LOCALVERSION_SHA=1` 才带），提交号另写 `out-gemini/kernel-source-sha.txt`，`make status` 会列出**；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA` 已同步 |
 | 交付 | 内核 `438 s`（原地 rebase，`.o` 全复用）、`rootfs REUSE=1 ROOTFS_REUSE_FORCE=1` **6m50s**；补丁导到 `patches/kernel-7.3.5/`（**自包含**：`0001` 就是整份 delta，am 到干净 v7.3.5 后 `git diff` 为空） |
 | 实测 | **2026-11-19 晚重刷 release 变体**：A（216 s）、B（200 s）都是 `7.3.5-gemini-g050a4e82951c-rel`、`running`、0 failed；`/usr/lib/modules` 里 **debug + `-rel` 两套共存**（回滚只换 boot 分区）；`device-acceptance-check.sh` A 126 OK/4 WARN/0 FAIL、B 128 OK/2 WARN/0 FAIL（WARN = 已滚出 journal 的面板/触摸/Hi-556 识别行 + 两条自愈的 WiFi HIF fault）；稳态启动 A 10.97 s / B 11.63 s |
 | 无回归 | 7.3.4 那批修正（A72 admission、GPU 夹频 442.5、VDEC 442 MHz、PMU 只留 A53、电量计 latch 重试、WiFi 省电、MUSB 干净拒绝）全部原样带过来 |

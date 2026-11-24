@@ -9,8 +9,9 @@ log "building kernel ($(kernel_version)) with LLVM=1, -j$JOBS"
 # KALLSYMS_EXTRA_PASS: the link occasionally reports "Inconsistent kallsyms
 # data" (seen once the touch drivers were added); the documented extra pass
 # makes kallsyms converge.
-# LOCALVERSION= 为空是故意的：版本名里的提交号来自 CONFIG_LOCALVERSION（见 20-prepare），
-# 留着未定义的 LOCALVERSION 会让 setlocalversion 再加一个 "+"。
+# LOCALVERSION= 为空是故意的：版本名（-gemini[-g<sha>][-rel]）来自
+# CONFIG_LOCALVERSION（见 20-prepare）；留着未定义会让 setlocalversion 再追加
+# 一个 "+"（源码树有改动时）。
 make -C "$LINUX_DIR" O="$PWD/$KERNEL_OUT" ARCH=arm64 LLVM=1 -j"$JOBS" \
 	LOCALVERSION= KALLSYMS_EXTRA_PASS=1 Image.gz modules dtbs
 

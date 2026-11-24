@@ -77,7 +77,7 @@ kernel_scm_rev() {
 kernel_version() {
 	# Resolve the version of the built kernel (uses the kernel Makefile).
 	# LOCALVERSION= 显式给空值：setlocalversion 在源码树是 git 仓库且带改动时会追加
-	# 一个 "+"，而版本名里已经有提交号了，不需要它。
+	# 一个 "+"；版本名（-gemini[-g<sha>][-rel]）已在 CONFIG_LOCALVERSION 里定好。
 	make -s -C "$LINUX_DIR" ARCH=arm64 O="$PWD/$KERNEL_OUT" LOCALVERSION= kernelrelease 2>/dev/null \
 		|| make -s -C "$LINUX_DIR" ARCH=arm64 LOCALVERSION= kernelrelease
 }

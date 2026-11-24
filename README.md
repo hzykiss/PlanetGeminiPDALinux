@@ -8,7 +8,8 @@
 并且每一项适配都记录实测证据。
 
 > **一句话状态（2026-11-19）**：内核已滚到主线 **stable v7.3.5**（Gemini 支持整体移植，
-> `7.3.5-gemini-g<sha12>`；两台设备已刷入并验收），
+> 版本名默认 `7.3.5-gemini`，`KERNEL_LOCALVERSION_SHA=1` 时才是 `7.3.5-gemini-g<sha12>`；
+> 两台设备已刷入并验收），
 > 显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、扬声器+麦克风、电池/充电、SD 卡、
 > **8×A53 + 2×A72 三簇全开**、cpufreq、热节流、**2.4/5 GHz WiFi**、经典蓝牙 + BLE 扫描、
 > **音频、FM 收音、摄像头、JPEG 与 H.264/HEVC/VP9 硬解**、GNSS（有测量无定位）、
@@ -26,7 +27,7 @@
 
 | 项目 | 实测值 |
 | --- | --- |
-| 内核 | `7.3.5-gemini-g<sha12>`：主线 **stable v7.3.5** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5） |
+| 内核 | `7.3.5-gemini`（默认不带提交号；`KERNEL_LOCALVERSION_SHA=1` → `7.3.5-gemini-g<sha12>`，提交号另记在 `out-gemini/kernel-source-sha.txt`）：主线 **stable v7.3.5** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5） |
 | 启动 | **A `1.60 + 9.33 = 10.94 s`、B `2.82 + 8.97 = 11.79 s`**（multi-user 8.91 / 8.79 s；含 `ldconfig` 不再跑、`systemd-udev-settle` 已从链路摘掉的收益） |
 | 适配体检 | `tools/device-acceptance-check.sh`：**A 127 OK / 3 WARN / 0 FAIL、B 129 OK / 1 WARN / 0 FAIL**（显示/键盘/音频/FM/相机/硬解/GNSS/电量/CPU 三簇/GPU/休眠/网络/内核配置；WARN = 滚出 journal 的识别日志） |
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
@@ -86,9 +87,13 @@ inode 每次都变，旧链接永远指向当年刷进去的那份；boot 这类
 
 内核源码树是 **`sources/linux-gemini`**（本地移植树，自带 git 历史，不入库）：
 `make prepare-gemini` 只做"装板级 DTS + 电池 dtsi + DTS 去重 + 生成 config + 断言 CONFIG"，
-**不再逐个套用 `patches/kernel` 里的补丁**（那些已归档，见 §5）。内核版本名取自这棵树的
-HEAD 提交号（`7.3.5-gemini-g<sha12>`），所以**换了提交就要重装 `/usr/lib/modules/<krel>`**，
-否则摄像头/JPEG/VDEC/keyd/WiFi 会表现为"全坏"（其实是模块没装）。
+**不再逐个套用 `patches/kernel` 里的补丁**（那些已归档，见 §5）。内核版本名默认是
+**`7.3.5-gemini`**（不带提交号），这样改内核不会改变 `/usr/lib/modules/<krel>`，
+`make rootfs-* REUSE=1` 与设备上的模块目录就不用跟着重建/重装；需要按提交号区分构建时
+（A/B 对比、存档）加 **`KERNEL_LOCALVERSION_SHA=1`** → `7.3.5-gemini-g<sha12>`，
+提交号无论哪种模式都写在 `out-gemini/kernel-source-sha.txt`（`make status` 会列出来）。
+⚠️ 只有**显式带提交号**时才需要“换了提交就重装模块”；结构体布局变了（如开 `PERF_EVENTS`）
+仍然必须 boot + rootfs 成对刷，因为旧模块会与新内核不匹配。
 
 `sources/linux-gemini` 丢了的话照 [docs/KERNEL-7.3.5-PORT-CN.md](docs/KERNEL-7.3.5-PORT-CN.md) 重建
 （第一代 7.3.4 移植的完整配方在同名的 7.3.4 文档里）。

@@ -1,8 +1,9 @@
 # 内核滚动到 7.3.5（2026-11-19）：做了什么、怎么复现、怎么滚下一个 stable
 
 `sources/linux-gemini` 现在是「**mainline stable v7.3.5** + linux-gemini 7.2.9 的 Gemini 支持」
-的本地移植树，**41 个提交**全部在 v7.3.5 之上（`base-735..master`），内核版本串
-`7.3.5-gemini-g<源码树 HEAD 前 12 位>`，当前是 **`7.3.5-gemini-g6febacdb8a52`**。
+的本地移植树，**41 个提交**全部在 v7.3.5 之上（`base-735..master`）。内核版本串默认是
+**`7.3.5-gemini`**（不带提交号，2026-11-24 改的默认；加 `KERNEL_LOCALVERSION_SHA=1` 才得到
+`7.3.5-gemini-g<源码树 HEAD 前 12 位>`），提交号始终写到 `out-gemini/kernel-source-sha.txt`。
 
 | 内容 | 位置 |
 | --- | --- |
@@ -87,13 +88,17 @@ git -C sources/linux-gemini worktree remove --force /home/hzy/kvfy
 
 ## 4. 两个必须记住的坑
 
-1. **版本串变了 = 模块目录变了**。只刷 `-p boot` 而不换 `/usr/lib/modules/<新串>`，
-   开机表现是"摄像头/JPEG/VDEC 节点全消失、keyd 报 `open uinput` 失败、WiFi 起不来"——
+1. **只有带提交号构建时（`KERNEL_LOCALVERSION_SHA=1`）“版本串变了 = 模块目录变了”**。
+   那种构建只刷 `-p boot` 而不换 `/usr/lib/modules/<新串>`，开机表现是
+   "摄像头/JPEG/VDEC 节点全消失、keyd 报 `open uinput` 失败、WiFi 起不来" ——
    这不是回归，是模块版本对不上。用第 5 步的 `--write boot=… --write linux=…` 一次刷完
    （既装模块又换内核），或者先手工 `tar` 模块到设备 `/usr/lib/modules` + `depmod <新串>`。
-2. **增量构建会被版本串挡住**（`out-gemini/cache/rootfs-base-kde.meta` 里含 `KVER` 哈希），
-   所以滚动内核后第一次必须 `ROOTFS_REUSE_FORCE=1`；想彻底干净就全量 `make rootfs-kde`
-   （约 19 分钟，`PACMAN_NATIVE=1` 两段式）。
+   默认（不带提交号）版本串恒为 `7.3.5-gemini[-rel]`，改内核不再触发这件事；
+   但**结构体布局类改动**（开/关 `PERF_EVENTS` 这种）仍旧必须与 rootfs 模块同批刷。
+2. **增量构建只在构建输入变了才被挡住**（`out-gemini/cache/rootfs-base-kde.meta` 里含
+   `KVER + build.sh + desktops/*.sh + lib.sh` 的哈希）。默认版本串不随提交变化，所以
+   改内核后 `make rootfs-kde REUSE=1` 可直接过；改了脚本/包列表才会要求
+   `ROOTFS_REUSE_FORCE=1`，彻底干净则全量 `make rootfs-kde`（约 19 分钟，`PACMAN_NATIVE=1`）。
 
 ## 5. 上一代（7.3.4）留下的已知状态仍然成立
 

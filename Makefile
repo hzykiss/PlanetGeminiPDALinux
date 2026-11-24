@@ -39,7 +39,7 @@ help:
 	  "test"      "boot the kernel + rootfs in QEMU (requires docker)" \
 	  "plan"      "inspect a scatter file: SCATTER=/path/to/scatter.txt plan" \
 	  "spflash"   "build the ready-to-flash SP Flash Tool ZIP (3 GiB rootfs) —— 压缩包只在明确要求时打" \
-	  "kernel-gemini" "build linux-gemini 7.3.5 (WiFi/DRM/USB) for Arch" \
+	  "kernel-gemini" "build linux-gemini 7.3.5 (WiFi/DRM/USB) for Arch (KERNEL_LOCALVERSION_SHA=1 → 版本名带提交号)" \
 	  "kernel-gemini-release" "同上，但关掉调试设施（FTRACE/DYNAMIC_DEBUG/SLUB_DEBUG/KALLSYMS_ALL），版本名带 -rel" \
 	  "bootimg-gemini-release" "出 out-gemini/gemini-boot-release.img（release 内核 + 自己的模块树）" \
 	  "arch-x25-spflash" "Arch Linux ARM x25/x27 WiFi/keyboard SP Flash ZIP（可选，很慢）" \
