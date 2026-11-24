@@ -171,6 +171,22 @@ rdp_active() {
 saved() { cut -d' ' -f2 "$STATE" 2>/dev/null; }
 last_activity() { cat "$LAST" 2>/dev/null || echo 0; }
 
+# 空闲秒数，顺带防"时间跳变"：这台机器没有 RTC 备电，开机时系统时间可能落后好几天，
+# 等 gemini-time-sync 把时钟往前一跳，$LAST（跳之前写下的 epoch）就落在很久以前，
+# 于是"空闲"瞬间变成几千秒、一开机就熄屏。所以超过 6 小时或落在未来一律当作
+# "刚有活动"并把 $LAST 校准到当前。
+sane_idle() {   # <now> -> 打印可信的空闲秒数（必要时重写 $LAST）
+	local now=${1:-$(date +%s)} last
+	last=$(last_activity)
+	case "${last:-}" in '' | *[!0-9]*) last=0 ;; esac
+	if [ "$last" -le 0 ] || [ "$last" -gt "$now" ] || [ $((now - last)) -gt 21600 ]; then
+		echo "$now" >"$LAST" 2>/dev/null || true
+		printf '0'
+		return 0
+	fi
+	printf '%s' "$((now - last))"
+}
+
 do_dim() {
 	local cur; cur=$(cur_b)
 	if [ "$cur" -le 0 ] 2>/dev/null; then
@@ -241,7 +257,7 @@ wait_activity() {
 }
 
 one_round() {
-	local wait=${1:-1} acted=0 now last idle
+	local wait=${1:-1} acted=0 now idle
 	[ -e "$KILL" ] && { dimmed && do_restore; soft_undo; return; }
 	if [ "$(eff_idle)" -le 0 ] 2>/dev/null; then
 		dimmed && do_restore
@@ -268,9 +284,7 @@ one_round() {
 		return
 	fi
 	now=$(date +%s)
-	last=$(last_activity)
-	[ "$last" -gt 0 ] 2>/dev/null || last=$now
-	idle=$((now - last))
+	idle=$(sane_idle "$now")
 	apply_idle "$idle" "$acted"
 }
 
@@ -284,7 +298,7 @@ loop() {
 	dim_active && ! dimmed && [ "$(cur_b)" != "$(($(max_b) * $(eff_dim_pct) / 100))" ] 2>/dev/null &&
 		echo "awake 0" > "$DIMSTATE"
 	echo "$(date +%s)" > "$LAST"
-	local acted rc now last idle bs
+	local acted rc now idle bs
 	bs=$(eff_idle)
 	log "启动：空闲 ${bs}s 后熄屏（每 ${POLL}s 检查一次；KDE 配置优先；kill switch $KILL）"
 	while :; do
@@ -322,19 +336,15 @@ loop() {
 			continue
 		fi
 		now=$(date +%s)
-		last=$(last_activity)
-		[ "$last" -gt 0 ] 2>/dev/null || last=$now
-		idle=$((now - last))
+	idle=$(sane_idle "$now")
 		apply_idle "$idle" "$acted"
 	done
 }
 
 case "${1:-status}" in
 status)
-	last=$(last_activity)
 	now=$(date +%s)
-	[ "$last" -gt 0 ] 2>/dev/null || last=$now
-	echo "输入活动 : $((now - last))s 前（$LAST）"
+	echo "输入活动 : $(sane_idle "$now")s 前（$LAST）"
 	echo "熄屏阈值 : $(eff_idle)s（0=不熄屏；$( [ -r "$POLICY" ] && echo "来自 KDE 电源管理 / $POLICY" || echo "来自 idle-dim.conf")）"
 	echo "调暗阈值 : $(eff_dim)s / $(eff_dim_pct)%（0=不调暗）"
 	echo "调暗状态 : $(cat "$DIMSTATE" 2>/dev/null || echo 无)"

@@ -5550,3 +5550,57 @@ ROOTFS_REUSE_FORCE=1` **13m59s**；随后 `ROOTFS_UPDATE_BASE=1 make rootfs-repa
   改 KCM 里"关闭显示器=1 分钟"后 `cat /run/gemini-power.policy` 应出现 `BLANK_SECS=55`；
   `systemctl suspend` 后 `journalctl -b -t gemini-suspend` 应出现我们的休眠日志
   （而不是 `systemd-sleep` 的 EBUSY）。
+
+## 2026-11-25：B 机刷入 v7.3.6 + KDE 电源联动上机验证（三处真货 bug）
+
+B（`0x5b3ff93b`，`192.168.88.184`）先用 `--write boot --write linux` 一次刷完
+（186 s），`uname -r` = `7.3.6-gemini`、`running`、0 failed、验收 127 OK / 3 WARN / 0 FAIL。
+随后在真机上把「KDE 电源管理 → 我们的执行器」这条链路整条跑通，过程中修掉三处只在
+真机才暴露的问题：
+
+### 1. `suspend.target` / `sleep.target` 被镜像屏蔽（KDE「挂起会话」因此完全无效）
+- 现象：`systemctl suspend` 被 logind 直接拒：
+  `Unit suspend.target is masked, refusing operation`；解掉 suspend 之后又冒出
+  `Unit sleep.target is masked.`（logind 是先拉起 `sleep.target`，再经 `suspend.target`
+  进 `systemd-suspend.service`）。
+- 后果：我们的 `systemd-suspend.service.d/50-gemini.conf`（→ `gemini-suspend enter 1800`）
+  永远轮不到，KCM 里选"挂起会话"什么都不发生。
+- 来源：`out-gemini/rootfs/etc/systemd/system/{sleep,suspend}.target → /dev/null`，日期
+  10-27，是当年"suspend 不可用"时的手工 mask，混进了 REUSE 基线 tar，所以每次增量构建
+  都会带回来。`scripts/`、`rootfs/` 里都没有生成它的代码。
+- 修法：`scripts/rootfs/build.sh` 的清理阶段加一段显式解除
+  （`suspend.target` / `sleep.target` / `suspend-then-hibernate.target`），
+  **`hibernate.target` 继续屏蔽**——这颗 SoC 只有 PSCI s2idle，`mem` 会挂死。
+- 实测（20 s RTC 覆盖）：`PM: suspend entry (s2idle)` → 20 s 后 `PM: suspend exit`，
+  `gemini-suspend` 依次重绑 mtu3、重探 fusb301、补回 usb0 地址、打印醒后自检，
+  `state=ok`、wlan0 地址不变、背光回 1023。KDE 自动挂起走的也是这条路。
+
+### 2. `gemini-idle-dim` 开机就算出"空闲 14 天"（没有 RTC 备电 + 时钟跳变）
+- 现象：刚开机 `gemini-idle-dim status` 打印 `输入活动 : 1218685s 前`。
+- 根因：开机时系统时钟落后两周（journal 里是 11-10），循环把那个旧 epoch 写进
+  `/run/gemini-idle-dim.last`；随后 `gemini-time-sync` 把时钟往前跳两周，"空闲"立刻变成
+  两周 → 只要 `BLANK_SECS > 0` 就会一开机就熄屏。
+- 修法：新增 `sane_idle()`——`$LAST` 非法 / 在未来 / 距今 > 6 小时，一律视为"刚有活动"
+  并把 `$LAST` 校准到当前。`one_round()`、`loop()`、`status` 全部走它。
+
+### 3. 只看 `~/.config/powerdevilrc` → 新机器"全是 0"
+- 现象：镜像里 `/etc/xdg/powerdevilrc` 已经是 300/600，可 bridge 生成
+  `DIM_SECS=0 BLANK_SECS=0`。
+- 根因：KDE 的配置是"系统默认 + 用户覆盖"两层，bridge 只读了用户那份；机器上没有
+  用户文件时读到的就是空。
+- 修法：`pd_val()` / `ks_val()` 按键回退到 `/etc/xdg/powerdevilrc` /
+  `/etc/xdg/kscreenlockerrc`（路径可用 `GEMINI_PD_SYS` / `GEMINI_KS_SYS` 覆盖，便于主机自测）。
+  另外把两个 `WhenIdle` 布尔的门控从 `cfg_true` 换成 `cfg_not_false`：键不存在时按 KDE
+  默认（true）算，只有显式 `false` 才算用户关掉——KCM 有时只写超时、不写布尔。
+- 实测（B 机）：无用户配置 → `DIM 300 / BLANK 595`；用 `kwriteconfig6` 模拟 KCM 改成
+  20 s/40 s → `DIM 20 / BLANK 35`；空闲 83 s 时背光 `1023 → 0`，写一个字节进
+  `/run/gemini-idle-dim.pipe` 立刻恢复 1023。
+
+验证命令（都在设备上）：
+```bash
+cat /run/gemini-power.policy          # SOURCE=kde / PROFILE / DIM_SECS / BLANK_SECS / LID_ACTION
+/usr/local/bin/gemini-power-bridge status
+/usr/local/bin/gemini-idle-dim status | head -3
+systemctl show systemd-suspend.service -p ExecStart   # → gemini-suspend enter 1800
+journalctl -b -k | grep -E "PM: suspend (entry|exit)"
+```

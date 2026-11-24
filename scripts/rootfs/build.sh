@@ -1088,6 +1088,20 @@ stage "清理 setuid / 伪文件系统" 10
 # 增量构建用的标记文件绝不能进镜像
 rm -f "$ROOT/.gemini-reuse"
 
+# 2026-11-25：这棵 REUSE 基线里混进了 10-27 留下的手工 mask ——
+# /etc/systemd/system/{suspend,sleep}.target → /dev/null。后果是 KDE 电源管理的
+# 「挂起会话」和 `systemctl suspend` 都被 logind 直接拒绝：
+#   systemd-logind: Unit suspend.target is masked, refusing operation
+#   systemd-logind: Unit sleep.target is masked.   ← 解掉 suspend 之后还有这一层
+# 我们自己的 systemd-suspend.service drop-in（→ gemini-suspend）因此永远轮不到。
+# hibernate.target 继续屏蔽：这颗 SoC 只有 PSCI s2idle，没有真休眠（mem 会挂死）。
+for t in suspend.target sleep.target suspend-then-hibernate.target; do
+	if [ -L "$ROOT/etc/systemd/system/$t" ] || [ -f "$ROOT/etc/systemd/system/$t" ]; then
+		rm -f "$ROOT/etc/systemd/system/$t"
+		say "解除 mask：$t（KDE 电源管理 与 systemctl suspend 要能用）"
+	fi
+done
+
 umount "$ROOT/proc" 2>/dev/null || true
 umount "$ROOT/sys" 2>/dev/null || true
 umount "$ROOT/dev" 2>/dev/null || true

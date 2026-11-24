@@ -81,6 +81,9 @@ secs_or_never() {
 }
 
 cfg_true() { case "${1:-}" in true|1|yes|on) return 0 ;; esac; return 1; }
+# KCM 存过值时布尔键一定在；键不存在时按 KDE 的默认（true）算，这样手工写 timeout
+# （或老版本留下的半套配置）也能正常翻译。显式 false 才算"用户关掉了"。
+cfg_not_false() { case "${1:-}" in false|0|no|off) return 1 ;; esac; return 0; }
 
 power_profile() {
 	local c
@@ -107,30 +110,38 @@ read_config() {
 	# 假文件，用来在主机上验证解析与策略生成（此时不做 LidAction 中和）。
 	PD=${GEMINI_PD_FILE:-$HOME_DIR/.config/powerdevilrc}
 	KS=${GEMINI_KS_FILE:-$HOME_DIR/.config/kscreenlockerrc}
+	PD_SYS=${GEMINI_PD_SYS:-/etc/xdg/powerdevilrc}
+	KS_SYS=${GEMINI_KS_SYS:-/etc/xdg/kscreenlockerrc}
 	PROFILE=${GEMINI_POWER_PROFILE:-$(power_profile)}
+
+	# KDE 的配置是"系统默认 + 用户覆盖"两层合并：/etc/xdg/powerdevilrc 是默认值，
+	# ~/.config/powerdevilrc 才有用户改过的那几项。只读后者会得到"全是 0"的假象
+	# （新装/清过用户配置的机器上就是如此），所以按键回退到 /etc/xdg。
+	pd_val() { local v; v=$(ini_val "$PD" "$1" "$2"); [ -n "$v" ] || v=$(ini_val "$PD_SYS" "$1" "$2"); printf '%s' "$v"; }
+	ks_val() { local v; v=$(ini_val "$KS" "$1" "$2"); [ -n "$v" ] || v=$(ini_val "$KS_SYS" "$1" "$2"); printf '%s' "$v"; }
 
 	# 关闭显示器：只有当 WhenIdle 为真时超时才有效
 	k="TurnOffDisplayIdleTimeoutSec"
-	BLANK_SECS=$(secs_or_never "$(ini_val "$PD" "$PROFILE][Display" "$k")")
-	if ! cfg_true "$(ini_val "$PD" "$PROFILE][Display" TurnOffDisplayWhenIdle)"; then
+	BLANK_SECS=$(secs_or_never "$(pd_val "$PROFILE][Display" "$k")")
+	if ! cfg_not_false "$(pd_val "$PROFILE][Display" TurnOffDisplayWhenIdle)"; then
 		BLANK_SECS=0
 	fi
 	# 调暗：PowerDevil 自己执行（只动背光），这里只做状态展示
-	DIM_SECS=$(secs_or_never "$(ini_val "$PD" "$PROFILE][Display" DimDisplayIdleTimeoutSec)")
-	if ! cfg_true "$(ini_val "$PD" "$PROFILE][Display" DimDisplayWhenIdle)"; then
+	DIM_SECS=$(secs_or_never "$(pd_val "$PROFILE][Display" DimDisplayIdleTimeoutSec)")
+	if ! cfg_not_false "$(pd_val "$PROFILE][Display" DimDisplayWhenIdle)"; then
 		DIM_SECS=0
 	fi
-	SUSP_SECS=$(secs_or_never "$(ini_val "$PD" "$PROFILE][SuspendAndShutdown" AutoSuspendIdleTimeoutSec)")
+	SUSP_SECS=$(secs_or_never "$(pd_val "$PROFILE][SuspendAndShutdown" AutoSuspendIdleTimeoutSec)")
 	# 自动锁定：kscreenlocker 执行，Timeout 单位是分钟
 	LOCK_SECS=0
-	if cfg_true "$(ini_val "$KS" Daemon Autolock)"; then
-		k=$(ini_val "$KS" Daemon Timeout)
+	if cfg_true "$(ks_val Daemon Autolock)"; then
+		k=$(ks_val Daemon Timeout)
 		case "${k:-}" in ''|*[!0-9]*) ;; *) LOCK_SECS=$((k * 60)) ;; esac
 	fi
 
 	# ---- 合盖动作：记意图 + 删掉 KDE 那份（避免双重动作）------------------
 	local raw
-	raw=$(ini_val "$PD" "$PROFILE][SuspendAndShutdown" LidAction)
+	raw=$(pd_val "$PROFILE][SuspendAndShutdown" LidAction)
 	if [ -n "${raw:-}" ]; then
 		mkdir -p "$(dirname "$INTENT")" 2>/dev/null || true
 		printf '%s\n' "$raw" >"$INTENT" 2>/dev/null || true
