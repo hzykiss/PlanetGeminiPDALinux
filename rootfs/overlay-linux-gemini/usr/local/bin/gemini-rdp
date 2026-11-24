@@ -31,8 +31,27 @@ usage() {
 TXT
 }
 
+# 操作目标用户的 user manager。首选 --machine（root 下由 systemd 自己切身份）；
+# 某些 systemd 版本会以 "Connecting to a machine as non-root is not supported"
+# 拒绝（实测 2026-11-16 B 机），退回到 runuser + 该用户的 XDG_RUNTIME_DIR。
 userctl() {
-	systemctl --user --machine="${RUNAS}@.host" "$@"
+	out=$(systemctl --user --machine="${RUNAS}@.host" "$@" 2>&1) && {
+		[ -n "$out" ] && printf '%s\n' "$out"
+		return 0
+	}
+	rc=$?
+	case $out in
+	*"as non-root is not supported"*|*"Failed to connect"*|*"Connection refused"*)
+		uid=$(id -u "$RUNAS" 2>/dev/null) || { printf '%s\n' "$out" >&2; return $rc; }
+		rt=/run/user/$uid
+		if [ -d "$rt" ] && [ "$(id -u)" = 0 ]; then
+			runuser -u "$RUNAS" -- env XDG_RUNTIME_DIR="$rt" systemctl --user "$@"
+			return $?
+		fi
+		;;
+	esac
+	[ -n "$out" ] && printf '%s\n' "$out"
+	return $rc
 }
 
 listening() {
