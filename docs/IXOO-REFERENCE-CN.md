@@ -282,3 +282,70 @@ SDIO function-0 中断使能而主线没写。
 > 结论：**跟踪但不采纳**。等他们的 D5n（两状态、无资源事件）或 S2（suspend 里关 CPU0）
 > 真正跑通、并且给出可用的状态定义时再评估；届时我们的入口已经现成
 > （`mt6797-spm-sleep.ko` + `gemini-deep-suspend` + `gemini-config` 的「合盖 SPM 深睡（实验）」开关）。
+
+## 8. 2026-11-24 拉取：`8016e423..2392da9a`（171 个提交，167 个 cpuidle，4 个可参考）
+
+`git fetch --filter=blob:none origin main` 后对比 §7 的同步点 `8016e423`：
+
+| 项 | 结果 |
+| --- | --- |
+| 新提交 | **171 个**（2026-11-19 → 2026-11-24） |
+| 前缀分布 | `cpuidle:` **167**、`cpu:` 2、`station init:` 1、`power:` 1 |
+| 新增 proposals | 0832-0854（**除 0853 全部改 `soc/mediatek/mt6797-spm-sleep.c`**：SYS_CIRQ 应答、看门狗收尾、按键计数、ACINACT、26 MHz 保持、SODI 变体、pause mask 分组、PSCI 入口、SODI 里给 CPU0 掉电、idle 状态接管 power-down 入口） |
+| 采纳 | **2 项**（0853 电量计、`fallback_ua` 兜底），见下 |
+| 结论 | cpuidle 仍是"没跑通"的方向（**但这次第一次有正面结果**，见末段），其余 2 个 `cpu:` 提交是文档更正 |
+
+> 本地 `sources/reference-ixoo-mainline` 的工作树停在旧的 `7c3fcd37`（分叉，ahead 1/behind 948），
+> 所以**看新内容要用 `git show origin/main:<path>`**，别直接 `cat` 工作树里的文件。
+
+### 8.1 采纳：插着充电器时不用上电 OCV（0853）
+
+`drivers/power/supply/mt6351-fuel-gauge.c` 的 `mt6351_fg_pwron_anchor()` 现在先读
+PMIC 的充电器检测（`CHR_CON0` `0x0f78` bit5 `RGS_CHRDET`，与 `mt6351-usb-type.c` 同源），
+**有充电器就整段跳过**，退回"端电压 + 电流×内阻"校正；日志 `charger present: start-up OCV not used`。
+
+他们的证据（card-32，同一颗电芯）：
+
+| 开机 | 线 | 上电 OCV | 表 | 显示 |
+| --- | --- | --- | --- | --- |
+| 16:13 / 16:15 / 16:16 | 拔 | 3.726 / 3.730 / 3.727 V | 16-17 % | 17 / 18 / 17 |
+| 16:17:42（带载断电后几秒上电） | 插 | **3.566 V** | **1 %** | **1 → UPower 判临界关机** |
+| 16:41（关机充 23 min 后） | 插 | — | — | 35（4.010 V @ +0.72 A，实际约 10 %） |
+
+**两次坏样本都是插线开机**：充着电时采样带着充电电流的 I×R，断电后秒开时电芯还没恢复。
+我们这份驱动原本已有"和实测端电压差 >300 mV 就丢弃"的闸门（本机 `0x0e2a` 曾读到 3.62 V
+而电池 4.29 V），但 3.566 V 与真实值只差一百多毫伏，闸门拦不住 —— 两条**互补**，都要。
+
+### 8.2 采纳：电量计报数前按 1 A 算预算（station init）
+
+他们把 `battery-headroom` 挪到"设 schedutil"之前加载，并给 `fallback_ua=1000000`：
+电量计开机要 **11-20 s** 才报第一次 `CURRENT_MAX`，默认 `fallback_ua=0` = 那段窗口不限频，
+低电量电芯上"A72 全开 + schedutil"会把电芯拉到 PMIC 2.70 V 截止（他们三台 boot 16 % 不到一分钟掉电）。
+
+我们写进 `rootfs/overlay-linux-gemini/etc/modprobe.d/50-battery-headroom.conf`（与既有
+`charger_max_ua/charger_floor_uv` 同一行）。本机 2026-11-11 那次"低电量开机十几秒一重启"
+正是这个空白窗口，`gemini-power-guard`（250 ms 看电压）只能兜住已经掉下去的部分。
+
+### 8.3 只作事实记录（不改代码）
+
+- **键盘扩展器的 EINT 父中断是 `5-005b`（EINT 10，电平），触摸屏是 `3-0062`（EINT 8，边沿）**
+  （他们 `3a23fd53` 的更正；D6c 实测"按一下键 → EINT 10 从 0 到 8、matrix-keypad 一行 0→1、
+  EINT 8 保持 0" ⇒ 键盘确实经 EINT 10 到 Linux）。我们的 DTS 与之一致
+  （`mt6797-gemini-pda-linux-gemini.dts:2352` 是 `<10 IRQ_TYPE_LEVEL_LOW>`，
+  触摸屏两处 `<8 IRQ_TYPE_EDGE_FALLING>`）—— 但我们 2026-11-08"行中断模式下驱动一次扫描都不做"
+  是另一个问题（他们那条 EINT 计数是 SODI 唤醒窗口里的观测，不是同一套宿主路径），结论不变。
+- **image 138 断电复盘**（`1cf5b03d` + `949fc9d6`，都只改 `experiments/2026-11-01-mt6797-all-cores/README.md`）：
+  三台 boot 在 16 % 时一分钟内掉电 → 归因"init 先设 schedutil、后加载 battery-headroom，
+  后者在电量计报数前不限频"；第四次插线上电是**干净关机**（UPower 按电量计 1 % 关），
+  不是掉电 —— 这就是 0853 要修的 1 %。
+
+### 8.4 不采纳（cpuidle 继续挂起，但这次有进展）
+
+D6g（`2417357d`）**第一次**记录到"按键从 power-down 入口唤醒 CPU0 并到达键盘驱动"，
+D6c 148 个干净周期，D6a 15/15 通过（221 MHz、CPU0 经 PSCI 掉电）；D6h/D7a 仍在提。
+但 0849-0852/0854 依旧是实验旋钮（pause mask 分组二分、`psci_cpu_suspend_enter` 导出、
+SODI 里给 CPU0 掉电、idle 状态接管 power-down 入口），没有产品化状态、也没有"D5n 或 S2 一晚不挂"的记录，
+§7 的 6 条理由全部仍然成立。**触发条件不变**：等他们有一整晚不挂的记录 + 可用状态定义再评估；
+届时入口已经现成（`mt6797-spm-sleep.ko` + `gemini-deep-suspend` + `gemini-config` 的「合盖 SPM 深睡（实验）」）。
+
+**下次同步点：`2392da9a`（2026-11-24 09:01:25 -0500）**。

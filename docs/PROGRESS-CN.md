@@ -5439,3 +5439,41 @@ ROOTFS_REUSE_FORCE=1` **13m59s**；随后 `ROOTFS_UPDATE_BASE=1 make rootfs-repa
    要刷 kde 的增量基线得 `DESKTOP=kde ROOTFS_UPDATE_BASE=1 make rootfs-repack`
    （或像这次一样手工 `cp` + 按 `kver/desktop/desktops/*.sh/build.sh/lib.sh`
    的哈希重写 `.meta`）。
+
+## 2026-11-24 晚：同步 ixoo（`8016e423..2392da9a`，171 个提交）——采纳两项电量/充电修复
+
+`git fetch --filter=blob:none origin main`（本地工作树还停在 `7c3fcd37`，看新内容一律
+`git show origin/main:<path>`）：**171 个提交里 167 个是 `cpuidle:`**（D5m → D6h/D7a 的 SODI
+深睡实验），非 cpuidle 只有 4 个。逐条评估见 `docs/IXOO-REFERENCE-CN.md` §8，结论：
+
+| 项 | 处置 |
+| --- | --- |
+| 0853 电量计：插着充电器时不用上电 OCV | **采纳**（内核补丁 `patches/kernel-7.3.5/0042`） |
+| station init：`battery-headroom` 的 `fallback_ua=1000000` | **采纳**（`etc/modprobe.d/50-battery-headroom.conf`） |
+| `cpu:` 两个提交（image 138 断电复盘、谁关了 A72 flag） | 只作事实记录（`IXOO-REFERENCE-CN.md` §8.3） |
+| 键盘扩展器 EINT 父中断 `5-005b`（EINT 10，电平）/ 触摸屏 `3-0062`（EINT 8，边沿） | 事实记录，我们 DTS 与之一致 |
+| cpuidle 167 个 + proposals 0832-0852/0854 | **继续挂起**（D6g 首次记录到"按键从 power-down 入口唤醒 CPU0"，但仍无产品化状态） |
+
+### 为什么这两条值得拿
+
+1. **0853**：`mt6351_fg_pwron_anchor()` 原来只信"上电 OCV 与实测端电压差 ≤300 mV"这一道闸门
+   （本机 `0x0e2a` 曾读到 3.62 V 而电池 4.29 V）。但插着充电器开机的采样是**带 I×R 的、
+   根本不是静置电压**：他们实测带载断电后几秒插线上电读到 3.566 V → 1 % → UPower 判临界关机；
+   充电中开机读到 35 %（实际约 10 %）。3.566 V 与真实值只差一百多毫伏，原来的闸门拦不住。
+   现在先读 PMIC 的 `CHR_CON0` `0x0f78` bit5 `RGS_CHRDET`（与 `mt6351-usb-type.c` 同一个位），
+   有充电器就跳过，日志 `charger present: start-up OCV not used`。
+2. **`fallback_ua=1000000`**：电量计开机要 11-20 s 才报第一次 `CURRENT_MAX`，`fallback_ua=0`
+   （默认）意味着这段窗口不限频 —— 本机 2026-11-11"低电量开机十几秒一重启"正是它。
+   `gemini-power-guard`（250 ms 看电压）只能兜住已经掉下去的那一半。
+
+### 验证
+
+- `make rootfs-kde REUSE=1` **4m17s**（内核增量 17 s，模块编译 0 警告）：镜像里
+  `.../7.3.5-gemini/kernel/drivers/power/supply/mt6351-fuel-gauge.ko` 含
+  `charger present: start-up OCV not used`，`/etc/modprobe.d/50-battery-headroom.conf` 带
+  `fallback_ua=1000000`；
+- `patches/kernel-7.3.5/` 现在 **42 个**补丁，"vanilla v7.3.5 + 全部 am" 得到的树与
+  `sources/linux-gemini` 的 master **逐字节相同**（`git diff master | wc -l` = 0，退出码 0）；
+- `make manifest-check` / `manifest-check-rootfs` / `check-image-ownership.sh` 全过；
+- 版本串仍是 `7.3.5-gemini`（2026-11-24 起默认不带提交号），所以**这次刷机不需要重装模块**，
+  只要 `--write boot=… --write linux=…` 成对刷一次即可。
