@@ -1,0 +1,20 @@
+# Gemini：把 eMMC 的 p28（原厂 cache 分区，432 MiB）挂到 pacman 的包缓存上。
+# 策略与阈值见 /etc/gemini/pkg-cache.conf 与 /usr/local/bin/gemini-pkg-cache。
+#
+# ConditionPathExists 指到 by-label 的符号链接：p28 还没格式化（或换了设备）时
+# 这个单元直接跳过，缓存退回根分区上的同名目录，开机不会因此出现 failed 单元。
+[Unit]
+Description=Gemini：软件包缓存（eMMC p28，432 MiB）
+Documentation=file:/usr/local/bin/gemini-pkg-cache
+ConditionPathExists=/dev/disk/by-label/geminipkg
+After=systemd-remount-fs.service
+Before=local-fs.target
+
+[Mount]
+What=/dev/disk/by-label/geminipkg
+Where=/var/cache/pacman/pkg
+Type=ext4
+Options=noatime,nodiratime,commit=60
+
+[Install]
+WantedBy=local-fs.target

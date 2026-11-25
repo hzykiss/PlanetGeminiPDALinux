@@ -1,0 +1,177 @@
+#!/bin/bash
+# Gemini：软件包缓存（eMMC p28「cache」分区 432 MiB）的维护工具
+#
+#   gemini-pkg-cache status          看挂没挂上、用了多少、留了多少
+#   gemini-pkg-cache trim [--quiet]  裁到预算内（pacman 钩子每次事务后调用）
+#   gemini-pkg-cache trim --headroom 下载前腾地方（空余不足 FREE_MIN_MB 时）
+#   gemini-pkg-cache format --yes    格式化 p28（只在 p28 还没用时用一次）
+#   gemini-pkg-cache mount|umount    手工挂/卸
+#
+# 设计取舍（为什么把 p28 用在 pacman 包缓存上）：
+#   * p28 是原厂 Android 的 cache 分区，我们这套 Linux 完全没用到，空着也可惜；
+#   * 包缓存是"留着有用、删了无害"的目录：留着可以离线重装/回滚，删了下次 -Syu 重下；
+#   * 432 MiB 装不下全部历史（834 个包约 1.5-1.8 GB），所以按"最近下载的最值钱"来裁：
+#     先删非当前安装版本（旧版本、已卸载的），不够才删当前版本，仍然从最旧的删起。
+#   * 预留 FREE_MIN_MB（默认 96 MiB）给单次下载；稳态占用 TARGET_MB（320 MiB ≈ 75%），
+#     硬上限 HARD_MB（384 MiB ≈ 88%，正常不该碰到）。eMMC 上不放 /tmp、不放日志，
+#     这样这一个分区只有一个消费者，占用量永远是可预期的。
+set -u
+
+CONF=${GEMINI_PKG_CACHE_CONF:-/etc/gemini/pkg-cache.conf}
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+DEV=${DEV:-/dev/mmcblk0p28}
+LABEL=${LABEL:-geminipkg}
+MNT=${MNT:-/var/cache/pacman/pkg}
+TARGET_MB=${TARGET_MB:-320}
+HARD_MB=${HARD_MB:-384}
+FREE_MIN_MB=${FREE_MIN_MB:-96}
+LOCK=/run/gemini-pkg-cache.lock
+[ -w /run ] || LOCK=${XDG_RUNTIME_DIR:-/tmp}/gemini-pkg-cache.lock
+QUIET=0
+
+log() { logger -t gemini-pkg-cache -- "$*" 2>/dev/null || true; [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
+say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
+
+# GEMINI_PKG_CACHE_ANY_DIR=1 只给离线测试用（把任意目录当成"已挂载"）
+mounted() { [ -n "${GEMINI_PKG_CACHE_ANY_DIR:-}" ] && return 0; mountpoint -q "$MNT"; }
+# 缓存自身占用的空间（p28 是专用文件系统，和 df 的 used 基本一致；写成 du 是为了
+# 万一被指到普通目录上也不会拿着整块盘的数字去删文件）
+used_mb() { du -sm "$MNT" 2>/dev/null | awk '{print $1}'; }
+avail_mb() { df -Pm "$MNT" 2>/dev/null | awk 'NR==2{print $4}'; }
+total_mb() { df -Pm "$MNT" 2>/dev/null | awk 'NR==2{print $2}'; }
+
+do_status() {
+	local u a t f n
+	if mounted; then
+		u=$(used_mb); a=$(avail_mb); t=$(total_mb)
+		printf '挂载点   : %s（%s，%s）\n' "$MNT" "$(findmnt -no SOURCE "$MNT")" "$(findmnt -no FSTYPE "$MNT")"
+		printf '占用     : %s MiB / %s MiB（%s%%），空余 %s MiB\n' \
+			"$u" "$t" "$((u * 100 / (t ? t : 1)))" "$a"
+		printf '预算     : 稳态 %s MiB / 硬上限 %s MiB / 下载预留 %s MiB\n' "$TARGET_MB" "$HARD_MB" "$FREE_MIN_MB"
+	else
+		printf '挂载点   : %s 未挂载（缓存落在根分区；p28 未格式化或单元未启动）\n' "$MNT"
+		[ -e "/dev/disk/by-label/$LABEL" ] || printf '           /dev/disk/by-label/%s 不存在 → 还没跑过 format\n' "$LABEL"
+	fi
+	f=$(find "$MNT" -maxdepth 1 -name '*.pkg.tar.*' 2>/dev/null | wc -l)
+	n=$(find "$MNT" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*.sig' 2>/dev/null | wc -l)
+	printf '缓存文件 : %s 个（其中包 %s 个）\n' "$f" "$n"
+	if [ "$f" -gt 0 ]; then
+		printf '最新一个 : %s\n' "$(find "$MNT" -maxdepth 1 -name '*.pkg.tar.*' -printf '%T@ %f\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
+	fi
+}
+
+# 是不是"当前安装的版本"（这些最后才删：留着能离线重装/回滚）
+declare -A INST=() 2>/dev/null || true
+load_installed() {
+	local n v
+	while read -r n v; do
+		[ -n "${n:-}" ] && [ -n "${v:-}" ] && INST["$n-$v"]=1
+	done < <(pacman -Q 2>/dev/null)
+}
+
+is_current() { # <文件名>
+	local b=$1 t
+	b=${b%.sig}
+	case "$b" in *.pkg.tar.*) b=${b%.pkg.tar.*} ;; esac
+	t=${b%-*}                       # 去掉 -<arch>
+	while [ -n "$t" ]; do
+		[ -n "${INST[$t]:-}" ] && return 0
+		case "$t" in *-*) t=${t%-*} ;; *) return 1 ;; esac
+	done
+	return 1
+}
+
+do_trim() {
+	local headroom=0 budget used avail total guard kept deleted=0 freed=0 f
+	local -a old=() cur=()
+	for arg in "$@"; do
+		case "$arg" in
+		--quiet) QUIET=1 ;;
+		--headroom) headroom=1 ;;
+		--target) shift ;;
+		esac
+	done
+	mounted || return 0
+	{ exec 9>"$LOCK"; } 2>/dev/null && flock -w 20 9 2>/dev/null || true
+	load_installed
+	total=$(total_mb); used=$(used_mb); avail=$(avail_mb)
+	budget=$TARGET_MB
+	if [ "$headroom" = 1 ]; then
+		budget=$((total - FREE_MIN_MB))
+		[ "$budget" -gt "$TARGET_MB" ] && budget=$TARGET_MB
+		[ "$avail" -ge "$FREE_MIN_MB" ] && return 0
+	fi
+	[ "$used" -le "$budget" ] && return 0
+	# 从最旧的开始；先把"非当前安装版本"挑出来
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		if is_current "${f##*/}"; then cur+=("$f"); else old+=("$f"); fi
+	done < <(find "$MNT" -maxdepth 1 -name '*.pkg.tar.*' -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
+	for f in "${old[@]}" "${cur[@]}"; do
+		[ "$used" -le "$budget" ] && break
+		[ "$headroom" = 1 ] && [ "$(avail_mb)" -ge "$FREE_MIN_MB" ] && break
+		case "$f" in *.sig)
+			rm -f -- "$f" && continue ;;
+		esac
+		local sz
+		sz=$(stat -c %s -- "$f" 2>/dev/null || echo 0)
+		if rm -f -- "$f"; then
+			deleted=$((deleted + 1))
+			freed=$((freed + sz / 1048576))
+			used=$((used - sz / 1048576))
+			# 配套的 .sig
+			[ -e "$f.sig" ] && rm -f -- "$f.sig"
+		fi
+	done
+	# 兜底：仍然超过硬上限就继续删（正常不该发生）
+	if [ "$(used_mb)" -gt "$HARD_MB" ]; then
+		while IFS= read -r f; do
+			[ "$(used_mb)" -le "$HARD_MB" ] && break
+			rm -f -- "$f" && deleted=$((deleted + 1))
+		done < <(find "$MNT" -maxdepth 1 -name '*.pkg.tar.*' -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
+	fi
+	[ "$deleted" -gt 0 ] && log "包缓存裁剪：删 $deleted 个文件，约 ${freed} MiB；现在 $(used_mb) MiB / $(total_mb) MiB（空余 $(avail_mb) MiB）"
+	return 0
+}
+
+do_format() {
+	local sz
+	[ "${1:-}" = --yes ] || { printf '这会抹掉 %s 上的数据（它本来就是空的 cache 分区）。确认请加 --yes。\n' "$DEV"; exit 2; }
+	[ -b "$DEV" ] || { printf '设备不存在：%s\n' "$DEV"; exit 1; }
+	mounted && { printf '%s 正挂载在 %s 上，先 umount。\n' "$MNT" "$MNT"; exit 1; }
+	sz=$(lsblk -dno SIZE "$DEV" 2>/dev/null | tr -d ' ')
+	if [ "${sz:-0}" != "432M" ]; then
+		printf '拒绝：%s 的大小是 %s，不是预期的 432M（防止写错设备）。\n' "$DEV" "${sz:-未知}"
+		exit 1
+	fi
+	# 参数都是为 432 MiB 这个尺寸挑过的（实测可用空间）：
+	#   -m 0            不预留给 root（我们自己监控占用）      395 → 401 MiB
+	#   -b 4096         1 KiB 块在这个尺寸下元数据开销太大      401 → 413
+	#   -J size=4       默认 64 MiB 日志太浪费（缓存写入量小）  413 → 420
+	#   -i 32768        13824 个 inode 够放几千个包文件         420 → 423
+	mkfs.ext4 -q -m 0 -b 4096 -J size=4 -i 32768 -L "$LABEL" -F "$DEV" || exit 1
+	udevadm settle 2>/dev/null || sleep 1
+	say "已格式化 $DEV：ext4，label=$LABEL，-b 4096 -m 0 -J size=4 -i 32768（可用约 423 MiB）"
+}
+
+do_mount() { systemctl start var-cache-pacman-pkg.mount 2>/dev/null || mount -L "$LABEL" "$MNT"; }
+do_umount() { systemctl stop var-cache-pacman-pkg.mount 2>/dev/null || umount "$MNT"; }
+
+cmd=${1:-status}
+shift || true
+case "$cmd" in
+status) do_status ;;
+trim) do_trim "$@" ;;
+format) do_format "$@" ;;
+mount) do_mount ;;
+umount) do_umount ;;
+-h | --help | help)
+	sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+	exit 0
+	;;
+*)
+	printf '用法：%s {status|trim [--quiet] [--headroom]|format --yes|mount|umount}\n' "$0"
+	exit 2
+	;;
+esac

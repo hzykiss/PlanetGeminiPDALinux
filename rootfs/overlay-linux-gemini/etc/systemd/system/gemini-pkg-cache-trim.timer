@@ -1,0 +1,13 @@
+[Unit]
+Description=Gemini：每周检查一次软件包缓存的占用
+
+[Timer]
+# 平时由 pacman 的 PostTransaction 钩子裁剪；这个 timer 只是兜底
+# （例如手工 pacman -Sw 拉了一堆包之后）。
+OnActiveSec=10min
+OnUnitActiveSec=7d
+AccuracySec=1h
+Persistent=false
+
+[Install]
+WantedBy=timers.target

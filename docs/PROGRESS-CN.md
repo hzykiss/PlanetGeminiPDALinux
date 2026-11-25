@@ -5764,3 +5764,31 @@ cat /run/gemini-power.policy          # SOURCE=kde / PROFILE / DIM_SECS / BLANK_
 systemctl show systemd-suspend.service -p ExecStart   # → gemini-suspend enter 1800
 journalctl -b -k | grep -E "PM: suspend (entry|exit)"
 ```
+
+## 2026-11-25 晚：把 p28（原厂 cache 分区 432 MiB）做成 pacman 包缓存
+
+起因：`lsblk` 里 33 个分区看着浪费。结论是**不删任何分区**（改 GPT 风险远大于收益，
+除 p29 外总共才 0.8 GB），但 p28 这个原厂 Android 的 `cache` 分区我们完全没用，正好给
+`/var/cache/pacman/pkg`。
+
+- **为什么是包缓存**：它是"留着有用（离线重装/回滚、升级少下流量），删了无害"的目录，
+  而且只有一个消费者，占用永远可预期。432 MiB 装不下 834 个包的全部历史（约 1.5–1.8 GB），
+  所以按"最近下载的最值钱"裁剪：先删非当前安装版本，不够才删当前版本，都从最旧的删起。
+- **格式化参数是为这个尺寸挑的**（实测可用空间）：默认 `mkfs.ext4` 只有 395 MiB，
+  `-m 0` → 401、`-b 4096` → 413、`-J size=4`（默认 64 MiB 日志在这个尺寸上太浪费）→ 420、
+  `-i 32768`（13824 个 inode 够放几千个包）→ **423 MiB**。
+- **三道边界**（`/etc/gemini/pkg-cache.conf`）：稳态 `TARGET_MB=340`（≈80%）、
+  硬上限 `HARD_MB=390`（≈92%，只在下载过程中短暂出现）、事务前空余 `FREE_MIN_MB=220`
+  （aarch64 上 plasma/qt 大升级的下载量常见 150–220 MiB，不留够会下到一半 ENOSPC）。
+- **落地件**：`var-cache-pacman-pkg.mount`（`ConditionPathExists=/dev/disk/by-label/geminipkg`，
+  p28 没格式化时被跳过、缓存自动退回根分区，开机不会多出 failed 单元）、
+  `95-gemini-pkg-cache.hook`（PreTransaction 用 `--headroom` 腾地方，PostTransaction 裁到预算）、
+  `gemini-pkg-cache-trim.timer`（每周兜底，管手工 `pacman -Sw`）、
+  `gemini-pkg-cache`（`status|trim|format|mount|umount`）。
+- **真机验证（B）**：格式化后 `df` 424M；真实 `pacman -Sw tree` 落到 p28；
+  造 400 MiB 假包 → `trim` 从 391M 裁到 291M（删最旧的 1 个）；再造 4×90 MiB →
+  `trim --headroom` 从 361M 腾到 91M（空余 301M）；重启后 mount 单元自动挂上、
+  0 failed；**刷 rootfs（只写 p29）后 p28 与缓存内容原样保留**。
+- 顺带发现：构建机自己的 `/var/cache/pacman/pkg` 已经 **268 GB**（`df` 274262 MiB），
+  `paccache -rk1` 能一次清出两百多 GB——那是另一个待办，属主机的，不是设备的。
+

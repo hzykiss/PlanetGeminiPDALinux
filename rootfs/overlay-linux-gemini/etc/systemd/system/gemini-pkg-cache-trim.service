@@ -1,0 +1,10 @@
+[Unit]
+Description=Gemini：把软件包缓存裁到 p28 的预算内
+Documentation=file:/usr/local/bin/gemini-pkg-cache
+ConditionPathExists=!/etc/gemini/no-pkg-cache
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=-/usr/local/bin/gemini-pkg-cache trim --quiet

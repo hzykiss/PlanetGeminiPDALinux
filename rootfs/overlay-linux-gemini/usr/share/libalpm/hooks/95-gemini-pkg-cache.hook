@@ -1,0 +1,21 @@
+#
+# Gemini：每次 pacman 事务前后维护包缓存（挂载在 eMMC p28，432 MiB）
+#
+#   PreTransaction  ：空余不足 FREE_MIN_MB 时先腾地方，避免下载到一半 ENOSPC
+#   PostTransaction ：裁到 TARGET_MB（约 75%），保留最近下载的包以便离线重装/回滚
+#
+# 策略与阈值在 /etc/gemini/pkg-cache.conf；脚本 /usr/local/bin/gemini-pkg-cache。
+#
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Gemini: 维护软件包缓存（p28，裁剪到预算内）
+When = PreTransaction
+Exec = /usr/local/bin/gemini-pkg-cache trim --headroom --quiet
+When = PostTransaction
+Exec = /usr/local/bin/gemini-pkg-cache trim --quiet

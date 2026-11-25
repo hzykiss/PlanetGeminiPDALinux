@@ -71,6 +71,7 @@
 | `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度**。**2026-11-25 起与 FM 托盘合并**到 `gemini-tray`（同一个 python3/GObject 进程，SNI 名与对象路径各带 `-fm`/`-gnss` 后缀） |
 | `gemini-tray` | **托盘合并进程**（2026-11-25）：一个 `python3` + 一个 `Gio` 会话总线 + 一个 `GLib.MainLoop`，里面同时跑 FM 与 GPS 两个 StatusNotifierItem（各模块的 `SNI_PATH`/`MENU_PATH` 加 `-fm`/`-gnss` 后缀，避免同一连接上对象路径撞车）。两个独立进程实测 48 MB + 40 MB RSS（PSS ~56 MB），合并后只剩一份解释器与 GObject。`gemini-tray status` 打印各模块在不在；某个模块 import 失败只记日志、不影响另一个 |
 | `gemini-fg-keep` | **电量计的"计数电量"跨短时间关机保留**（配内核 `counted_charge_uah`，来自 ixoo 0858）：`save` 把关机前的计数电量与时间戳写 `/var/lib/gemini/fg-keep`，`restore` 开机写回去，`status` 只看差多少。这颗电芯 OCV 曲线在 3.74–3.87 V 之间几乎是平的（约 4 mV 一格），带载关机再等一分钟后上电会把 51 % 读成 18 %。三道闸：内核插着充电器拒写（-EBUSY）、上电 OCV 高 10 % 以上拒写（-ESTALE）、我们这边关机超过 `MAX_AGE`（默认 6 h）或时钟明显不对就不恢复。配置 `/etc/gemini/fg-keep.conf`，`/etc/gemini/no-fg-keep` 关闭；`gemini-fg-keep-save.service`（关机/重启前）/ `gemini-fg-keep-restore.service`（**由 `/etc/udev/rules.d/73-gemini-fg-restore.rules` 在 `power_supply battery:add` 时拉起**，脚本自己只兜底等 2 s）/ `gemini-fg-keep-save.timer`（开机 10 min 后、之后每 15 min 存一次，兜住热复位与掉电）。`.done` 里记已处理的时间戳，同一份保存不会被写第二次（第二次会被内核判 `-ESTALE`） |
+| `gemini-pkg-cache` | **软件包缓存（eMMC p28「cache」分区，432 MiB）的维护**：`status` / `trim [--quiet] [--headroom]` / `format --yes` / `mount|umount`。p28 是原厂 Android 留下的 cache 分区，我们这套 Linux 本来完全没用；挂到 `/var/cache/pacman/pkg` 后，最近下载的包留着可离线重装/回滚，432 MiB 装不下全部历史（834 包约 1.5–1.8 GB），所以按"最近的最值钱"裁剪：先删非当前安装版本、不够才删当前版本，都从最旧的删起。格式化参数为 432 MiB 这个尺寸挑过（`-b 4096 -m 0 -J size=4 -i 32768`，可用 423 MiB，默认参数只有 395）。三道边界在 `/etc/gemini/pkg-cache.conf`：稳态 340 MiB（≈80 %）、硬上限 390 MiB、事务前至少腾出 220 MiB 给下载。由 `var-cache-pacman-pkg.mount` 挂载、`95-gemini-pkg-cache.hook`（pacman 事务前后）、`gemini-pkg-cache-trim.timer`（每周兜底）驱动；p28 没格式化时 mount 单元被 Condition 跳过，缓存自动退回根分区，不影响开机 |
 | `gemini-nextkde` / `gemini-kos-wait` | KOS 桌面 |
 
 ## 3. systemd 单元（overlay `etc/systemd/system/`，28 个）
@@ -381,6 +382,8 @@ cfg etc/gemini/idle-dim.conf
 cfg etc/gemini/md1.conf
 cfg etc/gemini/idle-park.conf
 cfg etc/gemini/fg-keep.conf
+cfg etc/gemini/pkg-cache.conf
+cfg usr/share/libalpm/hooks/95-gemini-pkg-cache.hook
 cfg etc/gemini/audio/route-speaker.state
 cfg etc/gemini/audio/route-headphone.state
 cfg etc/gemini/audio/route-antenna.state
@@ -391,6 +394,9 @@ unit gemini-backlight-persist.service
 unit gemini-idle-dim.service
 unit gemini-power-bridge.service
 unit gemini-fg-keep-save.service
+unit var-cache-pacman-pkg.mount
+unit gemini-pkg-cache-trim.service
+unit gemini-pkg-cache-trim.timer
 unit gemini-fg-keep-save.timer
 unit gemini-fg-keep-restore.service
 unit gemini-md1.service
@@ -468,6 +474,7 @@ cmd gemini-idle-dim
 cmd gemini-power-bridge
 cmd gemini-tray
 cmd gemini-fg-keep
+cmd gemini-pkg-cache
 cmd gemini-idle-park
 cbuild md1-fs-register.py tools/device/md1-fs-register.py
 cbuild gemini-lid-state tools/device/gemini-lid-state.c
