@@ -223,10 +223,15 @@ do_apply() {  # 开机/切换用：按配置落实
 		# 上一次的结论对同一张卡、同一档位仍然有效时就不要重读 128 MiB：
 		# 慢卡上那是 20 秒的后台 I/O，每次开机白烧一遍不值得（2026-11-25）。
 		# 只有"换了卡"或"还没有结论"才实测。
+		#
+		# 注意：这里**不能**再要求"档位没改动"。开机时内核参数是 hs50、缓存结论是
+		# sdr104，rebind 必然发生（apply_mode 里 APPLY_CHANGED=1），但"这张卡在
+		# sdr104 下能跑多快"这个结论跟有没有 rebind 无关 —— 第一版加了那个条件，
+		# 结果真机上每次开机照样重测（6.4 s），等于没优化。
 		local cs
 		cs=$(cached_speed)
-		if [ -n "$cs" ] && cached_valid "$mode" && [ "${APPLY_CHANGED:-1}" = 0 ]; then
-			say "$mode：${cs} MB/s（同一张卡、档位未变，用上次的结论；要重测请跑 test）"
+		if [ -n "$cs" ] && cached_valid "$mode"; then
+			say "$mode：${cs} MB/s（同一张卡、同一档位，用上次的结论；要重测请跑 test）"
 			return 0
 		fi
 		read -r speed errs rc <<<"$(measure 128)"

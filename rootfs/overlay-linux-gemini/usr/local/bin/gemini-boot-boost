@@ -45,6 +45,44 @@ pin_perf() {
 	done
 }
 
+# plasmashell 的 pid（没有就返回 1）
+shell_pid() {
+	local d c
+	for d in /proc/[0-9]*; do
+		read -r c 2>/dev/null <"$d/comm" || continue
+		[ "$c" = plasmashell ] || continue
+		printf '%s' "${d#/proc/}"; return 0
+	done
+	return 1
+}
+
+# 面板那 5-6 s 是单核 QML 求值，落在 A53 上（1.5 GHz）还是 A72（2.6 GHz）差一倍。
+# 开机时 schedutil 常把它留在小核，这里显式挪到大核（A72 上线之后）并提一点优先级，
+# 结束后不还原——它本来就是桌面进程，-5 的 nice 没有副作用。
+assist_shell() {
+	local pid cpus
+	pid=$(shell_pid) || return 0
+	[ -w "/proc/$pid/stat" ] || return 0
+	cpus=""
+	[ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null || echo 0)" = 1 ] && cpus="8,9"
+	if [ -n "$cpus" ] && command -v taskset >/dev/null 2>&1; then
+		if taskset -cp "$cpus" "$pid" >/dev/null 2>&1; then
+			logger -t gemini-boot-boost "plasmashell($pid) 绑到 CPU $cpus" || true
+		fi
+	fi
+	renice -n -5 -p "$pid" >/dev/null 2>&1 && logger -t gemini-boot-boost "plasmashell($pid) nice -5" || true
+	ionice -c 2 -n 0 -p "$pid" >/dev/null 2>&1 || true
+	printf '%s' "$pid"
+}
+
+# plasmashell 到目前为止吃掉多少 CPU 秒（utime+stime，单位 tick）
+shell_cpu() {
+	local pid=$1 f
+	read -r -a f 2>/dev/null <"/proc/$pid/stat" || return 0
+	[ -n "${f[13]:-}" ] || return 0
+	echo $(( (f[13] + f[14]) / HZ ))
+}
+
 # 打印 plasmashell 已经运行了多少秒；没有就返回 1
 shell_age() {
 	local d c pid="" st
@@ -64,12 +102,16 @@ shell_age() {
 
 start=$(up)
 end=$((start + MAX))
+shell=""
 while [ "$(up)" -lt "$end" ]; do
 	pin_perf
+	if [ -z "$shell" ]; then shell=$(assist_shell); fi
 	[ "$FORCE" = 1 ] || { age=$(shell_age) && [ "$age" -ge 25 ] && break; }
 	sleep 1
 done
 
 /usr/local/bin/gemini-cpufreq apply >/dev/null 2>&1 || true
 govs=$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null | tr '\n' ' ')
-logger -t gemini-boot-boost "boost window closed after $(( $(up) - start ))s, governors now: $govs" || true
+extra=""
+[ -n "$shell" ] && extra=", plasmashell 启动 CPU=$(shell_cpu "$shell")s"
+logger -t gemini-boot-boost "boost window closed after $(( $(up) - start ))s, governors now: $govs$extra" || true

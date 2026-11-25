@@ -11,7 +11,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-.PHONY: help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
+.PHONY: overlay-push help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         prepare-gemini-release kernel-gemini-release initramfs-gemini-release bootimg-gemini-release \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla \
         rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce rootfs-nextkde \
@@ -146,6 +146,12 @@ nextkde-bake:
 # 加脚本、加单元、加补丁、加软件后先更新清单再跑这个。
 manifest-check:
 	@bash tools/check-manifest.sh
+
+# 只把 overlay（脚本/单元/配置）的差异推到设备，不重打 6 GB 镜像
+#   make overlay-push IP=192.168.88.184            # 推送并重启受影响单元
+#   make overlay-push IP=192.168.88.184 DRY=1      # 只看差异
+overlay-push:
+	@./tools/overlay-push.sh --ip "$(IP)" $(if $(DRY),--dry-run) $(if $(ALL),--all) $(if $(PRUNE),--prune) $(if $(CONFIG),--config)
 
 # 连已构建的 rootfs 树一起核对（内核头、字体、yay、pi、zsh、配置）
 manifest-check-rootfs:

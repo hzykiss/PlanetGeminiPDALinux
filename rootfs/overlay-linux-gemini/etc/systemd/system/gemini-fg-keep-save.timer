@@ -1,0 +1,14 @@
+[Unit]
+Description=Gemini：定期保存电量计的计数电量（异常掉电时不至于丢掉整段）
+
+[Timer]
+# 正常关机由 gemini-fg-keep-save.service（WantedBy=shutdown.target）保存；
+# 这个 timer 只为"热复位/掉电"兜底，10 分钟一次就够（一次只是读一个 sysfs + 写 20 字节）。
+# 用 OnActiveSec 而不是 OnBootSec：镜像里装上它的时刻可能晚于开机 10 分钟
+# （overlay-push 场景就是这样），OnBootSec 那时已经"过期"，timer 会一直 inactive。
+OnActiveSec=10min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

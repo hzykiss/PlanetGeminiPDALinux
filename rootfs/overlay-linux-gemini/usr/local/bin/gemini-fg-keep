@@ -20,6 +20,7 @@ set -u
 CONF=${GEMINI_FG_KEEP_CONF:-/etc/gemini/fg-keep.conf}
 SAVE=${GEMINI_FG_KEEP_FILE:-/var/lib/gemini/fg-keep}
 LOG_TAG=gemini-fg-keep
+CHARGER=${GEMINI_FG_CHARGER:-/sys/class/power_supply/bq25890-charger-0}
 MAX_AGE=21600          # 只在这个秒数以内才恢复（6 h）
 DRY=0
 
@@ -49,12 +50,19 @@ do_save() {
 }
 
 do_restore() {
-	local a uah ts now age rc
+	local a uah ts now age rc done
 	a=$(attr_path) || { log "没有 counted_charge_uah 属性，跳过恢复（旧内核/驱动）"; return 0; }
 	[ -r "$SAVE" ] || return 0
 	read -r uah ts < "$SAVE" || return 0
 	case "${uah:-x}" in ''|*[!0-9]*) return 0 ;; esac
 	case "${ts:-x}" in ''|*[!0-9]*) return 0 ;; esac
+	# 同一次保存只处理一次：开机既可能被 udev 事件拉起、也可能被 multi-user 兜底
+	# 再拉起一遍，第二次再写一次会被内核判成 -ESTALE 并刷一条告警。
+	done=$(cat "$SAVE.done" 2>/dev/null || true)
+	if [ "$done" = "$ts" ]; then
+		[ "$DRY" = 1 ] && log "[dry] 这条保存（ts=$ts）已经处理过，跳过"
+		return 0
+	fi
 	now=$(date +%s)
 	# 没有 RTC 备用电池：冷启动后时钟可能落后几个月，那时时间差毫无意义。
 	if [ "$now" -lt 1600000000 ]; then
@@ -74,17 +82,26 @@ do_restore() {
 		log "[dry] 会把 counted 恢复成 ${uah} uAh（关机 ${age}s）"
 		return 0
 	fi
+	# 先自己判一遍内核那两道闸，日志才说得清（shell 重定向失败只会返回 1，
+	# 拿不到 EBUSY/ESTALE/ERANGE 这些 errno）。
+	if [ -r "$CHARGER/online" ] && [ "$(cat "$CHARGER/online" 2>/dev/null)" = 1 ]; then
+		log "跳过恢复：插着充电器（内核会以 EBUSY 拒写），按 OCV 重新算"
+		return 0
+	fi
+	cur=$(cat "$a" 2>/dev/null || echo 0)
+	case "${cur:-x}" in '' | *[!0-9]*) cur=0 ;; esac
+	full=$(cat /sys/class/power_supply/battery/device/design_full_uah 2>/dev/null || echo 0)
+	case "${full:-x}" in '' | *[!0-9]*) full=0 ;; esac
+	if [ "$full" -gt 0 ] && [ $((cur - uah)) -gt $((full / 10)) ]; then
+		log "跳过恢复：当前计数 ${cur} 已比存的值高 10% 以上（关机期间充过电），按 OCV 重新算"
+		return 0
+	fi
 	if printf '%s\n' "$uah" > "$a" 2>/dev/null; then
 		log "恢复计数电量 ${uah} uAh（关机 ${age}s）"
 	else
-		rc=$?
-		case "$rc" in
-		16) log "恢复被拒：插着充电器（EBUSY），按 OCV 重新算" ;;
-		117) log "恢复被拒：上电 OCV 比存的值高 10% 以上（ESTALE），关机期间充过电" ;;
-		34) log "恢复被拒：存的值超过满充（ERANGE）" ;;
-		*) log "恢复被拒（rc=${rc}）" ;;
-		esac
+		log "恢复被拒：内核不接受这个值（当前 ${cur} uAh，存的 ${uah} uAh），按 OCV 重新算"
 	fi
+	[ "$DRY" = 1 ] || printf '%s\n' "$ts" > "$SAVE.done" 2>/dev/null || true
 	return 0
 }
 
@@ -111,11 +128,12 @@ do_status() {
 case "${1:-status}" in
 save) do_save ;;
 restore)
-	# 电量计是模块，开机时可能还没 probe 完（counted_charge_uah 还没注册）：
-	# 最多等 15 s，别因为一次时序就把这次保存丢掉。
-	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+	# 正常路径是 udev 规则 73-gemini-fg-restore.rules 在 power_supply/battery
+	# 出现时拉起本服务，那时属性已经在了；这里只留一个 2 s 的兜底重试
+	# （开机 multi-user 那次可能比驱动 probe 早一点点）。
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
 		attr_path >/dev/null 2>&1 && break
-		sleep 1
+		sleep 0.2
 	done
 	do_restore
 	;;

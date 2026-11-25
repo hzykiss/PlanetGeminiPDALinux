@@ -2,8 +2,14 @@
 #
 # The eMMC carries ~30 tiny Android partitions (p1..p33).  udisks2 offers every
 # one of them to the desktop session, so XFCE/KDE shows a wall of "13 MB Volume"
-# icons that cannot be mounted usefully (the rootfs is p29 and is already
-# mounted).  Ignore the whole internal eMMC for udisks; real removable media
-# (microSD on mmcblk1, USB sticks) keep working.
+# icons that cannot be mounted usefully.  Ignore them for udisks; real
+# removable media (microSD on mmcblk1, USB sticks) keep working.
+#
+# **例外：根分区（LABEL=GEMINIROOT，通常 p29）必须留给 udisks**。KDE 的
+# ksystemstats 磁盘插件就是通过 udisks 枚举块设备算 disk/all/* 的，全都忽略时
+# 系统监视器里"已用空间"永远是 0 B（2026-11-25 实测 HintIgnore=true → disk/all/*
+# 一个值都没有）。代价是设备通知器里多一条 GEMINIROOT（/ 已挂载，不会重复挂）。
 SUBSYSTEM=="block", KERNEL=="mmcblk0p[0-9]*", ENV{UDISKS_IGNORE}="1"
 SUBSYSTEM=="block", KERNEL=="mmcblk0boot[01]", ENV{UDISKS_IGNORE}="1"
+# 根分区豁免（规律：本文件排在 60-persistent-storage.rules 之后，ID_FS_LABEL 已就绪）
+SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="GEMINIROOT", ENV{UDISKS_IGNORE}="0"

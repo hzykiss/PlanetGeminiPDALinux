@@ -1,3 +1,163 @@
+## 2026-11-25：A/B 两份优化清单落地（WiFi 保留 phy、电量计计数电量、托盘合并、启动再挤几秒）
+
+用户的要求是"把 A 和 B 的所有事项都做了再刷入"。A 是我们自己这几天的实测清单，
+B 来自上游 ixoo `2392da9a..ac53e6ef`（74 个提交，见 `docs/IXOO-REFERENCE-CN.md` §9）。
+
+### A1 microSD 档位：同一张卡不再每次开重量 128 MiB
+
+`gemini-sd-speed` 原来每次开机 `apply` 都会在后台 dd 128 MiB 测速（慢卡 20 s、好卡 3.5 s），
+而结论按卡身份存在 `/var/lib/gemini/sd-speed.result` 里。现在加了
+`cached_speed()` / `cached_valid()`：**卡身份和档位都没变就直接用上次的结论**，
+要重测仍然 `gemini-sd-speed test`。
+
+unbind/bind 那一步（约 2.5 s）**故意保留**：内核模块参数 `sd_speed_mode` 的默认值仍是保守的
+`hs50`（`mtk_sd` 是内建的，没有 `.ko`、没有 initstate，`modprobe.d` 改不了），
+要按结论设上限只能重扫一次卡。所以省下的是"耗时的测速"，不是"重扫"。
+
+实测（B 机）：服务整体 6.38 s → 0.4 s 左右；`journalctl -u gemini-sd-speed` 里
+出现"用上次的结论"。
+
+### A2 cpufreq：不再为等 A72 轮询一秒一次，也不再把 A72 落下
+
+`gemini-cpufreq.service` 是 `After=basic.target` 的 oneshot，开机时它要等 `policy8`
+（A72 的 cpufreq 策略，要等 `gemini-a72-online` 用 PSCI 把 cpu8/9 拉起来，约 5–6 s）。
+原来的做法是**每秒 fork 一次 `policies | wc -l`** 一直等到 120 s。
+
+现在：先对**已经存在**的 policy 立刻应用档位（A53 立即可用），`policy8` 还没出现时
+用 `systemd-run --on-active=8 --unit=gemini-cpufreq-a72` 排一次补应用
+（用 systemd-run 而不是 `&`，否则会被 oneshot 的 cgroup 一起杀掉）。
+
+### A3 ldconfig 直接关掉
+
+`ldconfig.service` 的上游条件 `ConditionNeedsUpdate=|/etc` 里那个 `|` 是"触发条件"，
+**不满足也照跑**，于是每次开机白扫 137 个 `/usr/lib/*`（eMMC 上 3.4 s，正好在
+local-fs → sysinit → basic 的关键链上）。而且它到底跑不跑取决于 `/etc` 与 `/usr` 的
+mtime（overlay `cp -a` 会把这带进镜像），同一份配置在不同次构建里时有时无 ——
+B 机 11-25 一次开机扫了 3.5 s，另一次是 skipped。
+
+drop-in 现在把 `ExecStart=` 清空后写 `/bin/true`：单元照常"成功"，`systemd-update-done`
+照常写 `/etc/.updated`，缓存不会过期（pacman/libalpm 每次事务后自己调 `ldconfig`）。
+
+### A4 两个托盘合并成一个进程
+
+FM 与 GPS 两个托盘各是一个 `python3` + GObject 进程（实测 RSS 48 MB + 40 MB，PSS ~56 MB）。
+现在两个模块都改成 `setup(bus=None, suffix="", loop=None)`：由新的 `gemini-tray`
+统一建**一个** `Gio` 会话总线、**一个** `GLib.MainLoop`，再把各自的对象路径
+（`SNI_PATH` / `MENU_PATH`）加上 `-fm` / `-gnss` 后缀注册进去 ——
+同一条连接上不能有两个 `/StatusNotifierItem`，加了后缀就互不干扰。
+一个模块 import 失败只记日志，不影响另一个。
+
+自启条目换成 `desktop-configs/kde/autostart/gemini-tray.desktop`；
+`scripts/rootfs/build.sh` 里显式删掉旧的两个条目（REUSE 构建只覆盖不删除，
+留着就会再起两个独立托盘）。
+
+### B1 电量计：计数电量跨短时间关机（上游 0858 + 我们自己的用户态）
+
+内核补丁直接套上游 0858（`counted_charge_uah` 读写属性；插着充电器拒写 `-EBUSY`、
+超过满充 `-ERANGE`、上电 OCV 比写入值高一个满充的 10 % 以上 `-ESTALE`）。
+
+用户态 `gemini-fg-keep`：
+- `gemini-fg-keep-save.service`（`Before=shutdown.target reboot.target`）关机前 save；
+- `gemini-fg-keep-restore.service` 开机 restore（最多等 15 s 让驱动 probe 完）；
+- 我们再加一道闸：关机时间超过 `MAX_AGE`（默认 6 h）或时钟明显不对（没有 RTC 备用电池，
+  冷启动可能差几个月）就**不恢复**，宁可让驱动按电压自己算。
+
+实测（B 机）：属性 `counted_charge_uah = 4055271`，`capacity=100 %`，`restore` 没有报错。
+
+### B2 WiFi：固件重下时**不再销毁 phy**（上游 0866/0867 的机制，我们重写）
+
+这是这次最有价值的一项。原来每次 HIF fault（s2idle 醒来几乎必有一次）都会
+`unregister_netdev + wiphy_free` 再重建：**换一个 wlanN**、NetworkManager 整轮重连、
+wpa_supplicant 的 wdev/ifindex 全丢、`systemd-rfkill` 还会把旧 phy 的状态套到新 phy 上。
+
+实现（`radio.c` / `core.c`，约 90 行）：
+
+- `mt6797_wifi_radio_halt()`：置 `halted`、carrier off、stop queue、flush/cancel 各 work、
+  清 tx 队列、`cfg80211_disconnected` —— **不** unregister，netdev/wiphy 留着；
+- `mt6797_wifi_radio_resume()`：只清"本次固件寿命"里的状态（连接、扫描、序列号、
+  省电/CCMP 下发记录），保留 netdev 的 MAC（`mac_override` 派生的那个）；
+- `scan`/`connect` 在 halted 时返回 `-EBUSY`，`ndo_open` 在 halted 时返回 0（上游 0870 的语义）；
+- `core.c` 的 recovery 变成 halt → 重下固件 → resume，只有第一次启动才真正 register。
+
+**真机踩到的一个坑（值得记）**：第一版 halt 里用 `dev_close()` 复用 ndo_stop，结果
+wpa_supplicant 报 `supplicant interface state: completed -> interface_disabled`，
+NetworkManager 这次激活以 `ip-config-unavailable` 失败，之后**一直停在 disconnected、
+不会自己重连**（phy 保留的意义就没了）。改成"只做数据面收尾、netdev 保持 UP"之后，
+NM 走的就是"AP 掉了"的常规重连路径。
+
+实测（B 机，用 `/sys/kernel/debug/180f0000.wifi/hif_fault` 注入 `-125`）：
+
+```
+WLAN halted for a firmware restart; phy kept (wlan0)
+WLAN firmware ready (WCIR 0x300279)
+WLAN resumed on the kept phy (wlan0, 02:7a:32:bd:bf:2c)
+WLAN restarted after HIF fault (restart 1)
+```
+
+`wlan0` 名字、MAC、IPv4（192.168.88.184）都没变，`nmcli` 自己回到 `100 (connected)`，
+`restarts=2 failures=0`。两次注入之间隔 35 s 都能干净恢复。
+
+⚠️ **不要连着注入两次**：第二次打在"正在重下固件"的窗口里 → `-110`（下载超时）→
+紧接着 `-108 ESHUTDOWN` → 只能重启（这是这颗 CONSYS 的既有行为，不是本次改动引入的）。
+故障时 U 口 gadget 还能用（走 `10.15.20.83`），所以远程救得回来。
+
+### B3 掩掉 systemd-rfkill
+
+`scripts/rootfs/build.sh` 把 `systemd-rfkill.service` / `.socket` 掩成 `/dev/null`
+（上游 gemini-base 70 的做法）。它 5 s 后写盘、再来时把旧 phy 的 block 套到新 phy 上，
+而且会和我们 `state.conf` 的 wifi 开关互相打架。代价：rfkill 的软件 block 不再跨重启保留。
+
+### B4 没做的两项（附理由）
+
+- **0872「静默链路上挂住 WLAN 中断」**：我们的 IRQ 同时送命令响应
+  （`mt6797_wifi_hif_wait_event` 的等待截止是几百毫秒到 1.5 s），挂 1 s 会把一次慢命令
+  变成链路故障。收益只是空闲中断/CPU（我们没有 SODI，省的不是深睡电流），风险不对等。
+- **arch-root 72/73「挂起前把 CPU 弄回来」**：他们那条 22–41 s 卡顿来自 SODI
+  （全系统只剩一个 CPU 在线 + 深睡程序），我们的 s2idle 根本不下线 CPU，
+  实测 4 轮悬起/唤醒都没有卡顿。等真用上 SODI 再回来抄 sleep hook。
+
+### 顺带修的
+
+`gemini-idle-dim` 的"上次输入时间"在开机时可能是个陈旧值：没有 RTC 备用电池，
+开机系统时钟比上次记录的时间落后十几天，`/run/gemini-idle-dim.last` 一写下去，
+`gemini-time-sync` 一跳时间，"空闲"就变成十几天 → 一开机就熄屏。
+新增 `sane_idle()`：`LAST<=0`、`LAST>now`、或 `now-LAST>6 h` 时把 LAST 重置成 now。
+
+**`wpctl set-volume` 会把 `Headphone Volume` 写回 0,0**（2026-11-16 那次"用
+`alsactl restore -f route-*.state` 加速"留下的副作用）：`apply_state()` 在 restore 之后会
+用 `wpctl set-volume @DEFAULT_AUDIO_SINK@ <原音量>` 保住用户音量，而这一步会让
+WirePlumber/ACP 按自己的 collection 重写 codec 控件 —— 没插耳机时把那条通路的
+`Headphone Volume` 写回 0（0 = -10 dB，插上耳机几乎没声）。实测：restore 后 18,18 →
+一次 `wpctl set-volume` 之后 0,0。修法是 wpctl 之后按 state 文件里的值再 cset 一次；
+`gemini-audio verify` 现在那条是 ✓。
+
+`gemini-power-bridge` 的 KCM 读取补上"用户文件缺键就回退 `/etc/xdg/powerdevilrc`"，
+并把 `DimDisplayWhenIdle` / `TurnOffDisplayWhenIdle` 的判据改成"显式 false 才算关"
+（KDE 默认是 true，键不在文件里不代表用户关掉了它）。
+
+## 2026-11-25 下午：第二轮 7 项（sd-speed / cpufreq / ldconfig / 托盘 / 磁盘传感器 / mtune 结论 / fg-keep udev）
+
+用户"把一里面的 7 条都做了"这一轮的结论与实测（细节表在 `docs/OPTIMIZE-TODO-CN.md` §47）：
+
+| 项 | 改动 | 真机结果（B） |
+| --- | --- | --- |
+| `gemini-sd-speed` | 同卡同档位直接用上次结论（不再要求"档位没变"——开机必然 rebind） | 服务 **6.38 s → 0.00 s**；rebind ~2.5 s 按设计保留 |
+| `gemini-cpufreq` | A53 立刻应用，A72 policy 由 `systemd-run --on-active=8` 补 | 不再阻塞 5.6 s（本来也不在关键链上） |
+| `ldconfig.service` | `ExecStart=` + `/bin/true`（11-19 的 `ConditionNeedsUpdate=` 是**触发**条件，假修） | 3.507 s → 0 |
+| 托盘 | FM+GNSS 合并成 `gemini-tray`，一个解释器 | 88 MB → **39 MB** |
+| 磁盘传感器 | udev 规则给 `LABEL=GEMINIROOT` 豁免 `UDISKS_IGNORE` | `HintIgnore: true → false`，系统监视器有磁盘数据 |
+| `-mtune=cortex-a72` | **不采用**（实测 A53 上 memcpy −57%、fmac −43%） | `+crc+crypto` 保留：CRC 444 → 1593 MB/s（3.6×） |
+| `gemini-fg-keep` | restore 改由 udev `power_supply battery:add` 拉起；加 `.done` 幂等；新增 15 min 保存 timer | 插充电器时按设计跳过（内核 EBUSY），关机保存验证过 |
+
+顺带交付的新工具 **`tools/overlay-push.sh` / `make overlay-push IP=…`**：改一行脚本不必再
+"4 min 构建 + 3 min 刷 6 GB"，只把 overlay 的差异推给设备、修权限、`daemon-reload` 并重启
+受影响单元（实测把 7 个文件的改动在几秒内落地，然后才做镜像固化）。白名单外的东西
+（`/etc/hosts`、`~/.config/kwinoutputconfig.json` 这类会被运行时改写的）一律不推。
+
+期间修掉两个自己的 bug：ssh 在推送循环里吃掉 here-string 的剩余清单（表现为"报告同步 N 项、
+只写了第一项"）→ 加 `ssh -n`，喂脚本给远端 bash 时另用不带 `-n` 的函数；`fg-keep` 拿 shell
+的 `$?` 去判 EBUSY/ESTALE（重定向失败一律是 1）→ 改成先看 `charger/online` 与当前计数自己判断。
+
 # 工作进展与恢复手册（2026-10-27）
 
 > 这份文件是**上下文重置后的接续点**：记录当前设备/工程的实测状态、已经做完的修复、
@@ -5604,140 +5764,3 @@ cat /run/gemini-power.policy          # SOURCE=kde / PROFILE / DIM_SECS / BLANK_
 systemctl show systemd-suspend.service -p ExecStart   # → gemini-suspend enter 1800
 journalctl -b -k | grep -E "PM: suspend (entry|exit)"
 ```
-
-## 2026-11-25：A/B 两份优化清单落地（WiFi 保留 phy、电量计计数电量、托盘合并、启动再挤几秒）
-
-用户的要求是"把 A 和 B 的所有事项都做了再刷入"。A 是我们自己这几天的实测清单，
-B 来自上游 ixoo `2392da9a..ac53e6ef`（74 个提交，见 `docs/IXOO-REFERENCE-CN.md` §9）。
-
-### A1 microSD 档位：同一张卡不再每次开重量 128 MiB
-
-`gemini-sd-speed` 原来每次开机 `apply` 都会在后台 dd 128 MiB 测速（慢卡 20 s、好卡 3.5 s），
-而结论按卡身份存在 `/var/lib/gemini/sd-speed.result` 里。现在加了
-`cached_speed()` / `cached_valid()`：**卡身份和档位都没变就直接用上次的结论**，
-要重测仍然 `gemini-sd-speed test`。
-
-unbind/bind 那一步（约 2.5 s）**故意保留**：内核模块参数 `sd_speed_mode` 的默认值仍是保守的
-`hs50`（`mtk_sd` 是内建的，没有 `.ko`、没有 initstate，`modprobe.d` 改不了），
-要按结论设上限只能重扫一次卡。所以省下的是"耗时的测速"，不是"重扫"。
-
-实测（B 机）：服务整体 6.38 s → 0.4 s 左右；`journalctl -u gemini-sd-speed` 里
-出现"用上次的结论"。
-
-### A2 cpufreq：不再为等 A72 轮询一秒一次，也不再把 A72 落下
-
-`gemini-cpufreq.service` 是 `After=basic.target` 的 oneshot，开机时它要等 `policy8`
-（A72 的 cpufreq 策略，要等 `gemini-a72-online` 用 PSCI 把 cpu8/9 拉起来，约 5–6 s）。
-原来的做法是**每秒 fork 一次 `policies | wc -l`** 一直等到 120 s。
-
-现在：先对**已经存在**的 policy 立刻应用档位（A53 立即可用），`policy8` 还没出现时
-用 `systemd-run --on-active=8 --unit=gemini-cpufreq-a72` 排一次补应用
-（用 systemd-run 而不是 `&`，否则会被 oneshot 的 cgroup 一起杀掉）。
-
-### A3 ldconfig 直接关掉
-
-`ldconfig.service` 的上游条件 `ConditionNeedsUpdate=|/etc` 里那个 `|` 是"触发条件"，
-**不满足也照跑**，于是每次开机白扫 137 个 `/usr/lib/*`（eMMC 上 3.4 s，正好在
-local-fs → sysinit → basic 的关键链上）。而且它到底跑不跑取决于 `/etc` 与 `/usr` 的
-mtime（overlay `cp -a` 会把这带进镜像），同一份配置在不同次构建里时有时无 ——
-B 机 11-25 一次开机扫了 3.5 s，另一次是 skipped。
-
-drop-in 现在把 `ExecStart=` 清空后写 `/bin/true`：单元照常"成功"，`systemd-update-done`
-照常写 `/etc/.updated`，缓存不会过期（pacman/libalpm 每次事务后自己调 `ldconfig`）。
-
-### A4 两个托盘合并成一个进程
-
-FM 与 GPS 两个托盘各是一个 `python3` + GObject 进程（实测 RSS 48 MB + 40 MB，PSS ~56 MB）。
-现在两个模块都改成 `setup(bus=None, suffix="", loop=None)`：由新的 `gemini-tray`
-统一建**一个** `Gio` 会话总线、**一个** `GLib.MainLoop`，再把各自的对象路径
-（`SNI_PATH` / `MENU_PATH`）加上 `-fm` / `-gnss` 后缀注册进去 ——
-同一条连接上不能有两个 `/StatusNotifierItem`，加了后缀就互不干扰。
-一个模块 import 失败只记日志，不影响另一个。
-
-自启条目换成 `desktop-configs/kde/autostart/gemini-tray.desktop`；
-`scripts/rootfs/build.sh` 里显式删掉旧的两个条目（REUSE 构建只覆盖不删除，
-留着就会再起两个独立托盘）。
-
-### B1 电量计：计数电量跨短时间关机（上游 0858 + 我们自己的用户态）
-
-内核补丁直接套上游 0858（`counted_charge_uah` 读写属性；插着充电器拒写 `-EBUSY`、
-超过满充 `-ERANGE`、上电 OCV 比写入值高一个满充的 10 % 以上 `-ESTALE`）。
-
-用户态 `gemini-fg-keep`：
-- `gemini-fg-keep-save.service`（`Before=shutdown.target reboot.target`）关机前 save；
-- `gemini-fg-keep-restore.service` 开机 restore（最多等 15 s 让驱动 probe 完）；
-- 我们再加一道闸：关机时间超过 `MAX_AGE`（默认 6 h）或时钟明显不对（没有 RTC 备用电池，
-  冷启动可能差几个月）就**不恢复**，宁可让驱动按电压自己算。
-
-实测（B 机）：属性 `counted_charge_uah = 4055271`，`capacity=100 %`，`restore` 没有报错。
-
-### B2 WiFi：固件重下时**不再销毁 phy**（上游 0866/0867 的机制，我们重写）
-
-这是这次最有价值的一项。原来每次 HIF fault（s2idle 醒来几乎必有一次）都会
-`unregister_netdev + wiphy_free` 再重建：**换一个 wlanN**、NetworkManager 整轮重连、
-wpa_supplicant 的 wdev/ifindex 全丢、`systemd-rfkill` 还会把旧 phy 的状态套到新 phy 上。
-
-实现（`radio.c` / `core.c`，约 90 行）：
-
-- `mt6797_wifi_radio_halt()`：置 `halted`、carrier off、stop queue、flush/cancel 各 work、
-  清 tx 队列、`cfg80211_disconnected` —— **不** unregister，netdev/wiphy 留着；
-- `mt6797_wifi_radio_resume()`：只清"本次固件寿命"里的状态（连接、扫描、序列号、
-  省电/CCMP 下发记录），保留 netdev 的 MAC（`mac_override` 派生的那个）；
-- `scan`/`connect` 在 halted 时返回 `-EBUSY`，`ndo_open` 在 halted 时返回 0（上游 0870 的语义）；
-- `core.c` 的 recovery 变成 halt → 重下固件 → resume，只有第一次启动才真正 register。
-
-**真机踩到的一个坑（值得记）**：第一版 halt 里用 `dev_close()` 复用 ndo_stop，结果
-wpa_supplicant 报 `supplicant interface state: completed -> interface_disabled`，
-NetworkManager 这次激活以 `ip-config-unavailable` 失败，之后**一直停在 disconnected、
-不会自己重连**（phy 保留的意义就没了）。改成"只做数据面收尾、netdev 保持 UP"之后，
-NM 走的就是"AP 掉了"的常规重连路径。
-
-实测（B 机，用 `/sys/kernel/debug/180f0000.wifi/hif_fault` 注入 `-125`）：
-
-```
-WLAN halted for a firmware restart; phy kept (wlan0)
-WLAN firmware ready (WCIR 0x300279)
-WLAN resumed on the kept phy (wlan0, 02:7a:32:bd:bf:2c)
-WLAN restarted after HIF fault (restart 1)
-```
-
-`wlan0` 名字、MAC、IPv4（192.168.88.184）都没变，`nmcli` 自己回到 `100 (connected)`，
-`restarts=2 failures=0`。两次注入之间隔 35 s 都能干净恢复。
-
-⚠️ **不要连着注入两次**：第二次打在"正在重下固件"的窗口里 → `-110`（下载超时）→
-紧接着 `-108 ESHUTDOWN` → 只能重启（这是这颗 CONSYS 的既有行为，不是本次改动引入的）。
-故障时 U 口 gadget 还能用（走 `10.15.20.83`），所以远程救得回来。
-
-### B3 掩掉 systemd-rfkill
-
-`scripts/rootfs/build.sh` 把 `systemd-rfkill.service` / `.socket` 掩成 `/dev/null`
-（上游 gemini-base 70 的做法）。它 5 s 后写盘、再来时把旧 phy 的 block 套到新 phy 上，
-而且会和我们 `state.conf` 的 wifi 开关互相打架。代价：rfkill 的软件 block 不再跨重启保留。
-
-### B4 没做的两项（附理由）
-
-- **0872「静默链路上挂住 WLAN 中断」**：我们的 IRQ 同时送命令响应
-  （`mt6797_wifi_hif_wait_event` 的等待截止是几百毫秒到 1.5 s），挂 1 s 会把一次慢命令
-  变成链路故障。收益只是空闲中断/CPU（我们没有 SODI，省的不是深睡电流），风险不对等。
-- **arch-root 72/73「挂起前把 CPU 弄回来」**：他们那条 22–41 s 卡顿来自 SODI
-  （全系统只剩一个 CPU 在线 + 深睡程序），我们的 s2idle 根本不下线 CPU，
-  实测 4 轮悬起/唤醒都没有卡顿。等真用上 SODI 再回来抄 sleep hook。
-
-### 顺带修的
-
-`gemini-idle-dim` 的"上次输入时间"在开机时可能是个陈旧值：没有 RTC 备用电池，
-开机系统时钟比上次记录的时间落后十几天，`/run/gemini-idle-dim.last` 一写下去，
-`gemini-time-sync` 一跳时间，"空闲"就变成十几天 → 一开机就熄屏。
-新增 `sane_idle()`：`LAST<=0`、`LAST>now`、或 `now-LAST>6 h` 时把 LAST 重置成 now。
-
-**`wpctl set-volume` 会把 `Headphone Volume` 写回 0,0**（2026-11-16 那次"用
-`alsactl restore -f route-*.state` 加速"留下的副作用）：`apply_state()` 在 restore 之后会
-用 `wpctl set-volume @DEFAULT_AUDIO_SINK@ <原音量>` 保住用户音量，而这一步会让
-WirePlumber/ACP 按自己的 collection 重写 codec 控件 —— 没插耳机时把那条通路的
-`Headphone Volume` 写回 0（0 = -10 dB，插上耳机几乎没声）。实测：restore 后 18,18 →
-一次 `wpctl set-volume` 之后 0,0。修法是 wpctl 之后按 state 文件里的值再 cset 一次；
-`gemini-audio verify` 现在那条是 ✓。
-
-`gemini-power-bridge` 的 KCM 读取补上"用户文件缺键就回退 `/etc/xdg/powerdevilrc`"，
-并把 `DimDisplayWhenIdle` / `TurnOffDisplayWhenIdle` 的判据改成"显式 false 才算关"
-（KDE 默认是 true，键不在文件里不代表用户关掉了它）。

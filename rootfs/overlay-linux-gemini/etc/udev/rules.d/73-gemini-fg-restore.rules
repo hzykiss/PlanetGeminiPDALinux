@@ -1,0 +1,6 @@
+# 电量计一注册出来就恢复"计数电量"，不用开机脚本轮询等待。
+#
+# mt6351-fuel-gauge 是模块，probe 时间随开机负载浮动；counted_charge_uah 属性
+# 一出现（power_supply/battery 的 add 事件）就拉起 oneshot 服务，脚本里只剩
+# 2 s 兜底重试。恢复本身是幂等的（/var/lib/gemini/fg-keep.done 记已处理的时间戳）。
+SUBSYSTEM=="power_supply", KERNEL=="battery", ACTION=="add", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gemini-fg-keep-restore.service"

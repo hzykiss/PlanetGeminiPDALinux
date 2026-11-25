@@ -2439,13 +2439,18 @@ lid-power（`gemini-lid-watch` python）1 ms、gnss-nmea 1 ms、idle-dim 12 ms �
 | 43.2-9 | MUSB 全速经 hub | ✅ 结案＝主控做不了 split（ftrace 实证）；改为干净 `-ENOTSUPP`，全速设备直插 |
 | 43.2-10 | X11 会话 | ✅ 结案＝不做（OVL 不能转 90°），X11 程序走 Xwayland |
 | 43.2-11 | A72 PMU | ✅ 已修（`armv8_cortex_a72` 在 `event_source/devices` 里） |
-| 43.3-14 | 开机再挤 4-5 s | ✅ 2026-11-19 晚再拿下 3.4 s（`ldconfig` 那条触发条件），稳态 **A 10.97 s / B 11.63 s**；剩余是 NetworkManager ≈8.7 s 与 KWin/plasmashell，见 §41/§45.3 |
-| 43.3-18 | 开机 `ldconfig` 白扫 3.4 s | ✅ 2026-11-19 已修（drop-in 补非触发条件），两台 `ConditionResult=no`，见 §45.3 |
+| 43.3-14 | 开机再挤 4-5 s | ✅ 2026-11-19 晚拿下 3.4 s；2026-11-25 在 7.3.6 上稳态 **B 12.0 s**（`2.15 kernel + 9.85 userspace`），剩余是 udev 33 分区 2.6 s、KWin DRM 3.2 s、plasmashell QML 5.5 s |
+| 43.3-18 | 开机 `ldconfig` 白扫 3.4 s | ⚠️ **11-19 那次没真生效**：`ConditionNeedsUpdate=\|/etc` 是"触发条件"，7.3.6 上仍跑 3.5 s。2026-11-25 改成 `ExecStart=` + `ExecStart=/bin/true`，见 §47.3 |
 | 43.3-19 | release 内核变体进镜像 | ✅ 2026-11-19 已接进 `build.sh`（debug + `-rel` 两套模块共存），两台刷 `-rel`，见 §45.2 |
 | 43.3-20 | 大卡 FAT32 写目录失败 | ✅ 2026-11-19 复测**不复现**（B 59.7 GB 卡：5000 目录项 + 1 GiB 读写 0 错误），新增 `gemini-tfcard selftest`，见 §45.5 |
 | 43.3-21 | 上游化（能回馈上游的 6 个补丁） | ✅ 2026-11-19 第二轮：`patches/upstream/`，checkpatch 0 errors、am 到干净 v7.3.5 无 fuzz，见 §46 A1 |
 | 43.3-22 | 开机 `systemd-udev-settle` 1.2 s | ✅ `gemini-firstboot-resize` 不再拉它；实测 inactive，稳态启动 10.78 s，见 §46 A2 |
-| 43.3-23 | 三个 Python 常驻守护改 C | ✅ PSS 7.9/7.3/10.2 MB → 137/119/116 kB（省 24.7 MB）；两个托盘仍在 Python，见 §46 A4 |
+| 43.3-23 | 三个 Python 常驻守护改 C | ✅ PSS 7.9/7.3/10.2 MB → 137/119/116 kB（省 24.7 MB） |
+| 43.3-24 | 两个 Python 托盘合并 | ✅ 2026-11-25：`gemini-tray` 一个解释器跑 FM+GNSS，88 MB → 39 MB，见 §47.4 |
+| 43.3-25 | `gemini-sd-speed` 每次开机重测 128 MiB | ✅ 2026-11-25：同卡同档位用上次结论（rebind 仍保留），见 §47.1 |
+| 43.3-26 | `gemini-cpufreq` 等 A72 policy 5.6 s | ✅ 2026-11-25：A53 立刻应用 + `systemd-run` 补 A72（本来就不在关键链上），见 §47.2 |
+| 43.3-27 | 系统监视器磁盘"已用 0 B" | ✅ 2026-11-25：udev 规则把 `LABEL=GEMINIROOT` 从 `UDISKS_IGNORE` 里豁免，见 §47.5 |
+| 43.3-28 | `-mtune=cortex-a72` 值不值得 | ✅ 2026-11-25 实测**不值**：A53 上 memcpy −57%、fmac −43%（`+crc+crypto` 则是 CRC 3.6×），见 §47.6 |
 | 43.3-15 | plasmashell 内存增长 | ✅ 复测无泄漏（10 分钟 +152 kB，属事件驱动），见 `docs/PROGRESS-CN.md` |
 | 43.3-16 | NextKDE 3-5% 单核 | ⛔ 仅在用 NextKDE 时才值得做 |
 | 43.3-17 | 上游化补丁 | ⛔ 待办（纯体力活，`patches/kernel-7.3.5/` 已按上游风格整理） |
@@ -2926,3 +2931,117 @@ DPMS 关屏（面板不响应，用 `gemini-idle-dim` 只关背光）、vendor P
 - 保留的两份镜像是同一次构建的 `gemini-rootfs.img` 与 `gemini-rootfs-kde.img`
   （23:25，两台设备就是这一份）；`out-kali/gemini-kali.img` 与 `out-gemini/cache`
   （REUSE 基线、pacman/pkg 缓存、交叉编译 stash）**故意保留**，它们是能省下几十分钟的输入。
+
+---
+
+## 47. 2026-11-25 第二轮（用户点名的 7 项全做）
+
+背景：上一轮（§46/PROGRESS 11-25）落地了 A1–A4 + WiFi 保留 phy + 计数电量后，用户问
+"还有哪些待优化适配的"，然后要求"把一里面的 7 条都做了"。这 7 条都只动用户态/配置，
+一次构建一次刷机。
+
+### 47.1 `gemini-sd-speed`：同卡同档位不再重测（6.4 s → 3.0 s，且几乎全是 rebind）
+
+第一版（11-25 早上）的短路条件写成 `cached_valid "$mode" && APPLY_CHANGED=0`，而开机时
+内核参数是 `hs50`、缓存结论是 `sdr104` → `apply_mode` 必然 rebind（`APPLY_CHANGED=1`），
+所以**一次都没命中**，真机 `systemd-analyze blame` 仍是 6.38 s（这是我上一轮汇报的错，
+已在 PROGRESS 更正）。现在改成 `cached_valid "$mode"`（同卡 + 同档位）就够了：
+128 MiB 读没了，**rebind 那 ~2.5 s 保留**（内核默认仍是保守的 `hs50`，理由：`sdr104`
+= "不设上限"，坏卡可能开机就出 I/O 错；`mtk_sd` 是内建模块，`modprobe.d` 改不到它）。
+判据：`/var/lib/gemini/sd-speed.result` 存在且 CARD/MODE 一致时，服务日志是
+"同一张卡、同一档位，用上次的结论"，`blame` 掉到 ~3 s。
+
+### 47.2 `gemini-cpufreq`：A53 立刻应用，A72 交给 `systemd-run`
+
+`apply` 不再 `wait_policies`（最多等 120 s）；先按 `state.conf` 的 `cpu` 模式应用**已存在**
+的 policy，policy8 还没出现就
+`systemd-run --quiet --no-block --on-active=8 --unit=gemini-cpufreq-a72 "$0" apply-a72`
+（不能 `&`：oneshot 单元退出时 cgroup 会被杀）。新增 `apply-a72` 分支（等 60 s + 应用 + show）。
+注：这个单元**没有 WantedBy**，5.6 s 从来不在启动关键链上，收益是省 CPU/响应，不是开机时间。
+
+### 47.3 `ldconfig.service` → `/bin/true`（11-19 那次其实是假修）
+
+`ConditionNeedsUpdate=|/etc` 的 `|` 表示**触发条件**（在 unit 已经跑过之后才判断），所以
+11-19 的 drop-in 根本没拦住 137 个目录的 `/usr/lib` 扫描——7.3.6 上 B 实测仍 3.507 s、在
+关键链上（`/etc` 比 `/usr` 新，`ConditionResult=yes`）。现在 drop-in 是
+`[Service]` / `ExecStart=` / `ExecStart=/bin/true`：`systemd-update-done` 照样被标记，
+扫描 0 ms。依据：pacman/libalpm 每个事务末尾都会跑 ldconfig，镜像里的 `ld.so.cache`
+是 chroot 里生成的。
+
+### 47.4 两个 Python 托盘合并成 `gemini-tray`
+
+`gemini-fm-tray`(48 MB) + `gemini-gnss-tray`(40 MB) → 一个解释器 39 MB。实现要点：
+两个脚本的 `main()` 改成 `setup(bus=None, suffix="", loop=None)`；新脚本用
+`importlib.machinery.SourceFileLoader` 加载（**无 `.py` 后缀，`spec_from_file_location`
+返回 `loader=None`**），共享一个 session bus + 一个 `GLib.MainLoop`，D-Bus 对象路径后缀用
+`_fm`/`_gnss`（**`-` 不是合法对象路径字符**，`g_dbus_connection_register_object` 会报
+assert）。autostart 两项合并成 `gemini-tray.desktop`；**REUSE 构建只覆盖不删除**，所以
+`scripts/rootfs/build.sh` 里显式 `rm -f` 旧的两个 `.desktop`。
+
+### 47.5 系统监视器磁盘"已用 0 B"
+
+根因不是 ksystemstats 坏了，而是 `71-gemini-hide-internal-disks.rules` 把**全部**内部
+分区（含根 `p29`）都 `UDISKS_IGNORE=1`，磁盘插件靠 udisks 枚举设备 → 一个都没有 →
+`disk/all/*` 一个值都不出（实测 `HintIgnore=true`）。现在规则里加一条豁免：
+`SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="GEMINIROOT", ENV{UDISKS_IGNORE}="0"`（本文件排在
+`60-persistent-storage.rules` 之后，blkid 标签已就绪）。代价：设备通知器里多一条
+GEMINIROOT（`/` 已挂载，不会重复挂）。顺带查明：`ksystemstats` 的值只对**订阅过**的
+传感器产出（`subscribe(as)`），命令行 `sensorData` 直接读永远是空的——排查时别被它骗。
+
+### 47.6 `-mtune=cortex-a72` 实测：不做
+
+`tools/bench/mtune-bench.c`（无 libc、`-nostdlib -static`，只依赖 `clock_gettime/write/exit`
+三个 syscall，宿主用 clang 交叉编三种变体）。B 机实测（`taskset -c 1`，performance，
+3 轮取最小；这颗 CPU 的 A72 在 `maxcpus=8` 下不存在，只能量 A53）：
+
+| 变体 | crc 4 MiB | memcpy 4 MiB | imac | fmac |
+| --- | --- | --- | --- | --- |
+| `-march=armv8-a` | 9.44 ms（444 MB/s） | 2.97 ms（1408 MB/s） | 2.49 ms | 10.22 ms |
+| `+crc+crypto` | **2.63 ms（1593 MB/s）** | 2.79 ms（1503 MB/s） | 2.50 ms | 10.21 ms |
+| `+crc+crypto -mtune=cortex-a72` | 2.62 ms | **6.66 ms（630 MB/s）** | **4.77 ms** | **14.60 ms** |
+
+结论：`+crc+crypto` 值（CRC **3.6×**，其余不退化）；`-mtune=cortex-a72` 对 A53 是**明显
+负优化**（memcpy −57%、fmac −43%），而同一份二进制两个簇都要跑，所以**不采用**。
+（想用的话只能出两份二进制按核分发，不值。）
+
+### 47.7 `gemini-fg-keep` 恢复改 udev 触发
+
+原来 `gemini-fg-keep-restore.service` 开机跑，脚本里 15×1 s 轮询等 `counted_charge_uah`
+出现。现在：
+- `etc/udev/rules.d/73-gemini-fg-restore.rules`：`SUBSYSTEM=="power_supply", KERNEL=="battery",
+  ACTION=="add", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gemini-fg-keep-restore.service"`；
+- 脚本只留 10×0.2 s 兜底；
+- 幂等：处理过的时间戳写 `/var/lib/gemini/fg-keep.done`，同一个保存不会写第二次
+  （第二次会被内核判 `-ESTALE` 并刷告警）；
+- 新增 `gemini-fg-keep-save.timer`（`OnBootSec=10min`/`OnUnitActiveSec=15min`）兜住
+  **热复位/掉电**（正常关机仍由 `WantedBy=shutdown.target` 的那份保存）。
+
+### 47.8 `tools/overlay-push.sh` + `make overlay-push`
+
+改一行脚本原本要 4 min 构建 + 3 min 刷 6 GB。新工具对比本地 overlay 与设备上的文件
+（md5 + mode），只传差异、修权限/符号链接，然后 `daemon-reload` 并重启受影响单元
+（`ExecStart/ExecCondition/ExecStop` 命中该脚本的单元，含用户级）。用法：
+
+```bash
+./tools/overlay-push.sh --ip 192.168.88.184 --dry-run   # 只看差异
+make overlay-push IP=192.168.88.184                     # 推送并重启
+```
+
+故意不做：不推 `/etc/NetworkManager/system-connections`（WiFi 密码在仓库外）、
+默认不推 `/home/gemini/.config`（KDE 会在设备上改写，例如
+`kwinoutputconfig.json` 里的 RDP 双屏布局；要推加 `--config`）、默认不删设备上的文件
+（`--prune` 才删）、不碰内核/模块/boot。白名单写在 `pushable()`：`/usr/local/bin`、
+`/usr/share`、`/etc/gemini`、`/etc/systemd/system`、`/usr/lib/systemd`、`/etc/udev`、
+`/etc/modprobe.d`、`/etc/modules-load.d`、`/etc/polkit-1`、`/etc/xdg`、`/etc/keyd`、
+`/etc/ssh/sshd_config.d`，以及 `~/.config/{autostart,systemd/user}`、
+`~/.local/share/dbus-1/services`。
+顺带发现并修掉一个潜伏 bug：overlay 里还留着 `sleep.target`/`suspend.target` → `/dev/null`
+（10-27 那次的屏蔽），构建脚本虽然会解开，但 overlay 是"源"，已删除这两个符号链接
+（`hibernate.target`/`hybrid-sleep.target` 保留屏蔽——只有 PSCI s2idle）。
+
+### 47.9 开机 assist（面板那几秒）
+
+`gemini-boot-boost` 除了把三簇钉 performance，现在 plasmashell 一出现就
+`taskset -cp 8,9`（A72 上线后）+ `renice -n -5` + `ionice`，收尾时把
+"plasmashell 启动 CPU=Ns"写进日志，便于以后 A/B（这台机器 `maxcpus=8` 时 A72 不存在，
+assist 自动跳过，只提优先级）。

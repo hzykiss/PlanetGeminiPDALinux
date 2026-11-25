@@ -70,7 +70,7 @@
 | `gemini-gnss-nmea` | 把 `/run/gemini-gnss/position` 变成 `$GPRMC/$GPGGA`，走 unix socket 喂给 GeoClue |
 | `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度**。**2026-11-25 起与 FM 托盘合并**到 `gemini-tray`（同一个 python3/GObject 进程，SNI 名与对象路径各带 `-fm`/`-gnss` 后缀） |
 | `gemini-tray` | **托盘合并进程**（2026-11-25）：一个 `python3` + 一个 `Gio` 会话总线 + 一个 `GLib.MainLoop`，里面同时跑 FM 与 GPS 两个 StatusNotifierItem（各模块的 `SNI_PATH`/`MENU_PATH` 加 `-fm`/`-gnss` 后缀，避免同一连接上对象路径撞车）。两个独立进程实测 48 MB + 40 MB RSS（PSS ~56 MB），合并后只剩一份解释器与 GObject。`gemini-tray status` 打印各模块在不在；某个模块 import 失败只记日志、不影响另一个 |
-| `gemini-fg-keep` | **电量计的"计数电量"跨短时间关机保留**（配内核 `counted_charge_uah`，来自 ixoo 0858）：`save` 把关机前的计数电量与时间戳写 `/var/lib/gemini/fg-keep`，`restore` 开机写回去，`status` 只看差多少。这颗电芯 OCV 曲线在 3.74–3.87 V 之间几乎是平的（约 4 mV 一格），带载关机再等一分钟后上电会把 51 % 读成 18 %。三道闸：内核插着充电器拒写（-EBUSY）、上电 OCV 高 10 % 以上拒写（-ESTALE）、我们这边关机超过 `MAX_AGE`（默认 6 h）或时钟明显不对就不恢复。配置 `/etc/gemini/fg-keep.conf`，`/etc/gemini/no-fg-keep` 关闭；`gemini-fg-keep-save.service`（关机/重启前）/ `gemini-fg-keep-restore.service`（开机，最多等 15 s 等驱动 probe） |
+| `gemini-fg-keep` | **电量计的"计数电量"跨短时间关机保留**（配内核 `counted_charge_uah`，来自 ixoo 0858）：`save` 把关机前的计数电量与时间戳写 `/var/lib/gemini/fg-keep`，`restore` 开机写回去，`status` 只看差多少。这颗电芯 OCV 曲线在 3.74–3.87 V 之间几乎是平的（约 4 mV 一格），带载关机再等一分钟后上电会把 51 % 读成 18 %。三道闸：内核插着充电器拒写（-EBUSY）、上电 OCV 高 10 % 以上拒写（-ESTALE）、我们这边关机超过 `MAX_AGE`（默认 6 h）或时钟明显不对就不恢复。配置 `/etc/gemini/fg-keep.conf`，`/etc/gemini/no-fg-keep` 关闭；`gemini-fg-keep-save.service`（关机/重启前）/ `gemini-fg-keep-restore.service`（**由 `/etc/udev/rules.d/73-gemini-fg-restore.rules` 在 `power_supply battery:add` 时拉起**，脚本自己只兜底等 2 s）/ `gemini-fg-keep-save.timer`（开机 10 min 后、之后每 15 min 存一次，兜住热复位与掉电）。`.done` 里记已处理的时间戳，同一份保存不会被写第二次（第二次会被内核判 `-ESTALE`） |
 | `gemini-nextkde` / `gemini-kos-wait` | KOS 桌面 |
 
 ## 3. systemd 单元（overlay `etc/systemd/system/`，28 个）
@@ -391,6 +391,7 @@ unit gemini-backlight-persist.service
 unit gemini-idle-dim.service
 unit gemini-power-bridge.service
 unit gemini-fg-keep-save.service
+unit gemini-fg-keep-save.timer
 unit gemini-fg-keep-restore.service
 unit gemini-md1.service
 unit gemini-idle-park.service
