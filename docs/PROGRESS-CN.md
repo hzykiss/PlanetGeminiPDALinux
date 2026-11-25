@@ -5798,3 +5798,29 @@ WirePlumber/ACP 按自己的 collection 重写 codec 控件 —— 没插耳机�
   各留 0 份（镜像本体在 `out-gemini/`、`out-kali/`）；`out-gemini/gemini-rootfs.tar.zst` 与
   `cache/rootfs-base-kde.tar.zst` md5 相同 → 改硬链接省 1.5 G。
   根分区 **268 G → 169 G**（可用 683 G → 782 G）。
+
+## 2026-11-26 凌晨：自编译 LK 第一次启动成功（Android 8 线）+ 显示仍卡
+
+用户目标一直是「自编译一个带启动菜单的 LK」。之前卡了三周（Android 7 线 `dguidipc/gemini-lk`
+编出来的镜像黑屏 + 固定周期复位，见 `docs/LK-CN.md` §7）。今晚定位到根因并绕过：
+
+- **根因**：厂商 preloader 是 **Android 8 BSP** —— mblock v2（`mblock_magic`/`mblock_version`/
+  `mblock_sanity_check`/`reserved_num` 这些串只在 v2 里有）+ `BOOT_ARGUMENT` 里
+  `dram_rank_size[4]` 从 `u32` 变 `u64`。Android 7 线是 mblock v1（`mblock_info_t` 3076 B vs
+  22544 B），结构错位 → 读 boot_reason/part_info 全错 → 黑屏。厂商镜像里还有
+  `K97V1_64_BSP` 字符串，说明这块板在 Android 8 里就叫 `k97v1_64_bsp`。
+- **做法**：改用 `dguidipc/gemini-lk-android8` + target `k97v1_64_bsp`（其 `project/*.mk` 与
+  Gemini 的 `aeon6797_6m_n.mk` 几乎逐行一致），`make lk-a8`（`scripts/91-build-gemini-lk-a8.sh`）。
+- **结果**：把 `platform_init()` 里的显示/security/bat_init/rtc 等段 `#if 0` 掉、并把
+  `boot_linux_fdt()` 的 `target_atag_videolfb` 也关掉之后，**LK 完整跑到 `boot_linux()`，
+  内核正常启动**（用户听到 35 个振动标记全过；设备 `uname -r` 7.3.6-gemini、running、
+  p20 头部 `8816 8858 a475 0500`）。可刷回镜像存进仓库
+  `prebuilt/lk-a8/BOOT-WORKING-lk.img`（md5 `3d65bd62449157291fde601de4d6a58a`）。
+- **剩下唯一的活**：LK 自己的显示/背光会卡死（启动菜单要画字）。已用「63 s 看门狗 + 主机侧
+  测 preloader 周期」的客观判据确认：`mt_disp_init()`/`fill_rect`/`update` 都执行完，
+  死在之后的 `mt65xx_backlight_on()`（`led_mode 5` → `disp_bls_set_backlight` → `ddp_pwm.c`）
+  或 `drv_video_init()`。用户要求今天先收工，B 机已刷回原厂 LK
+  （p20 md5 `75652d0f51df0649394c2813bce9c3db`，`running`）。
+- 细节（证据链、探针方法论、下次实验步骤）全在 **`docs/LK-A8-PORT-CN.md`**；
+  探针也教会一条纪律：振动计数不可靠（9/12/17/20/21 都误报过），
+  停顿结构 + 看门狗周期才是判据。
