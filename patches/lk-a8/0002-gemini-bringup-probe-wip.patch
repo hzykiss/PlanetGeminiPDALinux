@@ -1,0 +1,3160 @@
+diff --git a/lk/app/mt_boot/mt_boot.c b/lk/app/mt_boot/mt_boot.c
+index ea92de3..51dc558 100644
+--- a/lk/app/mt_boot/mt_boot.c
++++ b/lk/app/mt_boot/mt_boot.c
+@@ -58,6 +58,7 @@
+ #include <platform/mt_gpt.h>
+ #if defined(MTK_SECURITY_SW_SUPPORT)
+ #include "oemkey.h"
++#include <platform/mt_pmic.h>
+ #endif
+ #include <video.h>              // for video_printf()
+ #include <platform/mtk_wdt.h>   // for mtk_wdt_disable()
+@@ -906,6 +907,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 		   void *ramdisk, unsigned ramdisk_sz)
+ {
+ 	void *fdt = tags;
++	gemini_beep(1);		/* EXP-33 #16a: 进入 boot_linux_fdt */
+ 	int ret;
+ 	int offset;
+ 	char tmpbuf[TMPBUF_SIZE];
+@@ -950,41 +952,14 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 				;
+ 		}
+ 
+-		addr = (unsigned int)(zimage_addr + zimage_size);
+-
+-
+-		for (dtb_size = 0; dtb_size < zimage_size; dtb_size++, addr--) {
+-			//FDT_MAGIC 0xd00dfeed ... dtf
+-			//dtb append after image.gz may not 4 byte alignment
+-			magic = (unsigned char *)addr;
+-			if (*(magic + 3) == 0xED &&
+-			    *(magic + 2) == 0xFE &&
+-			    *(magic + 1) == 0x0D &&
+-			    *(magic + 0) == 0xD0)
+-
+-			{
+-				dtb_addr = addr;
+-				dprintf(INFO, "get dtb_addr=0x%08x, dtb_size=0x%08x\n", dtb_addr, dtb_size);
+-				dprintf(INFO, "copy dtb, fdt=0x%08x\n", (unsigned int)fdt);
+-
+-				//fix size to 4 byte alignment
+-				dtb_size = (dtb_size + 0x3) & (~0x3);
+-#if CFG_DTB_EARLY_LOADER_SUPPORT
+-				//skip dtb copy, we load dtb in preloader
+-#else
+-				memcpy_u8(fdt, (void *)dtb_addr, dtb_size);
+-#endif
+-				dtb_addr = (unsigned int)fdt;
+-
+-				break;
+-			}
+-		}
+-
+-		if (dtb_size != zimage_size)
+-			zimage_size -= dtb_size;
+-
+-		else
+-			dprintf(CRITICAL, "can't find device tree\n");
++		/* EXP-33: platform_init 里的 bldr_load_dtb() 已把 dtb 拷到 tags(fdt) 并 setup_fdt()，
++		   所以不再从 boot.img 尾部扫描（扫描失败会把 dtb_addr 置 0 → 之后读地址 0 崩） */
++		gemini_beep(1);		/* EXP-33 #16: 进入 64 位内核分支 */
++		dtb_addr = (unsigned int)fdt;
++		dtb_size = fdt32_to_cpu(*(unsigned int *)(fdt + 0x4));
++		gemini_beep(1);		/* EXP-33 #17: dtb 取自 fdt 完成 */
++		dprintf(INFO, "EXP-33: dtb_addr=0x%08x dtb_size=0x%08x (from fdt)\n",
++			dtb_addr, dtb_size);
+ 
+ 		dprintf(INFO, "zimage_addr=0x%08x, zimage_size=0x%08x\n", zimage_addr,
+ 			zimage_size);
+@@ -1004,6 +979,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 			while (1)
+ 				;
+ 		}
++		gemini_beep(1);		/* EXP-33 #18: 内核解压完成 */
+ 	} else {
+ 		dprintf(INFO, "32 bits kernel\n");
+ 		zimage_size = *(unsigned int *)((unsigned int)kernel + 0x2c) - *
+@@ -1065,6 +1041,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 		memcpy(fdt, (void *)&device_tree, device_tree_size);
+ #endif
+ 
++	gemini_beep(1);		/* EXP-35 #19a: dtb magic/size 检查通过 */
+ 	strncpy(checker, FDT_BUFF_END, FDT_CHECKER_SIZE - 1);
+ 	checker[FDT_CHECKER_SIZE - 1] = '\0';
+ 
+@@ -1082,6 +1059,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 
+ 	bool rtn = dtb_overlay(fdt, dtb_size);
+ 	UNUSED(rtn);
++	gemini_beep(1);		/* EXP-35 #19b: dtb_overlay 完成 */
+ 	dtb_size = fdt32_to_cpu(*(unsigned int *)(fdt + 0x4));
+ 
+ 	extern int target_fdt_jtag(void *fdt)__attribute__((weak));
+@@ -1096,7 +1074,9 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 	if (target_fdt_cpus)
+ 		target_fdt_cpus(fdt);
+ 
++	gemini_beep(1);		/* EXP-35 #19c: target_fdt_* 完成，load_images 之前 */
+ 	load_images(g_boot_mode);
++	gemini_beep(1);		/* EXP-35 #19d: load_images 完成 */
+ 
+ #ifdef MTK_SECURITY_ANTI_ROLLBACK
+ 	ret = sec_otp_ver_update();
+@@ -1141,6 +1121,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 		}
+ 	}
+ 
++	gemini_beep(1);		/* EXP-36 #20a: setup_mem_property/内存表填充完成 */
+ 	extern int set_fdt_emi_info(void *fdt)__attribute((weak));
+ 	if (set_fdt_emi_info) {
+ 		ret = set_fdt_emi_info(fdt);
+@@ -1234,6 +1215,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 		return FALSE;
+ 	}
+ #endif
++	gemini_beep(1);		/* EXP-36 #20b: fdt_memory_append 完成 */
+ 
+ #if defined(MTK_GOOGLE_TRUSTY_SUPPORT)
+ 	ret = trusty_dts_append(fdt);
+@@ -1243,6 +1225,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 	}
+ #endif
+ 
++	gemini_beep(1);		/* EXP-36 #20c: 进入 /chosen 处理 */
+ 	offset = fdt_path_offset(fdt, "/chosen");
+ 	ret = fdt_setprop_cell(fdt, offset, "linux,initrd-start",
+ 			       (unsigned int) ramdisk);
+@@ -1372,6 +1355,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 		}
+ 	}
+ 
++	gemini_beep(1);		/* EXP-36 #20d: atag 系列写入完成 */
+ 	if (g_boot_mode == META_BOOT || g_boot_mode == ADVMETA_BOOT ||
+ 	    g_boot_mode == ATE_FACTORY_BOOT || g_boot_mode == FACTORY_BOOT) {
+ 		ptr = (char *)target_atag_meta((unsigned *)buf);
+@@ -1421,6 +1405,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 		}
+ 	}
+ 
++	gemini_beep(1);		/* EXP-37 #20d1: target_atag_devinfo 之前 */
+ 	ptr = (char *)target_atag_devinfo_data((unsigned *)buf);
+ 	ret = fdt_setprop(fdt, offset, "atag,devinfo", buf, ptr - buf);
+ 	if (ret) {
+@@ -1429,12 +1414,18 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 	}
+ 
+ #ifndef MACH_FPGA_NO_DISPLAY
++	gemini_beep(1);		/* EXP-37 #20d2: target_atag_videolfb 之前（显示未初始化，可能崩） */
++	/* EXP-37: 跳过 videolfb atag —— mt_disp_init 已被跳过，target_atag_videolfb()
++	   内部会走 primary_display_get_width()/disp_lcm_probe()，在未初始化显示时会崩/挂。
++	   内核用自己的 DRM 驱动 + DT 里的 display 节点，不依赖 LK 的 videolfb atag。 */
++#if 0
+ 	ptr = (char *)target_atag_videolfb((unsigned *)buf, FDT_BUFF_SIZE);
+ 	ret = fdt_setprop(fdt, offset, "atag,videolfb", buf, ptr - buf);
+ 	if (ret) {
+ 		assert(0);
+ 		return FALSE;
+ 	}
++#endif
+ 
+ #if (MTK_DUAL_DISPLAY_SUPPORT == 2)
+ 	ptr = (char *)target_atag_ext_videolfb((unsigned *)buf);
+@@ -1735,11 +1726,13 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 	create_gz_dt_node(fdt);
+ #endif
+ 
++	gemini_beep(1);		/* EXP-36 #20e: fdt_pack 之前 */
+ 	ret = fdt_pack(fdt);
+ 	if (ret) {
+ 		assert(0);
+ 		return FALSE;
+ 	}
++	gemini_beep(1);		/* EXP-32 #13: fdt_pack 完成 */
+ 
+ 	dprintf(CRITICAL, "booting linux @ %p, ramdisk @ %p (%d)\n",
+ 		kernel, ramdisk, ramdisk_sz);
+@@ -1751,8 +1744,10 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
+ 	}
+ 
+ 	enter_critical_section();
++	gemini_beep(1);		/* EXP-32 #14: 进入临界区，platform_uninit 之前 */
+ 	/* do any platform specific cleanup before kernel entry */
+ 	platform_uninit();
++	gemini_beep(1);		/* EXP-32 #15: platform_uninit 完成，arch_disable_cache/mmu 之前 */
+ #ifdef HAVE_CACHE_PL310
+ 	l2_disable();
+ #endif
+@@ -2181,6 +2176,7 @@ void get_AB_OTA_name(char *part_name, int size)
+ int boot_linux_from_storage(void)
+ {
+ 	int ret = 0;
++	gemini_beep(1);		/* EXP-30 #19: 进入 boot_linux_from_storage */
+ #define CMDLINE_TMP_CONCAT_SIZE 110     //only for string concat, 200 bytes is enough
+ 	char cmdline_tmpbuf[CMDLINE_TMP_CONCAT_SIZE];
+ 	unsigned int kimg_load_addr;
+@@ -2199,12 +2195,14 @@ int boot_linux_from_storage(void)
+ 	case LOW_POWER_OFF_CHARGING_BOOT:
+ #endif
+ 		PROFILING_START("load boot.img");
++		gemini_beep(1);		/* EXP-30 #20: NORMAL_BOOT 分支开始 */
+ #if defined(CFG_NAND_BOOT)
+ 		snprintf(cmdline_tmpbuf, CMDLINE_TMP_CONCAT_SIZE, "%s%x%s%x",
+ 			 NAND_MANF_CMDLINE, nand_flash_man_code, NAND_DEV_CMDLINE, nand_flash_dev_id);
+ 		cmdline_append(cmdline_tmpbuf);
+ #endif
+ #ifdef MTK_GPT_SCHEME_SUPPORT
++        gemini_beep(1);		/* EXP-30 #20b: mtk_detect_key 之前 */
+         if (mtk_detect_key(17) && mtk_detect_key(8)) // 8 = POWER KEY
+             ret = mboot_android_load_bootimg_hdr("boot3", CFG_BOOTIMG_LOAD_ADDR);
+         else if (mtk_detect_key(17)) // 17 = SIDE BUTTON KEY
+@@ -2238,6 +2236,7 @@ int boot_linux_from_storage(void)
+ 		if (ret < 0)
+ 			msg_img_error("Android Boot Image");
+ 
++		gemini_beep(1);		/* EXP-30 #22: boot img 加载完成 */
+ 		PROFILING_END();
+ 		break;
+ 
+@@ -2338,20 +2337,24 @@ int boot_linux_from_storage(void)
+ 	/* relocate rootfs (ignore rootfs header) */
+ 	memcpy((g_boot_hdr != NULL) ? (char *)g_boot_hdr->ramdisk_addr :
+ 	       (char *)CFG_RAMDISK_LOAD_ADDR, (char *)(g_rmem_off), g_rimg_sz);
++	gemini_beep(1);		/* EXP-30 #23: ramdisk memcpy 完成 */
+ 	g_rmem_off = (g_boot_hdr != NULL) ? g_boot_hdr->ramdisk_addr :
+ 		     CFG_RAMDISK_LOAD_ADDR;
+ #endif
+ 
+ 
+ 	// 2 weak function for mt6572 memory preserved mode
++	gemini_beep(1);		/* EXP-34 #24a: platform_mem_preserved 前 */
+ 	platform_mem_preserved_load_img();
+ 	platform_mem_preserved_dump_mem();
+-
++	gemini_beep(1);		/* EXP-34 #24b: platform_mem_preserved 后 */
+ 	custom_port_in_kernel(g_boot_mode, cmdline_get());
++	gemini_beep(1);		/* EXP-34 #24c: custom_port_in_kernel 后 */
+ 
+ 	if (g_boot_hdr != NULL) {
+ 		cmdline_append(g_boot_hdr->cmdline);
+ 	}
++	gemini_beep(1);		/* EXP-34 #24d: cmdline_append(boot_hdr->cmdline) 后 */
+ 
+ #ifdef SELINUX_STATUS
+ #if SELINUX_STATUS == 1
+@@ -2363,18 +2366,22 @@ int boot_linux_from_storage(void)
+ 	/* set verity mode to 'enforcing' in order to make dm-verity work. */
+ 	/* after verity mode handling is implemented, please remove this line */
+ 	cmdline_append("androidboot.veritymode=enforcing");
++	gemini_beep(1);		/* EXP-34 #24e: veritymode 后 */
+ 
+ #if defined(MTK_POWER_ON_WRITE_PROTECT) && !defined(MACH_FPGA)
+ #if MTK_POWER_ON_WRITE_PROTECT == 1
++	gemini_beep(1);		/* EXP-30 #24: write_protect_flow 之前 */
+ #if defined(MTK_EMMC_SUPPORT) || defined(MTK_UFS_BOOTING)
+ 	write_protect_flow();
+ #endif
+ #endif
+ #endif
+ 
++	gemini_beep(1);		/* EXP-30 #25: send_root_of_trust_info 之前 */
+ 	/* pass related root of trust info via SMC call */
+ 	if (send_root_of_trust_info != NULL)
+ 		send_root_of_trust_info();
++	gemini_beep(1);		/* EXP-30 #26: 即将 boot_linux 跳转内核 */
+ 
+ 	if (g_boot_hdr != NULL) {
+ 		boot_linux((void *)g_boot_hdr->kernel_addr, (unsigned *)g_boot_hdr->tags_addr,
+@@ -2541,6 +2548,8 @@ static void set_serial_num(void)
+ }
+ 
+ 
++extern void gemini_beep(int n);	/* EXP-28: platform/mt6797/platform.c 中的振动标记 */
++
+ void mt_boot_init(const struct app_descriptor *app)
+ {
+ 	unsigned usb_init = 0;
+@@ -2549,7 +2558,9 @@ void mt_boot_init(const struct app_descriptor *app)
+ 	int ret;
+ #endif
+ 
++	gemini_beep(1);		/* EXP-28 #14: 进入 mt_boot_init */
+ 	set_serial_num();
++	gemini_beep(1);		/* EXP-28 #15: set_serial_num 完成 */
+ 
+ 	if (g_boot_mode == FASTBOOT)
+ 		goto fastboot;
+@@ -2561,12 +2572,16 @@ void mt_boot_init(const struct app_descriptor *app)
+ 	/* note in this case, boot/recovery image will be verified even when secure boot is disabled */
+ 	g_boot_state = BOOT_STATE_RED;
+ #else
++#if 0	/* EXP-29: 跳过 sec_boot_check（platform_init 里已跳过 sec_func_init，未初始化会崩） */
+ 	if (0 != sec_boot_check(0))
+ 		g_boot_state = BOOT_STATE_RED;
++#endif
++	gemini_beep(1);		/* EXP-28 #17: sec_boot_check 已跳过 */
+ #endif
+ #endif
+ 
+ 	/* Will not return */
++	gemini_beep(1);		/* EXP-28 #18: 进入 boot_linux_from_storage */
+ 	boot_linux_from_storage();
+ 
+ fastboot:
+diff --git a/lk/kernel/main.c b/lk/kernel/main.c
+index 763c620..eef7696 100644
+--- a/lk/kernel/main.c
++++ b/lk/kernel/main.c
+@@ -86,6 +86,7 @@ static void call_constructors(void)
+ void kmain(void) __NO_RETURN __EXTERNALLY_VISIBLE;
+ void kmain(void)
+ {
++
+ #if !defined(MACH_FPGA) && !defined(SB_LK_BRINGUP)
+ 	boot_time = get_timer(0);
+ #endif
+diff --git a/lk/platform/mt6797/disp_lcm.c b/lk/platform/mt6797/disp_lcm.c
+index 2a6ad14..fd9fc4a 100644
+--- a/lk/platform/mt6797/disp_lcm.c
++++ b/lk/platform/mt6797/disp_lcm.c
+@@ -836,9 +836,12 @@ void load_lcm_resources_from_DT(LCM_DRIVER *lcm_drv)
+ #endif
+ 
+ // if lcm handle already probed, should return lcm handle directly
++extern void gemini_beep(int n);	/* EXP-38: 振动里程标（platform.c） */
++
+ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
+ {
+ 	DISPFUNC();
++	gemini_beep(1);		/* EXP-38 #31a: 进入 disp_lcm_probe */
+ 
+ 	int ret = 0;
+ 	bool isLCMFound = false;
+@@ -884,6 +887,7 @@ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
+ 					DISPMSG("we will check lcm: %s\n", lcm_drv->name);
+ 					if (lcm_id == LCM_INTERFACE_NOTDEFINED ||(lcm_id != LCM_INTERFACE_NOTDEFINED && plcm->lcm_if_id == lcm_id)) {
+ 						handle = _display_interface_path_init(plcm);
++						gemini_beep(1);		/* EXP-38 #31b: DSI path init 之后 */
+ 						if (handle == NULL) {
+ 							DISPERR("_display_interface_path_init returns NULL\n");
+ 							goto FAIL;
+@@ -892,8 +896,10 @@ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
+ 						if (lcm_drv->init_power) {
+ 							lcm_drv->init_power();
+ 						}
++						gemini_beep(1);		/* EXP-38 #31c: lcm init_power 之后 */
+ 
+ 						if (lcm_drv->compare_id != NULL) {
++							gemini_beep(1);	/* EXP-38 #31d: compare_id 之前 */
+ 							if (lcm_drv->compare_id() != 0) {
+ 								isLCMFound = true;
+ 								_display_interface_path_deinit(handle);
+@@ -954,6 +960,7 @@ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
+ #endif
+ 
+ 	_dump_lcm_info(plcm);
++	gemini_beep(1);		/* EXP-38 #31e: disp_lcm_probe 成功返回 */
+ 	return plcm;
+ 
+ FAIL:
+diff --git a/lk/platform/mt6797/include/platform/mt_irq.h b/lk/platform/mt6797/include/platform/mt_irq.h
+index 21a9255..0b0cf98 100644
+--- a/lk/platform/mt6797/include/platform/mt_irq.h
++++ b/lk/platform/mt6797/include/platform/mt_irq.h
+@@ -47,6 +47,11 @@
+ #define GIC_DIST_ACTIVE_CLEAR      0x380
+ #define GIC_DIST_PRI            0x400
+ #define GIC_DIST_CONFIG         0xc00
++#define GIC_DIST_TARGET         0x800 /* GIC-400 */
++#define GIC_CPU_CTRL            0x00
++#define GIC_CPU_PRIMASK         0x04
++#define GIC_CPU_INTACK          0x0c
++#define GIC_CPU_EOI             0x10
+ #define GIC_DIST_IGRPMODR       0xd00
+ #define GIC_DIST_ROUTE          0x6100
+ #define GIC_REDIS_WAKER         0x14
+diff --git a/lk/platform/mt6797/include/platform/mt_reg_base.h b/lk/platform/mt6797/include/platform/mt_reg_base.h
+index 9c62a0a..267b22d 100755
+--- a/lk/platform/mt6797/include/platform/mt_reg_base.h
++++ b/lk/platform/mt6797/include/platform/mt_reg_base.h
+@@ -476,7 +476,7 @@
+ //#define SYSRAM_BASE (0x19000000)
+ #define GIC_DIST_BASE (0x19000000)
+ #define GIC_REDIS_BASE (0x19200000)
+-//#define GIC_CPU_BASE  (CA9_BASE + 0x2000)
++#define GIC_CPU_BASE  (GIC_DIST_BASE + 0x2000) /* GIC-400 CPU interface 0x19200000 */
+ #if defined(MACH_FPGA)
+ // FPGA only
+ #define DEVINFO_BASE (0x10001000)
+diff --git a/lk/platform/mt6797/interrupts.c b/lk/platform/mt6797/interrupts.c
+index bbb14a1..e6b7fdd 100644
+--- a/lk/platform/mt6797/interrupts.c
++++ b/lk/platform/mt6797/interrupts.c
+@@ -60,6 +60,8 @@ extern void dummy_ap_irq_handler(unsigned int irq);
+ 
+ extern BOOT_ARGUMENT    *g_boot_arg;
+ 
++
++
+ uint64_t mt_irq_get_affinity(void)
+ {
+ 	uint64_t mpidr, aff;
+@@ -125,3 +127,15 @@ void platform_fiq(struct arm_iframe *frame)
+ {
+ 
+ }
++
++/* GIC-400 (v2) helpers: cpumask for distributor TARGET registers */
++uint32_t mt_irq_get_target(void)
++{
++	uint64_t aff = mt_irq_get_affinity();
++	unsigned int cpu = (unsigned int)(aff & 0xff);
++
++	if (cpu > 7)
++		cpu = 0;
++	return (1u << cpu);
++}
++
+diff --git a/lk/platform/mt6797/platform.c b/lk/platform/mt6797/platform.c
+index cef5028..4d71f9b 100755
+--- a/lk/platform/mt6797/platform.c
++++ b/lk/platform/mt6797/platform.c
+@@ -425,6 +425,32 @@ void platform_init_mmu(void)
+ #ifndef USER_BUILD
+ extern void disable_BATFET_counter(unsigned long ms);
+ #endif
++static void gemini_probe_delay(unsigned long n)
++{
++	volatile unsigned long i;
++	while (n--) {
++		for (i = 0; i < 100000000UL; i++)
++			;
++	}
++}
++
++/* 延时 sec 秒后主动软件复位：用于阶段定位（无需人工按键恢复） */
++static void gemini_mark_reset(unsigned long sec)
++{
++	gemini_probe_delay(sec * 4);	/* 4 轮 ≈ 1 秒（实测 50 轮 ≈ 13 秒） */
++	mtk_arch_reset(1);
++	while (1)
++		;
++}
++
++/* EXP-4: 重新打开 10 秒 MTK WDT（不依赖 GPT），作为"到达 platform_early_init"的判据 */
++void gemini_wdt_on(void)
++{
++	DRV_WriteReg32(MTK_WDT_LENGTH, ((10 * 64) << 5) | MTK_WDT_LENGTH_KEY);
++	DRV_WriteReg32(MTK_WDT_RESTART, MTK_WDT_RESTART_KEY);
++	DRV_WriteReg32(MTK_WDT_MODE, MTK_WDT_MODE_KEY | MTK_WDT_MODE_ENABLE | MTK_WDT_MODE_EXTEN | MTK_WDT_MODE_AUTO_RESTART);
++}
++
+ void platform_early_init(void)
+ {
+ #ifdef MT_SRAM_REPAIR_SUPPORT
+@@ -565,6 +591,33 @@ void disable_scp_hw(void)
+ 
+ }
+ 
++/* EXP-16: 振动里程标，用户数振动次数即可判定执行到哪一段 */
++void gemini_beep(int n)	/* EXP-28: 全局可见，供 mt_boot 复用 */
++{
++	int i;
++	extern void mtk_wdt_restart(void);
++	for (i = 0; i < n; i++) {
++		mtk_wdt_restart();	/* EXP-31: 每次振动前重置 10s MTK 看门狗（否则累计 10s 被复位） */
++		pmic_set_register_value(MT6351_PMIC_RG_VIBR_VOSEL, 0x6);
++		pmic_set_register_value(MT6351_PMIC_RG_VIBR_EN, 1);
++		mdelay(250);		/* EXP-24: 250ms 便于在一段代码内塞下 13 个标记 */
++		pmic_set_register_value(MT6351_PMIC_RG_VIBR_EN, 0);
++		mdelay(250);
++	}
++}
++
++/* EXP-43: 长等待标记 ---- 把 MTK 看门狗超时设成最大(31 单位 x 2048ms = 63s)后死循环。
++ * 判读：preloader 重现间隔 ~70s = 到了这里；仍是原来的 ~28s = 没到。 */
++void gemini_hang_long(void)
++{
++	extern void mtk_wdt_restart(void);
++	extern void mtk_wdt_set_time_out_value(unsigned int value);
++	mtk_wdt_set_time_out_value(31);
++	mtk_wdt_restart();
++	while (1)
++		;
++}
++
+ void platform_init(void)
+ {
+ #ifdef LK_PROFILING
+@@ -593,14 +646,23 @@ void platform_init(void)
+ 	plinfo_get_brom_header_block_size(&pl_start_addr);
+ 
+ 	dprintf(CRITICAL, "platform_init()\n");
++	/* EXP-24: 重置 MTK WDT 10s 计时窗口（platform_early_init 里 mtk_wdt_init 设的），
++	 * 避免 13 个振动标记累积时间触发复位 */
++	{
++		extern void mtk_wdt_restart(void);
++		mtk_wdt_restart();
++	}
+ 
+ 	if(kernel_charging_boot() != 1 && g_boot_mode != ALARM_BOOT &&
+         g_boot_mode != KERNEL_POWER_OFF_CHARGING_BOOT && g_boot_mode != LOW_POWER_OFF_CHARGING_BOOT) {
++          /* EXP-16: 原厂开机振动已关闭，改用里程标振动，避免误判 */
++          if (0) {
+           pmic_set_register_value(MT6351_PMIC_RG_VIBR_VOSEL,0x5);
+           pmic_set_register_value(MT6351_PMIC_RG_VIBR_EN,1);
+           mdelay(200);
+           pmic_set_register_value(MT6351_PMIC_RG_VIBR_EN,0);
+           mdelay(400);
++          }
+     }
+ 
+ 
+@@ -652,9 +714,13 @@ void platform_init(void)
+ #endif
+ #endif
+ #ifdef MTK_KERNEL_POWER_OFF_CHARGING
+-	if ((g_boot_arg->boot_reason == BR_USB) && (upmu_is_chr_det() == KAL_FALSE)) {
++	if (0 && (g_boot_arg->boot_reason == BR_USB) && (upmu_is_chr_det() == KAL_FALSE)) {
++		/* EXP-17: 插着 USB 时若 chr_det 判错会 mt6575_power_off()，形成 25s 关机-开机循环，先跳过 */
+ 		dprintf(INFO, "[%s] Unplugged Charger/Usb between Pre-loader and Uboot in Kernel Charging Mode, Power Off \n", __func__);
+ 		mt6575_power_off();
++	} else {
++		dprintf(INFO, "[EXP-17] boot_reason=%d chr_det=%d (power_off skipped)\n",
++			(int)g_boot_arg->boot_reason, (int)upmu_is_chr_det());
+ 	}
+ #endif
+ 
+@@ -665,6 +731,7 @@ void platform_init(void)
+ 	print_env();
+ #ifdef MTK_USB2JTAG_SUPPORT
+ 	extern void usb2jtag_init(void);
++	if (0)	/* EXP-17: usb2jtag_init() 会在插着 USB 时改 USB PHY 寄存器，先跳过 */
+ 	usb2jtag_init();
+ #endif
+ 
+@@ -677,7 +744,8 @@ void platform_init(void)
+ #endif
+ 
+ 	/* initialize the frame buffet information */
+-	g_fb_size = mt_disp_get_vram_size();
++	/* EXP-22: 跳过 mt_disp_get_vram_size()（怀疑 DISP_GetVRamSize -> disp_lcm_probe 崩），用固定值 */
++	g_fb_size = 2160 * 1080 * 4 * 2;
+ #if 0
+ 	g_fb_base = memory_size() - g_fb_size + DRAM_PHY_ADDR;
+ #else
+@@ -701,14 +769,28 @@ void platform_init(void)
+ 	dprintf(CRITICAL, "FB base = 0x%x, FB size = 0x%x (%d)\n", g_fb_base, g_fb_size, g_fb_size);
+ 
+ #ifndef MACH_FPGA_NO_DISPLAY
++	/* EXP-38: 恢复显示初始化，用 beep 定位 disp_lcm_probe 内部崩点 */
++	gemini_beep(1);		/* EXP-38 #30a: mt_disp_init 之前 */
+ 	mt_disp_init((void *)g_fb_base);
+-	/* show black picture fisrtly in case of  backlight is on before nothing is drawed*/
++	gemini_beep(1);		/* EXP-38 #30b: mt_disp_init 完成 */
+ 	mt_disp_fill_rect(0, 0, CFG_DISPLAY_WIDTH, CFG_DISPLAY_HEIGHT, 0x0);
+ 	mt_disp_update(0, 0, CFG_DISPLAY_WIDTH, CFG_DISPLAY_HEIGHT);
++	gemini_beep(1);		/* EXP-38 #30c: mt_disp_update 完成 */
++
++	/* EXP-41: 打开 LCD 背光（之前 EXP-27 把背光块也跳过了，屏幕全黑看不到任何东西） */
++	mt65xx_backlight_on();
++	gemini_beep(1);		/* EXP-41 #30c2: 背光已开 */
+ #ifdef LK_PROFILING
+ 	dprintf(CRITICAL, "[PROFILE] ------- disp init takes %d ms -------- \n", (int)get_timer(time_disp_init));
+ #endif
++	/* EXP-39: 恢复 fbcon 初始化（sw_env 的 video_printf 依赖它） */
+ 	drv_video_init();
++	gemini_beep(1);		/* EXP-39 #30d: drv_video_init 完成（fbcon 可用） */
++	/* EXP-40: 屏幕判据 ---- 显示一行文字并停留 3 秒，用户看屏幕即可 */
++	video_printf("GEMINI LK: fbcon OK (EXP-43)\n");
++	mt_disp_update(0, 0, CFG_DISPLAY_WIDTH, CFG_DISPLAY_HEIGHT);
++	gemini_beep(1);		/* EXP-40 #30e: video_printf 完成 */
++	gemini_hang_long();	/* EXP-43: 到这里就挂 63s 让 SPFT 端测出长周期 */
+ #endif
+ 
+ 	/*for kpd pmic mode setting*/
+@@ -718,7 +800,9 @@ void platform_init(void)
+ #ifdef LK_PROFILING
+ 	time_boot_mode = get_timer(0);
+ #endif
++#if 0	/* EXP-23: 跳过 boot_mode_select（依赖显示；g_boot_mode 保持 preloader 给的 NORMAL_BOOT） */
+ 	boot_mode_select();
++#endif
+ #ifdef CFG_DTB_EARLY_LOADER_SUPPORT
+ 	/* reload dtb when boot mode = recovery */
+ 	if ((g_boot_mode == RECOVERY_BOOT) && (bldr_load_dtb("recovery") < 0))
+@@ -732,7 +816,9 @@ void platform_init(void)
+ #ifdef LK_PROFILING
+ 	time_load_logo = get_timer(0);
+ #endif
++#if 0	/* EXP-23: 跳过 logo 加载（依赖 fb 与显示） */
+ 	mboot_common_load_logo((unsigned long)mt_get_logo_db_addr_pa(), "logo");
++#endif
+ #ifdef LK_PROFILING
+ 	dprintf(CRITICAL, "[PROFILE] ------- load_logo takes %d ms -------- \n", (int)get_timer(time_load_logo));
+ #endif
+@@ -743,6 +829,7 @@ void platform_init(void)
+ 	time_security_init = get_timer(0);
+ #endif
+ 
++#if 0	/* EXP-23: 跳过 security 初始化与 logo/dtbo 校验（失败会 while(1) 挂住） */
+ 	/* initialize security library */
+ 	sec_func_init(pl_start_addr);
+ 
+@@ -764,8 +851,6 @@ void platform_init(void)
+ 		dprintf(CRITICAL,"<ASSERT> %s:line %d\n",__FILE__,__LINE__);
+ 		while (1);
+ 	}
+-#ifdef LK_PROFILING
+-	dprintf(CRITICAL,"[PROFILE] ------- logo verify takes %d ms -------- \n", (int)get_timer(time_logo_vfy));
+ #endif
+ #endif
+ 
+@@ -799,14 +884,19 @@ void platform_init(void)
+ #ifdef LK_PROFILING
+ 	time_bat_init = get_timer(0);
+ #endif
++#if 0	/* EXP-25: 跳过 PLL/DCM/MD1 关闭（崩溃点），内核会自己初始化 */
+ 	mt_pll_turn_off();
+ 	mt_dcm_init();
+ 	md1_power_down();
++#endif
++#if 0	/* EXP-26: 跳过 mt65xx_bat_init（崩溃点：charger/AUXADC 初始化），内核会自己管理 */
+ 	mt65xx_bat_init();
++#endif
+ #ifdef LK_PROFILING
+ 	dprintf(CRITICAL, "[PROFILE] ------- battery init takes %d ms -------- \n", (int)get_timer(time_bat_init));
+ #endif
+ 
++#if 0	/* EXP-27: 跳过 rtc_boot_check / 充电开机显示 / backlight / disp_update（显示未初始化必崩） */
+ #ifndef CFG_POWER_CHARGING
+ #ifdef LK_PROFILING
+ 	time_RTC_boot_Check = get_timer(0);
+@@ -886,6 +976,8 @@ void platform_init(void)
+ 	}
+ #endif
+ 
++#endif	/* EXP-27 关掉上面的 #if 0 */
++
+ #ifndef MACH_FPGA
+ #ifdef LK_PROFILING
+ 	time_sw_env = get_timer(0);
+diff --git a/lk/target/k97v1_64_bsp/dct/dct/codegen.dws b/lk/target/k97v1_64_bsp/dct/dct/codegen.dws
+index c3061fc..7f835cf 100755
+--- a/lk/target/k97v1_64_bsp/dct/dct/codegen.dws
++++ b/lk/target/k97v1_64_bsp/dct/dct/codegen.dws
+@@ -1,8 +1,8 @@
+ <?xml version="1.0" encoding="UTF-8"?>
+-<!--dct_version="2.2" buid_sn="151123" dws_modification_time="11.24.2015.19:10:27"-->
++<!--dct_version="2.5" buid_sn="161025" dws_modification_time="05.05.2018.11:31:51"-->
+ <dct_cfg>
+     <general chip="MT6797">
+-        <proj>k97v1_64_bsp</proj>
++        <proj>aeon6797_6m_n</proj>
+         <module name="adc">
+             <count>5</count>
+             <adc0>
+@@ -53,13 +53,6 @@
+                 <sensitive_level>Level</sensitive_level>
+                 <debounce_en>Disable</debounce_en>
+             </eint3>
+-            <eint5>
+-                <varName>CHR_STAT</varName>
+-                <debounce_time>0</debounce_time>
+-                <polarity>Low</polarity>
+-                <sensitive_level>Level</sensitive_level>
+-                <debounce_en>Disable</debounce_en>
+-            </eint5>
+             <eint6>
+                 <varName>MSDC1_INS</varName>
+                 <debounce_time>1</debounce_time>
+@@ -123,6 +116,13 @@
+                 <sensitive_level>Edge</sensitive_level>
+                 <debounce_en>Disable</debounce_en>
+             </eint104>
++            <eint158>
++                <varName>CHR_STAT</varName>
++                <debounce_time>0</debounce_time>
++                <polarity>Low</polarity>
++                <sensitive_level>Level</sensitive_level>
++                <debounce_en>Disable</debounce_en>
++            </eint158>
+         </module>
+         <module name="gpio">
+             <count>262</count>
+@@ -136,9 +136,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio0>
+@@ -152,9 +149,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio1>
+@@ -168,9 +162,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio2>
+@@ -184,9 +175,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio3>
+@@ -200,9 +188,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio4>
+@@ -216,9 +201,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio5>
+@@ -232,9 +214,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio6>
+@@ -248,9 +227,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio7>
+@@ -264,9 +240,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio8>
+@@ -280,9 +253,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio9>
+@@ -296,9 +266,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio10>
+@@ -312,9 +279,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio11>
+@@ -328,9 +292,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio12>
+@@ -344,9 +305,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio13>
+@@ -360,9 +318,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio14>
+@@ -376,9 +331,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio15>
+@@ -392,9 +344,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio16>
+@@ -408,9 +357,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio17>
+@@ -424,9 +370,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio18>
+@@ -440,9 +383,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio19>
+@@ -456,9 +396,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio20>
+@@ -472,9 +409,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio21>
+@@ -488,9 +422,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio22>
+@@ -504,9 +435,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio23>
+@@ -520,9 +448,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio24>
+@@ -536,9 +461,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio25>
+@@ -552,9 +474,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio26>
+@@ -568,9 +487,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio27>
+@@ -585,8 +501,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_CMPDN_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio28>
+@@ -601,8 +515,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_CMPDN1_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio29>
+@@ -617,8 +529,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CMMCLK</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio30>
+@@ -633,8 +543,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CMMCLK1_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio31>
+@@ -649,8 +557,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_CMRST_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio32>
+@@ -665,8 +571,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_CMRST1_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio33>
+@@ -681,8 +585,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_2_CMPDN_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio34>
+@@ -697,8 +599,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_2_CMRST_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio35>
+@@ -713,8 +613,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_2_CMMCLK_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio36>
+@@ -729,8 +627,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C0_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio37>
+@@ -745,8 +641,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C0_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio38>
+@@ -760,9 +654,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio39>
+@@ -776,9 +667,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio40>
+@@ -792,9 +680,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio41>
+@@ -808,9 +693,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio42>
+@@ -824,9 +706,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio43>
+@@ -840,9 +719,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio44>
+@@ -856,9 +732,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio45>
+@@ -872,9 +745,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio46>
+@@ -888,9 +758,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio47>
+@@ -904,9 +771,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio48>
+@@ -920,9 +784,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio49>
+@@ -936,9 +797,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio50>
+@@ -952,9 +810,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio51>
+@@ -968,9 +823,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio52>
+@@ -984,9 +836,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio53>
+@@ -1000,9 +849,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio54>
+@@ -1017,8 +863,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C1_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio55>
+@@ -1033,8 +877,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C1_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio56>
+@@ -1049,8 +891,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_NFC_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio57>
+@@ -1065,8 +905,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_IRQ_NFC_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio58>
+@@ -1081,8 +919,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_NFC_RST_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio59>
+@@ -1111,8 +947,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_EXT_BUCK_OC_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio61>
+@@ -1156,8 +990,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSE_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio64>
+@@ -1200,8 +1032,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SDHC_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio67>
+@@ -1216,8 +1046,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CTP_RST_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio68>
+@@ -1232,8 +1060,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SMARTPA_I2S_WS_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio69>
+@@ -1248,8 +1074,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SMARTPA_I2S_BCK_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio70>
+@@ -1264,8 +1088,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SMARTPA_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio71>
+@@ -1280,8 +1102,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SMARTPA_I2S_DIN_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio72>
+@@ -1296,8 +1116,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SMARTPA_I2S_DOUT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio73>
+@@ -1312,8 +1130,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C3_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio74>
+@@ -1328,8 +1144,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C3_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio75>
+@@ -1343,9 +1157,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio76>
+@@ -1359,9 +1170,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio77>
+@@ -1375,9 +1183,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio78>
+@@ -1391,9 +1196,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio79>
+@@ -1407,9 +1209,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio80>
+@@ -1423,9 +1222,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio81>
+@@ -1439,9 +1235,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio82>
+@@ -1455,9 +1248,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio83>
+@@ -1471,9 +1261,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio84>
+@@ -1488,8 +1275,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CTP_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio85>
+@@ -1504,8 +1289,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_FP_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio86>
+@@ -1519,9 +1302,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio87>
+@@ -1536,8 +1316,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_ALS_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio88>
+@@ -1551,9 +1329,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio89>
+@@ -1568,8 +1343,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_FLASH_EN_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio90>
+@@ -1584,8 +1357,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_TORCH_EN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio91>
+@@ -1600,8 +1371,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_ACCDET_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio92>
+@@ -1615,9 +1384,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio93>
+@@ -1632,8 +1398,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_OTG_DRVVBUS_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio94>
+@@ -1648,8 +1412,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C2_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio95>
+@@ -1664,8 +1426,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C2_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio96>
+@@ -1680,8 +1440,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_UART_URXD0_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio97>
+@@ -1696,8 +1454,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_UART_UTXD0_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio98>
+@@ -1711,9 +1467,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio99>
+@@ -1728,8 +1481,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_NFC_OSC_EN_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio100>
+@@ -1743,9 +1494,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio101>
+@@ -1759,9 +1507,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>true</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio102>
+@@ -1775,9 +1520,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>true</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio103>
+@@ -1791,9 +1533,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio104>
+@@ -1807,9 +1546,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio105>
+@@ -1824,8 +1560,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_KPD_KROW0_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio106>
+@@ -1839,9 +1573,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio107>
+@@ -1855,9 +1586,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio108>
+@@ -1872,8 +1600,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_KPD_KCOL0_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio109>
+@@ -1889,7 +1615,6 @@
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_LDO_EN_PIN</varName0>
+                 <varName1>GPIO_VMBUCK_I2C_SDA</varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio110>
+@@ -1905,7 +1630,6 @@
+                 <out_high>false</out_high>
+                 <varName0>GPIO_HP_DEPOP_SWITCH_PIN</varName0>
+                 <varName1>GPIO_VMBUCK_I2C_SCL</varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio111>
+@@ -1920,8 +1644,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM1_HOT_PLUG</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio112>
+@@ -1936,8 +1658,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM2_HOT_PLUG</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio113>
+@@ -1952,8 +1672,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT0</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio114>
+@@ -1968,8 +1686,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT1</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio115>
+@@ -1984,8 +1700,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT2</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio116>
+@@ -2000,8 +1714,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT3</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio117>
+@@ -2016,8 +1728,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT4</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio118>
+@@ -2032,8 +1742,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT5</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio119>
+@@ -2048,8 +1756,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT6</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio120>
+@@ -2064,8 +1770,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DAT7</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio121>
+@@ -2080,8 +1784,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_CMD</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio122>
+@@ -2096,8 +1798,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_CLK</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio123>
+@@ -2112,8 +1812,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC0_DSL</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio124>
+@@ -2128,8 +1826,6 @@
+                 <out>true</out>
+                 <out_high>true</out_high>
+                 <varName0>GPIO_MSDC0_RSTB</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio125>
+@@ -2144,8 +1840,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM1_SCLK</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio126>
+@@ -2160,8 +1854,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM1_SRST</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio127>
+@@ -2176,8 +1868,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM1_SIO</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio128>
+@@ -2192,8 +1882,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC1_CMD</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio129>
+@@ -2208,8 +1896,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC1_DAT0</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio130>
+@@ -2224,8 +1910,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC1_DAT1</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio131>
+@@ -2240,8 +1924,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC1_DAT2</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio132>
+@@ -2256,8 +1938,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC1_DAT3</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio133>
+@@ -2272,8 +1952,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MSDC1_CLK</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio134>
+@@ -2288,8 +1966,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MHL_I2S_OUT_WS_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio135>
+@@ -2304,24 +1980,20 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MHL_I2S_OUT_CK_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio136>
+             <gpio137>
+                 <eint_mode>false</eint_mode>
+-                <def_mode>0</def_mode>
++                <def_mode>5</def_mode>
+                 <mode_arr>10000100</mode_arr>
+                 <inpull_en>false</inpull_en>
+                 <inpull_selhigh>false</inpull_selhigh>
+-                <def_dir>IN</def_dir>
+-                <in>true</in>
++                <def_dir>OUT</def_dir>
++                <in>false</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_IRTX_OUT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio137>
+@@ -2336,8 +2008,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MHL_I2S_OUT_DAT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio138>
+@@ -2352,8 +2022,6 @@
+                 <out>true</out>
+                 <out_high>true</out_high>
+                 <varName0>GPIO_MHL_RST_B_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio139>
+@@ -2368,8 +2036,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_MHL_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio140>
+@@ -2384,8 +2050,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_GPS_LNA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio141>
+@@ -2400,8 +2064,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_PWRAP_SPI0_MI_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio142>
+@@ -2416,8 +2078,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_PWRAP_SPI0_MO_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio143>
+@@ -2432,8 +2092,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_PWRAP_SPI0_CK_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio144>
+@@ -2448,8 +2106,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_PWRAP_SPI0_CSN_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio145>
+@@ -2464,8 +2120,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_AUD_CLK_MOSI_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio146>
+@@ -2480,8 +2134,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_AUD_DAT_MISO_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio147>
+@@ -2496,8 +2148,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_AUD_DAT_MOSI_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio148>
+@@ -2512,8 +2162,6 @@
+                 <out>false</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_VOW_CLK_MISO_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio149>
+@@ -2527,9 +2175,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio150>
+@@ -2544,8 +2189,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C6_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio151>
+@@ -2560,8 +2203,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C6_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio152>
+@@ -2576,8 +2217,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C7_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio153>
+@@ -2592,8 +2231,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C7_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio154>
+@@ -2608,8 +2245,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM2_SCLK</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio155>
+@@ -2624,8 +2259,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM2_SRST</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio156>
+@@ -2640,8 +2273,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SIM2_SIO</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio157>
+@@ -2655,9 +2286,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio158>
+@@ -2671,9 +2299,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio159>
+@@ -2687,9 +2312,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio160>
+@@ -2703,9 +2325,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio161>
+@@ -2719,9 +2338,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio162>
+@@ -2735,9 +2351,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio163>
+@@ -2751,9 +2364,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio164>
+@@ -2767,9 +2377,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio165>
+@@ -2783,9 +2390,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio166>
+@@ -2799,9 +2403,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio167>
+@@ -2815,9 +2416,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio168>
+@@ -2831,9 +2429,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio169>
+@@ -2847,9 +2442,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio170>
+@@ -2863,9 +2455,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio171>
+@@ -2879,9 +2468,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio172>
+@@ -2895,9 +2481,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio173>
+@@ -2911,9 +2494,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio174>
+@@ -2927,9 +2507,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio175>
+@@ -2943,9 +2520,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio176>
+@@ -2959,9 +2533,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio177>
+@@ -2975,9 +2546,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio178>
+@@ -2992,8 +2560,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_DSI_TE_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio179>
+@@ -3008,8 +2574,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_LCM_RST</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio180>
+@@ -3024,8 +2588,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_OTG_IDDIG_EINT_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio181>
+@@ -3039,9 +2601,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio182>
+@@ -3056,8 +2615,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_RFIC0_BSI_CK</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio183>
+@@ -3071,9 +2628,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio184>
+@@ -3088,8 +2642,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_RFIC0_BSI_D0</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio185>
+@@ -3104,8 +2656,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_RFIC0_BSI_D1</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio186>
+@@ -3120,8 +2670,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_RFIC0_BSI_D2</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio187>
+@@ -3135,9 +2683,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio188>
+@@ -3151,9 +2696,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio189>
+@@ -3167,9 +2709,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio190>
+@@ -3183,9 +2722,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio191>
+@@ -3199,9 +2735,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio192>
+@@ -3215,9 +2748,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio193>
+@@ -3232,8 +2762,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_FDD_BAND_SUPPORT_DETECT_1ST_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio194>
+@@ -3248,8 +2776,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_FDD_BAND_SUPPORT_DETECT_2ND_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio195>
+@@ -3264,8 +2790,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_U3_REDRIVER_C2_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio196>
+@@ -3280,8 +2804,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_U3_REDRIVER_C1_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio197>
+@@ -3295,9 +2817,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio198>
+@@ -3311,9 +2830,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio199>
+@@ -3327,9 +2843,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio200>
+@@ -3343,9 +2856,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio201>
+@@ -3359,9 +2869,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio202>
+@@ -3375,9 +2882,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio203>
+@@ -3391,9 +2895,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio204>
+@@ -3407,9 +2908,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio205>
+@@ -3423,9 +2921,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio206>
+@@ -3439,9 +2934,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio207>
+@@ -3455,9 +2947,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio208>
+@@ -3471,9 +2960,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio209>
+@@ -3487,9 +2973,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio210>
+@@ -3503,9 +2986,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio211>
+@@ -3519,9 +2999,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio212>
+@@ -3535,9 +3012,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio213>
+@@ -3551,9 +3025,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio214>
+@@ -3567,9 +3038,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio215>
+@@ -3583,9 +3051,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio216>
+@@ -3599,9 +3064,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio217>
+@@ -3615,9 +3077,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio218>
+@@ -3631,9 +3090,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio219>
+@@ -3647,9 +3103,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio220>
+@@ -3663,9 +3116,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio221>
+@@ -3679,9 +3129,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio222>
+@@ -3695,9 +3142,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio223>
+@@ -3711,9 +3155,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio224>
+@@ -3727,9 +3168,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio225>
+@@ -3743,9 +3181,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio226>
+@@ -3759,9 +3194,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio227>
+@@ -3775,9 +3207,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio228>
+@@ -3791,9 +3220,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio229>
+@@ -3807,9 +3233,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio230>
+@@ -3823,9 +3246,6 @@
+                 <in>true</in>
+                 <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio231>
+@@ -3840,8 +3260,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_UART_URXD1_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio232>
+@@ -3856,8 +3274,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_UART_UTXD1_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio233>
+@@ -3872,8 +3288,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI_SCK_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio234>
+@@ -3888,8 +3302,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI_MISO_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio235>
+@@ -3904,8 +3316,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI_MOSI_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio236>
+@@ -3920,8 +3330,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI_CS_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio237>
+@@ -3936,8 +3344,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C4_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio238>
+@@ -3952,8 +3358,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C4_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio239>
+@@ -3968,8 +3372,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C5_SDA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio240>
+@@ -3984,8 +3386,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_I2C5_SCA_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio241>
+@@ -4000,8 +3400,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI2_SCK_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio242>
+@@ -4016,8 +3414,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI2_MISO_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio243>
+@@ -4032,8 +3428,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI2_MOSI_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio244>
+@@ -4048,26 +3442,21 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_SPI2_CS_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio245>
+             <gpio246>
+-                <eint_mode>false</eint_mode>
+-                <def_mode>3</def_mode>
+-                <mode_arr>11010000</mode_arr>
+-                <inpull_en>false</inpull_en>
+-                <inpull_selhigh>false</inpull_selhigh>
+-                <def_dir>OUT</def_dir>
++                <eint_mode>true</eint_mode>
++                <def_mode>0</def_mode>
++                <mode_arr>10000000</mode_arr>
++                <inpull_en>true</inpull_en>
++                <inpull_selhigh>true</inpull_selhigh>
++                <def_dir>IN</def_dir>
+                 <in>true</in>
+-                <out>true</out>
++                <out>false</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+-                <ies>false</ies>
++                <ies>true</ies>
+             </gpio246>
+             <gpio247>
+                 <eint_mode>false</eint_mode>
+@@ -4079,9 +3468,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio247>
+@@ -4095,9 +3481,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>false</ies>
+             </gpio248>
+@@ -4111,9 +3494,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio249>
+@@ -4127,9 +3507,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio250>
+@@ -4172,8 +3549,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CAMERA_VCAMA_ENABLE_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio253>
+@@ -4188,8 +3563,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_CHR_CE_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio254>
+@@ -4203,9 +3576,6 @@
+                 <in>true</in>
+                 <out>true</out>
+                 <out_high>false</out_high>
+-                <varName0></varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio255>
+@@ -4220,8 +3590,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_FINGERPRINT_RST_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>false</smt>
+                 <ies>true</ies>
+             </gpio256>
+@@ -4236,8 +3604,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_JTAG_TMS_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio257>
+@@ -4252,8 +3618,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_JTAG_TCK_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio258>
+@@ -4268,8 +3632,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_JTAG_TDI_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio259>
+@@ -4284,8 +3646,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_JTAG_TDO_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio260>
+@@ -4300,8 +3660,6 @@
+                 <out>true</out>
+                 <out_high>false</out_high>
+                 <varName0>GPIO_JTAG_TRSTN_PIN</varName0>
+-                <varName1></varName1>
+-                <varName2></varName2>
+                 <smt>true</smt>
+                 <ies>true</ies>
+             </gpio261>
+@@ -4535,7 +3893,7 @@
+ 				NC NC NC NC NC NC NC NC NC</keyMatrix>
+             <keyMatrix_ext></keyMatrix_ext>
+             <downloadKey>VOLUMEUP VOLUMEDOWN POWER</downloadKey>
+-            <modeKey>NC VOLUMEUP VOLUMEDOWN</modeKey>
++            <modeKey>NC VOLUMEUP NC</modeKey>
+             <pwrKeyEint_gpioNum>0</pwrKeyEint_gpioNum>
+             <pwrKeyUtility>POWER</pwrKeyUtility>
+             <home_key>VOLUMEUP</home_key>
+diff --git a/lk/target/k97v1_64_bsp/rules.mk b/lk/target/k97v1_64_bsp/rules.mk
+index e407f8b..3bcd826 100755
+--- a/lk/target/k97v1_64_bsp/rules.mk
++++ b/lk/target/k97v1_64_bsp/rules.mk
+@@ -36,7 +36,7 @@ SCRATCH_SIZE     := 0x08000000 # 128MB
+ HAVE_CACHE_PL310 := no
+ MTK_LM_MODE := yes
+ MTK_FASTBOOT_SUPPORT := no
+-LK_PROFILING := yes
++LK_PROFILING := no
+ DEVICE_TREE_SUPPORT := yes
+ MTK_DLPT_SUPPORT := yes
+ MTK_USB2JTAG_SUPPORT := yes

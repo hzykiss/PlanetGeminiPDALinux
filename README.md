@@ -156,11 +156,20 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh --reboot 10.15.20.83          
 DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 out-gemini/gemini-rootfs.img
 ```
 
-**引导程序（LK）本身也能改**：`make lk-gemini` 从厂商 LK 源码编出
-`out-gemini/lk.bin`，里面带启动菜单（boot / boot2 / boot3 / recovery / fastboot /
-关机，可三系统启动），**键盘方向键 + Enter / 数字键**直接选，键盘没响应时电源键
-轻按换项、按住 1.2 秒启动；`./scripts/81-spft-flash.sh -p lk out-gemini/lk.bin
---reboot 10.15.20.83` 刷入，细节和救砖方法见 [docs/LK-CN.md](docs/LK-CN.md)。
+**引导程序（LK）本身也能改**，但两条源码线的结论完全不同（细节
+[docs/LK-A8-PORT-CN.md](docs/LK-A8-PORT-CN.md) / [docs/LK-CN.md](docs/LK-CN.md)）：
+
+- **Android 8 线（`make lk-a8`）已经能启动 Linux** —— 厂商 preloader 就是 Android 8 BSP
+  （mblock v2、64 位 `dram_rank_size[]` 的 BOOT_ARGUMENT），这块板在 Android 8 里叫
+  `k97v1_64_bsp`。已知可启动的镜像随仓库提供：
+  `prebuilt/lk-a8/BOOT-WORKING-lk.img`（md5 `3d65bd62449157291fde601de4d6a58a`），
+  它关掉了 LK 自己的显示初始化（内核会重新初始化面板）。**启动菜单还差显示这一关。**
+- **Android 7 线（`make lk-gemini`）编出来的镜像从来没启动过**（mblock v1 与 preloader 不匹配），
+  里面那份菜单/键盘代码是给将来移植用的。
+
+刷写都只写 512 KiB 的 `lk` 分区、可回滚：
+`./scripts/81-spft-flash.sh -p lk out-gemini/lk-a8.img --reboot <ip>`，
+回滚用 `~/p22-backup/lk-p20-b.orig`。
 
 前提：`usbfs_memory_mb ≥ 32`（见 [docs/FLASHING-CN.md](docs/FLASHING-CN.md)），
 失败**不要立刻重试**（设备会停在 DA 模式，只能长按电源 10 s 冷启动）。**驱动模块（`mt6797-wifi.ko` 等）不需要刷机**：
@@ -362,7 +371,8 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单**：源码来源、为什么不能直接 make、菜单操作、刷机与回滚 |
+| [docs/LK-A8-PORT-CN.md](docs/LK-A8-PORT-CN.md) | **自编译 LK 走通记录（Android 8 / `k97v1_64_bsp`）**：mblock v2 证据、可复现构建、启动成功所需的旁路、探针方法论、显示/背光待办 |
+| [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单（Android 7 线）**：源码来源、为什么不能直接 make、菜单/键盘实现、刷机与回滚（该线镜像未启动过，代码留作移植） |
 | [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：三个真因（vdecpll、dma-heap、ffmpeg 用法）、后台去瓦片线程（+48%）、逐字节对比数据、剩余优化 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
 | [docs/OPTIMIZE-TODO-CN.md](docs/OPTIMIZE-TODO-CN.md) | **待优化 / 待移植清单**（41 节 + 基线实测数据 + 逐条状态；当前剩余项汇总在 §41） |

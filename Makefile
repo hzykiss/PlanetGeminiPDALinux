@@ -13,7 +13,7 @@ SHELL := /bin/bash
 
 .PHONY: overlay-push help all deps sources sources-gemini prepare prepare-gemini kernel kernel-gemini modules initramfs bootimg rootfs image \
         prepare-gemini-release kernel-gemini-release initramfs-gemini-release bootimg-gemini-release \
-        initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla \
+        initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla lk-a8 lk-a8-exp37 \
         rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce rootfs-nextkde \
         nextkde-bake rootfs-repack arch-x25-spflash-nextkde kali-image \
         netconsole netconsole-host status check test spflash clean clean-images distclean
@@ -113,6 +113,16 @@ lk-gemini:
 	@bash scripts/90-build-gemini-lk.sh
 lk-vanilla:
 	@bash scripts/90-build-gemini-lk.sh --vanilla
+
+# The Android 8 line of the same bootloader -- this is the one that actually boots
+# on this hardware (see docs/LK-A8-PORT-CN.md).  scripts/91 clones
+# dguidipc/gemini-lk-android8, applies patches/lk-a8/*.patch and builds
+# out-gemini/lk-a8.img from target k97v1_64_bsp; --exp37 rebuilds the variant that
+# is known to boot Linux.
+lk-a8:
+	@bash scripts/91-build-gemini-lk-a8.sh
+lk-a8-exp37:
+	@bash scripts/91-build-gemini-lk-a8.sh --exp37
 
 # Desktop flavours: DESKTOP=<kde|niri|hyprland|xfce|nextkde|none> picks
 # scripts/rootfs/desktops/<flavour>.sh (the only file that carries that

@@ -193,9 +193,21 @@ diff 手工生成，因为它们在 checkout 里是未跟踪文件），改完�
 复现/验证工具是 `tools/kbscan-i2c.py`。**不先改这一条，LK 菜单的键盘方向键（在行 5）
 虽然能用，但任何同行的组合键都会静默失灵。**
 
-## 7. 当前状态：**暂停**（2026-11-03 23:50）
+## 7. 当前状态：**已突破**（2026-11-25/26）
 
-自编译的 LK 目前**一个都没能启动**，工作暂停，等以后再继续。
+> **这一节记录的"从没启动过"只对 Android 7 线（`dguidipc/gemini-lk` + `aeon6797_6m_n`）成立。**
+> 厂商 preloader 是 **Android 8 BSP**（mblock v2 + 64 位 `dram_rank_size[]` 的 BOOT_ARGUMENT），
+> 而这条线是 mblock v1，`BOOT_ARGUMENT` 结构错位 → 黑屏 + 固定周期复位。
+>
+> **换到 Android 8 线的同名 target（`k97v1_64_bsp`）之后，自编译的 LK 已经能启动 Linux**，
+> 见 **`docs/LK-A8-PORT-CN.md`** 与 `scripts/91-build-gemini-lk-a8.sh`
+> （成果镜像 `prebuilt/lk-a8/BOOT-WORKING-lk.img`，md5 `3d65bd62449157291fde601de4d6a58a`）。
+> 目前那份是**关掉 LK 显示初始化**换来的；剩下的活是修显示/背光，然后把本节第 3 节里的菜单
+> 与键盘移植到 a8 树上。
+>
+> 下面这些 2026-11-03 的观察仍然有价值（探针方法论、看门狗语义、镜像头比对），保留作历史记录。
+
+自编译的 LK（Android 7 线）**一个都没能启动**，该线工作暂停。
 
 ### 已经确认的事实
 

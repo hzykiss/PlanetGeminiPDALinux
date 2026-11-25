@@ -1,0 +1,342 @@
+diff --git a/lk/dev/logo/rules.mk b/lk/dev/logo/rules.mk
+index 65feb4b..bc20eb2 100644
+--- a/lk/dev/logo/rules.mk
++++ b/lk/dev/logo/rules.mk
+@@ -1,245 +1,6 @@
+ LOCAL_DIR := $(GET_LOCAL_DIR)
+-BOOT_LOGO_DIR := $(LOCAL_DIR)
+-
+-#fix no boot_logo config
+-#LOCAL_CFLAGS += -DBOOT_LOGO=wvga
+-
+-ifeq ($(strip $(BOOT_LOGO)),)
+-  BOOT_LOGO = fwvga
+-endif
+-
+-ifeq ($(strip $(MTK_LK_CAMERA_SUPPORT)), yes)
+-  BOOT_LOGO = fhd
+-endif
+-
+-$(info BOOT_LOGO = $(BOOT_LOGO))
+-$(info lk/logo/dir=$(LOCAL_DIR),builddir=$(BUILDDIR))
+-
+-ifeq ($(HOST_OS),darwin)
+-BMP_TO_RAW := $(BOOT_LOGO_DIR)/tool/bmp_to_raw.darwin
+-ZPIPE := $(BOOT_LOGO_DIR)/tool/zpipe.darwin
+-MKIMG := $(LOCAL_DIR)/../../scripts/mkimage.darwin
+-else
+-BMP_TO_RAW := $(BOOT_LOGO_DIR)/tool/bmp_to_raw
+-ZPIPE := $(BOOT_LOGO_DIR)/tool/zpipe
+-MKIMG := $(LOCAL_DIR)/../../scripts/mkimage
+-endif
+-IMG_HDR_CFG := $(LOCAL_DIR)/img_hdr_logo.cfg
+-
+-EMPTY :=
+-UNDER_LINE := _
+-TEMP := $(strip $(subst $(UNDER_LINE), $(EMPTY), $(BOOT_LOGO)))
+-COUNT := $(words $(TEMP))
+-BASE_LOGO := $(word $(COUNT),$(TEMP))
+-EXIST := $(shell if [ -e $(BOOT_LOGO_DIR)/$(BASE_LOGO) ]; then echo "exist"; else echo "noexist"; fi;)
+-ifeq ($(EXIST), "noexist")
+-  BASE_LOGO := $(BOOT_LOGO)
+-endif
+-
+-SUPPORT_PUMP_EXPRESS = no
+-ifeq ($(strip $(MTK_PUMP_EXPRESS_SUPPORT)), yes)
+-  SUPPORT_PUMP_EXPRESS = yes
+-else
+-  ifeq ($(strip $(MTK_PUMP_EXPRESS_PLUS_SUPPORT)), yes)
+-    SUPPORT_PUMP_EXPRESS = yes
+-  endif
+-endif
+-
+-BOOT_LOGO_RESOURCE := $(BUILDDIR)/$(BOOT_LOGO_DIR)/$(BOOT_LOGO).raw
+ LOGO_IMAGE := $(BUILDDIR)/logo.bin
+-
+-SUPPORT_PROTOCOL1_RAT_CONFIG = no
+-SUPPORT_CARRIEREXPRESS_PACK = no
+-ifdef MTK_CARRIEREXPRESS_PACK
+-ifneq ($(strip $(MTK_CARRIEREXPRESS_PACK)), no)
+-	SUPPORT_CARRIEREXPRESS_PACK = yes
+-	RAT_CONFIG = $(strip $(MTK_PROTOCOL1_RAT_CONFIG))
+-	ifneq (,$(RAT_CONFIG))
+-		ifneq (,$(findstring L,$(RAT_CONFIG)))
+-			SUPPORT_PROTOCOL1_RAT_CONFIG = yes
+-		endif
+-	endif
+-endif
+-endif
+-
+-ifeq ($(strip $(SUPPORT_CARRIEREXPRESS_PACK)),yes)
+-RESOLUTION := $(word $(COUNT),$(TEMP))
+-RESOURCE_OBJ_LIST :=   \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_uboot.raw
+-else
+-RESOURCE_OBJ_LIST :=   \
+-            $(BOOT_LOGO_DIR)/$(BOOT_LOGO)/$(BOOT_LOGO)_uboot.raw
+-endif
+-
+-ifneq ($(strip $(MACH_TYPE)), 2701)
+-ifneq ($(strip $(MTK_ALPS_BOX_SUPPORT)), yes)
+-RESOURCE_OBJ_LIST +=   \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_battery.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_low_battery.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_charger_ov.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_0.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_1.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_2.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_3.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_4.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_5.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_6.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_7.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_8.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_9.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_num_percent.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_01.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_02.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_03.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_04.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_05.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_06.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_07.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_08.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_09.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_animation_10.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_01.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_02.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_03.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_04.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_05.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_06.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_07.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_08.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_09.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_10_10.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_bg.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_img.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_bat_100.raw
+-ifeq ($(strip $(SUPPORT_CARRIEREXPRESS_PACK)),yes)
+-RESOURCE_OBJ_LIST +=   \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_kernel.raw
+-else
+-RESOURCE_OBJ_LIST +=   \
+-            $(BOOT_LOGO_DIR)/$(BOOT_LOGO)/$(BOOT_LOGO)_kernel.raw
+-endif
+-endif
+-endif
+-
+-ifeq ($(strip $(SUPPORT_PUMP_EXPRESS)), yes)
+-RESOURCE_OBJ_LIST +=   \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_100.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_ani-01.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_ani-02.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_ani-03.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_ani-04.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_ani-05.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_ani-06.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_00.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_01.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_02.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_03.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_04.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_05.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_06.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_07.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_08.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_09.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_fast_charging_percent.raw
+-endif
+-
+-ifeq ($(strip $(MTK_WIRELESS_CHARGER_SUPPORT)), yes)
+-RESOURCE_OBJ_LIST +=   \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_00.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_01.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_02.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_03.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_04.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_05.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_06.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_07.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_08.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_09.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_num_percent.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_10_0.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_10_1.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_10_2.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_10_3.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_30_0.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_30_1.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_30_2.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_30_3.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_60_0.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_60_1.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_60_2.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_60_3.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_90_0.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_90_1.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_90_2.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_90_3.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_0.raw \
+-            $(BOOT_LOGO_DIR)/$(BASE_LOGO)/$(BASE_LOGO)_wireless_bat_100.raw
+-
+-endif
+-
+-ifeq ($(strip $(SUPPORT_CARRIEREXPRESS_PACK)), yes)
+-
+-ifeq ($(filter OP01, $(subst _, $(space), $(MTK_REGIONAL_OP_PACK))), OP01)
+-ifeq ($(strip $(SUPPORT_PROTOCOL1_RAT_CONFIG)), yes)
+-RESOURCE_OBJ_LIST +=   \
+-	$(BOOT_LOGO_DIR)/cmcc_lte_$(RESOLUTION)/cmcc_lte_$(RESOLUTION)_uboot.raw \
+-	$(BOOT_LOGO_DIR)/cmcc_lte_$(RESOLUTION)/cmcc_lte_$(RESOLUTION)_kernel.raw
+-else
+-RESOURCE_OBJ_LIST +=   \
+-	$(BOOT_LOGO_DIR)/cmcc_$(RESOLUTION)/cmcc_$(RESOLUTION)_uboot.raw \
+-	$(BOOT_LOGO_DIR)/cmcc_$(RESOLUTION)/cmcc_$(RESOLUTION)_kernel.raw
+-endif
+-endif
+-
+-ifeq ($(filter OP02, $(subst _, $(space), $(MTK_REGIONAL_OP_PACK))), OP02)
+-ifeq ($(strip $(SUPPORT_PROTOCOL1_RAT_CONFIG)), yes)
+-RESOURCE_OBJ_LIST +=   \
+-	$(BOOT_LOGO_DIR)/cu_lte_$(RESOLUTION)/cu_lte_$(RESOLUTION)_uboot.raw \
+-	$(BOOT_LOGO_DIR)/cu_lte_$(RESOLUTION)/cu_lte_$(RESOLUTION)_kernel.raw
+-else
+-RESOURCE_OBJ_LIST +=   \
+-	$(BOOT_LOGO_DIR)/cu_$(RESOLUTION)/cu_$(RESOLUTION)_uboot.raw \
+-	$(BOOT_LOGO_DIR)/cu_$(RESOLUTION)/cu_$(RESOLUTION)_kernel.raw
+-endif
+-endif
+-
+-ifeq ($(filter OP09, $(subst _, $(space), $(MTK_REGIONAL_OP_PACK))), OP09)
+-ifeq ($(strip $(SUPPORT_PROTOCOL1_RAT_CONFIG)), yes)
+-RESOURCE_OBJ_LIST +=   \
+-	$(BOOT_LOGO_DIR)/ct_lte_$(RESOLUTION)/ct_lte_$(RESOLUTION)_uboot.raw \
+-	$(BOOT_LOGO_DIR)/ct_lte_$(RESOLUTION)/ct_lte_$(RESOLUTION)_kernel.raw
+-else
+-RESOURCE_OBJ_LIST +=   \
+-	$(BOOT_LOGO_DIR)/ct_$(RESOLUTION)/ct_$(RESOLUTION)_uboot.raw \
+-	$(BOOT_LOGO_DIR)/ct_$(RESOLUTION)/ct_$(RESOLUTION)_kernel.raw
+-endif
+-endif
+-
+-endif
+-
+-GENERATED += \
+-            $(BOOT_LOGO_RESOURCE) \
+-            $(LOGO_IMAGE) \
+-            $(addprefix $(BUILDDIR)/,$(RESOURCE_OBJ_LIST))
+-
+-
+-all:: $(LOGO_IMAGE)
+-
+-$(LOGO_IMAGE):$(MKIMG) $(BOOT_LOGO_RESOURCE)
+-	@echo "MKING $(LOGO_IMAGE) start"
+-	@echo $(MKIMG)
+-	@echo $(BOOT_LOGO_RESOURCE)
+-	@echo $(LOGO_IMAGE)
+-	$(MKIMG) $(BOOT_LOGO_RESOURCE) $(IMG_HDR_CFG) > $(LOGO_IMAGE)
+-
+-$(BOOT_LOGO_RESOURCE): $(addprefix $(BUILDDIR)/,$(RESOURCE_OBJ_LIST)) $(ZPIPE)
+-	@$(MKDIR)
+-	@echo "zpiping "
+-	$(ZPIPE) -l 9 $@ $(addprefix $(BUILDDIR)/,$(RESOURCE_OBJ_LIST))
+-
+-
+-$(BUILDDIR)/%.raw: %.bmp $(BMP_TO_RAW)
++$(LOGO_IMAGE):
+ 	@$(MKDIR)
+-	@echo "Compiling_BMP_TO_RAW $<"
+-	$(BMP_TO_RAW) $@ $<
+-
++	@printf 'gemini-lk' > $@
++all:: $(LOGO_IMAGE)
+diff --git a/lk/makefile b/lk/makefile
+index ae8d85a..2f29f71 100644
+--- a/lk/makefile
++++ b/lk/makefile
+@@ -48,7 +48,7 @@ ifeq ($(ENABLE_TRUSTZONE),1)
+ endif
+ 
+ INCLUDES := -I$(BUILDDIR) -Iinclude
+-CFLAGS := -O2 -g -gdwarf-2 -fno-builtin -finline -W -Wall -Wno-multichar -Wno-unused-parameter -Wno-unused-function -include $(CONFIGHEADER)
++CFLAGS := -fcommon -O2 -g -gdwarf-2 -fno-builtin -finline -W -Wall -Wno-multichar -Wno-unused-parameter -Wno-unused-function -include $(CONFIGHEADER)
+ #CFLAGS += -Werror
+ 
+ ifeq ($(EMMC_BOOT),1)
+@@ -81,6 +81,9 @@ ASMFLAGS := -DASSEMBLY
+ LDFLAGS :=
+ 
+ CFLAGS += -ffunction-sections -fdata-sections
++CFLAGS += -Wno-error=implicit-function-declaration -Wno-error=implicit-int \
++          -Wno-error=incompatible-pointer-types -Wno-error=int-conversion \
++          -Wno-error=return-mismatch -Wno-error=declaration-missing-parameter-type
+ LDFLAGS += -gc-sections
+ 
+ # top level rule
+diff --git a/lk/platform/mt6797/include/platform/mmc_core.h b/lk/platform/mt6797/include/platform/mmc_core.h
+index 401b374..983ddda 100644
+--- a/lk/platform/mt6797/include/platform/mmc_core.h
++++ b/lk/platform/mt6797/include/platform/mmc_core.h
+@@ -1055,6 +1055,9 @@ extern int mmc_sdio_enable_irq_gap(struct mmc_card *card, int enable);
+ 
+ extern int mmc_legacy_init(int verbose);
+ extern unsigned int mmc_set_write_protect(int dev_num,u32 partition_id,unsigned long blknr,u32 blkcnt,EMMC_WP_TYPE type);
++extern int mmc_set_boot_wp(struct mmc_card *card, EMMC_WP_TYPE type, u32 partition);
++extern int mmc_set_user_wp(struct mmc_card *card, EMMC_WP_TYPE type,
++                           unsigned long blknr, u32 blkcnt, u32 partition);
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/lk/platform/mt6797/mmc_core.c b/lk/platform/mt6797/mmc_core.c
+index eff07f4..6bf0043 100644
+--- a/lk/platform/mt6797/mmc_core.c
++++ b/lk/platform/mt6797/mmc_core.c
+@@ -2668,7 +2668,7 @@ int mmc_set_write_protect_by_group(struct mmc_card *card,
+ 	return err;
+ }
+ 
+-unsigned int mmc_set_write_protect(int dev_num, Region partition,unsigned long blknr,u32 blkcnt, EMMC_WP_TYPE type)
++unsigned int mmc_set_write_protect(int dev_num, u32 partition,unsigned long blknr,u32 blkcnt, EMMC_WP_TYPE type)
+ {
+ 	int err = MMC_ERR_FAILED;
+ //	struct mmc_host *host = mmc_get_host(dev_num);
+@@ -2734,7 +2734,7 @@ out:
+ 	return err;
+ }
+ 
+-int mmc_set_boot_wp(struct mmc_card *card, EMMC_WP_TYPE type, Region partition)
++int mmc_set_boot_wp(struct mmc_card *card, EMMC_WP_TYPE type, u32 partition)
+ {
+ 	int err = MMC_ERR_FAILED;
+ 	u8 value;
+@@ -2794,7 +2794,7 @@ out:
+ }
+ 
+ int mmc_set_user_wp(struct mmc_card *card, EMMC_WP_TYPE type, unsigned long blknr,
+-                    u32 blkcnt,Region partition)
++                    u32 blkcnt, u32 partition)
+ {
+ 	int err = MMC_ERR_FAILED;
+ 	u8 value;
+diff --git a/lk/scripts/dct/py2.sh b/lk/scripts/dct/py2.sh
+new file mode 100755
+index 0000000..73d81f0
+--- /dev/null
++++ b/lk/scripts/dct/py2.sh
+@@ -0,0 +1,2 @@
++#!/bin/sh
++exec docker run --rm -u "$(id -u):$(id -g)" -w "$PWD" -v "/tmp/gemini-lk-android8:/tmp/gemini-lk-android8" python:2.7-slim python "$@"
+diff --git a/lk/scripts/drvgen/drvgen.mk b/lk/scripts/drvgen/drvgen.mk
+index 3102842..c149680 100755
+--- a/lk/scripts/drvgen/drvgen.mk
++++ b/lk/scripts/drvgen/drvgen.mk
+@@ -87,7 +87,7 @@ endif
+ 
+ DRVGEN_FILE_LIST := $(addprefix $(DRVGEN_OUT)/,$(ALL_DRVGEN_FILE))
+ DRVGEN_TOOL := $(PWD)/scripts/dct/DrvGen.py
+-DWS_FILE := $(PWD)/../../../../../../kernel-3.18/drivers/misc/mediatek/dws/mt6797/k97v1_64_bsp.dws
++DWS_FILE := $(PWD)/target/$(TARGET)/dct/dct/codegen.dws
+ DRVGEN_FIG := $(wildcard $(dir $(DRVGEN_TOOL))config/*.fig)
+ DRVGEN_PREBUILT_PATH := $(PWD)/target/$(TARGET)
+ DRVGEN_PREBUILT_CHECK := $(filter-out $(wildcard $(addprefix $(DRVGEN_PREBUILT_PATH)/,$(ALL_DRVGEN_FILE))),$(addprefix $(DRVGEN_PREBUILT_PATH)/,$(ALL_DRVGEN_FILE)))

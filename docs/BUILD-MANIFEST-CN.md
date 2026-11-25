@@ -222,7 +222,8 @@
 - `80-flash.sh`
 - `81-spft-flash.sh`
 - `85-backup.sh`
-- `90-build-gemini-lk.sh`
+- `90-build-gemini-lk.sh`（Android 7 线 LK，`make lk-gemini`）
+- `91-build-gemini-lk-a8.sh`（Android 8 线 LK，`make lk-a8` / `lk-a8-exp37`，见 `docs/LK-A8-PORT-CN.md`）
 - `90-qemu-test.sh`
 - `95-check.sh`
 - `99-status.sh`
