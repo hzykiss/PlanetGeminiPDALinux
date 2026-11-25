@@ -1,7 +1,7 @@
 From 7fe542915fafa7a496f31a6432a973cf0eb35f99 Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Wed, 18 Nov 2026 11:45:02 +0800
-Subject: [PATCH 30/42] =?UTF-8?q?cpufreq:=20battery-headroom:=20widen=20th?=
+Subject: [PATCH 30/44] =?UTF-8?q?cpufreq:=20battery-headroom:=20widen=20th?=
  =?UTF-8?q?e=20energy=20model=20margin=20to=2050=20%=20(=E4=B8=8A=E6=B8=B8?=
  =?UTF-8?q?=202c0f6ed1)?=
 MIME-Version: 1.0

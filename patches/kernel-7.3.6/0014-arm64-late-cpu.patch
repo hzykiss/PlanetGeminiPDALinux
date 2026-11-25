@@ -1,7 +1,7 @@
 From 6f13d5652ad1d406cc93e61811423f688415b647 Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 18:40:28 +0800
-Subject: [PATCH 14/42] =?UTF-8?q?arm64:=20=E5=8E=BB=E6=8E=89=20late-cpu=20?=
+Subject: [PATCH 14/44] =?UTF-8?q?arm64:=20=E5=8E=BB=E6=8E=89=20late-cpu=20?=
  =?UTF-8?q?=E8=A7=84=E5=88=92=E7=9A=84=E4=B8=B4=E6=97=B6=E8=AF=8A=E6=96=AD?=
  =?UTF-8?q?=E8=BE=93=E5=87=BA?=
 MIME-Version: 1.0

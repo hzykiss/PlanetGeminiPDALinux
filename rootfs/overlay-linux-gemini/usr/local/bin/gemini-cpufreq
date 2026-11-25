@@ -8,6 +8,7 @@
 #   gemini-cpufreq eco             # cap each cluster at its median OPP
 #   gemini-cpufreq perf            # governor=performance (pinned at the top OPP)
 #   gemini-cpufreq apply           # follow /etc/gemini-config/state.conf (cpu=0 -> full)
+#                                  #   （A53 立刻应用，A72 的 policy 出现后由后台任务补）
 #   gemini-cpufreq status          # one line per cluster: gov/cur/min/max/median
 #
 # Nothing is locked down by the hardware here: all three clusters expose their
@@ -72,6 +73,27 @@ wait_policies() {
 	done
 }
 
+conf_want() {  # state.conf 的 cpu=0 表示"全频段"，1 表示 eco
+	local state=0
+	[ -r "$CONF" ] && state=$(sed -n 's/^cpu=//p' "$CONF" | tail -1)
+	[ -n "$state" ] || state=0
+	if [ "$state" = 0 ]; then echo full; else echo eco; fi
+}
+
+apply_policies() {  # apply_policies full|eco —— 只作用于**当前已存在**的 policy
+	local want=$1 p mid
+	for p in $(policies); do
+		if [ "$want" = full ]; then
+			set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$(cat "$p/cpuinfo_max_freq")"
+		else
+			mid=$(median_opp "$p")
+			[ -n "$mid" ] || continue
+			set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$mid"
+		fi
+		echo schedutil > "$p/scaling_governor" 2>/dev/null
+	done
+}
+
 median_opp() { # $1 = policy dir -> the middle OPP of its ladder
 	tr ' ' '\n' < "$1/scaling_available_frequencies" 2>/dev/null |
 		grep -E '^[0-9]+$' | sort -n |
@@ -123,22 +145,26 @@ perf)
 	show
 	;;
 apply)
-	wait_policies
-	state=0
-	[ -r "$CONF" ] && state=$(sed -n 's/^cpu=//p' "$CONF" | tail -1)
-	[ -n "$state" ] || state=0
-	want=full
-	[ "$state" = 0 ] || want=eco
-	for p in $(policies); do
-		if [ "$want" = full ]; then
-			set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$(cat "$p/cpuinfo_max_freq")"
-		else
-			mid=$(median_opp "$p")
-			[ -n "$mid" ] || continue
-			set_range "$p" "$(cat "$p/cpuinfo_min_freq")" "$mid"
-		fi
-		echo schedutil > "$p/scaling_governor" 2>/dev/null
-	done
+	# 不再等 policy8：A72 要等 gemini-a72-online 里的 PSCI CPU_ON 提交之后才出现
+	# （实测 5–6 s，旧版注释里写的 46 s 是更早的数字），以前这个 oneshot 单元
+	# 会一直吊在那里等它、每秒 fork 一次 `policies | wc -l`。先把已经出现的
+	# policy（两个 A53 簇）应用掉，A72 交给一个独立的后台任务补。
+	apply_policies "$(conf_want)"
+	if [ ! -d "$BASE/cpufreq/policy8" ]; then
+		# 用 systemd-run 而不是 `&`：本单元是 Type=oneshot，主进程退出后
+		# systemd 会把 cgroup 里剩下的进程一起杀掉。
+		systemd-run --quiet --no-block --on-active=8 \
+			--unit=gemini-cpufreq-a72 \
+			--description='Gemini：补应用 A72 的 cpufreq 策略' \
+			"$0" apply-a72 >/dev/null 2>&1 ||
+			echo 'gemini-cpufreq: 无法排后台 A72 任务（不影响 A53）' >&2
+	fi
+	show
+	;;
+apply-a72)
+	# 由 apply 排的后台任务调用：这时 policy8 应该在了（GEMINI_CPU_WAIT 秒内）。
+	GEMINI_CPU_WAIT=${GEMINI_CPU_WAIT:-60} wait_policies
+	apply_policies "$(conf_want)"
 	show
 	;;
 status)

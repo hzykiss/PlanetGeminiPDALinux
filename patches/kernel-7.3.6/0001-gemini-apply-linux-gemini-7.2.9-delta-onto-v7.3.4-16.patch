@@ -1,7 +1,7 @@
 From 74036054d884000c30db6e173bbfe19e9f1c8f53 Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 13:33:11 +0800
-Subject: [PATCH 01/42] gemini: apply linux-gemini 7.2.9 delta onto v7.3.4 (16
+Subject: [PATCH 01/44] gemini: apply linux-gemini 7.2.9 delta onto v7.3.4 (16
  rejects resolved by hand)
 
 ---

@@ -1,7 +1,7 @@
 From 34c10dd14cded29d26dc380eac61e343241f8524 Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Thu, 19 Nov 2026 01:21:03 +0800
-Subject: [PATCH 34/42] =?UTF-8?q?usb:=20musb:=20=E8=BF=99=E9=A2=97?=
+Subject: [PATCH 34/44] =?UTF-8?q?usb:=20musb:=20=E8=BF=99=E9=A2=97?=
  =?UTF-8?q?=E6=A0=B8=E5=BF=83=E5=81=9A=E4=B8=8D=E4=BA=86=20split=20?=
  =?UTF-8?q?=E4=BA=8B=E5=8A=A1=EF=BC=9B=E9=BB=98=E8=AE=A4=E5=B9=B2=E5=87=80?=
  =?UTF-8?q?=E6=8B=92=E7=BB=9D=EF=BC=8C=E5=B9=B6=E5=8A=A0=20force=5Ffs=20?=

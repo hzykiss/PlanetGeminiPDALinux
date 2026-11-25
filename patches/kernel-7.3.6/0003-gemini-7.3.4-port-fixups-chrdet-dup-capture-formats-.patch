@@ -1,7 +1,7 @@
 From 76ffa17375af83fa745d77dcf48aab82bff38c47 Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 13:45:48 +0800
-Subject: [PATCH 03/42] gemini: 7.3.4 port fixups (chrdet dup, capture formats
+Subject: [PATCH 03/44] gemini: 7.3.4 port fixups (chrdet dup, capture formats
  dup, vdec pmdomain/clk, mt6351 auxadc binding)
 
 ---

@@ -1,7 +1,7 @@
 From 024e4545eb295551b6fc2343d05d57c88134dd64 Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 18:08:49 +0800
-Subject: [PATCH 09/42] =?UTF-8?q?arm64:=20mt6797=20late-cpu=20=E7=9A=84=20?=
+Subject: [PATCH 09/44] =?UTF-8?q?arm64:=20mt6797=20late-cpu=20=E7=9A=84=20?=
  =?UTF-8?q?compiled=20caps=20=E8=A1=A5=E4=B8=8A=207.3.4=20=E7=9A=84?=
  =?UTF-8?q?=E4=B8=A4=E4=B8=AA=E6=96=B0=E8=83=BD=E5=8A=9B=EF=BC=88A72=20adm?=
  =?UTF-8?q?ission=20=E4=B9=8B=E5=89=8D=E8=A2=AB=20fail-closed=20=E6=8C=A1?=

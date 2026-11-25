@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# 一个进程里跑两个托盘图标：FM 收音机 + GPS 接收机。
+#
+#   gemini-tray            常驻（由 ~/.config/autostart/gemini-tray.desktop 启动）
+#   gemini-tray status     打印两个模块/图标是否在位
+#
+# 为什么要合并（2026-11-25）：原来 gemini-fm-tray 和 gemini-gnss-tray 各自是一个
+# python3 进程，实测 PSS 合计 ~56 MB（每个都是一整套 CPython + GObject
+# introspection + 图标栅格化）。两个脚本本来就是同一套写法（SNI + dbusmenu +
+# 定时轮询），合并后只剩一套解释器，省 ~25 MB 常驻内存。
+#
+# 做法：两个脚本都被改成了 "setup(bus, suffix, loop)" 形式（`main()` 只是
+# setup()，独立运行时的行为完全不变），这里把它们当库加载，各给一个不同的
+# 对象路径后缀和总线名后缀，共用一条 session bus 连接和一个 GLib 主循环。
+#
+# 注意：模块里的 SNI_PATH/MENU_PATH 是模块级常量，注册对象前改掉即可让两个
+# 图标在同一连接上各自拥有 /StatusNotifierItem* 与 /MenuBar*，互不冲突。
+
+import importlib.machinery
+import importlib.util
+import os
+import signal
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# (文件名, 模块名, 总线名/对象路径后缀)
+# 后缀会拼到 D-Bus 对象路径上（"/StatusNotifierItem" + 后缀），而对象路径只允许
+# [A-Za-z0-9_]，所以用下划线，不能用连字符（用 "-fm" 会得到
+# g_dbus_connection_register_object: assertion 'g_variant_is_object_path' failed）。
+MODULES = [
+    ("gemini-fm-tray", "gemini_fm_tray", "_fm"),
+    ("gemini-gnss-tray", "gemini_gnss_tray", "_gnss"),
+]
+
+
+def _load(path, name):
+    # 这两个文件没有 .py 后缀，spec_from_file_location() 猜不出 loader
+    # （返回 spec.loader is None → module_from_spec 直接 AttributeError），
+    # 所以显式给一个源码 loader。
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod          # 让模块里的相对引用（如 pickle 路径）能找到自己
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _plan():
+    out = []
+    for fname, modname, suffix in MODULES:
+        path = os.path.join(HERE, fname)
+        if not os.access(path, os.R_OK):
+            sys.stderr.write("gemini-tray: 缺少 %s，跳过\n" % path)
+            continue
+        out.append((path, modname, suffix))
+    return out
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    plan = _plan()
+    if argv and argv[0] == "status":
+        for path, _mod, suffix in plan:
+            print("%-40s %s" % (os.path.basename(path), "在位" if suffix else "缺"))
+        return 0
+    if not plan:
+        return 1
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    loop = GLib.MainLoop()
+    apps = []
+    for path, modname, suffix in plan:
+        mod = _load(path, modname)
+        # 同一连接上不能重复注册同一个对象路径，按模块加后缀区分。
+        mod.SNI_PATH = mod.SNI_PATH + suffix
+        mod.MENU_PATH = mod.MENU_PATH + suffix
+        try:
+            apps.append(mod.setup(bus=bus, suffix=suffix, loop=loop))
+        except Exception as exc:                     # 一个坏了别拖死另一个
+            sys.stderr.write("gemini-tray: %s 启动失败（%s）\n" % (modname, exc))
+
+    def bye(*_a):
+        loop.quit()
+        return False
+
+    signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(bye))
+    signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(bye))
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

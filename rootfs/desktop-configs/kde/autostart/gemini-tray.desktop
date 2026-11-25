@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini 托盘图标（FM 收音机 + GPS 接收机）
+Comment=一个进程里的两个 StatusNotifierItem：FM 左键开界面/右键菜单，GPS 左键开/关接收机
+Exec=/usr/local/bin/gemini-tray
+Icon=radio
+Terminal=false
+NoDisplay=false
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=KDE;

@@ -99,8 +99,17 @@ pwctl() {
 	fi
 }
 
+# state 文件里某个控件的值（用来在 WirePlumber 之后把它写回去）
+state_cval() { # state_cval <state 名> <控件名>  →  "18,18"（读不到就空）
+	[ -r "$SDIR/$1" ] || return 0
+	awk -v want="$2" '
+		$0 ~ ("name ." want ".") { getline a; getline b;
+			split(a, x, " "); split(b, y, " "); print x[2] "," y[2]; exit }
+	' "$SDIR/$1" 2>/dev/null
+}
+
 apply_state() { # apply_state <文件名>；缺失时退回逐条 amixer
-	local _vol
+	local _vol _hp
 	_vol=$(pwctl wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk '{print $2}')
 	if [ -r "$SDIR/$1" ]; then
 		alsactl restore -f "$SDIR/$1" "$CARD" >/dev/null 2>&1 || true
@@ -108,7 +117,14 @@ apply_state() { # apply_state <文件名>；缺失时退回逐条 amixer
 		if [ -t 2 ]; then echo "gemini-audio: 缺 $SDIR/$1，退回逐条 amixer" >&2; fi
 		legacy_apply "$1"
 	fi
-	[ -n "${_vol:-}" ] && pwctl wpctl set-volume @DEFAULT_AUDIO_SINK@ "$_vol" >/dev/null 2>&1
+	# 保持用户当前的 sink 音量。**注意**：这一步会让 WirePlumber/ACP 按它自己的
+	# collection 重写 codec 控件，把 Headphone Volume 写回 0,0（没插耳机时那条
+	# 通路不在用；0 = -10 dB，耳机就基本没声了），所以之后必须再写回去一次。
+	if [ -n "${_vol:-}" ]; then
+		pwctl wpctl set-volume @DEFAULT_AUDIO_SINK@ "$_vol" >/dev/null 2>&1
+		_hp=$(state_cval "$1" "Headphone Volume")
+		[ -n "$_hp" ] && amixer -c 0 cset name="Headphone Volume" "$_hp" >/dev/null 2>&1
+	fi
 	return 0
 }
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=Gemini：开机时恢复电量计的计数电量
+Documentation=file:/usr/local/bin/gemini-fg-keep
+ConditionPathExists=!/etc/gemini/no-fg-keep
+After=gemini-battery-headroom.service
+# 要等电量计驱动把 counted_charge_uah 注册出来：脚本自己会重试最多 15 s，
+# 所以不拉 systemd-udev-settle.service（它已废弃，会打 "deprecated" 警告）。
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/bin/gemini-fg-keep restore
+
+[Install]
+WantedBy=multi-user.target

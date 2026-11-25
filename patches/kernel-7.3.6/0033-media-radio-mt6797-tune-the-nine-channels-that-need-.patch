@@ -1,7 +1,7 @@
 From 9c89934c55851bad30b233ebd81a710f7b9649d1 Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Wed, 18 Nov 2026 12:50:45 +0800
-Subject: [PATCH 33/42] media: radio-mt6797: tune the nine channels that need
+Subject: [PATCH 33/44] media: radio-mt6797: tune the nine channels that need
  the 64 MHz SPI clock
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

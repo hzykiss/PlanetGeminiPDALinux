@@ -349,3 +349,43 @@ SODI 里给 CPU0 掉电、idle 状态接管 power-down 入口），没有产品�
 届时入口已经现成（`mt6797-spm-sleep.ko` + `gemini-deep-suspend` + `gemini-config` 的「合盖 SPM 深睡（实验）」）。
 
 **下次同步点：`2392da9a`（2026-11-24 09:01:25 -0500）**。
+
+## 9. 2026-11-25 拉取：`2392da9a..ac53e6ef`（74 个提交，WiFi 保留 phy 是最大收获）
+
+同步点 `ac53e6ef`（2026-11-24 21:31 -0500 "cpuidle: soak D cut short; the owner keeps SODI
+on for the trip"）。这一批 cpuidle/SODI 仍是主线（D6/D7 各种试探），但**第一次**出现了
+和我们痛点正面相关的一组：WiFi 重启时不销毁 phy、rfkill 状态跨重启、电量计计数电量。
+
+### 9.1 已采纳
+
+| 上游 | 我们怎么做 |
+| --- | --- |
+| `d74b327d` / `851e26ee` / `65167c8d` / `cc39f36a`（0858 + gemini-base 68） | 内核补丁 `patches/kernel-7.3.6/0043` 直接套 0858（`counted_charge_uah` RW 属性 + `-EBUSY`/`-ERANGE`/`-ESTALE` 三道闸）；用户态自己写 `gemini-fg-keep save/restore/status` + 两个系统单元（关机前 save、开机 restore），再加"关机超过 6 h 或时钟不可信就不恢复"这道闸（我们没有 gemini-base，也没有 RTC 备用电池） |
+| `6df82205`（0866+0867 保留 phy）/ `998fcad1`（0869）/ `43cc…` | **机制**采纳、代码重写：我们是 cfg80211 fullmac（没有 `struct mt6797_mac`），所以只搬"phy 归比一次固件寿命更长的对象所有"这条。实现是 `mt6797_wifi_radio_halt()` / `_resume()`：halt 只做数据面收尾（carrier off、cancel 各 work、清 tx、`cfg80211_disconnected`），**不** unregister；resume 只清"本次固件寿命"里的状态（连接/扫描/序列号/省电下发记录）并保留 netdev 的 MAC。实测见 PROGRESS 2026-11-25 |
+| `406cc4de`（gemini-base 70 掩掉 systemd-rfkill） | `scripts/rootfs/build.sh` 掩掉 `systemd-rfkill.service` / `.socket`。理由与我们 2026-11-12 的"wlan0 消失"一致：重启会换 phy，`systemd-rfkill` 5 s 后写盘、再来时把旧 phy 的 block 套到新 phy 上；而且它和我们 `state.conf` 的 wifi 开关互相打架。代价：rfkill block 不再跨重启保留 |
+| `b1f3d041` / `f59dcee1` / `43f83040`（arch-root 72/73） | 只采纳**结论**（挂起前把 CPU 弄回来），没有采纳实现：他们那条 22–41 s 的卡顿来自 SODI（全系统只剩一个 CPU 在线 + 深睡程序），我们的 s2idle 路径根本不下线 CPU（`gemini-idle-park` 只在熄屏时下线 A72，而合盖走的是 s2idle），实测 4 轮悬起/唤醒都没有卡顿。等哪天真用 SODI 再回来抄 sleep hook |
+| `0d366d80`（gemini-base 74 不自动锁屏） | 我们本来就满足：`kscreenlockerrc` 是 `Autolock=false/LockOnResume=false/LockOnStart=false`，`gemini-suspend` 里**没有**加锁调用，只有合盖策略选"锁定"(KDE LidAction=4) 时才 `loginctl lock-session` |
+
+### 9.2 不采纳（附理由，别再重复评估）
+
+- `fc2a7072` / `3883e0a3`（0872 静默链路上挂住 WLAN 中断，省 10 倍空闲中断）：我们的 IRQ
+  **同时**送命令响应（`struct mt6797_wifi_hif_wait_event` 的等待截止是几百毫秒到 1.5 s），
+  挂 1 s 会让命令超时；要安全就得像上游那样只在"没有 outstanding 命令、tx 队列空、
+  最近 1 s 双向都没有单播帧"时 hold，而我们没有 rx-reorder/BA 那套判据可复用。
+  收益是空闲中断/CPU（不是深睡，我们没有 SODI），风险是把一次慢命令变成链路故障 —— 不做。
+- `30357f4c` 里的 0864（省电命令串行化）：我们的 `ps_work` 本来就按 `bss.generation` 去重、
+  只在关联+端口授权后发一次，没有上游那种会掉 credit 锁的等待。
+- 0865（统计中断来源）：我们的 `pump_stats` 已经在数 interrupts/rx_packets/rx_dropped/
+  rx_budget_yields，够用。
+- cpuidle / SODI 全家（D6a–D6h、0854 power-down entry、pause-mask 位 20–27 的 bisect）：
+  维持 §7/§8 的结论，触发条件不变（今晚不挂 + 给出可用的状态定义）。
+- `91776c88`（gemini-base 71 日常开 SODI）/ `2c10ff09`（把 Wi-Fi 链路交给 iwd）/
+  `43092b9e`、`1314d1f0`、`dca44eda`、`4463e934`、`9d69da9d`（他们 mac80211 形态的
+  join worker 节流与 rfkill 重启细节）：换架构才有意义。
+- `b408b5b3`（熄屏后 DRAM 请求与 CG-gated mask）：他们的显示节能路线，我们合盖走 s2idle、
+  熄屏走背光 0，没有对等的 DPMS/DRAM 路径。
+
+### 9.3 下次同步点
+
+`ac53e6ef`（2026-11-24 21:31 -0500）。本地工作树仍是分叉的 `7c3fcd37`，
+新内容一律 `git show origin/main:<path>` 读（blob:none 部分克隆按需拉 blob）。

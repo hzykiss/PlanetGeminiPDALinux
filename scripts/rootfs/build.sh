@@ -731,6 +731,10 @@ if [ "${DESKTOP}" != none ]; then
 		rm -rf "$ROOT/home/gemini/.config/bin" \
 		       "$ROOT/home/gemini/.config/udev" \
 		       "$ROOT/home/gemini/.config/autostart.tmp" 2>/dev/null || true
+		# 托盘两个进程合并成 gemini-tray 之后，旧的自启条目不能留在树里：
+		# REUSE 构建只覆盖不删除，留着就会再起两个独立的 python 托盘。
+		rm -f "$ROOT/home/gemini/.config/autostart/gemini-fm-tray.desktop" \
+		      "$ROOT/home/gemini/.config/autostart/gemini-gnss-tray.desktop" 2>/dev/null || true
 	fi
 	hook desktop_config
 	chown_gemini .config
@@ -1101,6 +1105,23 @@ for t in suspend.target sleep.target suspend-then-hibernate.target; do
 		say "解除 mask：$t（KDE 电源管理 与 systemctl suspend 要能用）"
 	fi
 done
+
+# 2026-11-25：mask systemd-rfkill（上游 ixoo gemini-base 70 的同一个结论）。
+# gemini-wifi-recover 重载 mt6797-wifi 时会换掉 phy，systemd-rfkill 却把上次保存的
+# rfkill 状态套到新 phy 上；而且它跨重启保留 —— 一旦某次存了 "blocked"，
+# 重载后 WiFi 就再也开不回来（2026-11-12 那次 wlan0 消失后又撞上它），
+# 也会和我们自己的 wifi 开关（state.conf）打架。
+# 代价（已接受）：rfkill block 不再跨重启保留；开关语义由 gemini-config 负责。
+for u in systemd-rfkill.service systemd-rfkill.socket; do
+	[ -e "$ROOT/usr/lib/systemd/system/$u" ] || continue
+	ln -sfn /dev/null "$ROOT/etc/systemd/system/$u"
+	say "mask $u（rfkill 状态不再跨重启/跨 phy 保留）"
+done
+
+# gemini-fg-keep-save 只在关机/重启时跑（WantedBy=shutdown.target）。
+# REUSE 构建只覆盖不删除，上一版留下的 multi-user 链接会把它变成"开机也跑"，
+# 于是刚恢复的计数电量被当成"关机前的值"再存一遍（时间戳不再是真正的关机时刻）。
+rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/gemini-fg-keep-save.service"
 
 umount "$ROOT/proc" 2>/dev/null || true
 umount "$ROOT/sys" 2>/dev/null || true

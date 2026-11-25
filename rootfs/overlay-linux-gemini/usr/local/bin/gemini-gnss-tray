@@ -504,9 +504,11 @@ class Gnss(object):
             pass
 
 
-def main():
+def setup(bus=None, suffix="", loop=None):
+    """注册 SNI 对象并挂上定时器；返回 app（与 gemini-fm-tray 同一套约定）。"""
     app = Gnss(None)
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    if bus is None:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
     sni_iface = Gio.DBusNodeInfo.new_for_xml(SNI_XML).interfaces[0]
     menu_iface = Gio.DBusNodeInfo.new_for_xml(MENU_XML).interfaces[0]
@@ -518,7 +520,7 @@ def main():
     app.sni_conn = bus
     app.menu_conn = bus
 
-    name = "org.kde.StatusNotifierItem-{}-1".format(os.getpid())
+    name = "org.kde.StatusNotifierItem-{}-1{}".format(os.getpid(), suffix)
     Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
 
     # 注册到托盘的 watcher
@@ -544,8 +546,16 @@ def main():
 
     GLib.timeout_add(500, register)
     GLib.timeout_add(2000, poll)
-    GLib.MainLoop().run()
+    if loop is None:
+        GLib.MainLoop().run()
+        return 0
+    return app
+
+
+def main():
+    setup()
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

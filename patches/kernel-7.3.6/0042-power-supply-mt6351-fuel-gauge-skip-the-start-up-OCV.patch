@@ -1,7 +1,7 @@
 From c64a0c43f4bf628bc8bed461a001d55536a4a8d4 Mon Sep 17 00:00:00 2001
 From: hzy <hzy@localhost>
 Date: Tue, 24 Nov 2026 22:10:36 +0800
-Subject: [PATCH 42/42] power: supply: mt6351-fuel-gauge: skip the start-up OCV
+Subject: [PATCH 42/44] power: supply: mt6351-fuel-gauge: skip the start-up OCV
  with a charger attached
 
 The start-up OCV is the PMIC's battery sample at power-on, taken before the

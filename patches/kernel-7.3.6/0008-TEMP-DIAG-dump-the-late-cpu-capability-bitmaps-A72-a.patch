@@ -1,7 +1,7 @@
 From 0ae504491ff9d7641f009dcc988d83474d8bad71 Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 17:56:49 +0800
-Subject: [PATCH 08/42] TEMP-DIAG: dump the late-cpu capability bitmaps (A72
+Subject: [PATCH 08/44] TEMP-DIAG: dump the late-cpu capability bitmaps (A72
  admission is blocked on 7.3.4)
 
 ---

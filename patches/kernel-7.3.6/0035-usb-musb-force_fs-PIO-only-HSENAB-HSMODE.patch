@@ -1,7 +1,7 @@
 From 799fed94ddf568a2fbde55f3ffe2959e77079df3 Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Thu, 19 Nov 2026 02:05:01 +0800
-Subject: [PATCH 35/42] =?UTF-8?q?usb:=20musb:=20force=5Ffs=20=E6=8C=AA?=
+Subject: [PATCH 35/44] =?UTF-8?q?usb:=20musb:=20force=5Ffs=20=E6=8C=AA?=
  =?UTF-8?q?=E5=87=BA=20PIO-only=20=E5=9D=97=EF=BC=8C=E5=B9=B6=E5=9C=A8?=
  =?UTF-8?q?=E7=AB=AF=E5=8F=A3=E5=A4=8D=E4=BD=8D=E6=97=B6=E9=87=8D=E8=AE=BE?=
  =?UTF-8?q?=20HSENAB/HSMODE?=

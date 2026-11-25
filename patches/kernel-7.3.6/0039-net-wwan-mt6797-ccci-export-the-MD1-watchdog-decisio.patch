@@ -1,7 +1,7 @@
 From 1732efa60b5a8f28d1eb3dc05743d75886055efd Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Thu, 19 Nov 2026 11:54:32 +0800
-Subject: [PATCH 39/42] net: wwan: mt6797-ccci: export the MD1 watchdog
+Subject: [PATCH 39/44] net: wwan: mt6797-ccci: export the MD1 watchdog
  decision and dump its registers
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

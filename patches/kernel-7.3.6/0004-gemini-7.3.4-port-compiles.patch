@@ -1,7 +1,7 @@
 From fbcb98da2d024ca023e474ab6a1257f884018f63 Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 15:31:21 +0800
-Subject: [PATCH 04/42] gemini: 7.3.4 port compiles
+Subject: [PATCH 04/44] gemini: 7.3.4 port compiles
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

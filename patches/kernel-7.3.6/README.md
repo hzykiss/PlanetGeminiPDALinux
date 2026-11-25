@@ -1,6 +1,6 @@
 # `patches/kernel-7.3.6/` —— 内核改动（自包含，可逐字节重建）
 
-42 个补丁 = `sources/linux-gemini` 里 `base-736..master` 的全部提交，
+44 个补丁 = `sources/linux-gemini` 里 `base-736..master` 的全部提交，
 用 `git format-patch base-736..master` 导出。
 
 ## 怎么用
@@ -14,8 +14,8 @@ git am /path/to/plant-gemini-pda-linux/patches/kernel-7.3.6/*.patch
 ```
 
 **这一代是自包含的**：`0001` 就是"把 linux-gemini 7.2.9 的 Gemini 支持（988 文件 /
-+19 万行）套到 v7.3.6 上"的整份提交（7.9 MB），后面 41 个是工程自己的改动。
-所以「vanilla v7.3.6 + 本目录 42 个补丁」= 刷进设备的那棵树。
++19 万行）套到 v7.3.6 上"的整份提交（7.9 MB），后面 43 个是工程自己的改动。
+所以「vanilla v7.3.6 + 本目录 44 个补丁」= 刷进设备的那棵树。
 
 ## 这一代和 7.3.5 的差别（冲突都集中在 0001）
 

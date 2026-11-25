@@ -1,7 +1,7 @@
 From b8713312650d82524e3bc77133ad2782c6bf3d2e Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Wed, 18 Nov 2026 12:28:54 +0800
-Subject: [PATCH 32/42] media: mt6797-vdec: clamp the clock to the safe 442 MHz
+Subject: [PATCH 32/44] media: mt6797-vdec: clamp the clock to the safe 442 MHz
  ceiling
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

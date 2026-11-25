@@ -1,7 +1,7 @@
 From cc77691af2a172273e25fb91cb649e65c4cc42fc Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 13:42:41 +0800
-Subject: [PATCH 02/42] gemini: port our local patches (bq25890 safety timer,
+Subject: [PATCH 02/44] gemini: port our local patches (bq25890 safety timer,
  matrix-keypad adaptive poll+override, mtk-sd SD speed cap, wifi suspend scan
  gates)
 

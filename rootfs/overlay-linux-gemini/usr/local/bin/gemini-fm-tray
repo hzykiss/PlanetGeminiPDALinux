@@ -710,10 +710,17 @@ class Fm(object):
 LOOP = None
 
 
-def main():
+def setup(bus=None, suffix="", loop=None):
+    """注册 SNI 对象并挂上定时器；返回 app。
+
+    loop=None 时自己跑主循环（独立进程用法，保持原行为）；由 gemini-tray
+    传入共享的 bus/loop 时，两个托盘图标共用一个进程、一个 GLib 主循环，
+    省掉一整套 python3 + GObject 的内存（实测两个进程合计 ~56 MB PSS）。
+    """
     global LOOP
     app = Fm()
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    if bus is None:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
     sni_iface = Gio.DBusNodeInfo.new_for_xml(SNI_XML).interfaces[0]
     menu_iface = Gio.DBusNodeInfo.new_for_xml(MENU_XML).interfaces[0]
@@ -721,7 +728,7 @@ def main():
     bus.register_object(MENU_PATH, menu_iface, app.on_menu_call, app.on_menu_get, app.on_menu_getall)
     app.conn = bus
 
-    name = "org.kde.StatusNotifierItem-{}-1".format(os.getpid())
+    name = "org.kde.StatusNotifierItem-{}-1{}".format(os.getpid(), suffix)
     Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
 
     def register():
@@ -756,10 +763,13 @@ def main():
             LOOP.quit()
         return False
 
-    signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(bye))
-    signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(bye))
-
-    LOOP = GLib.MainLoop()
+    if loop is None:
+        # 独立进程才自己抓信号；合并运行时由 gemini-tray 统一处理退出。
+        signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(bye))
+        signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(bye))
+        LOOP = GLib.MainLoop()
+    else:
+        LOOP = loop
     def prewarm():
         # 首次切到“播放中”那套图标要栅格化 5 个尺寸（实测 470-600 ms），
         # 会在点播放的一瞬间卡住主循环。启动 1 s 后在主线程里先算好。
@@ -775,7 +785,14 @@ def main():
     GLib.timeout_add(1000, prewarm)
     GLib.timeout_add(500, register)
     GLib.timeout_add(2500, poll)
-    LOOP.run()
+    if loop is None:
+        LOOP.run()
+        return 0
+    return app
+
+
+def main():
+    setup()
     return 0
 
 

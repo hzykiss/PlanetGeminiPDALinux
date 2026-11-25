@@ -55,7 +55,7 @@
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
 | `gemini-suspend` | s2idle 休眠：`status` / `check` / `enter [秒]` / `test [秒]` / `verify` / `guard`；三层自恢复（RTC 唤醒 + 31 s 硬件看门狗 + 醒后兜底重启）。醒来还会 `mtu3` 绑回 → **重新探测 fusb301**（不弹它 USB 网卡不回来）→ **补回 usb0 地址**（initramfs 给的那份）。配置 `/etc/gemini/suspend.conf`（`SUSPEND_BOUNCE_FUSB301` / `SUSPEND_FUSB301_DEV`），开机守卫 `gemini-suspend-guard.service` |
-| `gemini-fm-tray` | 托盘里的 FM 快捷启动（StatusNotifierItem + dbusmenu）：左键开 `gemini-radio`，右键菜单有 开始/停止播放、静音、频道列表、退出；图标 `usr/share/icons/hicolor/scalable/apps/gemini-fm-{dark,light,off}.svg`，自启条目 `desktop-configs/kde/autostart/gemini-fm-tray.desktop` |
+| `gemini-fm-tray` | 托盘里的 FM 快捷启动（StatusNotifierItem + dbusmenu）：左键开 `gemini-radio`，右键菜单有 开始/停止播放、静音、频道列表、退出；图标 `usr/share/icons/hicolor/scalable/apps/gemini-fm-{dark,light,off}.svg`。**2026-11-25 起不再单独起进程**：由 `gemini-tray` 与 GPS 托盘合并在一个解释器里跑（自启条目也换成 `desktop-configs/kde/autostart/gemini-tray.desktop`） |
 | `gemini-mem-tune` | 把用户会话的冷页压进 zram：`--status` / `--dry-run` / `--target 30` / `--chunk 64`；配置 `/etc/gemini/mem-tune.conf`，`/etc/gemini/no-mem-tune` 可关 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
@@ -68,7 +68,9 @@
 | `firefox` | 默认浏览器（KDE 镜像自带，`desktops/kde.sh`） |
 | — | 打包前 `scripts/rootfs/build.sh` 的 `trim_junk` 清掉装机包自带的垃圾（locales 除 zh/en、man/info/doc、Oxygen 图标、AppStream），省 944 MiB |
 | `gemini-gnss-nmea` | 把 `/run/gemini-gnss/position` 变成 `$GPRMC/$GPGGA`，走 unix socket 喂给 GeoClue |
-| `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度** |
+| `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度**。**2026-11-25 起与 FM 托盘合并**到 `gemini-tray`（同一个 python3/GObject 进程，SNI 名与对象路径各带 `-fm`/`-gnss` 后缀） |
+| `gemini-tray` | **托盘合并进程**（2026-11-25）：一个 `python3` + 一个 `Gio` 会话总线 + 一个 `GLib.MainLoop`，里面同时跑 FM 与 GPS 两个 StatusNotifierItem（各模块的 `SNI_PATH`/`MENU_PATH` 加 `-fm`/`-gnss` 后缀，避免同一连接上对象路径撞车）。两个独立进程实测 48 MB + 40 MB RSS（PSS ~56 MB），合并后只剩一份解释器与 GObject。`gemini-tray status` 打印各模块在不在；某个模块 import 失败只记日志、不影响另一个 |
+| `gemini-fg-keep` | **电量计的"计数电量"跨短时间关机保留**（配内核 `counted_charge_uah`，来自 ixoo 0858）：`save` 把关机前的计数电量与时间戳写 `/var/lib/gemini/fg-keep`，`restore` 开机写回去，`status` 只看差多少。这颗电芯 OCV 曲线在 3.74–3.87 V 之间几乎是平的（约 4 mV 一格），带载关机再等一分钟后上电会把 51 % 读成 18 %。三道闸：内核插着充电器拒写（-EBUSY）、上电 OCV 高 10 % 以上拒写（-ESTALE）、我们这边关机超过 `MAX_AGE`（默认 6 h）或时钟明显不对就不恢复。配置 `/etc/gemini/fg-keep.conf`，`/etc/gemini/no-fg-keep` 关闭；`gemini-fg-keep-save.service`（关机/重启前）/ `gemini-fg-keep-restore.service`（开机，最多等 15 s 等驱动 probe） |
 | `gemini-nextkde` / `gemini-kos-wait` | KOS 桌面 |
 
 ## 3. systemd 单元（overlay `etc/systemd/system/`，28 个）
@@ -308,7 +310,7 @@ drop-in 却因为宿主机上父目录不存在而**根本没生成**（2026-11-
 | `etc/systemd/system/getty@.service.d/10-keep-boot-logo.conf` | 控制台不因 getty 启动而滚屏（保留开机信息） |
 | `etc/systemd/system/sshd.service.d/10-gemini-diagnostics.conf` | sshd 的诊断参数（日志级别/存活） |
 | `etc/systemd/system/fstrim.timer.d/50-gemini.conf` | `Persistent=false`：首启不再补做全盘 trim（省 18 s） |
-| `etc/systemd/system/ldconfig.service.d/50-gemini.conf` | 让 `ldconfig.service` 只在 `/etc` 真的需要更新时才跑：上游那两条 `ConditionNeedsUpdate=|/etc` 是**触发条件**，不满足也照跑，于是每次开机白扫 137 个 `/usr/lib/*`（eMMC 上 3.388 s，在 critical chain 上）。缓存不失修：pacman/libalpm 每次事务后自己调 `ldconfig` |
+| `etc/systemd/system/ldconfig.service.d/50-gemini.conf` | **直接把 `ldconfig.service` 变成空操作**（2026-11-25）：`ExecStart=` 清空后写 `/bin/true`。上游那两条 `ConditionNeedsUpdate=|/etc` 是**触发条件**（`\|` 前缀 = 条件不满足也照跑），所以每次开机白扫 137 个 `/usr/lib/*`（eMMC 上 3.4 s，在 local-fs → sysinit → basic 的关键链上）；而且它到底跑不跑取决于 `/etc` 与 `/usr` 的 mtime（overlay `cp -a` 会带进来），同一镜像在不同次构建里时有时无。缓存不会过期：pacman/libalpm 每次事务后自己调 `ldconfig`，`systemd-update-done` 仍会写 `/etc/.updated` |
 | `etc/ssh/sshd_config.d/10-gemini-password-login.conf` | 允许密码登录（出厂镜像没有用户的 authorized_keys，不打开就连不进去；`PasswordAuthentication yes`） |
 | `etc/ssh/sshd_config.d/20-gemini-locale.conf` | `SetEnv LANG=zh_CN.UTF-8`：ssh 会话默认是 `LANG=C`，Qt 程序会报 "Detected locale C ... switched to C.UTF-8"，中文也乱码 |
 | `etc/systemd/user/plasma-plasmashell.service.d/50-gemini-logging.conf` | 只对 plasmashell 关掉 `qt.sql.qsqlquery` 的 warning：Plasma 6.8.2 启动时查 kactivitymanagerd 的“最近使用”数据库，表为空会打 24 条 `QSqlQuery::value: not positioned on a valid record`（上游噪音） |
@@ -378,6 +380,7 @@ cfg etc/gemini/wifi-recover.conf
 cfg etc/gemini/idle-dim.conf
 cfg etc/gemini/md1.conf
 cfg etc/gemini/idle-park.conf
+cfg etc/gemini/fg-keep.conf
 cfg etc/gemini/audio/route-speaker.state
 cfg etc/gemini/audio/route-headphone.state
 cfg etc/gemini/audio/route-antenna.state
@@ -387,6 +390,8 @@ cfg etc/gemini/audio/route-capture.state
 unit gemini-backlight-persist.service
 unit gemini-idle-dim.service
 unit gemini-power-bridge.service
+unit gemini-fg-keep-save.service
+unit gemini-fg-keep-restore.service
 unit gemini-md1.service
 unit gemini-idle-park.service
 unit gemini-battery-headroom.service
@@ -460,6 +465,8 @@ cmd gemini-display-watch
 cmd gemini-display-wake
 cmd gemini-idle-dim
 cmd gemini-power-bridge
+cmd gemini-tray
+cmd gemini-fg-keep
 cmd gemini-idle-park
 cbuild md1-fs-register.py tools/device/md1-fs-register.py
 cbuild gemini-lid-state tools/device/gemini-lid-state.c

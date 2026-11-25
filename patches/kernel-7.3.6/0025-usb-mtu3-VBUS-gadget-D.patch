@@ -1,7 +1,7 @@
 From 32249272d62cd1dbea25bf302fae9d851b77892c Mon Sep 17 00:00:00 2001
 From: hzy <hzy@local>
 Date: Tue, 17 Nov 2026 16:27:17 +0800
-Subject: [PATCH 25/42] =?UTF-8?q?usb:=20mtu3:=20VBUS=20=E5=B7=B2=E5=88=B0?=
+Subject: [PATCH 25/44] =?UTF-8?q?usb:=20mtu3:=20VBUS=20=E5=B7=B2=E5=88=B0?=
  =?UTF-8?q?=E8=BF=87=E6=97=B6=E8=A6=81=E5=9C=A8=20gadget=20=E6=B3=A8?=
  =?UTF-8?q?=E5=86=8C=E6=97=B6=E7=9B=B4=E6=8E=A5=E6=8B=89=20D+?=
 MIME-Version: 1.0

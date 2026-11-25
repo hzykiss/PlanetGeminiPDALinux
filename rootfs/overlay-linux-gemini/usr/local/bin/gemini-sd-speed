@@ -163,6 +163,14 @@ write_result() {  # write_result <card-id> <mode> <speed>
 	} > "$RESULT"
 }
 
+cached_speed() { sed -n 's/^SPEED=//p' "$RESULT" 2>/dev/null | tail -1; }
+
+cached_valid() {  # cached_valid <mode>：记录存在、同一张卡、档位一致
+	[ -r "$RESULT" ] || return 1
+	[ "$(sed -n 's/^CARD=//p' "$RESULT")" = "$(card_id)" ] || return 1
+	[ "$(sed -n 's/^MODE=//p' "$RESULT")" = "$1" ]
+}
+
 cached_mode() {  # 缓存结论只对同一张卡有效
 	local id; id=$(card_id)
 	[ -r "$RESULT" ] || return 1
@@ -212,13 +220,14 @@ do_apply() {  # 开机/切换用：按配置落实
 	# 	但如果这次根本没改动档位，就别再读 128 MiB 了——慢卡上那是 20 秒的 I/O，
 	# 	每次开机白烧一遍不值得，直接报上次缓存的结论。
 	if [ "$mode" != auto ]; then
-		if [ "${APPLY_CHANGED:-1}" = 0 ]; then
-			local cs
-			cs=$(sed -n 's/^SPEED=//p' "$RESULT" 2>/dev/null | tail -1)
-			if [ -n "$cs" ]; then
-				say "$mode：${cs} MB/s（未改动档位，用上次的结论；要重测请跑 test）"
-				return 0
-			fi
+		# 上一次的结论对同一张卡、同一档位仍然有效时就不要重读 128 MiB：
+		# 慢卡上那是 20 秒的后台 I/O，每次开机白烧一遍不值得（2026-11-25）。
+		# 只有"换了卡"或"还没有结论"才实测。
+		local cs
+		cs=$(cached_speed)
+		if [ -n "$cs" ] && cached_valid "$mode" && [ "${APPLY_CHANGED:-1}" = 0 ]; then
+			say "$mode：${cs} MB/s（同一张卡、档位未变，用上次的结论；要重测请跑 test）"
+			return 0
 		fi
 		read -r speed errs rc <<<"$(measure 128)"
 		say "$mode：${speed} MB/s（msdc 告警 ${errs}，dd rc=${rc}）"

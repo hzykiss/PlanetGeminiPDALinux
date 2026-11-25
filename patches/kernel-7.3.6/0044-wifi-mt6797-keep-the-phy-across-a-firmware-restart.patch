@@ -1,0 +1,244 @@
+From 5312aa4457247fd31bd492b791e6bb26b58de0dc Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Wed, 25 Nov 2026 13:13:48 +0800
+Subject: [PATCH 44/44] wifi: mt6797: keep the phy across a firmware restart
+
+Every HIF fault (the usual one arrives right after an s2idle wake) used to
+destroy the wiphy and netdev and create a new one.  That changes the
+interface index and sometimes the name, so NetworkManager starts a whole new
+activation, wpa_supplicant loses its wdev and systemd-rfkill re-applies the
+old phy's saved block to the new one.
+
+Take the mechanism from ixoo's mac80211 driver (0866/0867) but leave the
+wlans alone instead of splitting the lifetime state into a struct_group:
+
+  - mt6797_wifi_radio_halt() keeps the netdev registered and only quiesces
+    the data path (carrier off, stop the queue, flush/cancel every work,
+    purge tx, cfg80211 disconnect).  It must not dev_close(): on device B a
+    closed netdev made wpa_supplicant report interface_disabled, the
+    activation then failed with ip-config-unavailable and NetworkManager
+    never retried by itself.
+  - mt6797_wifi_radio_resume() clears only what belongs to one firmware
+    lifetime (connection, scan, sequence numbers, ps/ccmp bookkeeping) and
+    keeps the netdev's address, so mac_override's station MAC survives.
+  - scan/connect return -EBUSY and ndo_open succeeds while halted, so the
+    restart is transparent to the stack.
+
+Measured on device B with the debugfs hif_fault injection: wlan0 keeps its
+name, MAC and IPv4, and NetworkManager returns to "connected" on its own
+(restart 1 and 2, failures 0).
+---
+ drivers/net/wireless/mediatek/mt6797/core.c  |  20 +++-
+ drivers/net/wireless/mediatek/mt6797/radio.c | 114 +++++++++++++++++++
+ drivers/net/wireless/mediatek/mt6797/radio.h |   4 +
+ 3 files changed, 132 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt6797/core.c b/drivers/net/wireless/mediatek/mt6797/core.c
+index 5f6144e34..81846dce1 100644
+--- a/drivers/net/wireless/mediatek/mt6797/core.c
++++ b/drivers/net/wireless/mediatek/mt6797/core.c
+@@ -344,11 +344,14 @@ static void mt6797_wifi_recovery_work(struct work_struct *work)
+ 	}
+ 
+ 	mutex_lock(&wifi->lock);
+-	/* GEN3 wifi_reset_start(): remove the interface (cfg80211 disconnect). */
+-	if (wifi->radio) {
+-		mt6797_wifi_radio_unregister(wifi->radio);
+-		wifi->radio = NULL;
+-	}
++	/*
++	 * GEN3 wifi_reset_start(): 以前这里是 unregister_netdev + wiphy_free，
++	 * 于是每次重下固件都换一个 wlanN（NetworkManager 整轮重连、ifindex 与
++	 * rfkill 状态全丢）。现在只 halt，phy/netdev 一直留着，下面对同一块
++	 * phy 重新下载固件后 resume（上游 ixoo 0866/0867 的做法）。
++	 */
++	if (wifi->radio)
++		mt6797_wifi_radio_halt(wifi->radio);
+ 	if (!mt6797_wifi_hif_runtime_recoverable(irq)) {
+ 		dev_err(wifi->dev,
+ 			"WLAN firmware state unknown after HIF fault; reboot required\n");
+@@ -373,7 +376,12 @@ static void mt6797_wifi_recovery_work(struct work_struct *work)
+ 	ret = mt6797_wifi_bring_up(wifi, &rxinf_before, &rxinf_after);
+ 	if (ret)
+ 		goto failed;
+-	ret = mt6797_wifi_radio_start(wifi);
++	if (wifi->radio) {
++		mt6797_wifi_radio_resume(wifi->radio, &wifi->capability);
++		ret = 0;
++	} else {
++		ret = mt6797_wifi_radio_start(wifi);
++	}
+ 	if (ret) {
+ 		/* Stop through the terminal path so firmware is powered off. */
+ 		mutex_lock(&irq->lifecycle_lock);
+diff --git a/drivers/net/wireless/mediatek/mt6797/radio.c b/drivers/net/wireless/mediatek/mt6797/radio.c
+index a01a87f17..3c894e2d4 100644
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -179,6 +179,10 @@ struct mt6797_wifi_radio {
+ 	/* The scan runs while associated; its events arrive via the link sink. */
+ 	bool scan_on_link;
+ 	bool stopping;
++	/* 固件重下期间保留 phy：halted 时 netdev/wiphy 还在，但数据面不可用，
++	 * 新的扫描/连接/发送一律直接拒绝（恢复后由用户态自己重连）。
++	 * 对应上游 ixoo 0866/0867 "keep the phy across a WLAN restart"。 */
++	bool halted;
+ 	/* 系统挂起窗口内不收新扫描（冻结里的扫描会打出一个 HIF fault）。 */
+ 	bool suspended;
+ 	/* 系统唤醒后的一小段静默期：这段时间里拒绝新扫描。
+@@ -704,6 +708,10 @@ static int mt6797_radio_scan(struct wiphy *wiphy,
+ 			    struct cfg80211_scan_request *request)
+ {
+ 	struct mt6797_wifi_radio *radio = wiphy_priv(wiphy);
++	/* phy 保留着，但固件正在重下：数据面不可用，别让一次扫描/连接
++	 * 撞进半初始化的 HIF（那会把恢复窗口又拖成一次 fault）。 */
++	if (READ_ONCE(radio->halted))
++		return -EBUSY;
+ 	struct mt6797_wifi_scan_ssid ssids[MT6797_WIFI_SCAN_MAX_SSIDS];
+ 	struct mt6797_wifi_scan_probe probe;
+ 	unsigned long flags;
+@@ -1705,6 +1713,10 @@ static int mt6797_radio_connect(struct wiphy *wiphy, struct net_device *netdev,
+ {
+ 	struct mt6797_wifi_radio *radio = wiphy_priv(wiphy);
+ 	struct mt6797_radio_connection *connection;
++	/* phy 保留着，但固件正在重下：数据面不可用，别让一次扫描/连接
++	 * 撞进半初始化的 HIF（那会把恢复窗口又拖成一次 fault）。 */
++	if (READ_ONCE(radio->halted))
++		return -EBUSY;
+ 	const struct cfg80211_bss_ies *peer_ies;
+ 	const u8 *rsn;
+ 	struct mt6797_wifi_ais_join_params *params;
+@@ -3201,6 +3213,10 @@ static int mt6797_radio_open(struct net_device *netdev)
+ {
+ 	struct mt6797_wifi_radio *radio = wiphy_priv(netdev->ieee80211_ptr->wiphy);
+ 
++	/* 固件重下期间接口照常"打开"：netdev 不能因为一次重启就消失
++	 * （上游 0870 的语义）。真正的连接由用户态在恢复后自己发起。 */
++	if (READ_ONCE(radio->halted))
++		return 0;
+ 	if (mt6797_wifi_hif_irq_mode(radio->irq) != MT6797_WIFI_HIF_IRQ_RUNTIME)
+ 		return -EIO;
+ 	netif_carrier_off(netdev);
+@@ -3472,6 +3488,104 @@ static const struct net_device_ops mt6797_radio_netdev_ops = {
+ 	.ndo_validate_addr = eth_validate_addr,
+ };
+ 
++/*
++ * 固件重下时**不销毁 phy**（2026-11-25，移植自上游 0866/0867 的结论）。
++ *
++ * 原来的做法是 recovery_work 里 unregister_netdev + wiphy_unregister +
++ * free_netdev + wiphy_free，然后重新注册 —— 于是每次 s2idle 醒来后那个
++ * 必然出现的 HIF fault 都会换掉 wlanN：NetworkManager 要整轮重连，
++ * wpa_supplicant 的 wdev/ifindex 全丢，systemd-rfkill 还会把旧 phy 的
++ * 状态套到新 phy 上。phy 保留后对上层完全透明：netdev 名字不变、
++ * 只是链路先断再恢复。
++ *
++ * halt 复用已经验证过的 ndo_stop 路径（dev_close）：取消扫描、断开并通知
++ * cfg80211、cancel 各 work、清空 tx 队列；netdev/wiphy 保持注册。
++ */
++void mt6797_wifi_radio_halt(struct mt6797_wifi_radio *radio)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&radio->lock, flags);
++	radio->halted = true;
++	radio->stopping = true;
++	if (radio->connection)
++		radio->connection->cancel = true;
++	radio->abort_scan = true;
++	complete(&radio->scan_done);
++	spin_unlock_irqrestore(&radio->lock, flags);
++
++	/*
++	 * 注意：**不要** dev_close()。真机实测（B 机 2026-11-25）：把 netdev 关掉
++	 * 会让 wpa_supplicant 的接口变成 interface_disabled，NM 的这次激活随即以
++	 * ip-config-unavailable 失败，之后一直停在 disconnected、不会自己重连
++	 * （phy 保留的意义就没了）。所以这里只做数据面收尾，netdev 保持 UP：
++	 * 链路断（carrier off）+ cfg80211 断开通知，NM 走的就是"AP 掉了"的常规
++	 * 重连路径。
++	 */
++	netif_carrier_off(radio->netdev);
++	netif_stop_queue(radio->netdev);
++	flush_work(&radio->scan_work);
++	queue_work(system_long_wq, &radio->connection_work);
++	flush_work(&radio->connection_work);
++	flush_work(&radio->tx_work);
++	flush_work(&radio->management_work);
++	cancel_work_sync(&radio->ps_work);
++	cancel_work_sync(&radio->cqm_work);
++	cancel_delayed_work_sync(&radio->sa_query_work);
++	mt6797_radio_purge_tx(radio);
++	mt6797_radio_disconnect(radio->wdev.wiphy, radio->netdev,
++				WLAN_REASON_DEAUTH_LEAVING);
++	dev_info(wiphy_dev(radio->wdev.wiphy),
++		 "WLAN halted for a firmware restart; phy kept (%s)\n",
++		 radio->netdev->name);
++}
++
++/*
++ * 固件重新下载完成后，把同一次生命周期之外的状态清干净，继续用原来的 phy。
++ * 只清"这一次固件寿命"里的东西（连接/扫描/序列号/省电下发记录），
++ * 不清 phy 侧的（wiphy/netdev/band/信道/速率/工作队列/锁）。
++ * MAC 地址保留 netdev 上那个（mac_override 派生出来的），不能被固件上报覆盖。
++ */
++void mt6797_wifi_radio_resume(struct mt6797_wifi_radio *radio,
++			      const struct mt6797_wifi_capability *capability)
++{
++	unsigned long flags;
++	u8 mac[ETH_ALEN];
++
++	ether_addr_copy(mac, radio->netdev->dev_addr);
++
++	spin_lock_irqsave(&radio->lock, flags);
++	radio->halted = false;
++	radio->stopping = false;
++	radio->abort_scan = false;
++	radio->armed = false;
++	radio->scan_on_link = false;
++	radio->scan_error = 0;
++	radio->suspended = false;
++	radio->wake_guard = false;
++	radio->wake_jiffies = 0;
++	radio->request = NULL;
++	radio->connection = NULL;
++	radio->scan_sequence = 0;
++	radio->channel_token = 0;
++	radio->management_pid = 0;
++	radio->mgmt_cookie = 0;
++	reinit_completion(&radio->scan_done);
++	spin_unlock_irqrestore(&radio->lock, flags);
++
++	radio->command_sequence = 2; /* Capability=1, basic configuration=2. */
++	radio->ps_sent_profile = 0;
++	radio->ps_sent_generation = 0;
++	radio->cqm_below = false;
++	radio->tx_diag.lifetime_start_ns = ktime_get_ns();
++	radio->capability = *capability;
++	ether_addr_copy(radio->capability.mac_address, mac);
++
++	dev_info(wiphy_dev(radio->wdev.wiphy),
++		 "WLAN resumed on the kept phy (%s, %pM)\n",
++		 radio->netdev->name, mac);
++}
++
+ struct mt6797_wifi_radio *mt6797_wifi_radio_register(struct device *dev,
+ 	struct mt6797_wifi_hif_irq *irq,
+ 	struct mt6797_wifi_runtime_config *config,
+diff --git a/drivers/net/wireless/mediatek/mt6797/radio.h b/drivers/net/wireless/mediatek/mt6797/radio.h
+index 5bf291eb5..e7aab20ef 100644
+--- a/drivers/net/wireless/mediatek/mt6797/radio.h
++++ b/drivers/net/wireless/mediatek/mt6797/radio.h
+@@ -11,6 +11,10 @@ struct mt6797_wifi_radio *mt6797_wifi_radio_register(struct device *dev,
+ 	struct mt6797_wifi_runtime_config *config,
+ 	const struct mt6797_wifi_capability *capability);
+ void mt6797_wifi_radio_unregister(struct mt6797_wifi_radio *radio);
++/* 固件重下时保留 phy：halt 关掉数据面，resume 在同一块 phy 上重新开始。 */
++void mt6797_wifi_radio_halt(struct mt6797_wifi_radio *radio);
++void mt6797_wifi_radio_resume(struct mt6797_wifi_radio *radio,
++			      const struct mt6797_wifi_capability *capability);
+ void mt6797_wifi_radio_suspend_prepare(struct mt6797_wifi_radio *radio);
+ void mt6797_wifi_radio_resume_done(struct mt6797_wifi_radio *radio);
+ #endif
+-- 
+2.56.0
+

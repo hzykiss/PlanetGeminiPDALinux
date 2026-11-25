@@ -1,0 +1,128 @@
+#!/bin/sh
+# 把电量计的"计数电量"跨一次短时间关机保留下来（移植自 ixoo/gemini-pda-mainline 0858 的
+# 配套用户态做法，内核侧由相应补丁提供 counted_charge_uah 属性）。
+#
+#   gemini-fg-keep save     把当前 counted_charge_uah 和当前时间写进 /var/lib/gemini/fg-keep
+#   gemini-fg-keep restore  开机后把它写回去（短时间内关机时上电 OCV 还没"松弛"，
+#                           光看电压会把 50 % 读成 18 %）
+#   gemini-fg-keep status   只看：属性在不在、文件里存了什么、现在还差多少
+#
+# 为什么需要：这颗电芯的 OCV 曲线在 3.74–3.87 V 之间几乎是平的（约 4 mV 一格），
+# 带载关机再过一分钟后上电，3.736 V 会被算成 18 %，而上一次开机 3.863 V 是 51 %。
+#
+# 两道保护在内核里（写不进去只会返回错误，不会乱改）：
+#   - 插着充电器时拒绝（-EBUSY）：那时 OCV 本来就不可用，充过电的话存的值也是旧的；
+#   - 上电 OCV 比写入值高出一个满充的 10 % 以上时拒绝（-ESTALE）。
+# 我们这边再加一道：关机时间戳离现在太远（默认 > 6 h）、或时钟明显不对（没有 RTC
+# 备用电池，冷启动可能差几个月），就不恢复 —— 宁可让驱动按 OCV 自己算。
+set -u
+
+CONF=${GEMINI_FG_KEEP_CONF:-/etc/gemini/fg-keep.conf}
+SAVE=${GEMINI_FG_KEEP_FILE:-/var/lib/gemini/fg-keep}
+LOG_TAG=gemini-fg-keep
+MAX_AGE=21600          # 只在这个秒数以内才恢复（6 h）
+DRY=0
+
+log() { logger -t "$LOG_TAG" -- "$*" 2>/dev/null || true; printf '%s\n' "$*"; }
+
+[ -r "$CONF" ] && . "$CONF"
+
+attr_path() {
+	local f
+	for f in /sys/class/power_supply/battery/device/counted_charge_uah \
+		 /sys/class/power_supply/mt6351-fgadc/device/counted_charge_uah \
+		 /sys/devices/platform/*/*/counted_charge_uah; do
+		[ -w "$f" ] && { printf '%s\n' "$f"; return 0; }
+	done
+	return 1
+}
+
+do_save() {
+	local a v
+	a=$(attr_path) || { [ "$DRY" = 1 ] || log "没有 counted_charge_uah（内核没这个补丁？），不保存"; return 0; }
+	v=$(cat "$a" 2>/dev/null) || return 0
+	case "$v" in ''|*[!0-9]*) return 0 ;; esac
+	mkdir -p "$(dirname "$SAVE")"
+	printf '%s %s\n' "$v" "$(date +%s)" > "$SAVE.tmp" && mv -f "$SAVE.tmp" "$SAVE"
+	[ "$DRY" = 1 ] && log "[dry] 保存 counted=${v} uAh"
+	return 0
+}
+
+do_restore() {
+	local a uah ts now age rc
+	a=$(attr_path) || { log "没有 counted_charge_uah 属性，跳过恢复（旧内核/驱动）"; return 0; }
+	[ -r "$SAVE" ] || return 0
+	read -r uah ts < "$SAVE" || return 0
+	case "${uah:-x}" in ''|*[!0-9]*) return 0 ;; esac
+	case "${ts:-x}" in ''|*[!0-9]*) return 0 ;; esac
+	now=$(date +%s)
+	# 没有 RTC 备用电池：冷启动后时钟可能落后几个月，那时时间差毫无意义。
+	if [ "$now" -lt 1600000000 ]; then
+		log "时钟明显不对（$(date -Is 2>/dev/null)），跳过恢复"
+		return 0
+	fi
+	age=$((now - ts))
+	if [ "$age" -lt 0 ]; then
+		log "保存的时间戳在未来（${age}s），时钟不可信，跳过恢复"
+		return 0
+	fi
+	if [ "$age" -gt "$MAX_AGE" ]; then
+		log "关机 ${age}s（>${MAX_AGE}s），不恢复（自放电会让存的值不可信）"
+		return 0
+	fi
+	if [ "$DRY" = 1 ]; then
+		log "[dry] 会把 counted 恢复成 ${uah} uAh（关机 ${age}s）"
+		return 0
+	fi
+	if printf '%s\n' "$uah" > "$a" 2>/dev/null; then
+		log "恢复计数电量 ${uah} uAh（关机 ${age}s）"
+	else
+		rc=$?
+		case "$rc" in
+		16) log "恢复被拒：插着充电器（EBUSY），按 OCV 重新算" ;;
+		117) log "恢复被拒：上电 OCV 比存的值高 10% 以上（ESTALE），关机期间充过电" ;;
+		34) log "恢复被拒：存的值超过满充（ERANGE）" ;;
+		*) log "恢复被拒（rc=${rc}）" ;;
+		esac
+	fi
+	return 0
+}
+
+do_status() {
+	local a v uah ts
+	a=$(attr_path) || a="（无，内核没这个补丁）"
+	v=$(cat "$a" 2>/dev/null || echo '-')
+	if [ -r "$SAVE" ]; then
+		read -r uah ts < "$SAVE" || true
+	else
+		uah='-'; ts='-'
+	fi
+	printf '属性       : %s\n' "$a"
+	printf '当前 counted: %s uAh\n' "$v"
+	printf '保存的值   : %s uAh（时间戳 %s）\n' "$uah" "$ts"
+	if [ "${ts:-x}" != x ] && [ "${ts:-x}" != '-' ] && [ "${ts:-0}" -gt 0 ] 2>/dev/null; then
+		printf '距保存     : %s s（上限 %s s）\n' "$(( $(date +%s) - ts ))" "$MAX_AGE"
+	fi
+	printf 'capacity   : %s%%  电压 %s\n' \
+		"$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo '?')" \
+		"$(cat /sys/class/power_supply/battery/voltage_now 2>/dev/null || echo '?')"
+}
+
+case "${1:-status}" in
+save) do_save ;;
+restore)
+	# 电量计是模块，开机时可能还没 probe 完（counted_charge_uah 还没注册）：
+	# 最多等 15 s，别因为一次时序就把这次保存丢掉。
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		attr_path >/dev/null 2>&1 && break
+		sleep 1
+	done
+	do_restore
+	;;
+status) do_status ;;
+--dry-run) DRY=1; shift || true; case "${1:-restore}" in save) do_save ;; *) do_restore ;; esac ;;
+*)
+	sed -n '2,20p' "$0"
+	exit 2
+	;;
+esac

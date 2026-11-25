@@ -1,7 +1,7 @@
 From 51ab78aa10725efdaa8d4c576912332a34c615e2 Mon Sep 17 00:00:00 2001
 From: hzy <hzy@local>
 Date: Tue, 17 Nov 2026 03:08:35 +0800
-Subject: [PATCH 19/42] =?UTF-8?q?power:=20mt6351-fuel-gauge=20=E4=B8=8A?=
+Subject: [PATCH 19/44] =?UTF-8?q?power:=20mt6351-fuel-gauge=20=E4=B8=8A?=
  =?UTF-8?q?=E7=94=B5=20OCV=20=E9=94=9A=E7=82=B9=EF=BC=880796=EF=BC=89+=20?=
  =?UTF-8?q?=E7=AC=AC=E4=B8=80=E4=B8=AA=20headroom=20=E5=8F=91=E4=BA=8B?=
  =?UTF-8?q?=E4=BB=B6=EF=BC=880795=EF=BC=89+=20VA18=20=E5=BD=92=E8=BF=98?=

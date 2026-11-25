@@ -1,7 +1,7 @@
 From 7b17da5d5bc1cb4ed43cf31979e1acc19422aa45 Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Wed, 18 Nov 2026 12:09:04 +0800
-Subject: [PATCH 31/42] drm/mediatek: dsi: recover a stuck DSI_BUSY instead of
+Subject: [PATCH 31/44] drm/mediatek: dsi: recover a stuck DSI_BUSY instead of
  stalling forever
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

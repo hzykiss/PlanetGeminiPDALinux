@@ -1,7 +1,7 @@
 From f0aae1a6483759e80817fb6c60732d1c81e15c9e Mon Sep 17 00:00:00 2001
 From: gemini <dev@local>
 Date: Mon, 16 Nov 2026 18:16:13 +0800
-Subject: [PATCH 10/42] =?UTF-8?q?arm64:=20=E6=B8=85=E6=8E=89=20mt6797=5Fps?=
+Subject: [PATCH 10/44] =?UTF-8?q?arm64:=20=E6=B8=85=E6=8E=89=20mt6797=5Fps?=
  =?UTF-8?q?ci.c=20=E9=87=8C=E6=AE=8B=E7=95=99=E7=9A=84=E8=AF=8A=E6=96=AD?=
  =?UTF-8?q?=E8=A1=8C?=
 MIME-Version: 1.0

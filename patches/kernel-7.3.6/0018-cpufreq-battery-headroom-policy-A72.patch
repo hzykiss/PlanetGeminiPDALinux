@@ -1,7 +1,7 @@
 From 7ec47735098dc6451b0d004e962215eea10e7c07 Mon Sep 17 00:00:00 2001
 From: hzy <hzy@local>
 Date: Tue, 17 Nov 2026 01:05:32 +0800
-Subject: [PATCH 18/42] =?UTF-8?q?cpufreq/battery-headroom:=20=E6=8C=89?=
+Subject: [PATCH 18/44] =?UTF-8?q?cpufreq/battery-headroom:=20=E6=8C=89?=
  =?UTF-8?q?=E5=BD=93=E5=89=8D=E5=8A=9F=E8=80=97=E6=9C=80=E5=A4=A7=E7=9A=84?=
  =?UTF-8?q?=20policy=20=E9=99=8D=E6=A1=A3=EF=BC=8C=E8=80=8C=E4=B8=8D?=
  =?UTF-8?q?=E6=98=AF=E6=AD=BB=E7=A0=8D=20A72?=

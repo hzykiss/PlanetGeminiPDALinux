@@ -1,7 +1,7 @@
 From ce12bf9f6c67233ac561d3f36c32bd3738eb351a Mon Sep 17 00:00:00 2001
 From: hzy <hzy@localhost>
 Date: Thu, 19 Nov 2026 18:54:29 +0800
-Subject: [PATCH 40/42] cpufreq: battery-headroom: stop polling across system
+Subject: [PATCH 40/44] cpufreq: battery-headroom: stop polling across system
  suspend
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

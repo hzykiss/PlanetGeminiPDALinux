@@ -1,7 +1,7 @@
 From 939dc50e45b03c2bd703b6b30a62078190d2a6d4 Mon Sep 17 00:00:00 2001
 From: hzy <hzy@localhost>
 Date: Thu, 19 Nov 2026 20:41:38 +0800
-Subject: [PATCH 41/42] wifi: mt6797: read the WCIR readiness bit, and
+Subject: [PATCH 41/44] wifi: mt6797: read the WCIR readiness bit, and
  optionally verify it after resume
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

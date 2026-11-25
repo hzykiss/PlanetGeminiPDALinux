@@ -1,0 +1,16 @@
+[Unit]
+Description=Gemini：关机/重启前保存电量计的计数电量
+Documentation=file:/usr/local/bin/gemini-fg-keep
+ConditionPathExists=!/etc/gemini/no-fg-keep
+# 必须赶在真正的 shutdown 之前跑（此时 /var 仍然可写）。
+# WantedBy=shutdown.target：只在关机/重启时被拉起，开机不跑（开机跑会把刚恢复的
+# 计数电量当成"关机前的值"再存一遍，时间戳就不再是真正的关机时刻）。
+DefaultDependencies=no
+Before=shutdown.target umount.target
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/bin/gemini-fg-keep save
+
+[Install]
+WantedBy=shutdown.target

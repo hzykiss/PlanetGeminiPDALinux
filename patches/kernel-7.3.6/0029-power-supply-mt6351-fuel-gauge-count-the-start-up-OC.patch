@@ -1,7 +1,7 @@
 From 0bf16659742905fa560e5b3253368b31297d5a08 Mon Sep 17 00:00:00 2001
 From: gemini <gemini@local>
 Date: Wed, 18 Nov 2026 10:38:42 +0800
-Subject: [PATCH 29/42] =?UTF-8?q?power:=20supply:=20mt6351-fuel-gauge:=20c?=
+Subject: [PATCH 29/44] =?UTF-8?q?power:=20supply:=20mt6351-fuel-gauge:=20c?=
  =?UTF-8?q?ount=20the=20start-up=20OCV=20for=20learning=20(=E4=B8=8A?=
  =?UTF-8?q?=E6=B8=B8=200823)?=
 MIME-Version: 1.0
