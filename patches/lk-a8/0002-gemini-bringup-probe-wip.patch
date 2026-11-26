@@ -302,6 +302,18 @@ index ea92de3..51dc558 100644
  	boot_linux_from_storage();
  
  fastboot:
+diff --git a/lk/dev/video/mtk_cfb.c b/lk/dev/video/mtk_cfb.c
+index 657fc02..81efab1 100644
+--- a/lk/dev/video/mtk_cfb.c
++++ b/lk/dev/video/mtk_cfb.c
+@@ -35,6 +35,7 @@
+ 
+ #include <string.h>
+ #include <printf.h>
++extern void gemini_beep(int n);	/* EXP-45 */
+ /* ////////////////////////////////macro///////////////////////////////////////////////////////////////// */
+ /* COLOR Format */
+ #define FC_5B         (CS_FG_COL >> 3)
 diff --git a/lk/kernel/main.c b/lk/kernel/main.c
 index 763c620..eef7696 100644
 --- a/lk/kernel/main.c
@@ -315,10 +327,10 @@ index 763c620..eef7696 100644
  	boot_time = get_timer(0);
  #endif
 diff --git a/lk/platform/mt6797/disp_lcm.c b/lk/platform/mt6797/disp_lcm.c
-index 2a6ad14..fd9fc4a 100644
+index 2a6ad14..09a8a04 100644
 --- a/lk/platform/mt6797/disp_lcm.c
 +++ b/lk/platform/mt6797/disp_lcm.c
-@@ -836,9 +836,12 @@ void load_lcm_resources_from_DT(LCM_DRIVER *lcm_drv)
+@@ -836,6 +836,8 @@ void load_lcm_resources_from_DT(LCM_DRIVER *lcm_drv)
  #endif
  
  // if lcm handle already probed, should return lcm handle directly
@@ -327,37 +339,17 @@ index 2a6ad14..fd9fc4a 100644
  disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
  {
  	DISPFUNC();
-+	gemini_beep(1);		/* EXP-38 #31a: 进入 disp_lcm_probe */
- 
- 	int ret = 0;
- 	bool isLCMFound = false;
-@@ -884,6 +887,7 @@ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
- 					DISPMSG("we will check lcm: %s\n", lcm_drv->name);
- 					if (lcm_id == LCM_INTERFACE_NOTDEFINED ||(lcm_id != LCM_INTERFACE_NOTDEFINED && plcm->lcm_if_id == lcm_id)) {
- 						handle = _display_interface_path_init(plcm);
-+						gemini_beep(1);		/* EXP-38 #31b: DSI path init 之后 */
- 						if (handle == NULL) {
+@@ -888,6 +890,10 @@ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
  							DISPERR("_display_interface_path_init returns NULL\n");
  							goto FAIL;
-@@ -892,8 +896,10 @@ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
+ 						}
++#ifndef GEMINI_LK_NO_DISPLAY
++					/* EXP-57: 周期 ~65s = DSI path init 完成，崩在 init_power/compare_id；~24s = 崩在 path init */
++					gemini_hang_long();
++#endif
+ 
  						if (lcm_drv->init_power) {
  							lcm_drv->init_power();
- 						}
-+						gemini_beep(1);		/* EXP-38 #31c: lcm init_power 之后 */
- 
- 						if (lcm_drv->compare_id != NULL) {
-+							gemini_beep(1);	/* EXP-38 #31d: compare_id 之前 */
- 							if (lcm_drv->compare_id() != 0) {
- 								isLCMFound = true;
- 								_display_interface_path_deinit(handle);
-@@ -954,6 +960,7 @@ disp_lcm_handle* disp_lcm_probe(char* plcm_name, LCM_INTERFACE_ID lcm_id)
- #endif
- 
- 	_dump_lcm_info(plcm);
-+	gemini_beep(1);		/* EXP-38 #31e: disp_lcm_probe 成功返回 */
- 	return plcm;
- 
- FAIL:
 diff --git a/lk/platform/mt6797/include/platform/mt_irq.h b/lk/platform/mt6797/include/platform/mt_irq.h
 index 21a9255..0b0cf98 100644
 --- a/lk/platform/mt6797/include/platform/mt_irq.h
@@ -416,8 +408,52 @@ index bbb14a1..e6b7fdd 100644
 +	return (1u << cpu);
 +}
 +
+diff --git a/lk/platform/mt6797/mt_disp_drv.c b/lk/platform/mt6797/mt_disp_drv.c
+index 045141b..7b5d23f 100644
+--- a/lk/platform/mt6797/mt_disp_drv.c
++++ b/lk/platform/mt6797/mt_disp_drv.c
+@@ -4,6 +4,7 @@
+ 
+ 
+ #include <string.h>
++extern void gemini_hang_long(void);	/* EXP-50 */
+ #include <stdlib.h>
+ #include <video_fb.h>
+ #include <libfdt.h>
+@@ -252,7 +253,11 @@ void mt_disp_init(void *lcdbase)
+ 
+ 	dprintf(0,"fb_va: 0x%08x, fb_pa: 0x%08x, fb_pa_k: 0x%llx\n", fb_addr, fb_addr_pa, fb_addr_pa_k);
+ 
+-	fb_size = ALIGN_TO(CFG_DISPLAY_WIDTH, MTK_FB_ALIGNMENT) * ALIGN_TO(CFG_DISPLAY_HEIGHT, MTK_FB_ALIGNMENT) * CFG_DISPLAY_BPP / 8;
++	/* EXP-53: 关键修复 —— CFG_DISPLAY_* 是 DISP_GetScreenWidth()/Height()/Bpp() 宏调用，
++	 * 在这里（primary_display_init() 之前）求值会让 pgc->plcm==NULL 走 disp_lcm_probe()
++	 * 的早期路径（没有 dpmgr_init / 没有 path），直接把 LK 挂死。
++	 * 面板固定 2160x1080x32bpp，用常量即可。 */
++	fb_size = ALIGN_TO(2160, MTK_FB_ALIGNMENT) * ALIGN_TO(1080, MTK_FB_ALIGNMENT) * 32 / 8;
+ 	// pa;
+ 	boot_mode_addr = ((UINT32)fb_addr_pa + fb_size);
+ 	logo_db_addr_pa = (void *)((UINT32) SCRATCH_ADDR + SCRATCH_SIZE);
+@@ -503,14 +508,14 @@ void *video_hw_init (void)
+ {
+ 	static GraphicDevice s_mt65xx_gd;
+ 
++
+ 	memset(&s_mt65xx_gd, 0, sizeof(GraphicDevice));
+ 
+ 	s_mt65xx_gd.frameAdrs  = (UINT32)fb_addr+fb_size;
+-	s_mt65xx_gd.winSizeX   = CFG_DISPLAY_WIDTH;
+-	s_mt65xx_gd.winSizeY   = CFG_DISPLAY_HEIGHT;
++	s_mt65xx_gd.winSizeX   = 2160;	/* EXP-50: 绕过 DISP_GetScreenWidth() */
++	s_mt65xx_gd.winSizeY   = 1080;	/* EXP-50: 绕过 DISP_GetScreenHeight() */
+ 	s_mt65xx_gd.gdfIndex   = CFB_X888RGB_32BIT;
+-	dprintf(0, "s_mt65xx_gd.gdfIndex=%d", s_mt65xx_gd.gdfIndex);
+-	s_mt65xx_gd.gdfBytesPP = CFG_DISPLAY_BPP / 8;
++	s_mt65xx_gd.gdfBytesPP = 4;	/* EXP-50: 绕过 DISP_GetScreenBpp() */
+ 	s_mt65xx_gd.memSize    = s_mt65xx_gd.winSizeX * s_mt65xx_gd.winSizeY * s_mt65xx_gd.gdfBytesPP;
+ 
+ 	return &s_mt65xx_gd;
 diff --git a/lk/platform/mt6797/platform.c b/lk/platform/mt6797/platform.c
-index cef5028..4d71f9b 100755
+index cef5028..d488ce4 100755
 --- a/lk/platform/mt6797/platform.c
 +++ b/lk/platform/mt6797/platform.c
 @@ -425,6 +425,32 @@ void platform_init_mmu(void)
@@ -544,37 +580,46 @@ index cef5028..4d71f9b 100755
  #if 0
  	g_fb_base = memory_size() - g_fb_size + DRAM_PHY_ADDR;
  #else
-@@ -701,14 +769,28 @@ void platform_init(void)
+@@ -694,21 +762,36 @@ void platform_init(void)
+ #endif
+ 
+ 	if (!g_fb_base) {
+-		/* ERROR */
+ 	}
+ #endif
+ 
  	dprintf(CRITICAL, "FB base = 0x%x, FB size = 0x%x (%d)\n", g_fb_base, g_fb_size, g_fb_size);
  
  #ifndef MACH_FPGA_NO_DISPLAY
++#ifndef GEMINI_LK_NO_DISPLAY	/* --exp37: 整个 LK 显示/fbcon 链由内核负责（见 docs/LK-A8-PORT-CN.md） */
 +	/* EXP-38: 恢复显示初始化，用 beep 定位 disp_lcm_probe 内部崩点 */
-+	gemini_beep(1);		/* EXP-38 #30a: mt_disp_init 之前 */
  	mt_disp_init((void *)g_fb_base);
 -	/* show black picture fisrtly in case of  backlight is on before nothing is drawed*/
-+	gemini_beep(1);		/* EXP-38 #30b: mt_disp_init 完成 */
  	mt_disp_fill_rect(0, 0, CFG_DISPLAY_WIDTH, CFG_DISPLAY_HEIGHT, 0x0);
  	mt_disp_update(0, 0, CFG_DISPLAY_WIDTH, CFG_DISPLAY_HEIGHT);
-+	gemini_beep(1);		/* EXP-38 #30c: mt_disp_update 完成 */
 +
-+	/* EXP-41: 打开 LCD 背光（之前 EXP-27 把背光块也跳过了，屏幕全黑看不到任何东西） */
++#if 0	/* EXP-44: 单独判定 drv_video_init，先关掉背光（它自己是 suspect） */
 +	mt65xx_backlight_on();
-+	gemini_beep(1);		/* EXP-41 #30c2: 背光已开 */
++#endif
  #ifdef LK_PROFILING
  	dprintf(CRITICAL, "[PROFILE] ------- disp init takes %d ms -------- \n", (int)get_timer(time_disp_init));
  #endif
 +	/* EXP-39: 恢复 fbcon 初始化（sw_env 的 video_printf 依赖它） */
  	drv_video_init();
-+	gemini_beep(1);		/* EXP-39 #30d: drv_video_init 完成（fbcon 可用） */
-+	/* EXP-40: 屏幕判据 ---- 显示一行文字并停留 3 秒，用户看屏幕即可 */
-+	video_printf("GEMINI LK: fbcon OK (EXP-43)\n");
++
++	/* EXP-48: 只画字，先不开背光（EXP-47 崩在 backlight 之前的嫌疑） */
++	/* mt65xx_backlight_on(); */
++	video_printf("GEMINI LK: display OK (EXP-48)\n");
++	video_printf("fbcon %dx%d, rot=%s\n", video_get_rows(), video_get_colums(),
++		     MTK_LCM_PHYSICAL_ROTATION);
 +	mt_disp_update(0, 0, CFG_DISPLAY_WIDTH, CFG_DISPLAY_HEIGHT);
-+	gemini_beep(1);		/* EXP-40 #30e: video_printf 完成 */
-+	gemini_hang_long();	/* EXP-43: 到这里就挂 63s 让 SPFT 端测出长周期 */
++	gemini_beep(2);		/* EXP-47: 2 声响 = 显示链路全部走通（含 backlight） */
++	mdelay(3000);		/* 停留 3 秒；beep 内部已 mtk_wdt_restart，10s 看门狗安全 */
++#endif	/* !GEMINI_LK_NO_DISPLAY */
  #endif
  
  	/*for kpd pmic mode setting*/
-@@ -718,7 +800,9 @@ void platform_init(void)
+@@ -718,7 +801,9 @@ void platform_init(void)
  #ifdef LK_PROFILING
  	time_boot_mode = get_timer(0);
  #endif
@@ -584,7 +629,7 @@ index cef5028..4d71f9b 100755
  #ifdef CFG_DTB_EARLY_LOADER_SUPPORT
  	/* reload dtb when boot mode = recovery */
  	if ((g_boot_mode == RECOVERY_BOOT) && (bldr_load_dtb("recovery") < 0))
-@@ -732,7 +816,9 @@ void platform_init(void)
+@@ -732,7 +817,9 @@ void platform_init(void)
  #ifdef LK_PROFILING
  	time_load_logo = get_timer(0);
  #endif
@@ -594,7 +639,7 @@ index cef5028..4d71f9b 100755
  #ifdef LK_PROFILING
  	dprintf(CRITICAL, "[PROFILE] ------- load_logo takes %d ms -------- \n", (int)get_timer(time_load_logo));
  #endif
-@@ -743,6 +829,7 @@ void platform_init(void)
+@@ -743,6 +830,7 @@ void platform_init(void)
  	time_security_init = get_timer(0);
  #endif
  
@@ -602,7 +647,7 @@ index cef5028..4d71f9b 100755
  	/* initialize security library */
  	sec_func_init(pl_start_addr);
  
-@@ -764,8 +851,6 @@ void platform_init(void)
+@@ -764,8 +852,6 @@ void platform_init(void)
  		dprintf(CRITICAL,"<ASSERT> %s:line %d\n",__FILE__,__LINE__);
  		while (1);
  	}
@@ -611,7 +656,7 @@ index cef5028..4d71f9b 100755
  #endif
  #endif
  
-@@ -799,14 +884,19 @@ void platform_init(void)
+@@ -799,14 +885,19 @@ void platform_init(void)
  #ifdef LK_PROFILING
  	time_bat_init = get_timer(0);
  #endif
@@ -631,7 +676,7 @@ index cef5028..4d71f9b 100755
  #ifndef CFG_POWER_CHARGING
  #ifdef LK_PROFILING
  	time_RTC_boot_Check = get_timer(0);
-@@ -886,6 +976,8 @@ void platform_init(void)
+@@ -886,6 +977,8 @@ void platform_init(void)
  	}
  #endif
  
@@ -640,6 +685,15 @@ index cef5028..4d71f9b 100755
  #ifndef MACH_FPGA
  #ifdef LK_PROFILING
  	time_sw_env = get_timer(0);
+diff --git a/lk/platform/mt6797/primary_display.c b/lk/platform/mt6797/primary_display.c
+index a455106..697cb5d 100644
+--- a/lk/platform/mt6797/primary_display.c
++++ b/lk/platform/mt6797/primary_display.c
+@@ -1,3 +1,4 @@
++extern void gemini_hang_long(void);	/* EXP-55 */
+ #include <video_fb.h>
+ #include <target/board.h>
+ #include <platform/env.h>
 diff --git a/lk/target/k97v1_64_bsp/dct/dct/codegen.dws b/lk/target/k97v1_64_bsp/dct/dct/codegen.dws
 index c3061fc..7f835cf 100755
 --- a/lk/target/k97v1_64_bsp/dct/dct/codegen.dws

@@ -5824,3 +5824,35 @@ WirePlumber/ACP 按自己的 collection 重写 codec 控件 —— 没插耳机�
 - 细节（证据链、探针方法论、下次实验步骤）全在 **`docs/LK-A8-PORT-CN.md`**；
   探针也教会一条纪律：振动计数不可靠（9/12/17/20/21 都误报过），
   停顿结构 + 看门狗周期才是判据。
+
+## 2026-11-26 下午：把 LK 显示崩溃点逼进 `disp_lcm_probe()`
+
+上午那条「`mt_disp_init`/`fill_rect`/`update` 都执行完、死在背光或 fbcon」的结论**是错的**
+—— 它是靠振动计数（8 声）推出来的。下午改用**看门狗周期判据**（客观、不用人数声）重做，
+区间一路收紧到 `disp_lcm_probe()` 内部：
+
+| 探针放在 | preloader 周期 | 结论 |
+| --- | --- | --- |
+| `platform_init()` 第一行（基线） | **65.1 s** | 判据机制可靠 |
+| `mt_disp_update()` 之后 | 23.1 s | 没到 → 显示块里就崩了 |
+| `if (!g_fb_base)` 里 | 23.0 s | `mblock_reserve_ext()` 成功 |
+| `primary_display_init()` 之后 | 23.1 s | 没到 → 崩在它内部 |
+| `dpmgr_init()` 之后 | **65.3 s** | 到了 |
+| `disp_lcm_probe()` 之后 | 23.0 s | 没到 → 崩在 probe 里 |
+| `_display_interface_path_init()` 之后 | **65.2 s** | 到了 |
+
+判据：`gemini_hang_long()`（`mtk_wdt_set_time_out_value(31)` + 忙等）→ 到了就 31 s 超时
+（实测周期 65 s），没到就是 `mtk_wdt_init()` 的 10 s 超时（周期 23 s）。
+
+顺手排除两条：`CFG_DISPLAY_*` 宏在 `primary_display_init()` 之前求值（改常量仍 23 s，
+但作为隐患保留常量版）；背光加上/去掉都一样（根本没执行到）。
+
+**下次从这里开始**：在 `disp_lcm.c` 的 `if (lcm_drv->init_power) { lcm_drv->init_power(); }`
+之后放同一个探针 —— 65 s 就是 `compare_id()` 的问题，23 s 就是 `init_power()` 的问题。
+若是 `compare_id()`，可以先做「单 LCM 变体」（`_lcm_count()==1` 会让 probe 跳过
+path init / init_power / compare_id）来验证后面的 fbcon/背光，再回头修 DSI 读通道。
+
+另外 `--exp37` 改成**编译期开关**（`GEMINI_LK_NO_DISPLAY`，脚本只追加一行 `DEFINES`），
+不再用「逐行注释」那种脆弱的文本手术；产物 358,320 B、头部 `8816 8858 a475 0500`，
+与已验证的 `prebuilt/lk-a8/BOOT-WORKING-lk.img` 同大小同 dsize（字节不同，未实机验证）。
+B 机已刷回原厂 LK（p20 md5 `75652d0f51df0649394c2813bce9c3db`），按用户要求收工。

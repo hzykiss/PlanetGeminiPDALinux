@@ -73,9 +73,15 @@ else
 		"$LK_REPO" "$LK_DIR" || die "clone failed"
 	# 609 MB of vendor boot logos we never use
 	git -C "$LK_DIR" sparse-checkout init --no-cone
-	git -C "$LK_DIR" sparse-checkout set '/*' '!/lk/dev/logo'
+	# 609 MB of vendor boot logos we never build, but 0001 patch rewrites
+	# lk/dev/logo/rules.mk so that one file must stay.
+	git -C "$LK_DIR" sparse-checkout set --no-cone '/*' '!/lk/dev/logo/*' '/lk/dev/logo/rules.mk'
 	git -C "$LK_DIR" checkout -q || die "checkout failed"
 fi
+
+# keep the same sparse layout on re-runs (older checkouts excluded the whole dir)
+git -C "$LK_DIR" sparse-checkout set --no-cone '/*' '!/lk/dev/logo/*' '/lk/dev/logo/rules.mk' 2>/dev/null ||
+	true
 
 log "applying patches from $PATCH_DIR"
 for p in "$PATCH_DIR"/*.patch; do
@@ -104,37 +110,15 @@ if [ "$EXP37" = 1 ]; then
 	# The known-bootable variant: keep the LK display code out of the way (the
 	# Linux kernel brings the panel up itself) and drop the probe hang marker.
 	# This reproduces prebuilt/lk-a8/BOOT-WORKING-lk.img (md5 3d65bd624491...).
-	log "--exp37: disabling LK display init (kernel does it) + probe markers"
-	python3 - "$LK_DIR" <<'PY' || die "--exp37 rewrite failed (upstream layout changed?)"
-import re, sys
-root = sys.argv[1]
-p = root + '/lk/platform/mt6797/platform.c'
-s = open(p).read()
-
-# 1) wrap the display init block in #if 0 (it is what kills the boot today)
-start = s.index('\tgemini_beep(1);\t\t/* EXP-38 #30a')
-end = s.index('#endif\n', s.index('gemini_hang_long();', start)) + len('#endif\n')
-block = '#if 0\t/* --exp37: LK 显示初始化会让启动卡死；内核自己初始化面板 */\n' + s[start:end] + '#endif\n'
-s = s[:start] + block + s[end:]
-
-# 2) and the fbcon init next to it
-s = s.replace('\t/* EXP-39: 恢复 fbcon 初始化（sw_env 的 video_printf 依赖它） */\n\tdrv_video_init();',
-              '#if 0\t/* --exp37 */\n\tdrv_video_init();\n#endif', 1)
-
-# 3) boot_linux_fdt(): skip target_atag_videolfb (needs the display globals)
-mt = root + '/lk/app/mt_boot/mt_boot.c'
-t = open(mt).read()
-if 'target_atag_videolfb' in t:
-    t = t.replace('\tgemini_beep(1);\t\t/* EXP-37 #20d2', '\t/* --exp37: videolfb 需要显示初始化 */\n#if 0\n\ttarget_atag_videolfb', 1)
-    # close the #if 0 right after that call's statement
-    i = t.index('#if 0\n\ttarget_atag_videolfb')
-    j = t.index('\n', t.index('target_atag_videolfb(', i)) + 1
-    # also drop the now-dangling marker comment line that followed
-    t = t[:j] + '#endif\n' + t[j:]
-open(mt, 'w').write(t)
-open(p, 'w').write(s)
-print('exp37 rewrite ok')
-PY
+	log "--exp37: GEMINI_LK_NO_DISPLAY (LK display/fbcon skipped, kernel does it)"
+	# The probe tree keeps the display code (and its probe hang) in place; the
+	# bootable variant just compiles it out via GEMINI_LK_NO_DISPLAY, which
+	# platform/mt6797/platform.c and disp_lcm.c guard on.
+	grep -q GEMINI_LK_NO_DISPLAY "$LK_DIR/lk/project/$TARGET_NAME.mk" ||
+		echo 'DEFINES += GEMINI_LK_NO_DISPLAY' >> "$LK_DIR/lk/project/$TARGET_NAME.mk"
+	log "  project/$TARGET_NAME.mk += DEFINES += GEMINI_LK_NO_DISPLAY"
+	# config.h is regenerated but incremental .o files may predate it -> rebuild clean
+	rm -rf "$LK_DIR/lk/build-$TARGET_NAME"
 fi
 
 log "building with ${TOOLCHAIN_PREFIX}gcc"

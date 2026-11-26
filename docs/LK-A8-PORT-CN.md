@@ -1,8 +1,12 @@
 # Gemini 自编译 LK 走通记录（Android 8 / `k97v1_64_bsp` 线）
 
 > 2026-11-25/26 的工作记录。**核心结论：自编译的 LK 第一次真的启动起来了**
-> （`prebuilt/lk-a8/BOOT-WORKING-lk.img`）。目前只剩「LK 自带的显示/背光初始化会卡死」
+> （`prebuilt/lk-a8/BOOT-WORKING-lk.img`）。目前只剩「LK 自带的显示初始化会卡死」
 > 这一件没解决；关掉它就能正常启动 Linux。
+>
+> **最新进展（2026-11-26 下午）**：用看门狗周期判据把崩溃点从"显示块"逼到
+> `disp_lcm_probe()` 内部 —— `dpmgr_init()` ✔、`_display_interface_path_init()` ✔，
+> 还剩 `init_power()` / `compare_id()` 两句没测。详见 §5.2 与 §5.5。
 
 这篇文档和 `docs/LK-CN.md` 是两套线：
 
@@ -45,10 +49,25 @@
 ## 2. 怎么编译（可复现）
 
 ```bash
-make lk-a8                 # == ./scripts/91-build-gemini-lk-a8.sh   -> out-gemini/lk-a8.img
-./scripts/91-build-gemini-lk-a8.sh --exp37   # 已知能启动的变体     -> out-gemini/lk-a8-exp37.img
+make lk-a8                 # == ./scripts/91-build-gemini-lk-a8.sh   -> out-gemini/lk-a8.img（探针树）
+./scripts/91-build-gemini-lk-a8.sh --exp37   # 可启动变体            -> out-gemini/lk-a8-exp37.img
 ./scripts/91-build-gemini-lk-a8.sh --flash 192.168.88.184
 ```
+
+`--exp37` 的机制（2026-11-26 改成**编译期开关**，不再靠文本手术）：
+
+- `patches/lk-a8/0002-…patch` 里把整条 LK 显示链（`mt_disp_init` / `fill_rect` /
+  `mt_disp_update` / `drv_video_init` / `video_printf` / 背光 / 探针 `gemini_hang_long()`）
+  用 `#ifndef GEMINI_LK_NO_DISPLAY` 包住；
+- `--exp37` 只是在 `project/k97v1_64_bsp.mk` 末尾追加一行
+  `DEFINES += GEMINI_LK_NO_DISPLAY`，然后**删掉 `build-k97v1_64_bsp/` 强制重编**
+  （config.h 变了但增量 .o 不一定重编，这个坑踩过）。
+
+产物 `out-gemini/lk-a8-exp37.img` = **358,320 B**，头部 `8816 8858 a475 0500`，
+与已验证启动的 `prebuilt/lk-a8/BOOT-WORKING-lk.img` 大小/dsize 完全一致
+（字节不完全相同，因为这次的旁路是宏而不是手改 `#if 0`；
+**这一版用宏复现的产物还没实机刷过**，下次刷之前先做好准备：
+要么直接刷 `prebuilt/BOOT-WORKING-lk.img`，要么用 4.2 的周期判据先确认）。
 
 脚本自己处理四件在原仓库里做不了的事（全部在 `patches/lk-a8/0001-build-with-modern-gcc.patch`）：
 
@@ -156,43 +175,109 @@ sha256 `7ee2a888c0b6936309b189050e0512953ea8fe57c193a5fc4825bfd42dcb98e4`，
 
 ---
 
-## 5. 现在卡在哪：LK 的显示/背光（EXP-38 … EXP-43）
+## 5. 现在卡在哪：LK 的显示初始化（EXP-38 … EXP-57）
 
 目标：让 LK 能画字（启动菜单要 `video_printf` → 需要 `drv_video_init()` 的 fbcon + 背光）。
 
-把第 3 节里的显示旁路去掉（`mt_disp_init` + `fill_rect` + `update` + 背光 + `drv_video_init`
-+ `video_printf`），在关键点撒标记，实测结果（B 机，面板 NT36672E）：
+### 5.1 先说结论：之前"显示链已经全过"的判读是错的
 
-| 实验 | 内容 | 结果 |
-| --- | --- | --- |
-| EXP-38 | 恢复 `mt_disp_init()`+`fill_rect`+`update`，在 `disp_lcm.c` 里 5 个标记 | 8 声；`#30a/#31a/#31b/#31c/#31d`（进 probe → DSI path 初始化 → `init_power()` → `compare_id()` 之前）都过，`compare_id` 后面有停顿 |
-| EXP-39 | 加 `drv_video_init()` + 标记 `#30d` | 仍 8 声 → `#30d` 没响 |
-| EXP-40 | 加 `video_printf("…OK")` + `mt_disp_update` + `#30e` | 仍 8 声，屏幕无字 |
-| EXP-41 | 加 `mt65xx_backlight_on()` + `#30c2` | 仍 8 声，**无背光无字** |
-| EXP-42 | 在 `#30c` 后放"振动常开"终端标记 | 仍 8 声，"长振"听不出来 → 该通道不可用（见 4.1） |
-| EXP-43 | 整条显示链跑完 + `gemini_hang_long()`（WDT 63 s） | preloader 周期 **仍是 29 s**（19/48/77/106/136 s）→ 没到链尾 |
+EXP-38…42 是靠**振动计数**下的判断（"8 声 = `mt_disp_init`/`fill_rect`/`update` 都执行完"）。
+2026-11-26 下午改用**看门狗周期判据**（§4.2，客观、不用人数声）重做了一遍，
+结论完全相反：**`mt_disp_init()` 里的 `disp_lcm_probe()` 就崩了**，
+`fill_rect`/`update`/`drv_video_init`/`video_printf`/背光从来没有被执行到。
 
-**读法**：8 声 = `#30a` + `#31a..31e`（5 个）+ `#30b` + `#30c`，即
-`mt_disp_init()`（含 `disp_lcm_probe` → `init_power` → `compare_id` → 返回）
-和 `mt_disp_fill_rect()` / `mt_disp_update()` **都执行完了**；
-EXP-43 的客观周期又说明**死在这之后**。所以现在的怀疑顺序是：
+### 5.2 客观判据下的逐层结果（B 机，面板 NT36672E）
 
-1. **`mt65xx_backlight_on()`**（`mt_leds.c:464` → `get_cust_led_default_level()` →
-   `mt65xx_leds_brightness_set(MT65XX_LED_TYPE_LCD, level)` →
-   `MT65XX_LED_MODE_CUST_BLS_PWM` → `disp_bls_set_backlight()` →
-   `disp_pwm_init()` → `ddp_enable_module_clock(DISP_MODULE_PWM0)` + 写 PWM 寄存器）。
-   这颗板子的 `lcd-backlight` 就是 `led_mode 5`（BLS PWM）。
-2. 其次才是 `drv_video_init()`（纯内存 + `video_hw_init()`，理论上不该挂）。
+判据：`gemini_hang_long()` 放在被测点之后，主机 0.3 s 轮询 `lsusb` 的 `0e8d:2000` 间隔。
+**≈65 s = 到达该点**（31 s 看门狗生效）；**≈23 s = 没到**（`mtk_wdt_init()` 的 10 s 超时先到）。
 
-**下一次的第一件事**（不要凭猜）：把背光那两行去掉、只留 `drv_video_init()`，
-在它后面放 `gemini_hang_long()`，用 4.2 的周期判据量一次 —— 一次实验就能把
-"背光 vs fbcon" 分开。如果 fbcon 能过，再单独查 BLS PWM（`ddp_pwm.c` 里
-`get_cust_led_list()` 用的是静态默认表而不是 DTS 表，也要看一眼）。
+| 实验 | 探针位置 | 周期 | 结论 |
+| --- | --- | --- | --- |
+| EXP-49 | `platform_init()` 第一行（已知可达，做基线） | **65.1 s** | 探针机制本身可靠 |
+| EXP-51 | `mt_disp_update()` 之后 | 23.1 s | **没到** → 显示块内崩 |
+| EXP-52 | `if (!g_fb_base)` 空块里 | 23.0 s | `mblock_reserve_ext()` 成功、`g_fb_base != 0` |
+| EXP-54 | `primary_display_init(NULL)` 之后 | 23.1 s | **没到** → 崩在它内部 |
+| EXP-55 | `dpmgr_init()` 之后 | **65.3 s** | `dpmgr_init()` 完成 |
+| EXP-56 | `disp_lcm_probe()` 之后 | 23.0 s | **没到** → 崩在 `disp_lcm_probe()` 内 |
+| EXP-57 | `_display_interface_path_init()` 之后 | **65.2 s** | DSI path init 完成 |
 
-> 另外：`disp_lcm_probe()` 在 `_lcm_count() > 1` 且 `plcm_name == NULL` 时会走
-> `compare_id()` 逐个探测（LKB 里两个面板驱动都在）。B 机的面板是 **NT36672E**
-> （内核日志 `panel-novatek-nt36672e … Gemini LCM`，且 `solomon-ssd20xx 3-0053:
-> board has no SSD2092 LCM`），A 机可能不同批次，**不要只留一个驱动**。
+**当前 frontier = `disp_lcm_probe()` 里 `_display_interface_path_init()` 的下一句**：
+`init_power()`（LCM 电源，PMIC/GPIO）或 `compare_id()`（DSI 读面板 ID）。
+
+`disp_lcm_probe()`（`platform/mt6797/disp_lcm.c:841`）多 LCM 分支的实际顺序：
+
+```c
+if (_lcm_count() == 0) { ... return NULL; }
+else if (_lcm_count() == 1) { lcm_drv = lcm_driver_list[0]; isLCMFound = true; }   // 捷径，跳过下面全部
+else if (plcm_name == NULL) {                       // LK 里永远是 NULL
+    for (i = 0; i < _lcm_count(); i++) {
+        lcm_drv = lcm_driver_list[i];
+        lcm_drv->get_params(&hlcm_param);
+        plcm->lcm_if_id = plcm->params->lcm_if;
+        if (lcm_id == LCM_INTERFACE_NOTDEFINED || plcm->lcm_if_id == lcm_id) {
+            handle = _display_interface_path_init(plcm);      // ← EXP-57 证明这一步 OK
+            if (handle == NULL) { DISPERR(...); goto FAIL; }
+            if (lcm_drv->init_power) lcm_drv->init_power();    // ← 下一个探针放这里之后
+            if (lcm_drv->compare_id != NULL) {
+                if (lcm_drv->compare_id() != 0) { isLCMFound = true; ... break; }
+            }
+            _display_interface_path_deinit(handle);
+        }
+    }
+    if (!isLCMFound) { DISPERR("we have checked all lcm driver, but no lcm found\n"); lcm_drv = lcm_driver_list[0]; }
+}
+```
+
+### 5.3 顺手排除的两条
+
+- **`CFG_DISPLAY_*` 宏的早期求值**（EXP-53）：`mt_disp_init()` 里
+  `fb_size = ALIGN_TO(CFG_DISPLAY_WIDTH, MTK_FB_ALIGNMENT) * …* CFG_DISPLAY_BPP / 8;` 在
+  `primary_display_init(NULL)` **之前**执行，而 `CFG_DISPLAY_WIDTH` 是
+  `DISP_GetScreenWidth()` 的宏（`target/k97v1_64_bsp/include/target/board.h:14-16`），
+  首次调用会走 `pgc->plcm == NULL → disp_lcm_probe()`。改成常量 `2160x1080x32` 后仍然 23.1 s
+  → **不是当前根因**（但仍是隐患，常量版保留着更好）。
+- **背光**（EXP-47/48）：把 `mt65xx_backlight_on()` 加上/去掉都还是 ~25 s 未启动
+  → 背光根本没被执行到，之前对 BLS PWM 的怀疑暂时无法验证。
+
+### 5.4 历史上的振动计数记录（保留，但别再据此下结论）
+
+| 实验 | 内容 | 当时读法 | 现判定 |
+| --- | --- | --- | --- |
+| EXP-38 | 恢复显示块 + `disp_lcm.c` 5 个标记 | "8 声 = 全过" | 不可信（见 5.1） |
+| EXP-39/40 | 加 `drv_video_init()` / `video_printf` | "仍 8 声" | 同上 |
+| EXP-41 | 加 `mt65xx_backlight_on()` | "8 声、无背光无字" | 背光未执行 |
+| EXP-43 | 整链 + `gemini_hang_long()` | 29 s | 与 EXP-51 一致（没到） |
+| EXP-44/45 | 去背光、hang 提前到 `drv_video_init()` 之后；`mtk_cfb.c` 4 个标记 | "8 声" / "4+3 声共 7" | 与实际崩点矛盾 |
+| EXP-46 | `video_hw_init()` 细分标记 + 注释掉 `dprintf(0, "…gdfIndex…")` | 23.8 s | 未到（`video_hw_init` 根本没执行） |
+
+> 振动计数的教训：标记 >12 个、或中途有慢操作（DSI 读、eMMC 读）时绝对数会漂。
+> **同一张镜像上，客观判据和振动计数给出相反结论时，以周期为准。**
+
+### 5.5 下一次的第一件事
+
+在 `platform/mt6797/disp_lcm.c` 的
+
+```c
+if (lcm_drv->init_power) {
+    lcm_drv->init_power();
+}
+```
+
+之后放 `gemini_hang_long()`，量周期：
+
+- **≈65 s** → `init_power()` 完成 → 崩在 `compare_id()`（`dsi_set_cmdq` + `read_reg_v2` 读面板 ID）
+- **≈23 s** → 崩在 `init_power()` 里（LCM 电源：`lcm_pmic` / `lcm_gpio`）
+
+如果确认是被 `compare_id()` 卡住，有两条路：
+
+1. 修 DSI 读通道 —— `_display_interface_path_init()` 只建立了 path，`read_reg_v2` 还需要
+   DSI 控制器处于可读状态（RX 中断/DMA），可以对照内核 `panel-novatek-nt36672e` 的
+   `dsi_rd_nolp` 实现看差什么；
+2. **走 `_lcm_count() == 1` 的捷径**：只有一个 LCM 驱动时 `disp_lcm_probe()` 直接取
+   `lcm_driver_list[0]` 并**完全跳过** `_display_interface_path_init/init_power/compare_id`。
+   B 机面板是 NT36672E（内核日志 `panel-novatek-nt36672e … Gemini LCM: Gemini NT36672 1080x2160 panel`，
+   另有 `solomon-ssd20xx 3-0053: board has no SSD2092 LCM`），所以单驱动在 B 上可行；
+   但 A 机批次未确认，**不要永久只留一个驱动**——可以做成构建开关（单 LCM 变体）。
 
 ---
 
@@ -201,6 +286,9 @@ EXP-43 的客观周期又说明**死在这之后**。所以现在的怀疑顺序
 - B 机（`0x5b3ff93b`，`192.168.88.184` / `10.15.20.83`）在本文档写成时**已刷回原厂 LK**：
   `head -c 8 /dev/mmcblk0p20` = `8816 8858 0893 0600`，整分区 md5
   `75652d0f51df0649394c2813bce9c3db`，`uname -r` 7.3.6-gemini、`running`。
+  （2026-11-26 13:47 复核过同一状态；之后尝试再刷一次 `--exp37` 时 SPFT 握手失败
+  —— 设备当时正常跑着没有 preloader 窗口，`--reboot` 没赶上 —— 之后设备离线，
+  **没有再写进任何字节**，下次上电仍是原厂 LK。）
 - 刷回原厂那份的命令（**默认先用它**）：
   ```bash
   ./scripts/81-spft-flash.sh -p lk ~/p22-backup/lk-p20-b.orig
@@ -221,12 +309,19 @@ EXP-43 的客观周期又说明**死在这之后**。所以现在的怀疑顺序
 
 ## 7. 下次继续的清单
 
-1. **显示二分（1 次实验）**：去掉 `mt65xx_backlight_on()`，`drv_video_init()` 后放
-   `gemini_hang_long()` → 看周期 29 s 还是 70 s。
-2. 如果 fbcon 通过：单独查 BLS/PWM 背光（`ddp_pwm.c`、DTS `led@6` 的 `led_mode 5`、
+1. **当前 frontier（1 次实验）**：`platform/mt6797/disp_lcm.c` 里
+   `if (lcm_drv->init_power) { lcm_drv->init_power(); }` **之后**放 `gemini_hang_long()`，
+   量周期：≈65 s → 崩在 `compare_id()`；≈23 s → 崩在 `init_power()`。细节见 §5.5。
+2. 若确认是 `compare_id()`：先试"单 LCM 变体"（只留 `aeon_nt36672_fhd_dsi_vdo_x600_xinli`，
+   `_lcm_count()==1` 会让 probe 完全跳过 path init / init_power / compare_id）验证
+   后面的 `fill_rect`/`update`/`drv_video_init`/`video_printf` 是否都好；
+   确认之后再回来修 DSI 读通道（这样一条链上每段的成败都能分开判）。
+3. 显示通了以后：单独查 BLS/PWM 背光（`ddp_pwm.c`、DTS `led@6` 的 `led_mode 5`、
    `get_cust_led_list()` vs `get_cust_led_dtsi()`），以及 `mt_disp_update()` 之后
-   DDP 是否真的把 fb 送上了屏（可能要用 1 s 间隔连续改 fb 看屏）。
-3. 显示通了以后，把 Android 7 线里已经写好的菜单/键盘移植过来：
+   DDP 是否真的把 fb 送上了屏（可能要用 1 s 间隔连续改 fb 看屏），
+   还有 `drv_video_init()` 里 fbcon 缓冲区在 `fb_addr + fb_size`（DDP 的 layer 用的是
+   `fb_addr`），要确认 `mt_disp_update()` 能把它送到屏上。
+4. 显示通了以后，把 Android 7 线里已经写好的菜单/键盘移植过来：
    - 菜单：`~/src/gemini-lk-full/lk/app/mt_boot/gemini_menu.c`（9515 B）+
      `patches/lk/0002-gemini-boot-menu.patch` 里的 `mt_boot.c` 改动
      （`g_gemini_boot_part[16]` 选 boot/boot2/boot3）；
@@ -234,10 +329,10 @@ EXP-43 的客观周期又说明**死在这之后**。所以现在的怀疑顺序
      但 `i2c_hw_init()` 是有的，接口照搬即可。**注意**：Android 7 那版的键盘扫描把非活动列
      推挽拉高，同行双键会丢（见 `docs/DESKTOPS-CN.md`「同一行的两个键不能同时按」），
      移植时改成高阻。
-4. `sec_boot_check()` 目前被 `#if 0` 掉。如果以后要恢复 verified boot，
+5. `sec_boot_check()` 目前被 `#if 0` 掉。如果以后要恢复 verified boot，
    必须先让 `platform_init()` 里的 `sec_func_init/seclib_set_oemkey/img_auth_stor` 跑起来，
    否则一定卡；而那两个 `img_auth_stor` 在签名不匹配时会 `dprintf("<ASSERT>")` + `while(1)`。
-5. 这套 a8 线的完整当前状态（含全部探针）在 `~/src/gemini-lk-a8`
+6. 这套 a8 线的完整当前状态（含全部探针）在 `~/src/gemini-lk-a8`
    （`patches/lk-a8/0002-gemini-bringup-probe-wip.patch` 就是它的 diff，
    加上 `0001` 一起 `patch -p1` 到 `gemini-lk-android8` 的新 clone 上即可复现）。
    能启动的那份树在 `~/src/gemini-lk-a8.run1`。
