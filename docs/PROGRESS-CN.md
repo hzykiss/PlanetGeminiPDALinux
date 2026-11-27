@@ -5856,3 +5856,29 @@ path init / init_power / compare_id）来验证后面的 fbcon/背光，再回�
 不再用「逐行注释」那种脆弱的文本手术；产物 358,320 B、头部 `8816 8858 a475 0500`，
 与已验证的 `prebuilt/lk-a8/BOOT-WORKING-lk.img` 同大小同 dsize（字节不同，未实机验证）。
 B 机已刷回原厂 LK（p20 md5 `75652d0f51df0649394c2813bce9c3db`），按用户要求收工。
+
+## 2026-11-27 深夜：FM/GPS 托盘图标从面板消失（合并托盘的三个坑）
+
+用户报「FM 和 GPS 的底部快捷开关没了」。D-Bus 里 `org.kde.StatusNotifierWatcher`
+的 `RegisteredStatusNotifierItems` **列着它们**（`...-<pid>-1_fm/StatusNotifierItem`），
+但面板上什么都不画 —— 三个独立原因，都是 2026-11-25 合并托盘时引入的：
+
+1. **bus name 不合 SNI 规范**：合并时为了区分两个图标拼成
+   `org.kde.StatusNotifierItem-<pid>-1_fm`。watcher 只校验有没有 owner 所以照收，
+   但 systemtray 用正则解析 pid 决定归属，失败就**静默丢弃**。改成 `-<pid>-1` / `-<pid>-2`
+   （`gemini-tray` 给每个模块设 `BUS_ID`）。
+2. **`Gio.bus_get_sync()` 是单例连接**：第二个图标再注册 `/StatusNotifierItem` 抛
+   `An object is already exported for the interface org.kde.StatusNotifierItem at
+   /StatusNotifierItem`，`gemini-tray` 只记 stderr 就跳过 → GPS 图标压根没起来。
+   改用 `Gio.dbus_address_get_for_bus_sync()` + `Gio.DBusConnection.new_for_address_sync()`
+   各开一条真连接（同进程同主循环，省内存不变）。
+3. **`IconName` 空 = 不画**：GNSS 原按 11-07 的"IconName 非空时 Plasma 忽略 IconPixmap"
+   把 IconName 置空只发 pixmap；2026-11-27 复测：**IconName 为空时 Plasma 6.8 完全不画**
+   （连 pixmap 都不用）。改成始终给非空 IconName，pixmap 只作兜底。
+
+实测（B 机）：面板上 FM 文字图标 + 十字准星 GPS 图标都回来了。
+
+**排查干扰项（记一笔，别再上当）**：背光 0 / `card0-DSI-1/dpms` = Off 之后 KWin
+不再出帧，`spectacle` 截到的是**最后一帧**（面板时钟停住不走），很容易误判成
+"合成器冻结"。恢复要 `kscreen-doctor --dpms on` + 写 `brightness=1023`
+（只发 `SimulateUserActivity` 不够）。
