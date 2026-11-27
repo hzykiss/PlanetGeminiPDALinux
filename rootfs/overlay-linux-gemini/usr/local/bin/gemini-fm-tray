@@ -162,6 +162,7 @@ MENU_XML = """
 </node>
 """
 
+BUS_ID = 1        # 由 gemini-tray 覆盖（1/2），保证 name 符合规范
 SNI_PATH = "/StatusNotifierItem"
 MENU_PATH = "/MenuBar"
 
@@ -728,7 +729,7 @@ def setup(bus=None, suffix="", loop=None):
     bus.register_object(MENU_PATH, menu_iface, app.on_menu_call, app.on_menu_get, app.on_menu_getall)
     app.conn = bus
 
-    name = "org.kde.StatusNotifierItem-{}-1{}".format(os.getpid(), suffix)
+    name = "org.kde.StatusNotifierItem-{}-{}".format(os.getpid(), BUS_ID)
     Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
 
     def register():

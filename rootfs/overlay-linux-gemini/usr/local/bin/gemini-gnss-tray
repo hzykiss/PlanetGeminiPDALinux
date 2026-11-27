@@ -111,6 +111,7 @@ MENU_XML = """
 </node>
 """
 
+BUS_ID = 1        # 由 gemini-tray 覆盖（1/2），保证 name 符合规范
 SNI_PATH = "/StatusNotifierItem"
 MENU_PATH = "/MenuBar"
 
@@ -373,8 +374,11 @@ class Gnss(object):
         没有 GdkPixbuf / 图标文件时才退回主题图标名。
         """
         pm = self._icons()
+        # 2026-11-27 实测：IconName 为空时 Plasma 6.8 直接不画这一项
+        # （IconPixmap 被完全忽略），表现出来就是"托盘图标消失"。
+        # 所以 IconName 必须始终非空，pixmap 只作兜底。
         if pm:
-            return "", pm
+            return (ICON_ON if self.active else ICON_OFF), pm
         return (ICON_ON if self.active else ICON_OFF), []
 
     def _sni_prop(self, prop):
@@ -520,7 +524,7 @@ def setup(bus=None, suffix="", loop=None):
     app.sni_conn = bus
     app.menu_conn = bus
 
-    name = "org.kde.StatusNotifierItem-{}-1{}".format(os.getpid(), suffix)
+    name = "org.kde.StatusNotifierItem-{}-{}".format(os.getpid(), BUS_ID)
     Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
 
     # 注册到托盘的 watcher

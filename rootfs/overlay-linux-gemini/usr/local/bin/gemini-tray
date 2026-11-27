@@ -51,6 +51,16 @@ def _load(path, name):
     return mod
 
 
+def _new_bus():
+    """到 session bus 的一条独立连接（不是 Gio 的单例缓存）。"""
+    addr = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+    return Gio.DBusConnection.new_for_address_sync(
+        addr,
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+        None, None)
+
+
 def _plan():
     out = []
     for fname, modname, suffix in MODULES:
@@ -72,14 +82,17 @@ def main(argv=None):
     if not plan:
         return 1
 
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     loop = GLib.MainLoop()
     apps = []
-    for path, modname, suffix in plan:
+    for idx, (path, modname, suffix) in enumerate(plan, 1):
         mod = _load(path, modname)
-        # 同一连接上不能重复注册同一个对象路径，按模块加后缀区分。
-        mod.SNI_PATH = mod.SNI_PATH + suffix
-        mod.MENU_PATH = mod.MENU_PATH + suffix
+        # SNI 规范要求对象固定在 /StatusNotifierItem 与 /MenuBar，且 bus name 是
+        # org.kde.StatusNotifierItem-<pid>-<n>。Gio.bus_get_sync() 返回的是
+        # 单例连接，两个图标在上面注册同一路径会报 "An object is already
+        # exported"，所以每个图标用 new_for_address_sync 各开一条真连接
+        # （仍然是同一个进程、同一个 GLib 主循环，内存收益不变）。
+        bus = _new_bus()
+        mod.BUS_ID = idx
         try:
             apps.append(mod.setup(bus=bus, suffix=suffix, loop=loop))
         except Exception as exc:                     # 一个坏了别拖死另一个
