@@ -20,7 +20,7 @@
 | 系统 | `running`，0 failed units，内核 error/fault 0 条，810 包，/ 用 9.4 G / 57 G |
 | 已通 | 键盘/Esc 电源键、触摸板模拟、Wi-Fi(WMM/HT + CQM 漫游 + **固定 MAC** + **刷完自动连**)、蓝牙、扬声器、**麦克风（`parecord` 实测有声）**、JPEG 硬编解、fgadc、GPU 238/365/442.5 提频、**USB-C host（真 U 盘 sda/exFAT/NTFS）**、RDP、合盖省电、pi/yay/zsh/nerd font |
 | 部分 | GPS（DSP 协议、星历、NMEA→GeoClue、托盘、默认关开关全通；**还缺位置解算**——`0xfe29` 字段要一次开阔天空抓包才能标定） |
-| 未通 | 摄像头（有 DT、没 CSI/ISP 驱动）、蜂窝基带（没有 ccci 驱动）、H.264/HEVC 硬解（没有 VPU 驱动/固件）、DPMS 真息屏 |
+| 已通（有注） | 摄像头（seninf/camsv + hi556，无 ISP）、蜂窝基带（CCCI/MD1，缺 SIM）、H.264/HEVC/VP9 硬解（`mt6797-vdec`；**7.3.6 上回归为 fetch 超时，见 `docs/VIDEO-DECODE-CN.md`**）、内屏损坏（用虚拟输出） |
 | 不投入 | cpuidle / suspend-to-RAM（要 SPM，vendor PSCI 直接挂） |
 | 已知限制 | 全速（12 Mbps）设备经 hub 认不到（MUSB split 不通，直插正常）→ 见第 25 项 |
 
@@ -3045,3 +3045,43 @@ make overlay-push IP=192.168.88.184                     # 推送并重启
 `taskset -cp 8,9`（A72 上线后）+ `renice -n -5` + `ionice`，收尾时把
 "plasmashell 启动 CPU=Ns"写进日志，便于以后 A/B（这台机器 `maxcpus=8` 时 A72 不存在，
 assist 自动跳过，只提优先级）。
+
+## 48. 2026-12-05：启动 11.8 s 复核（"还能省几秒"的三项审计结论：不再做）
+
+设备 B（`7.3.6-gemini` #238 + U-Boot 补丁版，`maxcpus=8`）干净启动：
+
+```
+Startup finished in 1.925s (kernel) + 9.873s (userspace) = 11.798s
+multi-user.target @9.544s   ← sshd 9.329 ← network 9.285 ← wpa 9.632
+                            ← basic 7.599 ← dbus-broker 7.451 ← sysinit 7.165
+                            ← local-fs 6.372 ← tmp.mount 6.303
+```
+
+逐项复核（此前清单里"还能省"的三条）：
+
+1. **`systemd-udev-settle`（曾记 1.2 s）已经不跑**：
+   `systemctl show systemd-udev-settle.service -p ConditionResult` = `no`、
+   `ActiveEnterTimestampMonotonic=0`。`gemini-firstboot-resize.service` 里
+   `Wants/After=systemd-udev-settle` 早已删除（注释写明原因），
+   `systemd-udev-settle.service.d/50-only-firstboot.conf` 只是兜底条件。
+   `blame` 里 `gemini-firstboot-resize.service` 的 1.21 s 是**首启扩分区**（`firstboot-resize.done`
+   之后 `ConditionPathExists=!` 直接跳过），非每次开机成本。
+2. **`NetworkManager` 实际 989 ms**（不是 11-19 记录里的 8.7 s；那属于旧镜像）。
+   改 `Type=exec` 只能让 `network.target` 提前 ~1 s 完成，但 NM 真正可用仍需同样的时间，
+   且会改变 `wpa_supplicant`/`sshd` 的先后假设 —— 风险大于 1 s 收益，**不做**。
+3. **`systemd-udev-trigger` 1.405 s**（33 个分区）与 `dev-mmcblk0p29.device` 2.582 s：
+   前者砍掉会丢 MODALIAS 自动加载（刷坏只能长按电源），后者是 eMMC HS400 探测本身，
+   **维持原判不做**。
+
+其余大头都是固有时序：`systemd-remount-fs` 535 ms + `systemd-tmpfiles-setup` 471 ms +
+`journal-catalog-update` 144 ms 串在 `local-fs`→`sysinit` 上；`zram0` 5.1 s 出现、6.9 s 格式化、
+8.2 s 完成 swap（`tmp.mount` 虽然 `After=swap.target`，但 `swap.target` 6.30 s 已 reached，
+没有真实等待）；`gemini-mem-tune` 4.8 s 在 boot+5 min 才跑，不在关键链。
+
+顺带确认 `gemini-sd-speed.service` 的 6.297 s 是**首启一次性** `detect`（同一张卡之后
+`cached_mode`/`cached_valid` 命中，0.35 s；已在设备上 `bash -x … apply` 验证走的是缓存分支）。
+`swapfile.swap` 在 `critical-chain` 里出现是 `swapon` 生成的 transient unit
+（`FragmentPath=` 空、`ConditionResult=no`），不是启动闸门。
+
+**结论：启动 11.8 s 已无安全可拿的 1-2 s**；再往上要动 udev 规则/挂载顺序/砍模块自动加载，
+都被判定为"风险 > 收益"。以后不要再重复评估这一段。

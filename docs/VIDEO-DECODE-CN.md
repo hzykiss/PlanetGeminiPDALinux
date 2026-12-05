@@ -211,3 +211,26 @@ hw 输出与软解**逐字节一致**（1080p `4e6f3ae7db13`、720p `cd3f03e80b7
 3. **线程数不能解决带宽**：早先试过 2/3 线程按瓦片行切（4.69 / 5.69 / 4.16 ms）都在噪声内，
    真正的限制是单核频率（A53 1.2 GHz 4.7 ms vs A72 2.6 GHz 约 2 ms）。
 
+
+## 2026-12-06 复核：HEVC 后端早就在树里，但 7.3.6 上 VDEC 解码回归
+
+- **代码现状（不是“只支持 H.264”）**：`mt6797-vdec-hevc.c` 1207 行；Kconfig 原文
+  "Prototype V4L2 stateless HEVC, H.264 and VP9 decoder"；`core.c:226-239` 注册全套
+  HEVC stateless controls；`/dev/video2 --list-formats-out` 枚举 `S265`；libva
+  （`v4l2_request_drv_video.so`）报 `VAProfileHEVCMain`，ffmpeg 能直接选 HEVC 硬解。
+  上游 `codex/mt6797-vcodec-mainline` 的 `vdec_hevc_req_mt6797` 反而更弱，而且
+  `mtk_vdec_6797_pdata` 只广告 H.264、of_match 也没有 6797，连 probe 都不会发生。
+- **实测（B 机，7.3.6-gemini #238，640x360 90 帧 libx265 testsrc2）**：H.264 与 HEVC
+  都报 "decode done"，但输出**全 0**（PSNR 5.1 dB）。打开
+  `echo 'module mt6797_vdec +p' > /sys/kernel/debug/dynamic_debug/control` 后看到
+  `picture not started: -110`：`mvdec_h264_sram_wait()` 其实通过（VLD_STATUS 读到
+  0x00000000 / 0x00030000 / 0x00030008），真正超时的是
+  `mvdec_poll(MVDEC_VLD + VLD_FETCH_STATUS, BIT(0), BIT(0), 50000)`
+  （`mt6797-vdec-h264.c:413`，HEVC 等价点在 `mt6797-vdec-hevc.c:883`）——
+  VLD 根本没有抓取 bitstream。`GCON=0x111`（三路 vdec 门控已开）与
+  `LARB MMU_EN=0`（物理地址模式）都正确。
+- **结论**：不是 HEVC 特有问题，而是 **7.3.5/7.3.6 移植引入的 VDEC 回归**
+  （7.3.4 上同一份驱动 + libva 能跑出与软解逐字节一致的 1080p）。下一步要对比
+  7.3.4/7.3.6 的 `mtk-scpsys`（当前树保留 7.2.9 fork 的 1804 行版本，vanilla 7.3.6
+  只有 1154 行）、`clk-mt6797.c`（stable 改了 110 行）以及 VDEC 域 SRAM PDN 时序。
+  修复前 `gemini-vdec on` 只是“接口可用、输出黑帧”。

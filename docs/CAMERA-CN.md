@@ -169,9 +169,12 @@ red_balance=512 / blue_balance=384、test_pattern 均可读写
 - **6.3 MB 连续 DMA**：CAMSV 走 larb2 且关掉该端口 M4U，所以用 `vb2_dma_contig`。
   CMA 已从 64 MB 加到 128 MB，本轮 2592×1944 抓帧没有再出现 page allocation failure；
   要彻底干净仍可改 `VIDEOBUF2_DMA_SG` 或把 CAMSV 端口接回 M4U。
-- **没有 3A/自动曝光**：曝光/增益目前是手动控件；室内/逆光需要自己调。
-- **suspend**：hi556 有 runtime PM，seninf 有 runtime PM；但合盖/s2idle 后的摄像头
-  重新打开还没有专门回归测试（本项未动）。
+- **3A**：AE 由 `gemini-camera` 在用户态做（RAW p99 → 先曝光后增益）；AWB 可选
+  `--hw-awb`（每 1 s 把 red/blue_balance 写回 sensor，硬件增益生效）；没有 ISP 的
+  LSC/CCM/降噪，室内低光仍有限。
+- **suspend**：hi556/seninf 都有 runtime PM；但流式过程中 s2idle 唤醒后没有重放
+  `s_stream`（`hi556_suspend()` 不检查 `streaming`），唤醒后可能黑帧 / `-EPIPE`，
+  需要重新打开相机（本项未修）。
 - 只验证了 2592×1944、1296×972；hi556 还支持 2592×1444、1296×722，视频节点
   会按 sensor 的最近 mode 返回实际尺寸。
 - mainline 仍没有完整的 imgsensor / mtk-cam / ISP 框架；再往上做要么写 seninf/ISP，
@@ -223,3 +226,19 @@ gemini-camera --capture /tmp/photo.png --full
 （历史 bug），再确认镜头是否干净；单纯镜头脏只会是局部雾状、不会有 1–2 像素宽的彩色条纹。
 用 `v4l2-ctl -d /dev/v4l-subdev1 -c test_pattern=2` 再拍一张，应该看到标准的 8 条彩条；
 拍完记得 `-c test_pattern=0`。
+
+### 硬件白平衡与翻转（2026-12-06）
+
+- **`--hw-awb`**：每 1 s 用当前帧算灰世界增益，写 sensor 的 `red_balance` /
+  `blue_balance`（0..2048，256 = 1.0×），写入后硬件增益立即生效，软件不再乘色。
+  实测 1296×972：抓拍后 `red_balance=461`、`blue_balance=413`（读回），与
+  `v4l2-ctl -d /dev/v4l-subdev1 --get-ctrl=red_balance,blue_balance` 一致。
+  不传时保持原软件 AWB。
+- **翻转与 fourcc**：`horizontal_flip=1` 后 sensor 报 `SRGGB10`（首行 GRBG→RGGB），
+  视频节点必须用 `MBRA`；`gemini-camera` 现在自动读 `horizontal_flip` 选
+  `MBgA/MBRA`，且 `--flip 1` 抓完会把 `horizontal_flip` 复位为 0（否则下一次预览
+  按 MBgA 流式会 `-EPIPE`）。
+- **内核修复（`patches/kernel-7.3.6/0046`）**：7.3.4 端口丢了 7.2.9 的
+  `hi556_mbus_code()`，驱动恒报 `SGRBG10`，翻转后会出现红/绿互换、`MBRA` 被拒。
+  恢复后实测 `--set-ctrl=horizontal_flip=1` → `--get-subdev-fmt` 报
+  `SRGGB10 (0x300f)`，`=0` → `SGRBG10 (0x300a)`（B 机 2026-12-05 夜）。

@@ -64,6 +64,7 @@ VIDEO_DEV = find_capture_dev()
 PREVIEW_W, PREVIEW_H = 1296, 972
 FULL_W, FULL_H = 2592, 1944
 V4L2_CTL = shutil.which('v4l2-ctl') or '/usr/bin/v4l2-ctl'
+_SENSOR_FLIP = None
 
 
 def find_sensor_dev():
@@ -134,6 +135,9 @@ class SensorCtl:
             raise RuntimeError('设置 %s=%s 失败：%s' %
                                (name, value, (r.stderr or r.stdout).strip()))
         self.cache[name] = int(value)
+        if name == 'horizontal_flip':
+            global _SENSOR_FLIP
+            _SENSOR_FLIP = bool(int(value))
         return int(value)
 
     def apply(self, gain=None, exposure=None, red=None, blue=None, flip=None,
@@ -225,8 +229,32 @@ def run_ctl(args, timeout=20):
                           text=True)
 
 
-def set_video_format(w, h, dev=VIDEO_DEV):
-    r = run_ctl(['-d', dev, '--set-fmt-video=width=%d,height=%d,pixelformat=MBgA' % (w, h)], 15)
+def sensor_hflip():
+    """sensor 当前是否水平翻转（决定 Bayer 相位 → MBRA/MBgA）。
+
+    hi556 的 0x0101 翻转会把首行从 GRBG 变 RGGB；视频节点必须用对应的
+    fourcc（MBgA / MBRA），否则 STREAMON 返回 -EPIPE。以前 --flip 只写
+    control 不重设格式，就是这个坑。
+    """
+    global _SENSOR_FLIP
+    if _SENSOR_FLIP is None:
+        dev = find_sensor_dev()
+        _SENSOR_FLIP = False
+        if dev:
+            r = run_ctl(['-d', dev, '--get-ctrl', 'horizontal_flip'], 10)
+            m = re.search(r'horizontal_flip\s*:\s*(\d+)',
+                          (r.stdout or '') + (r.stderr or ''))
+            if m:
+                _SENSOR_FLIP = bool(int(m.group(1)))
+    return _SENSOR_FLIP
+
+
+def set_video_format(w, h, dev=VIDEO_DEV, flip=None):
+    if flip is None:
+        flip = sensor_hflip()
+    pxfmt = 'MBRA' if flip else 'MBgA'
+    r = run_ctl(['-d', dev, '--set-fmt-video=width=%d,height=%d,pixelformat=%s' %
+                 (w, h, pxfmt)], 15)
     if r.returncode:
         raise RuntimeError('v4l2-ctl 设置格式失败：%s' % (r.stderr.strip() or r.stdout.strip()))
     r = run_ctl(['-d', dev, '--get-fmt-video'], 10)
@@ -426,20 +454,26 @@ def to_u8(rgb, lo=None, hi=None, gamma=2.2):
     return (rgb * 255.0 + 0.5).astype(np.uint8)
 
 
-def make_preview(buf, w, h, gains, levels, mirror=False, px=None):
+def make_preview(buf, w, h, gains, levels, mirror=False, px=None, hw_awb=False):
     if px is None:
         px = unpack_raw10(buf, w, h)
     px = black_subtract(px)
     rgb = half_rgb(px)
-    g = wb_gains(rgb)
-    if gains is None:
-        gains = g
+    if hw_awb:
+        # 传感器 red/blue balance 已经在做白平衡（每 1 s 闭环一次），
+        # 软件端不能再乘一遍，否则会双重校正、偏色。
+        gains = (1.0, 1.0)
+        rgb = chroma_denoise(rgb)
     else:
-        gains = (0.75 * gains[0] + 0.25 * g[0],
-                 0.75 * gains[1] + 0.25 * g[1])
-    rgb = chroma_denoise(rgb)
-    rgb[:, :, 0] *= gains[0]
-    rgb[:, :, 2] *= gains[1]
+        g = wb_gains(rgb)
+        if gains is None:
+            gains = g
+        else:
+            gains = (0.75 * gains[0] + 0.25 * g[0],
+                     0.75 * gains[1] + 0.25 * g[1])
+        rgb = chroma_denoise(rgb)
+        rgb[:, :, 0] *= gains[0]
+        rgb[:, :, 2] *= gains[1]
     lo, hi = auto_levels(rgb)
     if levels is not None:
         lo = 0.8 * levels[0] + 0.2 * lo
@@ -459,15 +493,18 @@ def average_frames(bufs, w, h):
     return acc / float(len(bufs))
 
 
-def make_photo(buf, w, h, mirror=False, px=None):
+def make_photo(buf, w, h, mirror=False, px=None, hw_awb=False):
     if px is None:
         px = unpack_raw10(buf, w, h)
     px = black_subtract(px)
     rgb = full_rgb(px)
-    gains = wb_gains(rgb)
-    rgb = chroma_denoise(rgb)
-    rgb[:, :, 0] *= gains[0]
-    rgb[:, :, 2] *= gains[1]
+    if not hw_awb:
+        gains = wb_gains(rgb)
+        rgb = chroma_denoise(rgb)
+        rgb[:, :, 0] *= gains[0]
+        rgb[:, :, 2] *= gains[1]
+    else:
+        rgb = chroma_denoise(rgb)
     out = to_u8(rgb)
     if mirror:
         out = out[:, ::-1]
@@ -615,8 +652,13 @@ class FrameSource:
 
 
 class CameraWindow:
-    def __init__(self, auto_exposure=True):
+    def __init__(self, auto_exposure=True, hw_awb=False):
         self.auto_exposure = auto_exposure
+        self.hw_awb = hw_awb
+        self.sensor = SensorCtl() if hw_awb else None
+        self.awb_next = 0.0
+        self.awb_r = 256
+        self.awb_b = 256
         self.window = Gtk.Window(title='Gemini 摄像头')
         self.window.set_default_size(700, 620)
         self.window.set_position(Gtk.WindowPosition.CENTER)
@@ -685,7 +727,8 @@ class CameraWindow:
             return False
         try:
             self.source = FrameSource(VIDEO_DEV, PREVIEW_W, PREVIEW_H,
-                                      self.enqueue, self.stream_error)
+                                      self.enqueue, self.stream_error,
+                                      auto_exposure=self.auto_exposure)
             self.source.start()
             self.status.set_text('预览 %d×%d · 按空格拍照' % (PREVIEW_W, PREVIEW_H))
         except Exception as e:
@@ -727,13 +770,37 @@ class CameraWindow:
                 continue
             try:
                 px = unpack_raw10(frame, PREVIEW_W, PREVIEW_H)
-                self._auto_exposure(px)
+                # 自动曝光在 FrameSource 里做（每 0.5 s，按原始 RAW 的 p99）；
+                # 这里只做硬件白平衡闭环（--hw-awb 时）。
+                if self.hw_awb:
+                    self._hw_awb(px)
                 rgb, self.gains, self.levels = make_preview(
                     frame, PREVIEW_W, PREVIEW_H, self.gains, self.levels, self.mirror,
-                    px=px)
+                    px=px, hw_awb=self.hw_awb)
                 GLib.idle_add(self.show_preview, rgb)
             except Exception as e:
                 GLib.idle_add(self.stream_error, '预览转换失败：%s' % e)
+
+    def _hw_awb(self, px):
+        """硬件白平衡闭环：每 1 s 把软件算出的红/蓝增益写进 sensor 控件。
+
+        red_balance/blue_balance 的寄存器值是 12 位（默认 256 = 1.0x，
+        范围 0..2048）；驱动按 d_gain * balance / 256 写传感器。
+        """
+        now = time.monotonic()
+        if now < self.awb_next or not self.sensor:
+            return
+        self.awb_next = now + 1.0
+        try:
+            rgb = half_rgb(black_subtract(px))
+            gr, gb = wb_gains(rgb)
+            r = int(round(min(max(gr * 256.0, 0.0), 2048.0)))
+            b = int(round(min(max(gb * 256.0, 0.0), 2048.0)))
+            if abs(r - self.awb_r) > 4 or abs(b - self.awb_b) > 4:
+                self.sensor.apply(red=r, blue=b)
+                self.awb_r, self.awb_b = r, b
+        except Exception:
+            self.sensor = None
 
     def show_preview(self, rgb):
         if self.window and self.window.get_visible():
@@ -772,7 +839,7 @@ class CameraWindow:
 
     def photo_worker(self, frame, w, h):
         try:
-            rgb = make_photo(frame, w, h, mirror=False)
+            rgb = make_photo(frame, w, h, mirror=False, hw_awb=self.hw_awb)
             path = os.path.join(pictures_dir(), time.strftime('IMG_%Y%m%d_%H%M%S.png'))
             save_png(rgb, path)
             GLib.idle_add(self.photo_done, path, None)
@@ -794,7 +861,8 @@ class CameraWindow:
             tmp = os.path.join(runtime_dir(), 'gemini-camera-full.bin')
             frames = [one_shot(tmp if i == 0 else tmp + '.%d' % i, FULL_W, FULL_H)
                       for i in range(4)]
-            rgb = make_photo(None, FULL_W, FULL_H, px=average_frames(frames, FULL_W, FULL_H))
+            rgb = make_photo(None, FULL_W, FULL_H, px=average_frames(frames, FULL_W, FULL_H),
+                            hw_awb=self.hw_awb)
             path = os.path.join(pictures_dir(), time.strftime('IMG_%Y%m%d_%H%M%S_full.png'))
             save_png(rgb, path)
             GLib.idle_add(self.photo_done, path, None, True)
@@ -868,12 +936,24 @@ def cli_capture(args):
                 break
         print('自动曝光：exposure=%s gain=%s（原始信号 %.0f/959）' %
               (sensor.get('exposure'), sensor.get('analogue_gain'), sig))
+    if args.hw_awb:
+        # 先用一帧算一次红/蓝平衡写进传感器，后面按硬件已校正来拍。
+        probe = one_shot(tmp + '.awb', w, h)
+        gr, gb = wb_gains(half_rgb(black_subtract(unpack_raw10(probe, w, h))))
+        sensor.apply(red=int(round(min(max(gr * 256.0, 0.0), 2048.0))),
+                     blue=int(round(min(max(gb * 256.0, 0.0), 2048.0))))
     frames = []
     for i in range(max(1, args.frames)):
         frames.append(one_shot(tmp if i == 0 else tmp + '.%d' % i, w, h))
-    rgb = make_photo(None, w, h, px=average_frames(frames, w, h))
+    rgb = make_photo(None, w, h, px=average_frames(frames, w, h),
+                     hw_awb=args.hw_awb)
     save_png(rgb, args.capture)
     print('已保存 %s（%dx%d）' % (args.capture, w, h))
+    if args.flip:
+        # hflip 会改变 Bayer 相位；不复位的话下一次预览/抓拍会按错误的
+        # MBgA/MBRA 组合 STREAMON，得到 -EPIPE。CLI 的翻转只对本次有效。
+        sensor.set('horizontal_flip', 0)
+        print('已把 horizontal_flip 复位为 0（--flip 只对本次抓拍有效）')
 
 
 def main():
@@ -896,6 +976,8 @@ def main():
                     default=True, help='按画面亮度自动调曝光/增益（默认开）')
     ap.add_argument('--no-auto-exposure', dest='auto_exposure', action='store_false',
                     help='固定曝光（配合 --exposure/--gain）')
+    ap.add_argument('--hw-awb', action='store_true',
+                    help='用传感器的 red/blue balance 做白平衡（硬件闭环）')
     args = ap.parse_args()
     VIDEO_DEV = args.device
     if args.capture:
@@ -904,7 +986,7 @@ def main():
     ok, _argv = Gtk.init_check()
     if not ok:
         sys.exit('GTK 无法初始化（需要 Wayland/X11 显示）')
-    win = CameraWindow(auto_exposure=args.auto_exposure)
+    win = CameraWindow(auto_exposure=args.auto_exposure, hw_awb=args.hw_awb)
     Gtk.main()
 
 
