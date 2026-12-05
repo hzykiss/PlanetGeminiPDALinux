@@ -5882,3 +5882,39 @@ B 机已刷回原厂 LK（p20 md5 `75652d0f51df0649394c2813bce9c3db`），按用
 不再出帧，`spectacle` 截到的是**最后一帧**（面板时钟停住不走），很容易误判成
 "合成器冻结"。恢复要 `kscreen-doctor --dpms on` + 写 `brightness=1023`
 （只发 `SimulateUserActivity` 不够）。
+
+## 2026-12-05：U-Boot 换上游原版 + extlinux `/chosen` 回放补丁（A 机启动 11 s）
+
+**背景**：U-Boot 从"自己的 4 文件 overlay 定制"改成直接用上游 `miromraz/u-boot`
+（钉 `32c7ef6a`，`scripts/95-build-uboot-gemini.sh` 只做解包 + 应用 `patches/uboot/*.patch`
++ defconfig + make）。刷入 A 后启动变成 **3 分钟**，查出三层独立原因：
+
+1. **extlinux/booti 路径丢掉 LK 的 `/chosen`**（真正的回归）：LK 把 efuse 校准只通过
+   control FDT 的 `/chosen`（`atag,devinfo` 等 22 个属性）交给内核，`boot_android`
+   有 `gemini_copy_lk_chosen()`，extlinux 路径没有 → `firmware:atag-devinfo`
+   拿不到属性返回 `-ENODEV` → nvmem provider 不注册 → `dvfsp-handoff`/`i2c7`(DA9214)/
+   `a72-power`/`cci`/`13040000.gpu`/`thermal` 全部 deferred。GPU 没有 devfreq，
+   KWin 掉到 llvmpipe；`cpufreq-dt-order.service` 空等 90 s。
+   **修法**：`patches/uboot/0001` 在 `arch/arm/mach-mediatek/mt6797/init.c` 的
+   `ft_board_setup()` 里调 `gemini_copy_lk_chosen(blob, lk)`（跳过 `bootargs`/
+   `linux,initrd-*`/`u-boot,version`，写失败只告警）。
+2. **`cpufreq-dt-order.service` 的 90 s oneshot** 挂在 `multi-user` 关键链上：
+   改 `Type=simple`（job 在 execve 即完成，90 轮等待在后台跑），timer `OnBootSec 50s→10s`。
+3. **`var-cache-pacman-pkg.mount` 等 `geminipkg` 标签 90 s**：p28 实际 label 是原厂
+   `cache`（`gemini-pkg-cache` 从没跑过 format）。`e2label /dev/mmcblk0p28 geminipkg`
+   + `daemon-reload` 后正常挂载。`swapfile.swap` 是干扰项（手动 `swapon` 只要 0.014 s）。
+
+**验证（A 机 192.168.88.137）**：把 `/boot/mt6797-gemini-pda.dtb` 恢复成原版
+（md5 `21b11f18…`，不含 `atag,devinfo`）后刷 U-Boot 重启：`/proc/device-tree/chosen/`
+里 22 个 LK 属性齐全（`atag,devinfo` 412 B / 103 words，末字 `0x64`），
+`mt6797-atag-calibration0` 注册，deferred 只剩 4 个 modem 项，
+cpufreq `boost/policy0/policy4/policy8`、GPU max 442.5 MHz、cpu8/9 在线、
+KWin renderer `Mali-T880 MC4 (Panfrost)`、js fault 0，
+`systemd-analyze` = **1.583 s kernel + 9.564 s userspace = 11.147 s**（multi-user 9.202 s），
+running、0 failed。
+
+**提交**：`8a76c0d`（U-Boot 重写 + 补丁 + cpufreq-dt-order + /boot 布局 + dts `&rtc`
++ `gemini-config` set -u 修复）。`make manifest-check` / `manifest-check-rootfs` 一致 ✓。
+B 机（192.168.88.184 / 10.15.20.83）当时离线，回来后用
+`--write boot=out-gemini/uboot/u-boot-gemini-boot.img --write boot2=out-gemini/gemini-boot.img`
+刷同一份。

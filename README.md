@@ -7,9 +7,11 @@
 而不是研究快照：内核、rootfs、initramfs、刷机包、桌面、调试通道全部可复现，
 并且每一项适配都记录实测证据。
 
-> **一句话状态（2026-11-24）**：内核已滚到主线 **stable v7.3.6**（Gemini 支持整体移植，
+> **一句话状态（2026-12-05）**：内核已滚到主线 **stable v7.3.6**（Gemini 支持整体移植，
 > 版本名默认 `7.3.6-gemini`，`KERNEL_LOCALVERSION_SHA=1` 时才是 `7.3.6-gemini-g<sha12>`；
 > 两台设备已刷入并验收），
+> **引导链改为 U-Boot**（p22；上游 `miromraz/u-boot@32c7ef6a` + 一个 `patches/uboot` 缺陷修复，
+> 修复后启动 ~11 s、GPU/cpufreq/A72 全部正常），
 > 显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、扬声器+麦克风、电池/充电、SD 卡、
 > **8×A53 + 2×A72 三簇全开**、cpufreq、热节流、**2.4/5 GHz WiFi**、经典蓝牙 + BLE 扫描、
 > **音频、FM 收音、摄像头、JPEG 与 H.264/HEVC/VP9 硬解**、GNSS（有测量无定位）、
@@ -47,7 +49,7 @@
 | 键盘 | 逐键实测（`tools/keymap-probe.py`）：字母/数字/Enter/Tab 就是标准 US；`Del` 上报 `KEY_BACKSPACE`、`\|:` 键 `KEY_APOSTROPHE`、`Sym` 键 `KEY_COMMA`、`.?` 键 `KEY_DOT`。**Fn 层在 keyd 里**（Fn 上报 `KEY_LEFTMETA`），XKB 只补 4 个键；键位表见 `docs/gemini-keymap-check.xlsx` |
 | 桌面 | KDE Plasma 6（zh_CN + fcitx5，2160×1080，scale=1）/ Kali XFCE(labwc) / niri / Hyprland / XFCE；xorg-xwayland 可用，**X11 会话不行**（DSI 驱动在 CRTC 重编程后不返回） |
 | 输入 | `TouchpadEmulator` 把触摸屏当触摸板（相对模式），另有绝对模式；`gemini-config nonint do_touchpad` 切换 |
-| 引导 | LK Android-v0 boot image（p22，16 MiB），initramfs 找 `LABEL=GEMINIROOT` |
+| 引导 | BROM → preloader → ATF/TEE → 原厂 LK（p20）→ **U-Boot**（p22，上游 `miromraz/u-boot@32c7ef6a` + `patches/uboot/0001`）→ extlinux（p29 `/boot`）→ 内核；initramfs 挂 `LABEL=GEMINIROOT`。`reboot bootloader` 进 fastboot 远程刷机，见 [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) |
 
 ---
 
@@ -61,6 +63,8 @@ make sources-gemini       # 拉取并锁定 linux-gemini 7.3.6（本地移植树
 make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img
+make uboot-gemini         # → out-gemini/uboot/u-boot-gemini-boot.img（引导器，刷 boot/p22；
+                          #   上游 miromraz/u-boot 钉住提交 + patches/uboot/0001）
 make bootimg-gemini-release  # 同上，但关掉 FTRACE/DYNAMIC_DEBUG/KALLSYMS_ALL（版本名带 -rel，体积 −22%）
                              # 镜像里 debug 与 -rel 两套模块共存 ⇒ 回滚只换 boot 分区；两台设备现在跑 -rel
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
@@ -170,6 +174,13 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 
 刷写都只写 512 KiB 的 `lk` 分区、可回滚：
 `./scripts/81-spft-flash.sh -p lk out-gemini/lk-a8.img --reboot <ip>`，
 回滚用 `~/p22-backup/lk-p20-b.orig`。
+
+**U-Boot 启动菜单（2026-12-05 起）**：p22 现在是 U-Boot（`make uboot-gemini`），
+菜单第 0 项从 p29 的 `/boot/extlinux/extlinux.conf` 启动 Linux；`-p boot`/`--write boot=`
+刷的是**引导器**，内核刷 `--write boot2=`。`patches/uboot/0001` 是唯一源码补丁
+（extlinux 路径回放 LK 的 `/chosen`，缺它时 GPU/cpufreq/A72 全 deferred、启动 3 分钟）。
+远程进 fastboot：`printf bootloader > /run/systemd/reboot-param; systemctl reboot --no-block`。
+细节（分区布局、`INITRD` 必需、恢复）见 [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md)。
 
 前提：`usbfs_memory_mb ≥ 32`（见 [docs/FLASHING-CN.md](docs/FLASHING-CN.md)），
 失败**不要立刻重试**（设备会停在 DA 模式，只能长按电源 10 s 冷启动）。**驱动模块（`mt6797-wifi.ko` 等）不需要刷机**：
@@ -287,6 +298,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | 上一代（7.3.4）的导出补丁 | `patches/kernel-7.3.4/`（历史；那代 `0001` 没导出，不自包含） |
 | **7.2.9 时代的 113 个补丁（历史，构建不再使用）** | `patches/kernel-archive/` |
 | 板级 DTS（唯一权威，整份覆盖进树） | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` |
+| **U-Boot 源码补丁**（非内核，构建时套） | `patches/uboot/`（目前 1 个：extlinux 路径回放 LK 的 `/chosen`；`make uboot-gemini` 解包上游后 `patch -p1` 应用） |
 
 为什么归档：那些补丁的效果**已经全部在移植树里**（树的 git 历史 + `patches/kernel-7.3.6/`
 的 42 个导出提交），构建时再套一遍既没必要，也会因为 7.3.4/7.3.5 的代码变化产生误判
@@ -372,6 +384,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | 文档 | 内容 |
 | --- | --- |
 | [docs/LK-A8-PORT-CN.md](docs/LK-A8-PORT-CN.md) | **自编译 LK 走通记录（Android 8 / `k97v1_64_bsp`）**：mblock v2 证据、可复现构建、启动成功所需的旁路、探针方法论、显示/背光待办 |
+| [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) | **U-Boot 启动菜单**：为什么是 U-Boot（自编译 LK 显示不过）、上游 `miromraz/u-boot` 能力清单、分区布局、extlinux 条目（`INITRD` 必需）、`patches/uboot/0001`（`/chosen` 回放）、fastboot 远程通道、恢复 |
 | [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单（Android 7 线）**：源码来源、为什么不能直接 make、菜单/键盘实现、刷机与回滚（该线镜像未启动过，代码留作移植） |
 | [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：三个真因（vdecpll、dma-heap、ffmpeg 用法）、后台去瓦片线程（+48%）、逐字节对比数据、剩余优化 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |
