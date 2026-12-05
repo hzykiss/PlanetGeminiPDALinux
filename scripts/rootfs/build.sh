@@ -429,6 +429,38 @@ install -d "$ROOT/boot"
 [ -f "/out/boot/mt6797-gemini-pda.dtb" ] && \
 	install -m 644 /out/boot/mt6797-gemini-pda.dtb "$ROOT/boot/mt6797-gemini-pda.dtb"
 
+# --- U-Boot extlinux 菜单（linux/p29 的 /boot）-------------------------------
+# U-Boot 用上游 miromraz/u-boot 钉住的提交（仅加 patches/uboot/ 里的最小缺陷修复），
+# 它的默认菜单第 0 项是 `bootflow scan -b mmc0:29`，从这里的
+# /boot/extlinux/extlinux.conf 启动。bootflow 用未压缩 Image（booti 不吃 gzip）+
+# 板级 DTB；U-Boot 的 ft_board_setup() 会把 LK 的 /memory、预留区和 /chosen
+# （efuse 校准）拷进这个 DTB，所以这里放的是纯净的构建产物。
+# 详见 docs/UBOOT-GEMINI-CN.md。
+if [ -f /out/kernel/arch/arm64/boot/Image ]; then
+	install -m 644 /out/kernel/arch/arm64/boot/Image "$ROOT/boot/Image"
+fi
+# The initramfs is NOT optional: the kernel only resolves GPT partition labels by
+# itself, and root=LABEL=GEMINIROOT is a *filesystem* label, so initramfs/init
+# mounts it and switch_roots.  Without it booti panics with
+# "VFS: Unable to mount root fs on unknown-block(0,0)" and the RGU watchdog
+# turns that into an endless reset loop (2026-12-04).
+if [ -f /out/boot/initramfs.cpio.gz ]; then
+	install -m 644 /out/boot/initramfs.cpio.gz "$ROOT/boot/initramfs.cpio.gz"
+fi
+install -d "$ROOT/boot/extlinux"
+cat > "$ROOT/boot/extlinux/extlinux.conf" <<'EOF'
+# U-Boot bootflow entry (upstream menu item 0). See docs/UBOOT-GEMINI-CN.md.
+# NOTE: the kernel is built with CONFIG_CMDLINE_FORCE=y, so APPEND is ignored;
+# the real command line is compiled in (root=LABEL=GEMINIROOT lives there).
+DEFAULT arch
+TIMEOUT 30
+LABEL arch
+  KERNEL /boot/Image
+  FDT /boot/mt6797-gemini-pda.dtb
+  INITRD /boot/initramfs.cpio.gz
+  APPEND console=tty0 root=LABEL=GEMINIROOT rootwait rw
+EOF
+
 # --- ssh 主机密钥 ----------------------------------------------------------
 # openssh 10 不再隐式 ssh-keygen -A，没有 /etc/ssh/ssh_host_* 时 sshd 直接拒启动
 # （"no hostkeys available"），新刷的机器就完全不可达。现在生成一套，并 enable

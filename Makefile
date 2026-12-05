@@ -84,6 +84,12 @@ initramfs-gemini: kernel-gemini
 bootimg-gemini: initramfs-gemini
 	@$(GEMINI_ARCH_ENV) bash scripts/50-bootimg.sh
 
+# U-Boot boot-menu payload (chainloaded by LK from the boot/p22 partition).
+# Upstream miromraz/u-boot tree, pinned by commit; only the minimal defect
+# fixes in patches/uboot/ are applied — see docs/UBOOT-GEMINI-CN.md.
+uboot-gemini:
+	@bash scripts/95-build-uboot-gemini.sh
+
 # Release 构建（RELEASE=1）：关掉 FTRACE/DYNAMIC_DEBUG/SLUB_DEBUG/KALLSYMS_ALL
 # （见 patches/config/gemini-release.fragment），版本名带 -rel，产物全部在 *-release 目录，
 # 与 debug 版共存、可以只换 boot 分区回滚。

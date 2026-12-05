@@ -355,7 +355,9 @@ get_cpu()        {
 }
 get_gpu()        {
 	# 同样改成内建：原来 tr|grep|sort|tail 是四个进程（实测 ~70 ms）
-	local d x cur hi=0 line
+	# d 必须初始化：没有 gpu devfreq 时 set -u 会让 [ -n "$d" ] 直接炸
+	# （2026-12-04 实测 gemini-config-apply.service 开机 failed）
+	local d='' x cur hi=0 line
 	for x in /sys/class/devfreq/*.gpu; do [ -d "$x" ] && d=$x; done
 	[ -n "$d" ] || return 1
 	read -r cur 2>/dev/null <"$d/max_freq"

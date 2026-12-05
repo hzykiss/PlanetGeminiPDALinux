@@ -2,7 +2,7 @@
 Description=Load cpufreq-dt once the A72 preflight owns the OPP table
 
 [Timer]
-OnBootSec=50s
+OnBootSec=10s
 AccuracySec=1s
 Unit=cpufreq-dt-order.service
 

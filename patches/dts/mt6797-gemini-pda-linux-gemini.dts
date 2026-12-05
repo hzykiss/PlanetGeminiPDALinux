@@ -3277,3 +3277,18 @@
 &cpu7 { dynamic-power-coefficient = <240>; };
 &cpu8 { dynamic-power-coefficient = <490>; };
 &cpu9 { dynamic-power-coefficient = <490>; };
+
+/*
+ * "reboot bootloader" -> MT6351 RTC PDN1 bit 13.
+ *
+ * The reboot-mode framework (drivers/rtc/rtc-mt6397.c) writes the magic from
+ * this property into the always-on RTC register on a "reboot bootloader"
+ * request. Planet's LK compiles out its own FAST_BOOT reader
+ * (MTK_FASTBOOT_SUPPORT := no), so U-Boot's board_late_init() consumes the
+ * bit: it clears it one-shot and enters fastboot instead of autobooting.
+ * That is what makes `systemctl reboot --boot-loader` a remote reflash path
+ * with no physical key presses (see docs/UBOOT-GEMINI-CN.md).
+ */
+&rtc {
+	mode-bootloader = <0x2000>;
+};

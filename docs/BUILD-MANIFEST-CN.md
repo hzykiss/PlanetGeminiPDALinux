@@ -294,6 +294,8 @@
 | `tools/gnss-analyze.py` | 离线分析 `gemini-gnssd` 的原始帧日志（ident 统计、按 PRN 汇总、`--dump`） |
 | `tools/gemini-bootlog-listen.sh` | 接收设备开机推来的诊断日志（6667） |
 | `tools/check-manifest.sh` | 本清单与仓库输入的双向核对（`make manifest-check[-rootfs]`） |
+| `scripts/95-build-uboot-gemini.sh` | 构建 `boot`/p22 里的 U-Boot（`make uboot-gemini`）：解包上游 `miromraz/u-boot` 钉住的提交后应用 `patches/uboot/*.patch`（目前 1 个：extlinux 路径回放 LK 的 `/chosen`），再 `make gemini-pda_defconfig && make`；没有 overlay / 变体 / defconfig 修改。产物 `out-gemini/uboot/u-boot-gemini-boot.img`。启动路径与补丁原因见 `docs/UBOOT-GEMINI-CN.md` |
+| `patches/uboot/0001-mediatek-mt6797-replay-lk-chosen-on-extlinux-boot.patch` | 最小上游缺陷修复：`arch/arm/mach-mediatek/mt6797/init.c` 的 `ft_board_setup()` 里调用新增的 `gemini_copy_lk_chosen(blob, lk)`，把 LK 的 `/chosen`（`atag,devinfo` 等 22 个属性）回放进内核 DTB。缺它时 extlinux/`booti` 路径丢 efuse 校准 → GPU/thermal/cpufreq/A72/cci/i2c7 全 deferred，启动从 ~11 s 变成 3 分钟、KWin 掉 llvmpipe。**只改 U-Boot 源码，不动内核**；`boot_android` 路径不受影响 |
 | `scripts/72-pack-rootfs.sh` | 把树打成 ext4 镜像 + tar.zst：在**原生 x86_64** 的一次性 alpine 容器（`gemini-packer:latest`）里跑 `fix-rootfs-ownership` + `mke2fs -d` + `tar\|zstd`。同一棵树 qemu 里 371 s、原生 ~85 s；不需要宿主 sudo。`scripts/71-repack-rootfs.sh` 只是 `exec` 它 |
 | `out-gemini/cache/rootfs-base-<flavour>.tar.zst`（+ `.meta`） | 增量构建（`make rootfs-<flavour> REUSE=1`）的起点：全量构建的成品树存档，`.meta` 里是 `KVER + desktops/*.sh + build.sh + lib.sh` 的 sha256，对不上就强制全量 |
 
