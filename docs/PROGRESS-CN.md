@@ -5915,6 +5915,14 @@ running、0 failed。
 
 **提交**：`8a76c0d`（U-Boot 重写 + 补丁 + cpufreq-dt-order + /boot 布局 + dts `&rtc`
 + `gemini-config` set -u 修复）。`make manifest-check` / `manifest-check-rootfs` 一致 ✓。
-B 机（192.168.88.184 / 10.15.20.83）当时离线，回来后用
-`--write boot=out-gemini/uboot/u-boot-gemini-boot.img --write boot2=out-gemini/gemini-boot.img`
-刷同一份。
+**B 机（序列号 `0x5b3ff93b`）2026-12-05 晚已刷同一份**：B 的 rootfs 是旧镜像
+（`/boot` 只有 `Image.gz`/`gemini-boot.img`，没有 extlinux），所以刷前先补
+`/boot/Image` + `initramfs.cpio.gz` + `mt6797-gemini-pda.dtb`（`21b11f18…`）+ `extlinux.conf`；
+再 `--write boot=out-gemini/uboot/u-boot-gemini-boot.img --write boot2=out-gemini/gemini-boot.img`
+（30 s）。验证：p22 md5 `4d4709ae…`、boot2 md5 `5ea78c5d…` 与本地一致，
+`/chosen/atag,devinfo` 412 B、`u-boot,version=2026.10-rc5`（走 extlinux/booti）、
+cpufreq `boost/policy0/4/8`、GPU 442.5 MHz、cpu8/9 在线、
+KWin `Mali-T880 MC4 (Panfrost)`、启动 **11.58 s**、running / 0 failed。
+旧 rootfs 缺 `cpufreq-dt-order` 的修复，用 `tools/overlay-push.sh --ip 10.15.20.83`
+推了 3 个文件（service/timer/gemini-config）并重启单元；WiFi 现在是
+**192.168.88.185**（DHCP 变了，USB 仍是 10.15.20.83）。
