@@ -215,6 +215,54 @@ cpufreq `boost/policy0/policy4/policy8`、`/sys/class/devfreq/13040000.gpu`
 所以 `/boot` 里的 DTB 必须是**不含** per-device EFUSE 数据的普通板级 DTB——
 不要再手工 `fdtput` 注入 `atag,devinfo`（那是 2026-12-05 的临时救急，已由本补丁取代）。
 
+### 补丁 0002：fastboot 充电保活 + 坏启动自恢复（`patches/uboot/0002`）
+
+两项都是从上游 `miromraz/u-boot` 的后续分支移植的（`gemini-charger` 的 8eb22f0、
+`gemini-bootfallback` 的 cc819dc/42cd37a/d10bc8d/f3e2421），只取功能，不取它们的调试提交。
+
+**① BQ25896 在菜单 / fastboot 期间保持充电（`gemini_charger_init()`）**
+
+BQ25896 的 REG07 有一个 40 s 的 I2C 看门狗：U-Boot 停在菜单或 `fastboot usb 0` 时没人跟它说话，
+寄存器就被复位，输入限流可能掉到 100 mA，电池反而在放电。修法是在 `board_late_init()` 里
+（`gemini_disable_emmc_cache()` 之后）通过 i2c0 把 REG00 的 IINLIM 抬到 ≥500 mA（只升不降）、
+清 EN_HIZ，REG03 置 `WD_RST|CHG_CONFIG` 并清 OTG，REG07 关掉看门狗。全程 best-effort，
+失败只打印不阻塞启动。DTS 为此加了 `i2c0@11007000`（+ APDMA `0x11000100`）与 `charger@6b`，
+时钟按 i2c5 的做法建一个 62.4 MHz 的 fixed-clock（LK 已经把门控打开）。
+
+> 验证注意：Linux 的 `bq25890-charger` 驱动 probe 时会重新初始化 REG00，
+> 所以**不能用** Linux 侧的 `input_current_limit` 判断 U-Boot 有没有生效；
+> 能确认的是 i2c0 访问没把总线搞死（后续每次启动都正常）、以及代码与上游真机验证过的版本一致。
+
+**② 坏启动自恢复（`CONFIG_BOOTCOUNT_LIMIT`）**
+
+内核在接管 RGU 看门狗之前挂死（例如 extlinux 的 DTB 缺失、initramfs 崩）时，
+LK 留下的看门狗会复位 SoC，用户就卡在 preloader 循环里。现在：
+
+- 计数存在 **MT6351 RTC SPAR1（`0x4032`）**，因为 warm RGU 复位后 DRAM 不可靠（pstore 也是空的）；
+  高字节写 magic `0xbc00`，低字节是计数，`bootcount_store()/bootcount_load()` 覆盖 generic 的弱符号。
+- U-Boot **只增不减**（`bootdelay_process()` 里的 `bootcount_inc()`），`bootlimit`/`altbootcmd`
+  来自编译进 default env 的 `CONFIG_BOOTCOUNT_BOOTLIMIT=3` 与
+  `CONFIG_BOOTCOUNT_ALTBOOTCMD="boot_android boot2; bootmenu 3"`（env 是 `CONFIG_ENV_IS_NOWHERE`）。
+- 超过 `bootlimit` 时执行 `altbootcmd`：**先试 `boot_android boot2`**（p30 的 Android boot image，
+  与 extlinux 同一个内核，走 `boot_android` 的 `/chosen` 回放），失败再回菜单 —— 不用 `fastboot usb 0`，
+  避免"救援命令本身把设备钉在 fastboot 里"。
+- **清零由 Linux 做**：`drivers/rtc/rtc-mt6397.c` 在 rtc 设备上暴露 `bootcount` 属性
+  （`/sys/class/rtc/rtc0/bootcount`，`patches/kernel-7.3.6/0045`），
+  `gemini-bootcount-clear.service` 在 multi-user 达成后写 0。
+
+⚠️ **不要**按 TOPRGU 的 `WDT_STATUS` 锁存判断"这次是不是看门狗复位"：上游 f3e2421 实测
+MT6797 的 preloader/LK 在 U-Boot 之前就把锁存清掉了，那样写会让计数每轮归零、fallback 永不触发。
+也正因为 U-Boot 只增，**Linux 的清零必须部署**，否则正常启动 3 次后就会进 `altbootcmd`；
+即使漏了，`altbootcmd` 指向 `boot_android boot2` 仍能正常启动，不会变砖。
+
+2026-12-05 在 B 机（`7.3.6-gemini`，内核 `#238`）实测：
+- 首次启动后 `/sys/class/rtc/rtc0/bootcount` = 1（U-Boot 增），`gemini-bootcount clear` 后为 0；
+- 再启动：服务在 multi-user 时清零，journal 有 `bootcount 已清零`；
+- `echo 3 > bootcount` 后重启：`/proc/device-tree/chosen/bootargs` 变成 LK 的那串
+  （`console=tty0 console=ttyMT0,921600n1 root=/dev/ram … bootopt=64S3,32N2,64N2 …`），
+  证明 `bootcount_inc` 把它推到 4、`bootlimit` 生效并走了 `boot_android boot2`；
+  随后服务又清零，回到正常 extlinux 路径。
+
 ## 7. 构建
 
 ```bash
@@ -225,10 +273,11 @@ make uboot-gemini        # -> out-gemini/uboot/u-boot-gemini-boot.img
   （分支 `gemini-disp-quiesce`），tarball sha256 记在
   `out-gemini/uboot/uboot-version.txt`；`scripts/95-build-uboot-gemini.sh`
   默认走 `gh-proxy.com`（本机 codeload 只有 ~43 KB/s 且不支持断点）。
-- **源码改动只有一个补丁集**：`patches/uboot/*.patch`（目前 1 个：extlinux
-  路径回放 LK 的 `/chosen`，见 §6）。解包后 `patch -p1 --forward --fuzz=3`
-  应用，再 `make gemini-pda_defconfig && make`。没有 overlay、没有变体、
-  没有 defconfig 修改。
+- **源码改动只有一个补丁集**：`patches/uboot/*.patch`（目前 2 个：extlinux
+  路径回放 LK 的 `/chosen` 见 §6；fastboot 充电保活 + bootcount 自恢复见
+  上一小节）。解包后 `patch -p1 --forward --fuzz=3` 应用，再
+  `make gemini-pda_defconfig && make`。没有 overlay、没有变体；defconfig 只由
+  0002 加 `CONFIG_BOOTCOUNT_*`。
   上游升级 = 改脚本里的 `UBOOT_SHA` + `UBOOT_TARBALL_SHA256`（或命令行覆盖），
   并确认 `patches/uboot/` 里的补丁仍能应用（脚本在失败时会 `die`）。
 - 工具链：`aarch64-linux-gnu-gcc`（Arch extra 包）。
@@ -255,11 +304,13 @@ make uboot-gemini        # -> out-gemini/uboot/u-boot-gemini-boot.img
 - 菜单倒计时固定 3 秒，不可配置。
 - 菜单标签是静态的，不显示内核版本。
 - 菜单第 2 项 `ums` 暴露整个 eMMC，fastboot 无分区白名单。
-- 上游 `board_late_init()` 没有充电器初始化：在菜单/fastboot 停留超过
-  BQ25896 的 I2C 看门狗（40 s）后，输入限流可能掉到 100 mA 地板，电池会慢慢耗。
-  （以前我们的 overlay 里补过 `gemini_charger_init()`，现已按"不做定制"移除。）
+- 充电器保活（`patches/uboot/0002`）只做保底：输入限流抬到 500 mA 并关掉看门狗，
+  但端口类型仍由 LK 的 BC1.2 结果决定（家里的充电器可能被判成 SDP，只有 500 mA）；
+  PD/更高电流协商不在 U-Boot 里做。
 - `boot_android` 默认从 `boot3` 启动；如果 boot3 放的是 Linux 内核而不是原厂
   Android 镜像，该菜单项的实际行为取决于镜像格式（Android boot image 头）。
 - 菜单只能靠内置键盘/电源/侧键导航；没有串口（板子没引出 UART）。
-- 休眠/唤醒与 U-Boot 无关（s2idle 走内核），但 `panic=5` 时若 p29 的内核坏了
-  会反复复位；没有 bootcount 自恢复。
+- 休眠/唤醒与 U-Boot 无关（s2idle 走内核）。
+- bootcount 自恢复（`patches/uboot/0002`）依赖 Linux 侧的清零（`gemini-bootcount-clear.service`）。
+  如果 rootfs 太旧、没有该服务，正常启动每 3 次会走一次 `altbootcmd` 的 `boot_android boot2`
+  —— 仍能正常启动，只是绕开 extlinux 的 `/boot`。

@@ -1,0 +1,37 @@
+#!/bin/bash
+# U-Boot boot-failure fallback helper (CONFIG_BOOTCOUNT_LIMIT).
+#
+# U-Boot keeps a start counter in the always-on MT6351 RTC (SPAR1) and runs
+# "altbootcmd" (boot_android boot2; bootmenu 3) once it exceeds "bootlimit".
+# A healthy Linux boot must clear the streak through the rtc device's
+# "bootcount" sysfs attribute, which patches/kernel-7.3.6/0045 adds.
+# See docs/UBOOT-GEMINI-CN.md.
+set -u
+
+SYS=/sys/class/rtc/rtc0/bootcount
+
+usage() {
+	echo "用法: gemini-bootcount [show|clear]" >&2
+	exit 2
+}
+
+case "${1:-show}" in
+show)
+	if [ ! -e "$SYS" ]; then
+		echo "内核没有 bootcount 属性（旧内核）" >&2
+		exit 1
+	fi
+	cat "$SYS"
+	;;
+clear)
+	if [ ! -e "$SYS" ]; then
+		echo "内核没有 bootcount 属性（旧内核），跳过" >&2
+		exit 1
+	fi
+	echo 0 > "$SYS" || { echo "清零失败" >&2; exit 1; }
+	echo "bootcount 已清零"
+	;;
+*)
+	usage
+	;;
+esac

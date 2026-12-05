@@ -295,6 +295,7 @@
 | `tools/gemini-bootlog-listen.sh` | 接收设备开机推来的诊断日志（6667） |
 | `tools/check-manifest.sh` | 本清单与仓库输入的双向核对（`make manifest-check[-rootfs]`） |
 | `scripts/95-build-uboot-gemini.sh` | 构建 `boot`/p22 里的 U-Boot（`make uboot-gemini`）：解包上游 `miromraz/u-boot` 钉住的提交后应用 `patches/uboot/*.patch`（目前 1 个：extlinux 路径回放 LK 的 `/chosen`），再 `make gemini-pda_defconfig && make`；没有 overlay / 变体 / defconfig 修改。产物 `out-gemini/uboot/u-boot-gemini-boot.img`。启动路径与补丁原因见 `docs/UBOOT-GEMINI-CN.md` |
+| `patches/uboot/0002-gemini-charger-and-bootcount-fallback.patch` | 两项上游已实现、我们缺的功能：① `gemini_charger_init()` 在 `board_late_init()` 里通过 i2c0 把 BQ25896 的输入限流抬到 ≥500 mA、清 EN_HIZ、`WD_RST\|CHG_CONFIG` 并关掉 REG07 的 40 s I2C 看门狗（否则停在 fastboot 时寄存器被复位、掉到 100 mA）；② `CONFIG_BOOTCOUNT_LIMIT` 的自恢复：计数存 MT6351 RTC SPAR1（warm RGU 复位后 DRAM 不可靠），U-Boot 每次启动只增，超过 `bootlimit=3` 就跑 `altbootcmd="boot_android boot2; bootmenu 3"`；清零由内核 `rtc` 设备的 `bootcount` 属性 + `gemini-bootcount-clear.service` 完成（**不能**按 TOPRGU WDT_STATUS 判定，preloader/LK 会提前清掉，见上游 f3e2421）。DTS 加 i2c0 节点与 `charger@6b` |
 | `patches/uboot/0001-mediatek-mt6797-replay-lk-chosen-on-extlinux-boot.patch` | 最小上游缺陷修复：`arch/arm/mach-mediatek/mt6797/init.c` 的 `ft_board_setup()` 里调用新增的 `gemini_copy_lk_chosen(blob, lk)`，把 LK 的 `/chosen`（`atag,devinfo` 等 22 个属性）回放进内核 DTB。缺它时 extlinux/`booti` 路径丢 efuse 校准 → GPU/thermal/cpufreq/A72/cci/i2c7 全 deferred，启动从 ~11 s 变成 3 分钟、KWin 掉 llvmpipe。**只改 U-Boot 源码，不动内核**；`boot_android` 路径不受影响 |
 | `scripts/72-pack-rootfs.sh` | 把树打成 ext4 镜像 + tar.zst：在**原生 x86_64** 的一次性 alpine 容器（`gemini-packer:latest`）里跑 `fix-rootfs-ownership` + `mke2fs -d` + `tar\|zstd`。同一棵树 qemu 里 371 s、原生 ~85 s；不需要宿主 sudo。`scripts/71-repack-rootfs.sh` 只是 `exec` 它 |
 | `out-gemini/cache/rootfs-base-<flavour>.tar.zst`（+ `.meta`） | 增量构建（`make rootfs-<flavour> REUSE=1`）的起点：全量构建的成品树存档，`.meta` 里是 `KVER + desktops/*.sh + build.sh + lib.sh` 的 sha256，对不上就强制全量 |
@@ -423,6 +424,7 @@ cmd gemini-camera
 cmd gemini-charge-guard
 cmd gemini-bootlog-push
 cmd gemini-boot-boost
+cmd gemini-bootcount
 cmd gemini-remote-exec
 cmd gemini-build-module
 cmd gemini-bt
@@ -503,6 +505,7 @@ unit gemini-bootlog-push.service
 unit gemini-remote-exec.socket
 unit gemini-remote-exec@.service
 unit gemini-boot-boost.service
+unit gemini-bootcount-clear.service
 unit gemini-sd-speed.service
 unit gemini-sd-speed.timer
 unit gemini-tfcard-mount.service

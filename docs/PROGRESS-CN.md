@@ -5926,3 +5926,92 @@ KWin `Mali-T880 MC4 (Panfrost)`、启动 **11.58 s**、running / 0 failed。
 旧 rootfs 缺 `cpufreq-dt-order` 的修复，用 `tools/overlay-push.sh --ip 10.15.20.83`
 推了 3 个文件（service/timer/gemini-config）并重启单元；WiFi 现在是
 **192.168.88.185**（DHCP 变了，USB 仍是 10.15.20.83）。
+
+## 2026-12-05 晚：U-Boot 补丁 0002（充电保活 + bootcount 自恢复）与内核 0045
+
+先按"上游有没有新东西"做了调研（U-Boot 的 16 个 gemini 分支、ixoo 自 8016e423 起的 245 个
+提交、georgewhewell 的 52 个分支），结论：内核侧没有可移植的新补丁（214 个 cpuidle 仍未跑通，
+13 个 wifi 全是他们 mac80211 架构；0853/0858/0866/0867/WCIR 我们已在 0041–0044），
+U-Boot 侧有两项值得移植。
+
+### 补丁 `patches/uboot/0002`（三个文件）
+
+从上游 `gemini-charger`（8eb22f0）与 `gemini-bootfallback`（cc819dc/42cd37a/d10bc8d/f3e2421）
+移植，只取功能：
+
+1. `arch/arm/dts/mt6797-gemini-pda.dts`：i2c0（`0x11007000` + APDMA `0x11000100`）与
+   `charger@6b`（`ti,bq25896`），源时钟按 i2c5 的做法建 62.4 MHz fixed-clock，aliases 加 `i2c0`。
+2. `board/planet/gemini-pda/gemini-pda.c`：
+   - `gemini_charger_init()`：REG00 把 IINLIM 抬到 ≥500 mA（只升不降）、清 EN_HIZ；
+     REG03 置 `WD_RST|CHG_CONFIG` 清 OTG；REG07 关看门狗；best-effort，失败只打印。
+   - `bootcount_store()/bootcount_load()` 覆盖 generic 弱符号，计数存 MT6351 RTC SPAR1
+     （`0x4032`，magic `0xbc00`）。**只增不减**（不清 TOPRGU 锁存 —— preloader/LK 会提前清，
+     上游 f3e2421 实测过），清零交给 Linux。
+   - `board_late_init()`：`gemini_disable_emmc_cache()` 后调充电初始化，
+     `gemini_check_fastboot_request()` 后打印非零计数。
+3. `configs/gemini-pda_defconfig`：`CONFIG_BOOTCOUNT_LIMIT/GENERIC`、
+   `CONFIG_SYS_BOOTCOUNT_ADDR=0x40000ff8`、`CONFIG_BOOTCOUNT_BOOTLIMIT=3`、
+   `CONFIG_BOOTCOUNT_ALTBOOTCMD="boot_android boot2; bootmenu 3"`
+   （用 `boot_android boot2` 而不是 `fastboot usb 0`，救援命令本身不会把设备钉在 fastboot）。
+
+### 内核 `patches/kernel-7.3.6/0045`
+
+`drivers/rtc/rtc-mt6397.c` 在 rtc 设备上暴露 `bootcount` 属性（`/sys/class/rtc/rtc0/bootcount`，
+读写 RTC_SPAR1，magic 校验，写走 `mtk_rtc_write_trigger`）；`include/linux/mfd/mt6397/rtc.h`
+加 `RTC_SPAR1`。同一个提交里把之前工作树里未提交的 reboot-mode 支持
+（`&rtc { mode-bootloader = <0x2000>; }` + `rtc: rtc` label + `mtk_rtc_reboot_mode_write()`）
+一并收进 git 历史，避免它只存在于工作树。内核版本名不变（`7.3.6-gemini`），
+但 rtc 是内建，所以**必须刷 boot**。
+
+### 用户态
+
+`/usr/local/bin/gemini-bootcount`（`show|clear`）+ `gemini-bootcount-clear.service`
+（`ConditionPathExists=/sys/class/rtc/rtc0/bootcount`，`After=local-fs.target`，
+`WantedBy=multi-user.target`，多用户达成即清零）。
+
+### B 机验证（`0x5b3ff93b`，10.15.20.83，内核 `#238`）
+
+- 刷 `--write boot=u-boot-gemini-boot.img --write boot2=gemini-boot.img`（14 s），
+  并把新的 `Image`/`initramfs.cpio.gz` 拷进 p29 的 `/boot`（extlinux 路径）。
+- 首次启动：`/sys/class/rtc/rtc0/bootcount` = 1（U-Boot 增），`gemini-bootcount clear` → 0。
+- 再启动：服务在 multi-user 时清零，journal 有 `bootcount 已清零`，读 0。
+- `echo 3 > bootcount` 后重启：`/proc/device-tree/chosen/bootargs` 变成 LK 的那串
+  （`console=ttyMT0,921600n1 root=/dev/ram … bootopt=64S3,32N2,64N2 …`），
+  证明 `bootcount_inc` 推到 4、`bootlimit` 生效、走了 `altbootcmd` 的 `boot_android boot2`；
+  服务随后清零，下一次启动回到 extlinux（bootargs 为 `console=tty0 root=LABEL=GEMINIROOT …`）。
+- 充电保活无法从 Linux 侧直接观测（`bq25890` 驱动 probe 会重写 REG00），
+  已确认的是 i2c0 访问没有把总线搞死、每次启动都正常。
+
+### 全量镜像与刷机
+
+- 第一次 `make rootfs-kde` 失败：宿主重启后 binfmt 丢失，原生 pacman 阶段每个 hook 都
+  `call to execv failed (Exec format error)`，最后 `exec /bin/bash: exec format error`
+  （arm64 容器起不来）。修复：`docker run --rm --privileged multiarch/qemu-user-static --reset -p yes`，
+  `docker run --rm --platform linux/arm64 alpine uname -m` = aarch64 后重跑。
+- 第二次全量 **14m25s**，838 包，`out-gemini/gemini-rootfs-kde.img` 6.0 GiB；
+  `tools/check-image-ownership.sh` 通过、`make manifest-check[-rootfs]` 均一致；
+  镜像里 `/usr/local/bin/gemini-bootcount`（0755 876 B）、
+  `multi-user.target.wants/gemini-bootcount-clear.service`（→ ../…，120777）、
+  `/boot/{Image,initramfs.cpio.gz,mt6797-gemini-pda.dtb,extlinux/extlinux.conf}` 都在。
+- 刷 B：`--write boot=u-boot-gemini-boot.img --write boot2=gemini-boot.img
+  --write linux=gemini-rootfs-kde.img --reboot 192.168.88.185` → **188 s**（6 GiB 全程无掉线）。
+- 刷后验收：`#238`、running、0 failed、bootcount 0（服务已清零）、`/chosen/atag,devinfo` 412 B、
+  `bootargs` 是 extlinux 的 `root=LABEL=GEMINIROOT maxcpus=8`、cpufreq boost/policy0/4/8、
+  cpu8/9 online、policy8 max 1495000、GPU 442.5 MHz、KWin `Mali-T880`、0 js fault、
+  `Startup 1.925 s kernel + 9.873 s userspace = 11.798 s`、WiFi `192.168.88.185/24`。
+
+### 发布包
+
+`out-gemini/release-20261205/`（tar.zst 1.42 GB）：
+
+```
+u-boot-gemini-boot.img  538624 B      → boot  (p22)
+gemini-boot.img         11755520 B    → boot2 (p30)
+gemini-rootfs-kde.img   6442450944 B  → linux (p29, GEMINIROOT)
+SHA256SUMS / README-BOOT.txt（刷机命令、分区对应、自恢复说明、验收参考）
+```
+
+`out-gemini/gemini-release-20261205.tar.zst` sha256 `af906614a11db4f7f15fbfba4234adf2f1e5b8dc00cfe7cac3ba75aea5d30ca0`。
+
+⚠️ `scripts/79-make-arch-x25-spflash.sh`（整盘 spflash zip）仍是 **p22=内核** 的旧模型，
+没有 boot2/p30 条目；U-Boot 化之后**不能再用它**，发布包按上面的三镜像 + 刷机命令交付。

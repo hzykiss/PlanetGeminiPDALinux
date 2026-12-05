@@ -1,0 +1,13 @@
+[Unit]
+Description=Gemini：用户态起来了就清掉 U-Boot 的启动计数
+Documentation=file:/usr/local/bin/gemini-bootcount
+ConditionPathExists=/sys/class/rtc/rtc0/bootcount
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/local/bin/gemini-bootcount clear
+
+[Install]
+WantedBy=multi-user.target

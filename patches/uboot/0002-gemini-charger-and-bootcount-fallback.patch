@@ -1,0 +1,221 @@
+--- a/arch/arm/dts/mt6797-gemini-pda.dts
++++ b/arch/arm/dts/mt6797-gemini-pda.dts
+@@ -28,6 +28,7 @@
+ 	aliases {
+ 		serial0 = &uart0;
+ 		mmc0 = &mmc0;
++		i2c0 = &i2c0;
+ 	};
+ 
+ 	chosen {
+@@ -198,6 +199,17 @@
+ 	 * TODO(hw-verify): confirm the I2C5 source rate; if it is higher the bus
+ 	 * only runs slower, which the AW9523 tolerates.
+ 	 */
++	/*
++	 * I2C0 source clock (BQ25896 charger bus). Same reasoning as i2c5_clk:
++	 * LK already enabled the gate, so a fixed-clock is enough for the
++	 * mtk_i2c reference divider.
++	 */
++	i2c0_clk: clock-i2c0 {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <62400000>;
++	};
++
+ 	i2c5_clk: clock-i2c5 {
+ 		compatible = "fixed-clock";
+ 		#clock-cells = <0>;
+@@ -289,6 +301,28 @@
+ 			};
+ 		};
+ 
++		/*
++		 * I2C0 -> BQ25896 charger (0x6b). LK enables the bus and the pins;
++		 * U-Boot only needs it to keep the charger alive in the menu and in
++		 * fastboot (REG07's 40 s I2C watchdog would otherwise reset it).
++		 */
++		i2c0: i2c@11007000 {
++			compatible = "mediatek,mt6797-i2c", "mediatek,mt6577-i2c";
++			reg = <0 0x11007000 0 0x1000>,
++			      <0 0x11000100 0 0x80>;
++			clocks = <&i2c0_clk>, <&i2c0_clk>;
++			clock-names = "main", "dma";
++			clock-frequency = <100000>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "okay";
++
++			charger: charger@6b {
++				compatible = "ti,bq25896";
++				reg = <0x6b>;
++			};
++		};
++
+ 		/*
+ 		 * I2C5 -> AW9523B GPIO expander (0x5b) driving the built-in
+ 		 * QWERTY keyboard matrix. LK muxes the I2C5 pins (GPIO240/241)
+--- a/board/planet/gemini-pda/gemini-pda.c
++++ b/board/planet/gemini-pda/gemini-pda.c
+@@ -3,12 +3,14 @@
+  * Board support for the Planet Computers Gemini PDA (MediaTek MT6797).
+  */
+ 
++#include <bootcount.h>
+ #include <button.h>
+ #include <console.h>
+ #include <cpu_func.h>
+ #include <env.h>
+ #include <errno.h>
+ #include <g_dnl.h>
++#include <i2c.h>
+ #include <init.h>
+ #include <memalign.h>
+ #include <mmc.h>
+@@ -282,6 +284,111 @@
+ }
+ 
+ /*
++ * Keep the BQ25896 charging while U-Boot idles in the boot menu or in fastboot.
++ * The chip's REG07 I2C watchdog (40 s) resets its registers when nobody talks
++ * to it, which can drop the input limit to 100 mA and let the pack discharge
++ * during a long fastboot session. Best effort: a failure is only logged and
++ * never blocks the boot.
++ */
++#define BQ25896_I2C_BUS			0
++#define BQ25896_I2C_ADDR		0x6b
++#define BQ25896_REG00			0x00
++#define BQ25896_REG00_EN_HIZ		BIT(7)
++#define BQ25896_REG00_IINLIM		GENMASK(5, 0)
++#define BQ25896_REG00_IINLIM_500MA	0x08	/* 100 mA steps */
++#define BQ25896_REG03			0x03
++#define BQ25896_REG03_OTG		BIT(5)
++#define BQ25896_REG03_WD_RST		BIT(6)
++#define BQ25896_REG03_CHG		BIT(4)
++#define BQ25896_REG07			0x07
++#define BQ25896_REG07_WATCHDOG		GENMASK(5, 4)
++
++static void gemini_charger_init(void)
++{
++	struct udevice *dev;
++	int reg00, ret;
++
++	ret = i2c_get_chip_for_busnum(BQ25896_I2C_BUS, BQ25896_I2C_ADDR, 1,
++				      &dev);
++	if (ret) {
++		printf("charger: BQ25896 not found (%d)\n", ret);
++		return;
++	}
++
++	reg00 = dm_i2c_reg_read(dev, BQ25896_REG00);
++	if (reg00 < 0) {
++		printf("charger: cannot read REG00 (%d)\n", reg00);
++		return;
++	}
++
++	/* Only raise the input limit, never lower what LK may have set. */
++	if ((reg00 & BQ25896_REG00_IINLIM) < BQ25896_REG00_IINLIM_500MA)
++		reg00 = (reg00 & ~BQ25896_REG00_IINLIM) |
++			BQ25896_REG00_IINLIM_500MA;
++	reg00 &= ~BQ25896_REG00_EN_HIZ;
++	ret = dm_i2c_reg_write(dev, BQ25896_REG00, reg00);
++
++	ret |= dm_i2c_reg_clrset(dev, BQ25896_REG03, BQ25896_REG03_OTG,
++				 BQ25896_REG03_WD_RST | BQ25896_REG03_CHG);
++	ret |= dm_i2c_reg_clrset(dev, BQ25896_REG07,
++				 BQ25896_REG07_WATCHDOG, 0);
++	if (ret)
++		printf("charger: BQ25896 setup failed (%d)\n", ret);
++	else
++		printf("charger: BQ25896 charging enabled, I2C watchdog off\n");
++}
++
++#if IS_ENABLED(CONFIG_BOOTCOUNT_LIMIT)
++/*
++ * Boot-failure fallback. The count lives in the always-on MT6351 RTC
++ * (RTC_SPAR1) over PWRAP because DRAM does not survive the warm RGU reset.
++ * U-Boot only ever increments it; Linux clears it once userspace is healthy
++ * (the rtc device's "bootcount" sysfs attribute). "bootlimit" and
++ * "altbootcmd" come from the compiled default environment
++ * (CONFIG_BOOTCOUNT_BOOTLIMIT / CONFIG_BOOTCOUNT_ALTBOOTCMD) because env is
++ * CONFIG_ENV_IS_NOWHERE.
++ *
++ * Do NOT gate on the TOPRGU WDT_STATUS latch: the MT6797 preloader/LK clear
++ * it before U-Boot runs, so a latch-based reset would make the fallback inert
++ * (see upstream commit f3e2421).
++ */
++#define MT6351_RTC_BOOTCOUNT	0x4032	/* RTC base 0x4000 + RTC_SPAR1 */
++#define RTC_BOOTCOUNT_MAGIC	0xbc00	/* high byte; low byte holds the count */
++#define RTC_BOOTCOUNT_MASK	0x00ff
++
++void bootcount_store(ulong a)
++{
++	struct udevice *pmic = gemini_pmic();
++
++	if (!pmic)
++		return;
++
++	if (a > RTC_BOOTCOUNT_MASK)
++		a = RTC_BOOTCOUNT_MASK;
++
++	if (pmic_reg_write(pmic, MT6351_RTC_BOOTCOUNT,
++			   RTC_BOOTCOUNT_MAGIC | (a & RTC_BOOTCOUNT_MASK)) ||
++	    gemini_rtc_commit(pmic))
++		printf("bootcount: RTC store failed\n");
++}
++
++ulong bootcount_load(void)
++{
++	struct udevice *pmic = gemini_pmic();
++	int val;
++
++	if (!pmic)
++		return 0;
++
++	val = pmic_reg_read(pmic, MT6351_RTC_BOOTCOUNT);
++	if (val < 0 || (val & ~RTC_BOOTCOUNT_MASK) != RTC_BOOTCOUNT_MAGIC)
++		return 0;	/* cleared, battery-pulled or never written */
++
++	return val & RTC_BOOTCOUNT_MASK;
++}
++#endif /* CONFIG_BOOTCOUNT_LIMIT */
++
++/*
+  * Enter fastboot instead of autobooting when "reboot bootloader" requested it,
+  * so remote reflash/test cycles need no physical interaction. Read the RTC
+  * FAST_BOOT bit, clear it (read-modify-write preserving the other PDN1 fields,
+@@ -342,8 +449,20 @@
+ 
+ 	gemini_disable_emmc_cache();
+ 
++	gemini_charger_init();
++
+ 	gemini_check_fastboot_request();
+ 
++#if IS_ENABLED(CONFIG_BOOTCOUNT_LIMIT)
++	{
++		ulong count = bootcount_load();
++
++		if (count)
++			printf("bootcount: %lu (bootlimit %s)\n", count,
++			       env_get("bootlimit") ?: "unset");
++	}
++#endif
++
+ 	gemini_wait_keys_released();
+ 
+ 	return 0;
+--- a/configs/gemini-pda_defconfig
++++ b/configs/gemini-pda_defconfig
+@@ -14,6 +14,11 @@
+ CONFIG_BOOTDELAY=-2
+ CONFIG_USE_BOOTCOMMAND=y
+ CONFIG_BOOTCOMMAND="bootmenu 3"
++CONFIG_BOOTCOUNT_LIMIT=y
++CONFIG_BOOTCOUNT_GENERIC=y
++CONFIG_SYS_BOOTCOUNT_ADDR=0x40000ff8
++CONFIG_BOOTCOUNT_BOOTLIMIT=3
++CONFIG_BOOTCOUNT_ALTBOOTCMD="boot_android boot2; bootmenu 3"
+ CONFIG_SYS_CBSIZE=512
+ CONFIG_SYS_PBSIZE=532
+ # CONFIG_DISPLAY_BOARDINFO is not set
