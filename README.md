@@ -39,7 +39,7 @@
 | 显示 | 1080×2160（DRM/DSI + PWM 背光），fbcon `rotate:3`；两种面板自动识别：NT36672 / SSD2092，见 [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) |
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351`；两台设备刷 `#99`（2026-10-30）后 PipeWire 走 `s24-32le`，扬声器不再爆音；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 用 S24_LE（S32 采集/播放都是坏的，相关改动见归档的 0028/0029），Speaker+Mic 端点 |
-| 媒体 | JPEG 硬解/硬编（`mtk-jpeg`，M2M drain 已修）+ H.264/HEVC/VP9 硬解（`mt6797-vdec` + VA-API；7.3.4 上 1080p 输出与软解逐字节相同、CPU 5.7 核→0.9 核。**2026-12-06 复核：7.3.6 上 VDEC 的 VLD fetch 超时、输出黑帧，见 `docs/VIDEO-DECODE-CN.md` 末节**）；`tools/gemini-media-check.sh` 可复测 |
+| 媒体 | JPEG 硬解/硬编（`mtk-jpeg`，M2M drain 已修）+ **H.264/HEVC/VP9 硬解已跑通**（`mt6797-vdec` + VA-API，1080p 输出与软解逐字节相同、CPU 5.7 核→0.9 核；2026-12-06 用 `patches/kernel-7.3.6/0047` 修掉 7.3.6 上的 VDEC 门控回归，三种编码 640x360 也逐字节一致）；`tools/gemini-media-check.sh` 可复测 |
 | 电池 | `bq25890` 充电器 + `mt6351-fuel-gauge` 电量（gemini-pda-mainline 的方案：counter + OCV、学满充/学内阻，power supply 名 `battery`） |
 | WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |

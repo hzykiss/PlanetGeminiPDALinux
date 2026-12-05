@@ -1,0 +1,54 @@
+From 888d9459e696cb6be7bd79f9bfc2b62d5faf7da1 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Sun, 6 Dec 2026 01:01:50 +0800
+Subject: [PATCH] media: mt6797-vdec: keep the VDEC0 clock gates ungated
+
+The VDEC gates are owned by the vdecsys clock driver, which enables them in
+runtime_resume() with setclr_inv semantics (writing 0 keeps the clock on).
+mvdec_h264_reset() and vp9_reset() wrote 1 into MVDEC_GCON + 0x00, re-gating
+VDEC0 so the VLD had no clocks: every fetch timed out (picture not started:
+-110) and H.264/HEVC/VP9 decoded to black frames on 7.3.6.
+
+Write 0 instead.  H.264 and HEVC now produce bit-exact NV12 output compared
+with the software decoder (640x360, ffmpeg VA-API vs libavcodec).
+---
+ .../platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c      | 8 +++++++-
+ .../media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c | 3 ++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c
+index 290341c20..6cf59f238 100644
+--- a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c
++++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c
+@@ -346,7 +346,13 @@ static int mvdec_h264_refs(struct mvdec_ctx *ctx, struct mvdec_h264_pic *p)
+ static void mvdec_h264_reset(struct mvdec_dev *vdev)
+ {
+ 	mvdec_write(vdev, MVDEC_VLD + VLD_CTRL, 0x101);
+-	mvdec_write(vdev, MVDEC_GCON + 0x00, 1);
++	/*
++	 * The VDEC gates belong to the vdecsys clock driver, which enables them
++	 * in runtime_resume() with setclr_inv semantics (writing 0 keeps the clock
++	 * on).  Writing 1 here re-gated VDEC0 and left the VLD without clocks, so
++	 * every fetch timed out (picture not started: -110) on 7.3.6.
++	 */
++	mvdec_write(vdev, MVDEC_GCON + 0x00, 0);
+ 	mvdec_write(vdev, MVDEC_MISC + 0x84, 2);
+ 	/* Sub-module power-down bits; the top bits are kept. */
+ 	mvdec_rmw(vdev, MVDEC_MISC + 0x00, GENMASK(21, 0), 0x801ff0);
+diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c
+index d6a6d9cf0..85ac33e44 100644
+--- a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c
++++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c
+@@ -646,7 +646,8 @@ static int vp9_check_tiles(const struct vp9_pic *p, const u8 *va, u32 len)
+ 
+ static void vp9_reset(struct mvdec_dev *vdev)
+ {
+-	mvdec_write(vdev, MVDEC_GCON + 0x00, 1);
++	/* 0 keeps VDEC0 ungated (see mvdec_h264_reset()); 1 re-gated it. */
++	mvdec_write(vdev, MVDEC_GCON + 0x00, 0);
+ 	mvdec_write(vdev, MVDEC_MISC + 0xf4, 0);
+ 	mvdec_write(vdev, MVDEC_MISC + 0xec, 1);
+ 	mvdec_write(vdev, MVDEC_GCON + 0x18, 1);
+-- 
+2.56.0
+
