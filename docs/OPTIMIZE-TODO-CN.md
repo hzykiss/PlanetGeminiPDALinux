@@ -3140,3 +3140,39 @@ row 7827 us、neon 7813 us、tmp4 2293 us，输出全部相同。
   并启动验证：`Startup 2.098 s (kernel) + 9.741 s (userspace) = 11.840 s`，
   WiFi/GPU/摄像头/VDEC 正常。LTO 的净收益需要专门基准（本轮未做严格 A/B），
   但启动时间与功能面无回归。
+
+## 50. 2026-12-07：A72 回归（cpufreq-dt 抢 OPP 表）与 IRQ 亲和修复
+
+**症状**：LTO 内核（#239）刷入后 A72 不上线（`cpu8/9 online=0`），dmesg：
+`mt6797-a72-preflight a72-power: error -EBUSY: cannot configure A72 OPP ownership`、
+`WARNING: drivers/opp/core.c:2558 at dev_pm_opp_set_config`、
+`mt6797-psci: CPU8 boot rejected by A72 power owner: -11`，之后 `echo 1 > cpu8/online` 恒 EAGAIN。
+
+**根因**：12-05 把 `cpufreq-dt-order.service` 改成立即 `modprobe cpufreq_dt`（Type=simple，
+timer OnBootSec=10s）。cpufreq-dt 一加载就给 A72 簇初始化 OPP 表，而
+`mt6797_a72_configure_opps()`（drivers/soc/mediatek/mt6797-a72-power.c:1401）要求
+`dev_pm_opp_set_config()` 时 `opp_table->opp_list` 还是空的
+（`drivers/opp/core.c` 的 `WARN_ON(!list_empty(...))`），否则 -EBUSY。
+preflight 要等 DA9214 BUCKB 到 ~47 s 才 probe，所以 10 s 就加载的 cpufreq_dt 必然抢先。
+12-05 那次能上线是竞态赢了（LTO 改变 probe 时序后输了）。
+
+**修复**：`cpufreq-dt-order.service` 的 ExecStart 先等
+`/sys/devices/platform/a72-power/driver`（preflight 绑定）最多 120 s，再 `modprobe cpufreq_dt`；
+Type=simple 保证等待在后台，不吊 basic.target。实测：preflight 47.47 s 成功
+（`CPU8/9 resource-preflight-v2 … transaction=ready`、`CPU8 PSCI CPU_ON committed with CPU4 prerequisite`、
+`CPU9 … with CPU8 prerequisite`），cpu8/9 online=1、`policy8` 出现（max 1495000、schedutil），
+启动 2.887 s + 9.743 s = 12.631 s。
+
+**IRQ 亲和修的两个问题**：① 原来只等 cpu8（cpu9 晚 ~1 s 上线），给 IRQ 写 9 会 EINVAL
+→ 现在等 **cpu8 和 cpu9 都 online**；② 写入失败时重试 5 次（每次 sleep 1）。
+修复后全部生效：vdec 245→8，jpeg 246/250、panfrost 247/248/249、wifi 254→9。
+**注意** `gemini-idle-park` 熄屏 30 s 会下线 cpu4-9，此时 IRQ 的 effective 掩码回 0-7；
+亮屏后内核会恢复 user mask，但若想立刻恢复可再跑一次 `gemini-irq-affinity`。
+
+**验证**：640x360 H.264 硬解 30 帧，VA-API 与软解 md5 均为
+`254313c823a39122407aa291763ac4a2`（libva 日志 `using CAPTURE format MM21 (640x368)`、
+`converting MM21 to NV12 on the CPU … background thread`）。
+
+**意外**：`systemctl reboot` 后设备一度卡在 initramfs（ping 通、22/2323 关闭、host 无重枚举），
+冷启动后正常 —— 未定位，可能与掉电后 ext4 journal 恢复有关；远程操作时若遇到同样现象，
+先冷启动（长按电源 10 s）再判断。

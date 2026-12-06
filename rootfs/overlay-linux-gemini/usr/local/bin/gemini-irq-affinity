@@ -51,16 +51,19 @@ if [ "${1:-}" = status ]; then
 	exit 0
 fi
 
-# 等 A72 上线。用 cpu8（A72 首核）；两个核不一定同时上线。
+# 等 A72 两个核都上线。cpu9 比 cpu8 晚 ~1 s（PSCI CPU_ON 串行提交），
+# 只等 cpu8 会在 cpu9 还没 online 时给 IRQ 写 9 而失败（EINVAL）。
+cpu_online() {
+	[ -r "/sys/devices/system/cpu/cpu$1/online" ] &&
+		[ "$(cat "/sys/devices/system/cpu/cpu$1/online")" = 1 ]
+}
 i=0
 while [ "$i" -lt "$WAIT_A72" ]; do
-	if [ -r /sys/devices/system/cpu/cpu8/online ] && [ "$(cat /sys/devices/system/cpu/cpu8/online)" = 1 ]; then
-		break
-	fi
+	cpu_online 8 && cpu_online 9 && break
 	sleep 1
 	i=$((i + 1))
 done
-if [ "$i" -ge "$WAIT_A72" ]; then
+if ! { cpu_online 8 && cpu_online 9; }; then
 	echo "A72 未上线（等了 ${WAIT_A72}s），中断亲和保持不变"
 	exit 0
 fi
@@ -71,7 +74,16 @@ for irq in "${!TARGET[@]}"; do
 	[ -w "/proc/irq/$irq/smp_affinity_list" ] || continue
 	old=$(cat "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || echo "")
 	[ "$old" = "$cpu" ] && continue
-	if echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null; then
+	# 目标 CPU 刚 online 时内核可能还没把它的 possible mask 更新完，重试几次。
+	ok=0
+	for try in 1 2 3 4 5; do
+		if echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null; then
+			ok=1
+			break
+		fi
+		sleep 1
+	done
+	if [ "$ok" = 1 ]; then
 		changed=$((changed + 1))
 		echo "irq $irq -> CPU$cpu"
 	else

@@ -14,5 +14,14 @@ Description=Load cpufreq-dt and switch to schedutil once policies appear
 # thirsty).  Switch to schedutil once the policies exist: gemini-dvfsp-late-probe
 # runs earlier and cannot set it, because the policies do not exist until
 # cpufreq_dt is loaded.
+#
+# ⚠️ 必须先等 A72 preflight 绑定（/sys/devices/platform/a72-power/driver）再
+# modprobe cpufreq_dt。cpufreq-dt 一加载就会给 A72 簇初始化 OPP 表，而 preflight
+# 的 mt6797_a72_configure_opps() 要求 dev_pm_opp_set_config() 时 OPP 表还是空的
+# （drivers/opp/core.c 的 WARN_ON(!list_empty(&opp_table->opp_list))），否则
+# 返回 -EBUSY："cannot configure A72 OPP ownership"，之后每次写 cpu8/online 都是
+# -EAGAIN，A72 永不上线（2026-12-07 实测）。preflight 要等 DA9214 BUCKB
+# 到 ~47 s 才 probe，所以这里最多等 120 s；Type=simple 保证等待在后台，
+# 不会像 oneshot 那样把 basic.target 吊住。
 Type=simple
-ExecStart=/bin/sh -c "modprobe cpufreq_dt; for i in $(seq 1 90); do [ -e /sys/devices/system/cpu/cpufreq/policy0 ] && break; sleep 1; done; command -v gemini-cpufreq >/dev/null && gemini-cpufreq set schedutil >/dev/null 2>&1; true"
+ExecStart=/bin/sh -c "for i in $(seq 1 120); do [ -e /sys/devices/platform/a72-power/driver ] && break; sleep 1; done; modprobe cpufreq_dt; for i in $(seq 1 90); do [ -e /sys/devices/system/cpu/cpufreq/policy0 ] && break; sleep 1; done; command -v gemini-cpufreq >/dev/null && gemini-cpufreq set schedutil >/dev/null 2>&1; true"
