@@ -6015,3 +6015,53 @@ SHA256SUMS / README-BOOT.txt（刷机命令、分区对应、自恢复说明、�
 
 ⚠️ `scripts/79-make-arch-x25-spflash.sh`（整盘 spflash zip）仍是 **p22=内核** 的旧模型，
 没有 boot2/p30 条目；U-Boot 化之后**不能再用它**，发布包按上面的三镜像 + 刷机命令交付。
+
+## 2026-12-06：摄像头硬件 AWB/flip、VDEC 门控与 50 ms 等待修复（HEVC/VP9 打通）、启动复核
+
+本轮对应清单里的「1/2/3」三项。
+
+### 2) 摄像头：确认 subdev 早已就绪 + 修两处真回归
+- `/dev/v4l-subdev1` = `hi556 5-0020`，exposure/analogue_gain/red_balance/blue_balance/
+  horizontal_flip/link_frequency 全在（旧记录"没有 subdev"过时）；`v4l2-ctl -c exposure=500`
+  实测落到芯片 0x0074。
+- **0046**：7.3.4 端口删掉了 `hi556_mbus_code()`，`hi556_assign_pad_format` 恒设 SGRBG10，
+  `--flip 1` 时 Bayer 红绿互换、`MBRA` 被 STREAMON 拒绝（-EPIPE）。恢复动态报码
+  （flip=1 → `SRGGB10 0x300f`，=0 → `SGRBG10 0x300a`）。
+- `gemini-camera`：按 subdev `horizontal_flip` 自动选 `MBRA/MBgA`、抓拍后复位 flip、
+  新增 `--hw-awb`（红/蓝平衡硬件闭环，实测 red=267/blue=350）；顺带修 `preview_worker`
+  调用不存在的 `_auto_exposure()`（预览转换失败）与 `start_stream` 未传 `auto_exposure`
+  （`--no-auto-exposure` 无效）。
+- B 机验证：`--flip 1` 抓拍 rc=0 且读回 flip=0；`--hw-awb` 抓拍成功。
+- `hi556_suspend()` 不检查 streaming（s2idle 期间流会黑帧/-EPIPE）已记入 `docs/CAMERA-CN.md`，未修。
+
+### 1) 硬解：HEVC/VP9 后端本就在树里，修两个回归
+- 调研结论：`mt6797-vdec-hevc.c`（1207 行）与 HEVC controls 都在；上游 `codex/*` 分支的
+  `vdec_hevc_req_mt6797.c` 属另一套 request-API 驱动、连 probe 都不发生，不可用。
+- **0047**：`mvdec_h264_reset()`/`vp9_reset()` 写 `MVDEC_GCON + 0x00 = 1`，把 vdecsys
+  时钟驱动（`setclr_inv`：0 = 开）使能的 VDEC0 门控重新关上 → VLD 无时钟、fetch 超时
+  （`picture not started: -110`）→ H.264/HEVC/VP9 全黑。改写 0 后三种编码恢复。
+- **0048**：`VLD_FETCH_STATUS` bit0（fetch-done）这硬件不可靠，不置位时旧代码每帧付满
+  **50 ms** 超时 → 1080p H.264 300 帧硬解 20.3 s（软解 3.1 s）。改为 2 ms 窗口 + 超时继续
+  （后续 shifter 走位校验数据），h264/hevc/vp9 三处。
+- 修复后实测（B 机 7.3.6-gemini，刷机后）：
+  - 1080p H.264 300 帧：硬件 2.99 s / CPU 4.3 s，软解 1.91 s / 10.6 s，MD5 一致；
+  - 1080p HEVC 120 帧：硬件 1.55 s / CPU 2.1 s，软解 1.50 s / 7.2 s，MD5 一致；
+  - 640x360 H.264 60 帧：MD5 一致。
+  **结论**：硬解墙钟≈软解（受 libva 单请求在飞 + CPU 去瓦片串行限制），CPU 约为软解
+  30–40%，收益是省电/发热而非提速。
+
+### 3) 启动：复核后决定不再优化
+- B 机 `1.925 s 内核 + 9.873 s 用户态 = 11.798 s`；三条候选全被实测否掉：`systemd-udev-settle`
+  的 `ConditionResult=no`（drop-in 早已防住）、`gemini-firstboot-resize` 仅首启、NetworkManager
+  实测 989 ms（不是记录里的 8.7 s）。结论写入 `docs/OPTIMIZE-TODO-CN.md` §48，标注不再评估。
+
+### 构建与刷机
+- `make rootfs-kde REUSE=1 ROOTFS_REUSE_FORCE=1` 共 4 次（每次 4.5–5 min），最后产出
+  `out-gemini/gemini-rootfs-kde.img`（02:44，6.0 GiB，模块 `1ee5013b`）。
+- B 机刷 `boot2 + linux`：`--write boot2=gemini-boot.img --write linux=gemini-rootfs-kde.img
+  --reboot 10.15.20.83`（188 s / 258 s），刷后 running、0 failed、`/boot/Image` b9b076b8、
+  模块 1ee5013b；U-Boot 分区（p22）未动。A 机不在线未刷。
+
+### 提交
+`2ddba47`（0046 + gemini-camera + 文档）、`7af872e`（0047）、`3fe8966`（0048）、
+`f9281dc`（补丁计数 42→48）。`make manifest-check` / `manifest-check-rootfs` 均一致 ✓。
