@@ -7,11 +7,13 @@
 而不是研究快照：内核、rootfs、initramfs、刷机包、桌面、调试通道全部可复现，
 并且每一项适配都记录实测证据。
 
-> **一句话状态（2026-12-05）**：内核已滚到主线 **stable v7.3.6**（Gemini 支持整体移植，
+> **一句话状态（2026-12-07）**：内核已滚到主线 **stable v7.3.6**（Gemini 支持整体移植，
 > 版本名默认 `7.3.6-gemini`，`KERNEL_LOCALVERSION_SHA=1` 时才是 `7.3.6-gemini-g<sha12>`；
 > 两台设备已刷入并验收），
 > **引导链改为 U-Boot**（p22；上游 `miromraz/u-boot@32c7ef6a` + `patches/uboot` 的两个补丁（`/chosen` 回放 + 充电保活/坏启动自恢复），
 > 修复后启动 ~11 s、GPU/cpufreq/A72 全部正常），
+> 性能侧本轮再拿下 **ThinLTO**（`#239`，B 启动 12.6 s）、**libva 多帧在飞**（1080p 硬解 -7.5%）、
+> **IRQ 亲和**（VDEC→cpu8、WiFi/GPU/JPEG→cpu9）与 **A72 回归修复**（`cpufreq-dt` 必须先让 preflight 认领 OPP 表），
 > 显示（两种面板）、触摸、**整块键盘（含 Fn 层）**、扬声器+麦克风、电池/充电、SD 卡、
 > **8×A53 + 2×A72 三簇全开**、cpufreq、热节流、**2.4/5 GHz WiFi**、经典蓝牙 + BLE 扫描、
 > **音频、FM 收音、摄像头、JPEG 与 H.264/HEVC/VP9 硬解**、GNSS（有测量无定位）、
@@ -29,19 +31,19 @@
 
 | 项目 | 实测值 |
 | --- | --- |
-| 内核 | `7.3.6-gemini`（默认不带提交号；`KERNEL_LOCALVERSION_SHA=1` → `7.3.6-gemini-g<sha12>`，提交号另记在 `out-gemini/kernel-source-sha.txt`）：主线 **stable v7.3.6** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5） |
-| 启动 | **A `1.60 + 9.33 = 10.94 s`、B `2.82 + 8.97 = 11.79 s`**（multi-user 8.91 / 8.79 s；含 `ldconfig` 不再跑、`systemd-udev-settle` 已从链路摘掉的收益） |
+| 内核 | `7.3.6-gemini`（默认不带提交号；`KERNEL_LOCALVERSION_SHA=1` → `7.3.6-gemini-g<sha12>`，提交号另记在 `out-gemini/kernel-source-sha.txt`）：主线 **stable v7.3.6** + linux-gemini 的 Gemini 支持整体移植（改动在 `sources/linux-gemini` 的 git 历史里；7.2.9 时代的 113 个补丁已归档，见 §5）。默认开 **ThinLTO**（`CONFIG_LTO_CLANG_THIN`，`patches/config/gemini-arch-linux-gemini.fragment`） |
+| 启动 | **A `1.60 + 9.33 = 10.94 s`、B `2.82 + 8.97 = 11.79 s`**（multi-user 8.91 / 8.79 s；含 `ldconfig` 不再跑、`systemd-udev-settle` 已从链路摘掉的收益）；LTO 内核（`#239`）B 实测 `2.89 + 9.74 = 12.63 s`（multi-user 9.38 s） |
 | 适配体检 | `tools/device-acceptance-check.sh`：**A 127 OK / 3 WARN / 0 FAIL、B 129 OK / 1 WARN / 0 FAIL**（显示/键盘/音频/FM/相机/硬解/GNSS/电量/CPU 三簇/GPU/休眠/网络/内核配置；WARN = 滚出 journal 的识别日志） |
 | CPU | A53 ×8（16 核拓扑中 0–7）+ A72 ×2（8–9），A72 启动约 46 s 后自动上线 |
-| 频率 | `schedutil`，221–1547 / 325–2002 / 338–2587 MHz（三档策略，`policy0/4/8`；A72 由 fail-closed 的 admission 计划上线，见 §5.1） |
+| 频率 | `schedutil`，硬件上限 1547 / 2002 / 2587 MHz（`policy0/4/8`），实际被 `battery-headroom` 压到 **1391 / 1495 / 1495 MHz**（电芯老化 + SDP 口 500 mA；换电池 + 3 A PD 可恢复）；A72 由 fail-closed 的 admission 计划上线，见 §5.1 |
 | GPU | panfrost（Mali-T880），devfreq 238–**442.5 MHz**（`gemini-gpu-freq` 夹上限：本板 GPU 时钟父频只到 500.5 MHz，520 档实测掉帧翻倍并触发 bus fault） |
 | 温度 | 空闲 SOC 46–48 ℃，10 核满载 90 s → 57 ℃，无报错 |
 | 显示 | 1080×2160（DRM/DSI + PWM 背光），fbcon `rotate:3`；两种面板自动识别：NT36672 / SSD2092，见 [docs/DISPLAY-LCM-CN.md](docs/DISPLAY-LCM-CN.md) |
 | 触摸 | `novatek-nt36xxx`（i2c3 @0x62），10 点，x 0–1079 / y 0–2159 |
 | 音频 | `mt6797-mt6351`；两台设备刷 `#99`（2026-10-30）后 PipeWire 走 `s24-32le`，扬声器不再爆音；HPL/HPR Mux=`Audio Playback`，扬声器/内置麦克风均用主机麦克风做声学验证；PipeWire 用 S24_LE（S32 采集/播放都是坏的，相关改动见归档的 0028/0029），Speaker+Mic 端点 |
-| 媒体 | JPEG 硬解/硬编（`mtk-jpeg`，M2M drain 已修）+ **H.264/HEVC/VP9 硬解已跑通**（`mt6797-vdec` + VA-API，1080p 输出与软解逐字节相同、CPU 5.7 核→0.9 核；2026-12-06 用 `patches/kernel-7.3.6/0047` 修掉 7.3.6 上的 VDEC 门控回归，三种编码 640x360 也逐字节一致）；`tools/gemini-media-check.sh` 可复测 |
+| 媒体 | JPEG 硬解/硬编（`mtk-jpeg`，M2M drain 已修）+ **H.264/HEVC/VP9 硬解已跑通**（`mt6797-vdec` + VA-API，1080p 输出与软解逐字节相同、CPU 5.7 核→0.9 核；2026-12-06 用 `patches/kernel-7.3.6/0047` 修掉 7.3.6 上的 VDEC 门控回归，三种编码 640x360 也逐字节一致）；**0048** 去掉每帧 50 ms 的 fetch 等待，**libva 0008** 多帧在飞再省 7.5%（1080p 300 帧 4022→3719 ms，输出 md5 不变）；`tools/gemini-media-check.sh` 可复测 |
 | 电池 | `bq25890` 充电器 + `mt6351-fuel-gauge` 电量（gemini-pda-mainline 的方案：counter + OCV、学满充/学内阻，power supply 名 `battery`） |
-| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md` |
+| WiFi | 2.4 GHz + **5 GHz**（5180/5280/5320 实测关联，-45 dBm）；**WMM + HT40 + 接收 A-MPDU** 已启用。2026-10-30 修正后复测（host 放在另一频段）：**5 GHz 与 2.4 GHz 相当，5 GHz 略好**——A 5 GHz **46 / 29 Mbit/s**、B 5 GHz **47 / 29**，B 2.4 GHz **47 / 26**；A 的 2.4 GHz 只有 -63 dBm（B 同位置 -39 dBm，疑似天线问题）故仅 25 / 18。两台均 `home`(5 GHz) 优先 30、`home24`(2.4 GHz) 回退 10。硬件上限 433 Mbit/s（1×1 11ac VHT80），驱动只到 HT40，实测受**每帧一次中断**（≈4000 帧/s）限制，见 `docs/WIFI-RATE-CN.md`；2026-12-06 内核 **0049**（HIF 关闸窗口内连跑 + 锁外拷贝）实测吞吐 **4.4 MB/s 不再提升**（每帧 PIO 4B 读 150–165 µs，纯 MMIO 上限 ~9 MB/s，已近极限） |
 | 蓝牙 | 经典 BR/EDR 扫描到设备；BLE 扫描到 BLE 设备（连接未测） |
 | 充电器类型 | ✅ MT6351 BC1.1 检测（`mt6351-usb` 的 `usb_type`，chrdet 中断驱动），输入限流按 SDP/DCP/CDP 自动调整 | 见 `docs/BT-BATTERY-CN.md` |
 | 蓝牙语音 | 驱动 + 独立声卡就绪（`mt6797-btcvsd`，CONSYS SRAM ↔ PCM） | 端到端通话要真蓝牙耳机验证，见 `docs/BTCVSD-CN.md` |
@@ -370,7 +372,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **蜂窝基带（CCCI）** | 无移动数据/通话/短信 | probe 长期 deferred，无驱动 |
 | ~~FM~~ | ✅ **能收音出声**（2026-11-08）：调谐/立体声/RDS + CONSYS I2S 软件回环到 PipeWire，`fm` / `fmscan` / `gemini-radio` GUI + 托盘 | 见 `docs/FM-CN.md`；全频段可用（2026-11-18 起九个 64 MHz SPI 频点也支持） |
 | **摄像头** | 🚧 **前摄 + 真 V4L2 subdev + 图形界面已通**（2026-11-15）：Hi-556 + mt6797-seninf，`/dev/media1` 里 hi556(`/dev/v4l-subdev1`)→seninf(`/dev/v4l-subdev0`)→camsv0(`/dev/video3`)；1296×972/2592×1944 Bayer、红蓝平衡/增益/曝光/翻转/测试图案可用（0113 协商格式）；**`gemini-camera`** 预览/拍照（菜单“Gemini 摄像头”，约 20 fps，存 `~/图片/GeminiCamera/`）；`tools/camera-frame-to-color.py` 出彩色。**无 ISP（LSC/标定 AWB/降噪/3A）**；后摄 MAIN 口无模块（i2c2 0x28 无 ACK） |
-| **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）实测：1080p 300 帧输出与软解**逐字节一致**，**77 fps**（442 MHz；去瓦片跑在后台线程，与下一帧解码重叠），CPU ~0.9 核（软解 5.7 核）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可。软/硬解可在 `gemini-config` 里切（`gemini-vdec`） | 见 `docs/VIDEO-DECODE-CN.md` |
+| **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）实测：1080p 300 帧输出与软解**逐字节一致**，**80 fps**（442 MHz；0048 去掉 50 ms fetch 等待、libva 0008 多帧在飞，去瓦片跑在后台线程），CPU ~0.9 核（软解 5.7 核）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可。软/硬解可在 `gemini-config` 里切（`gemini-vdec`） | 见 `docs/VIDEO-DECODE-CN.md` |
 | **空闲熄屏** | ✅ `gemini-idle-dim`：读 `/dev/input/event*` 的**真实输入**（`gemini-input-activity`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB），空闲 300 s 后只关背光（不走 DRM DPMS，避免 mtk-drm 面板"背光还亮、画面冻住"），按键/触摸立即恢复；有 `idle` 抑制锁或 RDP 会话时不熄；合盖让路给 `gemini-lid-power` | 见 `docs/OPTIMIZE-TODO-CN.md` §40（§37 的 IdleHint 判据已废弃） |
 | **GNSS** | ⚠️ DSP 由**内核**从固件引导（`gnss_dsp_6797.bin`），每秒出测量帧，**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md`、`docs/GNSS-DSP-BOOT-CN.md` |
 | ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
