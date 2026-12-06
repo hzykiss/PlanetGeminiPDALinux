@@ -185,7 +185,7 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
   sha256 `8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723`，
   与 `.../v7.x/sha256sums.asc` 里的官方值一致；`sha256sums.txt` 在 cdn 上是 404）。
   `config.env` 的 `GEMINI_KERNEL_BASE` / `_BASE_SHA` 已改到这一版，
-  `patches/kernel-7.3.6/` 是新的自包含导出（48 个补丁，`0001` = 整份 delta）。
+  `patches/kernel-7.3.6/` 是新的自包含导出（49 个补丁，`0001` = 整份 delta）。
 - **rebase 必须带 `--onto`**：prep 树是 `git init` 出来的无关历史，所以
   `git rebase base-736 master` 会把 vanilla 的 7.3.4/7.3.5 提交一起重放、
   几百个文件 add/add 冲突；正确写法 `git rebase --onto base-736 base-735 master`。

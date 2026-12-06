@@ -295,7 +295,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | 当前生效的全部内核改动（驱动、DTS、Kconfig） | `sources/linux-gemini` —— 移植树，自带 git 历史；**不入库**（`sources/` 在 `.gitignore` 里） |
 | 滚动步骤（下载 tarball → `git rebase --onto base-736 base-735 master` → 构建 → `REUSE_FORCE` 重出 rootfs → `--write boot= --write linux=` → 导出/验证补丁） | [docs/KERNEL-7.3.6-PORT-CN.md](docs/KERNEL-7.3.6-PORT-CN.md) |
 | 第一次 7.3.4 移植的完整配方（套 988 文件 delta、解 16 个 reject） | [docs/KERNEL-7.3.4-PORT-CN.md](docs/KERNEL-7.3.4-PORT-CN.md) |
-| **当前一代的内核改动（48 个补丁，自包含）** | `patches/kernel-7.3.6/`（`0001` 是整份 delta；`git am` 到干净 v7.3.6 = 刷机树） |
+| **当前一代的内核改动（49 个补丁，自包含）** | `patches/kernel-7.3.6/`（`0001` 是整份 delta；`git am` 到干净 v7.3.6 = 刷机树） |
 | **可以回馈上游的 6 个补丁**（不进镜像，只作提交素材） | `patches/upstream/`（musb split 拒绝 / tphy debugfs 一次性 / mmc 单块标志 / matrix_keypad 批量读行+自适应轮询 / 对应 DT 绑定 / aw9523 i2c_lock；`checkpatch` 0 errors，README 里写明提交前还差什么） |
 | 上一代（7.3.4）的导出补丁 | `patches/kernel-7.3.4/`（历史；那代 `0001` 没导出，不自包含） |
 | **7.2.9 时代的 113 个补丁（历史，构建不再使用）** | `patches/kernel-archive/` |

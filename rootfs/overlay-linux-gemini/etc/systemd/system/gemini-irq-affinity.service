@@ -1,0 +1,16 @@
+[Unit]
+Description=Gemini：把 VDEC/WiFi/GPU/JPEG 中断迁到 A72
+Documentation=file:/usr/local/bin/gemini-irq-affinity
+# A72 是后热插拔上线的，脚本自己会等，这里只保证别在 a72-online 之前抢跑。
+After=gemini-a72-online.service
+Wants=gemini-a72-online.service
+
+[Service]
+# Type=exec：systemd 在 execve 成功后即认为启动完成，脚本在后台继续等 A72，
+# 不会把 multi-user.target 吊住（Type=oneshot 会）。
+Type=exec
+RemainAfterExit=yes
+ExecStart=-/usr/local/bin/gemini-irq-affinity
+
+[Install]
+WantedBy=multi-user.target

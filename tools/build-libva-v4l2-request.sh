@@ -48,6 +48,17 @@ if [ ! -e "$WORK/src/.patched-gemini" ]; then
 	touch "$WORK/src/.patched-gemini"
 fi
 
+# 本地补丁 0008（2026-12-06）：允许多帧同时在飞（默认 2，V4L2R_IN_FLIGHT 可调）。
+# 1080p 60 帧 A53×4 实测 1677 → 1582 ms（-5.7%），300 帧 4022 → 3719 ms（-7.5%），
+# 输出与软解 md5 完全一致。
+if [ ! -e "$WORK/src/.patched-0008" ]; then
+	echo "==> 打本地补丁 0008（多帧在飞）"
+	patch -d "$WORK/src" -p1 --forward \
+		< "$REPO/tools/libva-patches/0008-multiple-decodes-in-flight.patch" \
+		>/dev/null
+	touch "$WORK/src/.patched-0008"
+fi
+
 if [ ! -e "$WORK/build.done" ]; then
 	echo "==> 交叉编译"
 	cat > "$WORK/cross.txt" <<EOF
@@ -65,7 +76,7 @@ endian = 'little'
 needs_exe_wrapper = true
 [built-in options]
 c_args = ['--target=aarch64-linux-gnu', '--sysroot=$ROOT', '-O2']
-c_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$ROOT', '-fuse-ld=lld']
+c_link_args = ['--target=aarch64-linux-gnu', '--sysroot=$ROOT', '-fuse-ld=lld', '-Wl,--dynamic-linker=$ROOT/usr/lib/ld-linux-aarch64.so.1', '-Wl,--sysroot=$ROOT', '-Wl,-L$ROOT/usr/lib', '-Wl,-L$ROOT/lib', '-nostdlib']
 EOF
 	rm -rf "$WORK/build"
 	PKG_CONFIG_SYSROOT_DIR="$ROOT" \

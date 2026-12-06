@@ -1,0 +1,52 @@
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -298,6 +298,10 @@
+ 	 * first S submitted frames (and their reference reads) to finish. */
+ 	uint64_t submitted;
+ 	uint64_t completed;
++	/* Decode requests allowed in flight (1..V4L2R_OUTPUT_BUFFERS-1).
++	 * 1 keeps the historical "wait for this frame in EndPicture"; larger
++	 * values hide the decode latency behind the client's next frame. */
++	unsigned int max_in_flight;
+ 	pthread_mutex_t mutex;
+ 
+ 	struct v4l2r_capture_buffer captures[V4L2R_MAX_CAPTURE_BUFFERS];
+--- a/src/context.c
++++ b/src/context.c
+@@ -727,6 +727,16 @@
+ 	ctx->video_fd = -1;
+ 	ctx->media_fd = -1;
+ 	pthread_mutex_init(&ctx->mutex, NULL);
++	{
++		const char *env = getenv("V4L2R_IN_FLIGHT");
++		unsigned int depth = env ? (unsigned int)atoi(env) : 2;
++
++		if (depth < 1)
++			depth = 1;
++		if (depth > V4L2R_OUTPUT_BUFFERS - 1)
++			depth = V4L2R_OUTPUT_BUFFERS - 1;
++		ctx->max_in_flight = depth;
++	}
+ 	for (unsigned int i = 0; i < V4L2R_OUTPUT_BUFFERS; i++)
+ 		ctx->output[i].request_fd = -1;
+ 
+@@ -1036,9 +1046,17 @@
+ 	if (status == VA_STATUS_SUCCESS && ctx->conv && ctx->conv->software &&
+ 	    ctx->pic.target) {
+ 		if (ctx->conv->worker_started) {
++			uint64_t depth = ctx->max_in_flight ?
++					 ctx->max_in_flight : 1;
++
+ 			v4l2r_flush_surface(ctx->pic.target);
+-			status = v4l2r_sync_capture(ctx,
+-					ctx->pic.target->capture_index);
++			/* Keep up to max_in_flight decodes in flight so the
++			 * decoder overlaps the client's next frame. The client
++			 * still waits for this frame through
++			 * v4l2r_surface_ready() before reading pixels. */
++			if (ctx->submitted - ctx->completed > depth)
++				status = v4l2r_wait_completed(ctx,
++						ctx->submitted - depth);
+ 		} else {
+ 			status = v4l2r_surface_ready(ctx->pic.target);
+ 		}

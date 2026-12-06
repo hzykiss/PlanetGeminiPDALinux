@@ -139,7 +139,7 @@ git -C sources/linux-gemini worktree remove --force /tmp/kvfy
 | rebase | `--onto base-736 base-735 master`：42 个提交，只有第 1 个需要手工合（见 §1.1） |
 | 内核构建 | 见 `docs/KERNEL-STATUS.md` 的 7.3.6 段（原地 .o 复用，全量 2508 文件重编） |
 | rootfs | `REUSE=1 ROOTFS_REUSE_FORCE=1`（KVER 变了） |
-| 补丁重建 | 48 个补丁 am 到干净 v7.3.6 后与 `master` 的 `git diff` 为空 |
+| 补丁重建 | 49 个补丁 am 到干净 v7.3.6 后与 `master` 的 `git diff` 为空 |
 
 ## 4. 三个必须记住的坑
 

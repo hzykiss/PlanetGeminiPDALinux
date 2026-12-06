@@ -1,0 +1,83 @@
+#!/bin/bash
+# 把热点中断从 A53（CPU0-7）迁到 A72（CPU8-9）。
+#
+# 默认所有中断都落在 boot CPU（CPU0），VDEC 解码、WiFi 收发、GPU 提交的
+# 中断处理要和网络软中断、timer 抢同一个小核。A72 在 gemini-a72-online
+# 之后才上线，所以这里要等它。
+#
+# 用法：gemini-irq-affinity [status]
+#   status  只打印当前 （不改）
+# 环境变量：
+#   WAIT_A72=120   最多等 A72 上线多少秒
+set -u
+
+WAIT_A72=${WAIT_A72:-120}
+
+# 名字关键字 -> CPU 掩码。VDEC 和 WiFi 各占一个大核，GPU/JPEG 共用另一个。
+# 顺序有意义：先匹配到的生效。
+RULES=(
+	"mt6797-vdec|8"
+	"180f0000.wifi|9"
+	"panfrost-gpu|9"
+	"panfrost-job|9"
+	"panfrost-mmu|9"
+	"17003000.jpeg-encoder|9"
+	"17004000.jpeg-decoder|9"
+)
+
+MAP=$(mktemp)
+trap 'rm -f "$MAP"' EXIT
+
+# /proc/interrupts 的最后一列是设备名（可能带空格），用关键字匹配。
+declare -A TARGET=()
+while IFS='|' read -r pat cpu; do
+	[ -n "$pat" ] || continue
+	for irq in $(awk -v p="$pat" '$1 ~ /^[0-9]+:$/ && index($0, p) { sub(":", "", $1); print $1 }' /proc/interrupts); do
+		[ -n "${TARGET[$irq]:-}" ] || TARGET[$irq]="$cpu"
+	done
+done <<< "$(printf '%s\n' "${RULES[@]}")"
+
+show() {
+	local irq name cur
+	for irq in $(printf '%s\n' "${!TARGET[@]}" | sort -n); do
+		name=$(awk -v i="$irq:" '$1 == i { for (n = 6; n <= NF; n++) printf "%s%s", $n, (n < NF ? " " : ""); }' /proc/interrupts)
+		cur=$(cat "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || echo "?")
+		printf 'irq %-4s -> %-4s (当前 %s) %s\n' "$irq" "${TARGET[$irq]}" "$cur" "$name"
+	done
+}
+
+if [ "${1:-}" = status ]; then
+	show
+	exit 0
+fi
+
+# 等 A72 上线。用 cpu8（A72 首核）；两个核不一定同时上线。
+i=0
+while [ "$i" -lt "$WAIT_A72" ]; do
+	if [ -r /sys/devices/system/cpu/cpu8/online ] && [ "$(cat /sys/devices/system/cpu/cpu8/online)" = 1 ]; then
+		break
+	fi
+	sleep 1
+	i=$((i + 1))
+done
+if [ "$i" -ge "$WAIT_A72" ]; then
+	echo "A72 未上线（等了 ${WAIT_A72}s），中断亲和保持不变"
+	exit 0
+fi
+
+changed=0
+for irq in "${!TARGET[@]}"; do
+	cpu=${TARGET[$irq]}
+	[ -w "/proc/irq/$irq/smp_affinity_list" ] || continue
+	old=$(cat "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || echo "")
+	[ "$old" = "$cpu" ] && continue
+	if echo "$cpu" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null; then
+		changed=$((changed + 1))
+		echo "irq $irq -> CPU$cpu"
+	else
+		echo "irq $irq 设置失败（旧 $old）"
+	fi
+done
+
+[ "$changed" -gt 0 ] && echo "已迁移 $changed 个中断到 A72"
+exit 0

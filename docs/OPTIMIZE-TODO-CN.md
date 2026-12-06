@@ -3085,3 +3085,58 @@ multi-user.target @9.544s   ← sshd 9.329 ← network 9.285 ← wpa 9.632
 
 **结论：启动 11.8 s 已无安全可拿的 1-2 s**；再往上要动 udev 规则/挂载顺序/砍模块自动加载，
 都被判定为"风险 > 收益"。以后不要再重复评估这一段。
+
+## 49. 2026-12-06/07：libva 多帧在飞、NEON 去瓦片、WiFi HIF 连跑、IRQ 亲和、LTO_THIN
+
+用户选定"二中的 1 2 3 5 以及内核 LTO_THIN"（内屏是好的，之前"看不见菜单"的前提作废）。
+全部在 B 机（10.15.20.83 / WiFi 192.168.88.185，7.3.6-gemini）实测。
+
+### 49.1 libva 多帧在飞（`tools/libva-patches/0008`，默认深度 2）
+- 唯一串行点是 `src/context.c` 的 `v4l2r_EndPicture()` 无条件 `v4l2r_sync_capture()`；
+  基础设施（有序完成、`next_output()` 4 环、`capture_buffer_bind()` 复用前同步）本来就有。
+- 改动：`struct v4l2r_context.max_in_flight`（`V4L2R_IN_FLIGHT`，默认 2，钳 1..3），
+  EndPicture 只在 `submitted - completed > depth` 时 `v4l2r_wait_completed(submitted - depth)`。
+  客户端读像素仍经 `v4l2r_surface_ready()` 等本帧，所以不引入可见延迟。
+- 实测（1080p H.264，`-f null`，A53×4）：60 帧 d=1 1677 ms / d=2 1582 ms / d=3 1561 ms；
+  300 帧 4022 / 3719 / 3797 ms（d=2 −7.5%）；硬解与软解 md5 完全一致
+  （`36d0e2e125a0ed5ac384cb183cc195f2`）。
+- 注意构建脚本的两个 lld 修复：rootfs 的 `libc.so` 是 GNU ld 脚本、里面 `/usr/lib/...`
+  是绝对路径，`ld.lld` 不套 `--sysroot`，会去开宿主 `/lib/libc_nonshared.a`（x86）。
+  现在 c_link_args 显式给 `--dynamic-linker`/`--sysroot`/`-L` 并加 `-nostdlib`
+  （插件符号由宿主进程提供，无副作用）。
+- 电池限制：A72 上测 1080p 硬解会瞬时掉电（SDP 500 mA + 老化电芯），
+  本轮所有数字都是 `taskset -c 0-3`（A53）测的。
+
+### 49.2 NEON MM21→NV12 去瓦片：**结论=不改**
+`/tmp/detile-bench.c` 四种实现（现有 tile-major、row-major、显式 NEON、4-瓦片 L1 暂存再 64B 写回）
+在 1920x1088 Y 平面上实测（60 次）：A72 tile 1.6 ms、row 1.7 ms；A53 tile 2112 us、
+row 7827 us、neon 7813 us、tmp4 2293 us，输出全部相同。
+=> 编译器已经把 16B memcpy 编成 `ldr q0/str q0`，显式 NEON 无收益；row-major 在小核上灾难；
+真实 4.7 ms/帧来自 uncached DMA 源 + dma-buf 维护，不是指令数。**不要再来一遍。**
+
+### 49.3 WiFi（内核 0049）：瓶颈是固件每帧一次握手 + PIO，不是省电
+- 基线（旧模块）：50 MiB 下载 11.7-12.1 s（4.32-4.48 MB/s），`irq/frame = 1.079`，
+  `rx_budget_yields` 只有 0.1%，`rx_20mhz=0` / `rx_40mhz` 全量增长（40 MHz 确实在用）。
+- 驱动只实现 1SS HT40（MCS0-7），PHY 上限 150 Mbit；"协商 270"是 AP 侧显示。
+- 0049 改动：service() 在关闸窗口内最多再跑 4 轮 pump（间隔 20 µs，总窗口 150 µs），
+  `-ENODATA` 视为"暂时没帧"而非故障；RX 的两次 `skb_put_data` + `eth_type_trans`
+  移出 `spin_lock_irqsave`。
+- 实测（LTO 内核 + 新模块）：吞吐 11.4-12.6 s（4.15-4.61 MB/s，**不变**），
+  `irq/frame` 1.079 → 1.00-1.02。原因：固件几乎不在 FIFO 里排队第二帧，
+  连跑窗口里拿不到新帧；每帧 ~330 µs 总时间里 PIO 4 字节读占 150-165 µs（单字 ~400 ns），
+  纯 MMIO 上限约 9 MB/s（72 Mbit），所以 4.4 MB/s 已在握手+PIO 的混合极限附近。
+- 真正要继续只能移植厂商 AP-DMA（`ahb_pdma.c`，`0x11000080`，直接 DMA 进 skb，
+  厂商还有 16 帧聚合 + 常驻 IST），风险是 DMA/EMI-MPU 写错会搬错内存，本轮不做。
+
+### 49.4 IRQ 亲和（`gemini-irq-affinity`）与 idle-park 的关系
+- 已实现并验证：vdec→cpu8；wifi/panfrost/jpeg→cpu9；按 `/proc/interrupts` 名字解析
+  （重启后 IRQ 号会变，实测 249 变成 jpeg-decoder）。
+- **注意 `gemini-idle-park` 熄屏 30 s 后下线 cpu4-9**：A72 一旦离线，`taskset -c 8-9`
+  会失败、IRQ 掩码虽然保留但中断落到在线核。测大核相关项目前先 `gemini-idle-park restore`。
+
+### 49.5 LTO_THIN
+- `patches/config/gemini-arch-linux-gemini.fragment` 开 `CONFIG_LTO_CLANG_THIN=y`，
+  全量重编后内核 `#239`（Image 26.9 MB / Image.gz 11 MB），**已装到 B 的 `/boot`（extlinux 路径）**
+  并启动验证：`Startup 2.098 s (kernel) + 9.741 s (userspace) = 11.840 s`，
+  WiFi/GPU/摄像头/VDEC 正常。LTO 的净收益需要专门基准（本轮未做严格 A/B），
+  但启动时间与功能面无回归。
