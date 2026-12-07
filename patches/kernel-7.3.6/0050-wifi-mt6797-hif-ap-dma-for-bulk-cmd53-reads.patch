@@ -1,0 +1,455 @@
+From e5b1caa596bfba245d3540d04e3ef055b1934841 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Mon, 7 Dec 2026 09:36:30 +0800
+Subject: [PATCH 1/2] wifi: mt6797: use the HIF AP-DMA engine for bulk CMD53
+ reads
+
+Route the receive-path CMD53 burst through the MT6797 connectivity
+AP-DMA (0x11000080) instead of ~375 four-byte MMIO reads per frame.
+The DMA drains a full 512-byte-padded burst, so pass the caller's buffer
+capacity explicitly; small register reads stay on PIO. Any DMA error
+falls back to PIO permanently so a broken engine cannot break Wi-Fi.
+---
+ .../boot/dts/mediatek/mt6797-gemini-pda.dts   |   8 +
+ drivers/dma/mediatek/mtk-hif-dma.c            |   3 +-
+ drivers/net/wireless/mediatek/mt6797/core.c   |  26 +++
+ drivers/net/wireless/mediatek/mt6797/hif.c    | 169 ++++++++++++++++--
+ drivers/net/wireless/mediatek/mt6797/hif.h    |  26 +++
+ .../wireless/mediatek/mt6797/hif_runtime.c    |   6 +-
+ 6 files changed, 221 insertions(+), 17 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+index 605922172..717da1bf1 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -724,6 +724,9 @@ wifi: wifi@180f0000 {
+ 			reg = <0 0x180f0000 0 0x1100>;
+ 			interrupts = <GIC_SPI 283 IRQ_TYPE_LEVEL_LOW>;
+ 			interrupt-names = "hif";
++			/* AP-DMA engine for CMD53 data-port reads. */
++			dmas = <&hif_dma 0>;
++			dma-names = "rx";
+ 			status = "okay";
+ 		};
+ 	};
+@@ -3292,3 +3295,8 @@ &cci_dvfs {
+ &rtc {
+ 	mode-bootloader = <0x2000>;
+ };
++
++/* MT6797 AP-DMA (0x11000080): drains the Wi-Fi CMD53 data portal. */
++&hif_dma {
++	status = "okay";
++};
+diff --git a/drivers/dma/mediatek/mtk-hif-dma.c b/drivers/dma/mediatek/mtk-hif-dma.c
+index 0f60a2b4a..5d7446165 100644
+--- a/drivers/dma/mediatek/mtk-hif-dma.c
++++ b/drivers/dma/mediatek/mtk-hif-dma.c
+@@ -36,7 +36,6 @@
+ #define MTK_HIF_DMA_HARD_RESET_BIT	BIT(1)
+ #define MTK_HIF_DMA_DIR_RX_BIT		BIT(0)
+ #define MTK_HIF_DMA_BURST_4_4		GENMASK(17, 16)
+-#define MTK_HIF_DMA_BUS_INCR_BIT	BIT(31)
+ #define MTK_HIF_DMA_MAX_LEN		GENMASK(19, 0)
+ #define MTK_HIF_DMA_ADDR2_MASK		BIT(0)
+ #define MTK_HIF_DMA_BUSWIDTHS		BIT(DMA_SLAVE_BUSWIDTH_4_BYTES)
+@@ -105,7 +104,7 @@ static int mtk_hif_dma_hard_reset(struct mtk_hif_dma_dev *hif)
+ static void mtk_hif_dma_start(struct mtk_hif_dma_dev *hif,
+ 			      struct mtk_hif_dma_desc *desc)
+ {
+-	u32 con = MTK_HIF_DMA_BURST_4_4 | MTK_HIF_DMA_BUS_INCR_BIT;
++	u32 con = MTK_HIF_DMA_BURST_4_4;
+ 
+ 	if (desc->direction == DMA_DEV_TO_MEM)
+ 		con |= MTK_HIF_DMA_DIR_RX_BIT;
+diff --git a/drivers/net/wireless/mediatek/mt6797/core.c b/drivers/net/wireless/mediatek/mt6797/core.c
+index 81846dce1..c4d3ee4d6 100644
+--- a/drivers/net/wireless/mediatek/mt6797/core.c
++++ b/drivers/net/wireless/mediatek/mt6797/core.c
+@@ -241,6 +241,22 @@ module_param(resume_check_ms, uint, 0644);
+ MODULE_PARM_DESC(resume_check_ms,
+ 	"verify WCIR.READY this many ms after resume and restart early if it is clear (0 = off)");
+ 
++/*
++ * Route CMD53 reads through the MT6797 connectivity HIF DMA engine. The
++ * vendor driver uses the same engine (ahb_pdma.c) for every data-port read;
++ * a 1500-byte frame otherwise costs ~375 four-byte MMIO reads in the threaded
++ * IRQ. Any failure to acquire the channel falls back to PIO at probe time.
++ */
++static bool hif_dma = true;
++module_param(hif_dma, bool, 0644);
++MODULE_PARM_DESC(hif_dma,
++	"route CMD53 reads through the HIF DMA engine (default 1)");
++
++static unsigned int hif_dma_min = 256;
++module_param(hif_dma_min, uint, 0644);
++MODULE_PARM_DESC(hif_dma_min,
++	"minimum CMD53 read length in bytes that uses DMA (default 256)");
++
+ static void mt6797_wifi_resume_check_work(struct work_struct *work)
+ {
+ 	struct mt6797_wifi *wifi = container_of(to_delayed_work(work),
+@@ -516,6 +532,16 @@ static int mt6797_wifi_probe(struct platform_device *pdev)
+ 	ret = mt6797_wifi_ahb_hif_init(&wifi->hif, base);
+ 	if (ret)
+ 		return ret;
++	if (hif_dma) {
++		ret = mt6797_wifi_ahb_hif_enable_dma(&wifi->hif, dev,
++			resource->start +
++				MT6797_WIFI_AHB_CMD53_DATA_OFFSET,
++			hif_dma_min);
++		if (ret)
++			dev_warn(dev,
++				 "HIF RX DMA unavailable (%d), staying on PIO\n",
++				 ret);
++	}
+ 
+ 	ret = mt6797_wifi_validate_irq(pdev);
+ 	if (ret)
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif.c b/drivers/net/wireless/mediatek/mt6797/hif.c
+index eb1bb8a94..30f54876c 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif.c
+@@ -3,10 +3,14 @@
+ 
+ #include <linux/align.h>
+ #include <linux/bitfield.h>
++#include <linux/completion.h>
++#include <linux/dma-mapping.h>
++#include <linux/dmaengine.h>
+ #include <linux/errno.h>
+ #include <linux/io.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
++#include <linux/scatterlist.h>
+ #include <linux/string.h>
+ 
+ #include "hif.h"
+@@ -15,6 +19,7 @@
+ #define MT6797_WIFI_AHB_CMD52_DATA	0x0004
+ #define MT6797_WIFI_AHB_IRQ_GATE		0x0200
+ #define MT6797_WIFI_AHB_CMD53_DATA	0x1000
++#define MT6797_WIFI_AHB_DMA_TIMEOUT_MS	50
+ 
+ #define MT6797_WIFI_AHB_CMD_COUNT	GENMASK(8, 0)
+ #define MT6797_WIFI_AHB_CMD_ADDRESS	GENMASK(25, 9)
+@@ -38,6 +43,95 @@ int mt6797_wifi_ahb_hif_init(struct mt6797_wifi_ahb_hif *hif,
+ }
+ EXPORT_SYMBOL_GPL(mt6797_wifi_ahb_hif_init);
+ 
++int mt6797_wifi_ahb_hif_enable_dma(struct mt6797_wifi_ahb_hif *hif,
++				   struct device *dev, dma_addr_t data_port,
++				   size_t min_length)
++{
++	struct dma_slave_config config = {
++		.src_addr = data_port,
++		.src_addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES,
++		.direction = DMA_DEV_TO_MEM,
++	};
++	struct dma_chan *chan;
++	int ret;
++
++	if (!hif || !hif->base || !dev)
++		return -EINVAL;
++
++	chan = dma_request_chan(dev, "rx");
++	if (IS_ERR(chan))
++		return PTR_ERR(chan);
++
++	ret = dmaengine_slave_config(chan, &config);
++	if (ret) {
++		dma_release_channel(chan);
++		return ret;
++	}
++
++	hif->dma_dev = chan->device->dev;
++	hif->dma_rx = chan;
++	hif->data_port = data_port;
++	hif->dma_min_length = min_length;
++
++	dev_info(hif->dma_dev,
++		 "HIF RX DMA enabled: data port %pad, min %zu bytes\n",
++		 &data_port, min_length);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mt6797_wifi_ahb_hif_enable_dma);
++
++static void mt6797_wifi_ahb_dma_complete(void *param)
++{
++	complete(param);
++}
++
++static int mt6797_wifi_ahb_cmd53_read_dma(struct mt6797_wifi_ahb_hif *hif,
++					  u32 command, size_t transfer_length,
++					  void *buffer)
++{
++	struct dma_async_tx_descriptor *desc;
++	struct completion done;
++	struct scatterlist sg;
++	dma_cookie_t cookie;
++	unsigned int mapped;
++	int ret = 0;
++
++	sg_init_one(&sg, buffer, transfer_length);
++	mapped = dma_map_sg(hif->dma_dev, &sg, 1, DMA_FROM_DEVICE);
++	if (mapped != 1)
++		return -EIO;
++
++	init_completion(&done);
++	desc = dmaengine_prep_slave_sg(hif->dma_rx, &sg, 1, DMA_DEV_TO_MEM,
++				       DMA_PREP_INTERRUPT);
++	if (!desc) {
++		ret = -EIO;
++		goto unmap;
++	}
++	desc->callback = mt6797_wifi_ahb_dma_complete;
++	desc->callback_param = &done;
++	cookie = dmaengine_submit(desc);
++	ret = dma_submit_error(cookie);
++	if (ret)
++		goto unmap;
++
++	/* Prime the CMD53 FIFO, then let the engine drain it. */
++	writel(command, hif->base + MT6797_WIFI_AHB_CMD_SETUP);
++	wmb();
++	dma_async_issue_pending(hif->dma_rx);
++
++	if (!wait_for_completion_timeout(&done,
++					 msecs_to_jiffies(MT6797_WIFI_AHB_DMA_TIMEOUT_MS))) {
++		dmaengine_terminate_sync(hif->dma_rx);
++		ret = -ETIMEDOUT;
++	}
++unmap:
++	dma_unmap_sg(hif->dma_dev, &sg, 1, DMA_FROM_DEVICE);
++
++	return ret;
++}
++
+ int mt6797_wifi_ahb_pack_cmd52(bool write, u8 function, u32 address, u8 value,
+ 			       u32 *command)
+ {
+@@ -138,13 +232,33 @@ int mt6797_wifi_ahb_cmd52_write(struct mt6797_wifi_ahb_hif *hif, u8 function,
+ }
+ EXPORT_SYMBOL_GPL(mt6797_wifi_ahb_cmd52_write);
+ 
+-int mt6797_wifi_ahb_cmd53_read(struct mt6797_wifi_ahb_hif *hif, u32 address,
+-			       void *buffer, size_t length)
++static void mt6797_wifi_ahb_cmd53_read_pio(struct mt6797_wifi_ahb_hif *hif,
++					   u32 command, size_t length,
++					   size_t transfer_length, void *buffer)
+ {
+-	size_t offset, transfer_length;
++	size_t offset;
+ 	u8 *destination = buffer;
++
++	writel(command, hif->base + MT6797_WIFI_AHB_CMD_SETUP);
++	for (offset = 0; offset < transfer_length; offset += sizeof(u32)) {
++		__le32 word = cpu_to_le32(readl(hif->base +
++					       MT6797_WIFI_AHB_CMD53_DATA));
++		size_t bytes = offset < length ?
++			min_t(size_t, sizeof(word), length - offset) : 0;
++
++		if (bytes)
++			memcpy(destination + offset, &word, bytes);
++	}
++}
++
++int mt6797_wifi_ahb_cmd53_read_into(struct mt6797_wifi_ahb_hif *hif, u32 address,
++				    void *buffer, size_t length,
++				    size_t capacity)
++{
++	size_t transfer_length;
+ 	u32 command;
+ 	int ret;
++	bool use_dma;
+ 
+ 	ret = mt6797_wifi_ahb_validate(hif);
+ 	if (ret || !buffer)
+@@ -156,19 +270,48 @@ int mt6797_wifi_ahb_cmd53_read(struct mt6797_wifi_ahb_hif *hif, u32 address,
+ 		return ret;
+ 
+ 	mutex_lock(&hif->lock);
+-	writel(command, hif->base + MT6797_WIFI_AHB_CMD_SETUP);
+-	for (offset = 0; offset < transfer_length; offset += sizeof(u32)) {
+-		__le32 word = cpu_to_le32(readl(hif->base +
+-					       MT6797_WIFI_AHB_CMD53_DATA));
+-		size_t bytes = offset < length ?
+-			min_t(size_t, sizeof(word), length - offset) : 0;
+-
+-		if (bytes)
+-			memcpy(destination + offset, &word, bytes);
++	/*
++	 * The DMA engine drains a whole aligned CMD53 burst (rounded up to a
++	 * 512-byte block), so it is only safe when the caller's buffer can hold
++	 * that padded length. Small register reads keep using the word loop.
++	 */
++	use_dma = hif->dma_rx && !hif->dma_failed &&
++		  capacity >= transfer_length &&
++		  transfer_length >= hif->dma_min_length;
++	if (use_dma) {
++		ret = mt6797_wifi_ahb_cmd53_read_dma(hif, command,
++						     transfer_length, buffer);
++		if (!ret)
++			goto out;
++		/*
++		 * A failed DMA leaves the FIFO in an unknown state, so the PIO
++		 * retry may hand up one corrupt frame. Never turn that into a
++		 * fatal HIF error, and never try DMA again on this channel.
++		 */
++		hif->dma_failed = true;
++		dev_warn_ratelimited(hif->dma_dev,
++			"HIF RX DMA failed (%d); falling back to PIO for good\n",
++			ret);
+ 	}
++	mt6797_wifi_ahb_cmd53_read_pio(hif, command, length, transfer_length,
++				       buffer);
++	ret = 0;
++out:
+ 	mutex_unlock(&hif->lock);
+ 
+-	return 0;
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mt6797_wifi_ahb_cmd53_read_into);
++
++int mt6797_wifi_ahb_cmd53_read(struct mt6797_wifi_ahb_hif *hif, u32 address,
++			       void *buffer, size_t length)
++{
++	/*
++	 * Legacy callers size the buffer exactly, so the padded DMA burst may not
++	 * fit and the read stays on PIO. Bulk RX uses cmd53_read_into() instead.
++	 */
++	return mt6797_wifi_ahb_cmd53_read_into(hif, address, buffer, length,
++					       length);
+ }
+ EXPORT_SYMBOL_GPL(mt6797_wifi_ahb_cmd53_read);
+ 
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif.h b/drivers/net/wireless/mediatek/mt6797/hif.h
+index 8be1dd9d2..c7317568a 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif.h
++++ b/drivers/net/wireless/mediatek/mt6797/hif.h
+@@ -2,11 +2,14 @@
+ #ifndef __MT6797_WIFI_AHB_HIF_H
+ #define __MT6797_WIFI_AHB_HIF_H
+ 
++#include <linux/dma-mapping.h>
+ #include <linux/mutex.h>
+ #include <linux/types.h>
+ 
+ #define MT6797_WIFI_AHB_HIF_SIZE		0x1100
+ #define MT6797_WIFI_AHB_BLOCK_SIZE		512
++/* CMD53 data portal inside the HIF window. */
++#define MT6797_WIFI_AHB_CMD53_DATA_OFFSET	0x1000
+ /* 2352-byte vendor RX maximum rounded up to a 512-byte HIF block. */
+ #define MT6797_WIFI_AHB_MAX_TRANSFER_SIZE	2560
+ 
+@@ -28,6 +31,12 @@ int mt6797_wifi_irq_gate_update(struct mt6797_wifi_irq_gate *gate,
+ struct mt6797_wifi_ahb_hif {
+ 	void __iomem *base;
+ 	struct mutex lock; /* Serializes command and data portal accesses. */
++	/* Optional AP-DMA path for CMD53 reads (the vendor HIF DMA engine). */
++	struct dma_chan *dma_rx;
++	struct device *dma_dev;
++	dma_addr_t data_port;
++	size_t dma_min_length;
++	bool dma_failed;
+ };
+ 
+ int mt6797_wifi_ahb_irq_gate_update(struct mt6797_wifi_ahb_hif *hif,
+@@ -36,6 +45,15 @@ int mt6797_wifi_ahb_irq_gate_update(struct mt6797_wifi_ahb_hif *hif,
+ int mt6797_wifi_ahb_hif_init(struct mt6797_wifi_ahb_hif *hif,
+ 			     void __iomem *base);
+ 
++/*
++ * Route CMD53 reads of at least @min_length bytes through the MT6797 HIF DMA
++ * engine instead of the PIO word loop. Returns 0 when the channel is ready;
++ * any error leaves the HIF on PIO so a missing DMA node never breaks Wi-Fi.
++ */
++int mt6797_wifi_ahb_hif_enable_dma(struct mt6797_wifi_ahb_hif *hif,
++				   struct device *dev, dma_addr_t data_port,
++				   size_t min_length);
++
+ int mt6797_wifi_ahb_cmd52_read(struct mt6797_wifi_ahb_hif *hif, u8 function,
+ 			       u32 address, u8 *value);
+ int mt6797_wifi_ahb_cmd52_write(struct mt6797_wifi_ahb_hif *hif, u8 function,
+@@ -43,6 +61,14 @@ int mt6797_wifi_ahb_cmd52_write(struct mt6797_wifi_ahb_hif *hif, u8 function,
+ 
+ int mt6797_wifi_ahb_cmd53_read(struct mt6797_wifi_ahb_hif *hif, u32 address,
+ 			       void *buffer, size_t length);
++/*
++ * Same as above, but @capacity tells the HIF how many bytes @buffer can hold.
++ * The DMA engine drains a complete CMD53 burst (padded to a 512-byte block),
++ * so it is only used when that burst fits; otherwise the read stays on PIO.
++ */
++int mt6797_wifi_ahb_cmd53_read_into(struct mt6797_wifi_ahb_hif *hif, u32 address,
++				    void *buffer, size_t length,
++				    size_t capacity);
+ int mt6797_wifi_ahb_cmd53_write(struct mt6797_wifi_ahb_hif *hif, u32 address,
+ 				const void *buffer, size_t length);
+ 
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+index 54cff8edf..db5fd0bee 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+@@ -857,8 +857,10 @@ static int mt6797_wifi_hif_runtime_pump_packet(void *context,
+ 	if (wire_length > MT6797_WIFI_AHB_MAX_TRANSFER_SIZE)
+ 		return -EMSGSIZE;
+ 	address = port ? MT6797_WIFI_MCR_WRDR1 : MT6797_WIFI_MCR_WRDR0;
+-	ret = mt6797_wifi_ahb_cmd53_read(irq->hif, address,
+-					irq->rx_buffer[port], wire_length);
++	ret = mt6797_wifi_ahb_cmd53_read_into(irq->hif, address,
++					     irq->rx_buffer[port],
++					     wire_length,
++					     MT6797_WIFI_AHB_MAX_TRANSFER_SIZE);
+ 	if (ret)
+ 		return ret;
+ 	*packet = irq->rx_buffer[port];
+-- 
+2.56.0
+
+
+From 662b3df90f28af11dd5ae8a600c49d1a98610adb Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Mon, 7 Dec 2026 09:41:31 +0800
+Subject: [PATCH 2/2] wifi: mt6797: keep HIF DMA opt-in (0 by default)
+
+A single synchronous DMA per frame with a fresh map/unmap is slower than
+the PIO word loop on this SoC: 2.0-3.0 MiB/s versus 4.2 MiB/s for a 50 MiB
+download, with one extra threaded DMA IRQ per frame. Keep the engine code
+and the module parameter, but default it off until the RX path can
+pre-map its buffers and aggregate several frames per transfer.
+---
+ drivers/net/wireless/mediatek/mt6797/core.c | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt6797/core.c b/drivers/net/wireless/mediatek/mt6797/core.c
+index c4d3ee4d6..a68794767 100644
+--- a/drivers/net/wireless/mediatek/mt6797/core.c
++++ b/drivers/net/wireless/mediatek/mt6797/core.c
+@@ -243,14 +243,17 @@ MODULE_PARM_DESC(resume_check_ms,
+ 
+ /*
+  * Route CMD53 reads through the MT6797 connectivity HIF DMA engine. The
+- * vendor driver uses the same engine (ahb_pdma.c) for every data-port read;
+- * a 1500-byte frame otherwise costs ~375 four-byte MMIO reads in the threaded
+- * IRQ. Any failure to acquire the channel falls back to PIO at probe time.
++ * vendor driver uses the same engine for every data-port read, but with a
++ * resident buffer and multi-frame aggregation. This driver tests the simple
++ * form first: one synchronous, freshly mapped DMA per frame. Measured on the
++ * Gemini it is a regression (2.0-3.0 MiB/s vs 4.2 MiB/s over PIO, plus one
++ * extra threaded IRQ per frame), so it stays opt-in until the RX path can
++ * pre-map its buffers and overlap the engine.
+  */
+-static bool hif_dma = true;
++static bool hif_dma;
+ module_param(hif_dma, bool, 0644);
+ MODULE_PARM_DESC(hif_dma,
+-	"route CMD53 reads through the HIF DMA engine (default 1)");
++	"route CMD53 reads through the HIF DMA engine (default 0)");
+ 
+ static unsigned int hif_dma_min = 256;
+ module_param(hif_dma_min, uint, 0644);
+-- 
+2.56.0
+

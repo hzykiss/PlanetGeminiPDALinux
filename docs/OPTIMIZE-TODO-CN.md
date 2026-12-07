@@ -3127,6 +3127,18 @@ row 7827 us、neon 7813 us、tmp4 2293 us，输出全部相同。
   纯 MMIO 上限约 9 MB/s（72 Mbit），所以 4.4 MB/s 已在握手+PIO 的混合极限附近。
 - 真正要继续只能移植厂商 AP-DMA（`ahb_pdma.c`，`0x11000080`，直接 DMA 进 skb，
   厂商还有 16 帧聚合 + 常驻 IST），风险是 DMA/EMI-MPU 写错会搬错内存，本轮不做。
+- **2026-12-07 已移植并实测：单帧同步 DMA 是负优化，默认关闭**（补丁 0050）。
+  - 驱动 `drivers/dma/mediatek/mtk-hif-dma.c`（527 行，`CONFIG_MTK_HIF_DMA=m`）+
+    `wifi@180f0000` 的 `dmas = <&hif_dma 0>; dma-names = "rx";` + `hif.c` 的
+    `cmd53_read_into(..., capacity)`。DMA 引擎确实工作（一次 50 MiB 下载期间
+    IRQ 97 增约 76k 次，`/sys/class/dma/dma0chan0/in_use=1`）。
+  - 但吞吐 **2.0-3.0 MiB/s（DMA）vs 4.2 MiB/s（PIO）**，并多出每帧 1.1-1.6 次线程化
+    DMA 完成中断。原因是每帧一次 `dma_map_sg`/`unmap` + 同步等完成（`hif->lock` 内），
+    引擎延迟 + 调度大于 375 次 MMIO 的 150-165 µs。
+  - `mt6797_wifi.hif_dma` 默认 0，保留代码与 DTS 供实验；要真收益必须学厂商：
+    预映射常驻 buffer + 多帧聚合 + 异步重叠。
+  - 另外 `dma0chan0/bytes_transferred` 对 slave-sg 传输不更新，判据要看
+    `/proc/interrupts` 的 `11000080.dma-controller` 或吞吐。
 
 ### 49.4 IRQ 亲和（`gemini-irq-affinity`）与 idle-park 的关系
 - 已实现并验证：vdec→cpu8；wifi/panfrost/jpeg→cpu9；按 `/proc/interrupts` 名字解析

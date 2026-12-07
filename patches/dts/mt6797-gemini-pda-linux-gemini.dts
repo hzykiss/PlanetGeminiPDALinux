@@ -724,6 +724,9 @@
 			reg = <0 0x180f0000 0 0x1100>;
 			interrupts = <GIC_SPI 283 IRQ_TYPE_LEVEL_LOW>;
 			interrupt-names = "hif";
+			/* AP-DMA engine for CMD53 data-port reads. */
+			dmas = <&hif_dma 0>;
+			dma-names = "rx";
 			status = "okay";
 		};
 	};
@@ -3291,4 +3294,9 @@
  */
 &rtc {
 	mode-bootloader = <0x2000>;
+};
+
+/* MT6797 AP-DMA (0x11000080): drains the Wi-Fi CMD53 data portal. */
+&hif_dma {
+	status = "okay";
 };

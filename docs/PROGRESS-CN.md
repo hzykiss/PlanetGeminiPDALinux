@@ -6065,3 +6065,33 @@ SHA256SUMS / README-BOOT.txt（刷机命令、分区对应、自恢复说明、�
 ### 提交
 `2ddba47`（0046 + gemini-camera + 文档）、`7af872e`（0047）、`3fe8966`（0048）、
 `f9281dc`（补丁计数 42→48）。`make manifest-check` / `manifest-check-rootfs` 均一致 ✓。
+
+## 2026-12-07：WiFi HIF AP-DMA 试做（补丁 0050，默认关闭）
+
+- **目标**：RX 每帧 ~375 次 4 字节 MMIO 读（约 150-165 µs）是 4.4 MiB/s 吞吐的一块
+  成本，厂商用 AP-DMA（`0x11000080`）直接搬进内存。本轮把这条链路接通并实测。
+- **实现**：`drivers/dma/mediatek/mtk-hif-dma.c`（`CONFIG_MTK_HIF_DMA=m`，DTS
+  `hif_dma` 节点 `okay`）+ `wifi@180f0000` 的 `dmas = <&hif_dma 0>; dma-names = "rx";`
+  + `hif.c` 新增 `mt6797_wifi_ahb_cmd53_read_into(hif, addr, buf, len, capacity)`：
+  DMA 搬完整的 512 字节对齐 burst（最多 2560），因此要求调用方给出 buffer 容量；
+  小寄存器读继续走 PIO。任何 DMA 失败永久退回 PIO，不会破坏 Wi-Fi。
+- **第一个 bug（已修）**：原条件 `length == transfer_length` 对典型以太网帧永不成立
+  （1504 字节会被 plan 向上对齐到 1536），所以 DMA 从未触发（`bytes_transferred=0`）。
+  改成 `capacity >= transfer_length` 后 DMA 生效：一次 50 MiB 下载期间 IRQ 97
+  （`11000080.dma-controller`）增约 76k 次。
+- **实测（B 机 `7.3.6-gemini`）**：50 MiB 下载
+  - PIO：**4.19-4.28 MiB/s**（11.7-12.0 s）
+  - 单帧同步 DMA：**2.0-3.0 MiB/s**（16.9-25.2 s），并且每帧多 1.1-1.6 次线程化
+    DMA 完成中断。
+  原因是每帧一次 `dma_map_sg`/`unmap` + 在 `hif->lock` 内同步等完成，引擎延迟与
+  调度成本大于 PIO 的 150 µs。
+- **结论**：`mt6797_wifi.hif_dma` **默认 0**（补丁 0050 保留代码/DTS 供实验）。
+  要拿到真实收益必须按厂商做法：预映射常驻 buffer + 多帧聚合 + 异步重叠，
+  单帧同步 DMA 在这颗 SoC 上是负优化。
+- **验证技巧**：`dma0chan0/bytes_transferred` 对 slave-sg 不更新，判断是否真的在跑
+  要看 `/proc/interrupts` 的 `11000080.dma-controller` 计数（下载前后差值），
+  或直接对比吞吐/CPU。
+- 内核树两个提交（`e5b1caa59` 启用 + `662b3df90` 默认关闭），导出为
+  `patches/kernel-7.3.6/0050-wifi-mt6797-hif-ap-dma-for-bulk-cmd53-reads.patch`；
+  `patches/config/gemini-arch-linux-gemini.fragment` 加 `CONFIG_DMADEVICES=y` +
+  `CONFIG_MTK_HIF_DMA=m`，`patches/dts/...` 加 `dmas`/`hif_dma okay`。

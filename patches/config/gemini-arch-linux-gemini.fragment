@@ -16,6 +16,13 @@ CONFIG_CC_OPTIMIZE_FOR_SIZE=n
 CONFIG_LTO_CLANG_THIN=y
 CONFIG_LTO_NONE=n
 
+# HIF DMA: the MT6797 connectivity AP-DMA (0x11000080) drains the Wi-Fi CMD53
+# data portal in one transfer instead of ~375 four-byte MMIO reads per frame.
+# mtk-hif-dma is a module so it can be iterated without a boot-image rebuild;
+# the Wi-Fi probe falls back to PIO when the channel is absent.
+CONFIG_DMADEVICES=y
+CONFIG_MTK_HIF_DMA=m
+
 # The Arch initramfs/rootfs lives on the partition labelled GEMINIROOT.
 CONFIG_CMDLINE="console=tty0 console=ttyS0,921600n8 earlycon maxcpus=8 nokaslr loglevel=7 log_buf_len=1M rdinit=/init panic=5 mt6797_dvfsp_handoff.probe_wait_late_ms=0 clk_ignore_unused fbcon=rotate:3,font:TER12x24 consoleblank=0 regulator_ignore_unused modprobe.blacklist=mt6797_spm,hci_mt6797,btmtk fw_devlink=rpm GEMINI_A72_CI9_M39 root=LABEL=GEMINIROOT rootwait rw"
 # CONFIG_CMDLINE_EXTEND is not set
