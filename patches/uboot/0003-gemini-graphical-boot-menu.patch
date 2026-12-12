@@ -1,6 +1,6 @@
 diff -ruN /tmp/uboot-base/board/planet/gemini-pda/Makefile out-gemini/uboot/src/board/planet/gemini-pda/Makefile
 --- a/board/planet/gemini-pda/Makefile	2026-10-13 23:00:33.000000000 +0800
-+++ b/board/planet/gemini-pda/Makefile	2026-12-13 02:04:39.223533570 +0800
++++ b/board/planet/gemini-pda/Makefile	2026-12-13 02:38:55.580054366 +0800
 @@ -1,5 +1,6 @@
  # SPDX-License-Identifier: GPL-2.0
  
@@ -10,8 +10,8 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/Makefile out-gemini/uboot/src/
  obj-$(CONFIG_CMD_BOOTI) += boot_android.o
 diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src/board/planet/gemini-pda/menu_ui.c
 --- a/board/planet/gemini-pda/menu_ui.c	1970-01-01 08:00:00.000000000 +0800
-+++ b/board/planet/gemini-pda/menu_ui.c	2026-12-13 02:13:56.246903365 +0800
-@@ -0,0 +1,520 @@
++++ b/board/planet/gemini-pda/menu_ui.c	2026-12-13 02:44:32.705635638 +0800
+@@ -0,0 +1,586 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Graphical boot menu for the Planet Gemini PDA (MediaTek MT6797).
@@ -88,6 +88,7 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +	char cmd[192];
 +};
 +
++static struct udevice *cur_vid;
 +static struct menu_entry entries[MAX_ENTRIES];
 +static int n_entries;
 +
@@ -239,11 +240,12 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +
 +static void draw_full(struct video_priv *p, int sel)
 +{
++	const char *sign;
 +	int i;
 +
 +	fb_fill(p, 0, 0, fb_w(p), fb_h(p), COL_BG);
 +	fb_text_center(p, TITLE_Y, TITLE_SCALE, COL_TITLE, COL_BG,
-+		       "Gemini PDA");
++		       "Planet Gemini PDA");
 +	fb_text_center(p, SUB_Y, 1, COL_DIM, COL_BG,
 +		       "eMMC \xfa extlinux \xfa U-Boot");
 +	layout_items(p);
@@ -251,6 +253,10 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +		draw_item(p, i, i == sel);
 +	fb_text_center(p, HINT_Y, 1, COL_DIM, COL_BG,
 +		       "Up/Down: choose    Enter: start");
++	/* signature, bottom right */
++	sign = "Design By HZY";
++	fb_text(p, fb_w(p) - 40 - (int)strlen(sign) * 16, HINT_Y, 1,
++		COL_DIM, COL_BG, sign);
 +}
 +
 +/* -------------------------------------------------------------- entries -- */
@@ -370,16 +376,60 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +	return ret;
 +}
 +
++/* U-Boot's console also drives the panel (stdout = serial,vidconsole), so the
++ * progress output of a boot command would scribble over the menu.  Detach the
++ * vidconsole while a command runs and put it back afterwards. */
++static char *saved_stdout, *saved_stderr;
++
++static char *dup_env(const char *name)
++{
++	const char *v = env_get(name);
++	char *d;
++	size_t n;
++
++	if (!v)
++		return NULL;
++	n = strlen(v) + 1;
++	d = malloc(n);
++	if (d)
++		memcpy(d, v, n);
++
++	return d;
++}
++
++static void console_mute(void)
++{
++	free(saved_stdout);
++	free(saved_stderr);
++	saved_stdout = dup_env("stdout");
++	saved_stderr = dup_env("stderr");
++	env_set("stdout", "serial");
++	env_set("stderr", "serial");
++}
++
++static void console_unmute(void)
++{
++	env_set("stdout", saved_stdout ? saved_stdout : "serial,vidconsole");
++	env_set("stderr", saved_stderr ? saved_stderr : "serial,vidconsole");
++	free(saved_stdout);
++	free(saved_stderr);
++	saved_stdout = NULL;
++	saved_stderr = NULL;
++}
++
 +static int do_gemini_recovery(struct cmd_tbl *cmdtp, int flag, int argc,
 +			      char *const argv[])
 +{
 +	int ret = set_misc_command("boot-recovery");
 +
-+	if (ret)
++	if (ret) {
 +		printf("gemini_recovery: cannot write misc (%d)\n", ret);
-+	printf("\nBooting Android recovery (misc: boot-recovery)\n");
++		return CMD_RET_FAILURE;
++	}
 +
++	console_mute();
 +	if (run_command("boot_android recovery", 0)) {
++		console_unmute();
 +		set_misc_command(NULL);
 +		printf("gemini_recovery: recovery boot failed, misc cleared\n");
 +		return CMD_RET_FAILURE;
@@ -396,11 +446,26 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +	if (!strcmp(cmd, "console") || !strcmp(cmd, "exit"))
 +		return 1;
 +
-+	printf("\n%s\n", entries[idx].title);
-+	if (run_command(cmd, 0))
++	console_mute();
++	if (run_command(cmd, 0)) {
++		console_unmute();
 +		return -1;
++	}
 +
 +	return 0;
++}
++
++/*
++ * CONFIG_VIDEO_DAMAGE=y makes video_sync() clean only priv->damage, and no
++ * driver here reports damage, so without an explicit video_damage() call
++ * video_sync() flushes nothing and whole cache lines keep stale pixels on the
++ * panel (seen as black hairlines inside the selection bar).  Mark the physical
++ * frame dirty so video_sync() cleans exactly the scanout area.
++ */
++static void fb_sync(struct video_priv *p)
++{
++	video_damage(cur_vid, 0, 0, p->xsize, p->ysize);
++	video_sync(cur_vid, true);
 +}
 +
 +/* --------------------------------------------------------------- menu --- */
@@ -431,6 +496,7 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +	if (uclass_first_device_err(UCLASS_VIDEO, &vid))
 +		return gemini_menu_fallback();
 +	priv = dev_get_uclass_priv(vid);
++	cur_vid = vid;
 +	if (!priv || priv->rot != 3 || priv->bpix != VIDEO_BPP32)
 +		return gemini_menu_fallback();
 +
@@ -444,7 +510,7 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +	draw_full(priv, sel);
 +	draw_status(priv, armed ? boot_message(sel, delay) : NULL,
 +		    delay_ms, delay_ms);
-+	video_sync(vid, true);
++	fb_sync(priv);
 +	t0 = get_timer(0);
 +
 +	for (;;) {
@@ -460,7 +526,7 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +			last_bar = -1;
 +			draw_full(priv, sel);
 +			draw_status(priv, NULL, 0, 0);
-+			video_sync(vid, true);
++			fb_sync(priv);
 +		} else if (key == BKEY_SELECT) {
 +			int ret = run_entry(sel);
 +
@@ -473,7 +539,7 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +				draw_status(priv, "Command failed", 0, 0);
 +			else
 +				draw_full(priv, sel);
-+			video_sync(vid, true);
++			fb_sync(priv);
 +			t0 = get_timer(0);
 +		} else if (key == BKEY_QUIT) {
 +			return CMD_RET_SUCCESS;
@@ -494,7 +560,7 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +					draw_status(priv, "Command failed", 0, 0);
 +				else
 +					draw_full(priv, sel);
-+				video_sync(vid, true);
++				fb_sync(priv);
 +				t0 = get_timer(0);
 +			} else {
 +				int sec = (int)((delay_ms - elapsed + 999) / 1000);
@@ -507,14 +573,14 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +						    delay_ms - elapsed, delay_ms);
 +					last_sec = sec;
 +					last_bar = bar;
-+					video_sync(vid, true);
++					fb_sync(priv);
 +				} else if (bar != last_bar) {
 +					fb_fill(priv, BAR_X, BAR_Y, BAR_W, BAR_H,
 +						COL_BAR_BG);
 +					fb_fill(priv, BAR_X, BAR_Y, bar, BAR_H,
 +						COL_SEL_BG);
 +					last_bar = bar;
-+					video_sync(vid, true);
++					fb_sync(priv);
 +				}
 +			}
 +		}
@@ -534,7 +600,7 @@ diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src
 +	   "\n    - set misc 'boot-recovery' and boot_android recovery\n");
 diff -ruN /tmp/uboot-base/configs/gemini-pda_defconfig out-gemini/uboot/src/configs/gemini-pda_defconfig
 --- a/configs/gemini-pda_defconfig	2026-12-05 21:07:33.905959304 +0800
-+++ b/configs/gemini-pda_defconfig	2026-12-13 02:04:39.224499994 +0800
++++ b/configs/gemini-pda_defconfig	2026-12-13 02:38:55.580693944 +0800
 @@ -13,7 +13,7 @@
  CONFIG_SYS_LOAD_ADDR=0x48000000
  CONFIG_BOOTDELAY=-2
@@ -546,7 +612,7 @@ diff -ruN /tmp/uboot-base/configs/gemini-pda_defconfig out-gemini/uboot/src/conf
  CONFIG_SYS_BOOTCOUNT_ADDR=0x40000ff8
 diff -ruN /tmp/uboot-base/include/configs/gemini-pda.h out-gemini/uboot/src/include/configs/gemini-pda.h
 --- a/include/configs/gemini-pda.h	2026-10-13 23:00:33.000000000 +0800
-+++ b/include/configs/gemini-pda.h	2026-12-13 02:04:39.224728589 +0800
++++ b/include/configs/gemini-pda.h	2026-12-13 02:38:55.580957165 +0800
 @@ -37,12 +37,14 @@
  	"fdtfile=mediatek/mt6797-gemini-pda.dtb\0" \
  	"stdout=serial,vidconsole\0" \

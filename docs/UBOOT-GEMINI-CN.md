@@ -130,6 +130,8 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh \
 | 条目行 | 字高 32 px + 上下各 12 px ⇒ 行高 56 px；整块在 y=196..892 内**垂直居中** |
 | 条目宽度 | 标签**水平居中**，选中条宽度 = 最长标签 + 2×72 px（最大 2160−2×80） |
 | 倒计时条 | y=996，x=200，宽 1760，高 12 |
+| 标题文字 / 副标题 | `Planet Gemini PDA` / `eMMC · extlinux · U-Boot`（`·` 用 CP437 单字节 `0xfa`） |
+| 右下角署名 | `Design By HZY`（1x，右边距 40 px，与居中提示行不重叠） |
 
 ⚠️ 第 4 项 `ums 0 mmc 0` 会把**整个 eMMC**（含 GPT/lk/nvram）作为 U 盘暴露给主机，
 第 3 项 fastboot 也没有分区白名单。这是上游行为，使用时务必确认主机侧不会误写。
@@ -145,6 +147,21 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh \
 ⚠️ 增量重绘的坑（2026-12-13 真机踩到）：窄选中条下如果“移动选择”只重画受影响行的
 **文字**，旧蓝条会留在字形周围（每被选过一次就多一条，最后整列变蓝、字形背后是深色小方块）。
 `draw_item()` 必须**无条件整行填背景**，选择变化时直接 `draw_full()`，别做逐行局部刷新。
+
+⚠️ 选中条里的**黑色竖线**是 dcache 没写回（2026-12-13 真机定案）：`CONFIG_VIDEO_DAMAGE=y`
+时 `video_sync()` 只清 `priv->damage` 矩形（`drivers/video/video-uclass.c` 的
+`video_flush_dcache()`），而我们从不调用 `video_damage()`，于是 `video_sync()` **什么都不清**——
+自己画进 fb 的像素留在脏 cache line 里，只有被自然淘汰时才落到 DRAM，没淘汰的那些行
+就还显示旧内容（1 个逻辑像素宽 × 16 像素高 = 64 B = 一条 cache line，与实测黑线长度一致）。
+修法是 `fb_sync()`：先 `video_damage(vid, 0, 0, priv->xsize, priv->ysize)` 再
+`video_sync(vid, true)`，让这次同步真的把扫描区（4352×2160 ≈ 9.4 MB）写回。
+判据：把 `menu_ui.c` 的菜单帧用宿主渲染核对时是干净的（`magick -rotate 90` 后选中条内
+不含任何非蓝/非白像素），而设备上有黑线 ⇒ 一定是同步/显示链问题，不是绘制问题。
+
+选中条目后按下的命令输出会盖在菜单上（`stdout` 含 `vidconsole`），所以 `run_entry()` 与
+`do_gemini_recovery()` 在 `run_command()` 前后用 `console_mute()/console_unmute()` 把
+`stdout`/`stderr` 临时换成 `serial`，命令返回再恢复（`print` 日志只在串口上出现）。
+
 与 titan2-boot 的逐项对比、"能不能照抄"的评估见
 [docs/UBOOT-MENU-VS-TITAN2-CN.md](UBOOT-MENU-VS-TITAN2-CN.md)。
 

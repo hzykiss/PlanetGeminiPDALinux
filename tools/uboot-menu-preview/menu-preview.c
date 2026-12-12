@@ -64,7 +64,8 @@
 
 static uint32_t fb[W * H];
 
-static const char *menu_title = "Gemini PDA";
+static const char *menu_title = "Planet Gemini PDA";
+static const char *menu_sign  = "Design By HZY";
 static const char *sub_title = "eMMC \xfa extlinux \xfa U-Boot";
 
 static const char *items[] = {
@@ -239,6 +240,8 @@ static void draw_menu(int sel, int countdown, uint64_t left_us,
 
 	fb_text_center(HINT_Y, HINT_SCALE, COL_DIM, COL_BG,
 		       "Up/Down: choose    Enter: start");
+	fb_text(W - 40 - (int)strlen(menu_sign) * 16, HINT_Y, HINT_SCALE,
+		COL_DIM, COL_BG, menu_sign);
 }
 
 static void write_ppm(const char *path)
