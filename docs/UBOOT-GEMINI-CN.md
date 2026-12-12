@@ -78,33 +78,67 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh \
 刷之前 `echo 1000 | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb`
 （6 GiB 的 rootfs 传输靠它）。
 
-## 4. 菜单（上游原样）
+## 4. 菜单（图形菜单，`gemini_menu`）
 
-`CONFIG_BOOTDELAY=-2` + `CONFIG_BOOTCOMMAND="bootmenu 3"`：**倒计时 3 秒**，
-默认高亮第 0 项，超时自动启动。按任意键（电源/Esc、银色侧键、内置键盘）停在菜单。
+`CONFIG_BOOTCOMMAND="gemini_menu 5"`：**像素图形菜单**（Titan-2 风格），5 秒倒计时 +
+进度条，超时启动当前高亮项。上游的文本 `bootmenu` 原样保留（`bootmenu 5` 命令），
+图形菜单在拿不到 rot=3/32bpp framebuffer 时会自动回退到它。
 
-- 电源键（Esc、On/Off 那个键）= `Enter`
-- 银色侧键 = `Space`
-- 内置键盘方向键 = 上/下移动（AW9523 矩阵，U-Boot 的 `gemini-kbd`）
-- 菜单**不循环**（第 0 项再按上是没反应的）
+实现是**我们自己的一个源码补丁**：
+`patches/uboot/0003-gemini-graphical-boot-menu.patch`
+
+- `board/planet/gemini-pda/menu_ui.c`（新增）：`gemini_menu [delay]` 与
+  `gemini_recovery` 两个命令。
+- 直接画在 LK 留下的 simple-framebuffer 里，用 U-Boot 自带的 Terminus 16x32 字体
+  （`CONFIG_VIDEO_FONT_16X32`）。rot=3 的像素映射与 `console_rotate.c` 的
+  `console_putc_xy_3()` 完全一致 ⇒ **不需要** DSI/OVL kick（面板已由 LK 点亮）。
+- 条目仍然来自 `bootmenu_N` 环境变量（`title=command`），所以只改 env 就能改菜单。
+
+按键：
+
+- 内置键盘 ↑/↓（AW9523 矩阵 → `INPUT_KEY_UP/DOWN`）移动高亮，按一下即取消倒计时
+- Enter / 电源键（Esc、On/Off 那个键）/ 银色侧键 = 启动当前项
+- Esc / Ctrl-C = 退出菜单，落回 U-Boot 命令行
+- 倒计时期间不按键就启动高亮项（默认第 0 项 = Linux）
 
 菜单项（`include/configs/gemini-pda.h` 的 `CFG_EXTRA_ENV_SETTINGS`）：
 
 ```
-0. Boot Linux (extlinux on eMMC linux part) = bootflow scan -b mmc0:29; fastboot usb 0
-1. Fastboot (USB)                            = fastboot usb 0
-2. USB mass storage (expose eMMC)            = ums 0 mmc 0
-3. U-Boot console                            = echo Entering U-Boot console
-4. Android (stock kernel on eMMC boot3)      = boot_android
-5. Reset                                     = reset
+0. Linux (eMMC, extlinux)        = bootflow scan -b mmc0:29; fastboot usb 0
+1. Android (eMMC boot3)          = boot_android
+2. Recovery (eMMC recovery)      = gemini_recovery
+3. Fastboot (USB)                = fastboot usb 0
+4. USB mass storage (eMMC)       = ums 0 mmc 0
+5. U-Boot console                = console
+6. Reset                         = reset
+7. Exit to console               = console
 ```
 
-⚠️ 第 2 项 `ums 0 mmc 0` 会把**整个 eMMC**（含 GPT/lk/nvram）作为 U 盘暴露给主机，
-第 1 项 fastboot 也没有分区白名单。这是上游行为；因为我们不再做定制，使用时
-务必确认主机侧不会误写。
+`Recovery` 的机制（不要改成写 RTC）：`gemini_recovery` 先往 misc 分区（GPT 名 `para`）
+的 `struct bootloader_message.command` 写 `"boot-recovery"`，再 `boot_android recovery`
+从 p1 启动恢复镜像；recovery 自己会在 `finish_recovery()` 里清掉该字段，我们的命令在
+`boot_android` 返回失败时也会清一次。厂商 LK 的 RTC `PDN1` bit4 检测**没有清除点**
+（全树只在 fastboot `oem reboot-recovery` 里置位），写它会导致每次开机都进 recovery。
 
-倒计时固定 3 秒，**没有** `/boot/uboot.env` 之类的可配置入口（上游 defconfig 没有
+配色/布局（`menu_ui.c` 顶部，逻辑画布 2160x1080）：
+
+| 元素 | 值 |
+| --- | --- |
+| 背景 / 条目文字 / 标题 | `#101418` / `#d8dde3` / `#8ab4f8` |
+| 选中条 / 选中文字 | `#3b82f6` / `#ffffff` |
+| 标题 / 条目 / 状态字号 | 3x / 2x / 2x（16x32 字体） |
+| 条目起点 / 行高 | y=196 / 88 px |
+| 倒计时条 | y=996，x=200，宽 1760，高 12 |
+
+⚠️ 第 4 项 `ums 0 mmc 0` 会把**整个 eMMC**（含 GPT/lk/nvram）作为 U 盘暴露给主机，
+第 3 项 fastboot 也没有分区白名单。这是上游行为，使用时务必确认主机侧不会误写。
+
+倒计时秒数是 `BOOTCOMMAND` 里的参数（`gemini_menu 5`），改长度要改 defconfig 重建；
+没有 `/boot/uboot.env` 之类的运行时可配置入口（上游 defconfig 没有
 `CONFIG_CMD_IMPORTENV`，`BOOTCOMMAND` 也不读它）。
+
+想在主机上看效果（不用刷机）：`make -C tools/uboot-menu-preview preview`，
+用同一套字体/布局/配色渲染成 `preview/menu-*.png`。
 
 ## 5. `reboot bootloader` → fastboot（远程刷机通道）
 
@@ -301,9 +335,10 @@ make uboot-gemini        # -> out-gemini/uboot/u-boot-gemini-boot.img
 
 ## 9. 已知限制（接受上游原样的代价）
 
-- 菜单倒计时固定 3 秒，不可配置。
-- 菜单标签是静态的，不显示内核版本。
-- 菜单第 2 项 `ums` 暴露整个 eMMC，fastboot 无分区白名单。
+- 菜单倒计时秒数写死在 `CONFIG_BOOTCOMMAND="gemini_menu 5"` 里，改要重建 defconfig。
+- 图形菜单是最近才加的（补丁 0003），若 framebuffer 不是 rot=3/32bpp 会退回文本菜单。
+- 菜单标签（`bootmenu_N` 的 title）是静态的，不显示内核版本。
+- 菜单第 4 项 `ums` 暴露整个 eMMC，fastboot 无分区白名单。
 - 充电器保活（`patches/uboot/0002`）只做保底：输入限流抬到 500 mA 并关掉看门狗，
   但端口类型仍由 LK 的 BC1.2 结果决定（家里的充电器可能被判成 SDP，只有 500 mA）；
   PD/更高电流协商不在 U-Boot 里做。

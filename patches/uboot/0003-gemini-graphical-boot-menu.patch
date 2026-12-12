@@ -1,0 +1,541 @@
+diff -ruN /tmp/uboot-base/board/planet/gemini-pda/Makefile out-gemini/uboot/src/board/planet/gemini-pda/Makefile
+--- a/board/planet/gemini-pda/Makefile	2026-10-13 23:00:33.000000000 +0800
++++ b/board/planet/gemini-pda/Makefile	2026-12-13 01:31:40.615902041 +0800
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
+ obj-y += gemini-pda.o
++obj-y += menu_ui.o
+ obj-$(CONFIG_FASTBOOT) += fastboot.o
+ obj-$(CONFIG_CMD_BOOTI) += boot_android.o
+diff -ruN /tmp/uboot-base/board/planet/gemini-pda/menu_ui.c out-gemini/uboot/src/board/planet/gemini-pda/menu_ui.c
+--- a/board/planet/gemini-pda/menu_ui.c	1970-01-01 08:00:00.000000000 +0800
++++ b/board/planet/gemini-pda/menu_ui.c	2026-12-13 01:39:45.320220919 +0800
+@@ -0,0 +1,491 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Graphical boot menu for the Planet Gemini PDA (MediaTek MT6797).
++ *
++ * A Titan-2 style pixel menu drawn straight into the simple-framebuffer that
++ * the stock LK leaves behind.  The panel is scanned in portrait and U-Boot
++ * runs with rot=3, so the logical canvas is 2160x1080 and a logical pixel
++ * (x, y) lives at physical row (ysize - 1 - x), column y (see
++ * drivers/video/console_rotate.c: console_putc_xy_3()).
++ *
++ * Entries are read from the very same "bootmenu_N" environment variables the
++ * stock text menu uses, so `bootmenu` keeps working as a fallback.
++ */
++
++#include <blk.h>
++#include <cli.h>
++#include <command.h>
++#include <dm.h>
++#include <env.h>
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include <mapmem.h>
++#include <malloc.h>
++#include <menu.h>
++#include <part.h>
++#include <stdio.h>
++#include <time.h>
++#include <video.h>
++#include <vsprintf.h>
++#include <wdt.h>
++#include <asm/global_data.h>
++
++#include "video_font_ter16x32.h"
++
++DECLARE_GLOBAL_DATA_PTR;
++
++/* ------------------------------------------------------------- palette -- */
++
++#define COL_BG		0xff101418u	/* page background */
++#define COL_FG		0xffd8dde3u	/* normal item text */
++#define COL_DIM		0xff7d8590u	/* subtitle and hints */
++#define COL_SEL_BG	0xff3b82f6u	/* selection bar */
++#define COL_SEL_FG	0xffffffffu
++#define COL_ERR		0xffff6b6bu
++#define COL_BAR_BG	0xff2a3038u
++#define COL_TITLE	0xff8ab4f8u
++
++/* -------------------------------------------------------------- layout -- */
++
++#define TITLE_Y		32
++#define TITLE_SCALE	3
++#define SUB_Y		140
++#define ITEMS_Y		196
++#define ITEM_H		88
++#define ITEM_X		120
++#define SEL_X		80
++#define SEL_W		2000
++#define STATUS_Y	916
++#define STATUS_SCALE	2
++#define BAR_X		200
++#define BAR_W		1760
++#define BAR_Y		(STATUS_Y + 32 * STATUS_SCALE + 16)
++#define BAR_H		12
++#define HINT_Y		1028
++#define STATUS_END	(BAR_Y + BAR_H + 12)
++
++#define MAX_ENTRIES	10
++
++/* --------------------------------------------------------------- state -- */
++
++struct menu_entry {
++	char title[72];
++	char cmd[192];
++};
++
++static struct menu_entry entries[MAX_ENTRIES];
++static int n_entries;
++
++static int fb_w(struct video_priv *p) { return p->ysize; }
++static int fb_h(struct video_priv *p) { return p->xsize; }
++
++/* ------------------------------------------------------- framebuffer ---- */
++
++static inline u32 *fb_pixel(struct video_priv *p, int x, int y)
++{
++	return (u32 *)((u8 *)p->fb +
++		       (p->ysize - 1 - x) * p->line_length + y * 4);
++}
++
++static void fb_fill(struct video_priv *p, int x, int y, int w, int h,
++		    u32 colour)
++{
++	int i, j;
++
++	if (x < 0) { w += x; x = 0; }
++	if (y < 0) { h += y; y = 0; }
++	if (x + w > fb_w(p))
++		w = fb_w(p) - x;
++	if (y + h > fb_h(p))
++		h = fb_h(p) - y;
++	if (w <= 0 || h <= 0)
++		return;
++
++	for (i = 0; i < w; i++) {
++		u32 *dst = fb_pixel(p, x + i, y);
++
++		for (j = 0; j < h; j++)
++			dst[j] = colour;
++	}
++}
++
++static void fb_char(struct video_priv *p, int x, int y, int scale,
++		    u32 fg, u32 bg, int ch)
++{
++	const u8 *glyph;
++	int gx, gy, sx, sy;
++	int wmax = fb_w(p), hmax = fb_h(p);
++
++	if (ch < 0x20)
++		ch = '?';	/* the font covers all 256 CP437 glyphs */
++	glyph = video_fontdata_16x32 + ch * 64;
++
++	for (gy = 0; gy < 32; gy++) {
++		unsigned int bits = (glyph[gy * 2] << 8) | glyph[gy * 2 + 1];
++
++		for (gx = 0; gx < 16; gx++) {
++			u32 col = (bits & (0x8000 >> gx)) ? fg : bg;
++			int px = x + gx * scale;
++			int py = y + gy * scale;
++
++			for (sy = 0; sy < scale; sy++) {
++				if (py + sy < 0 || py + sy >= hmax)
++					continue;
++				for (sx = 0; sx < scale; sx++) {
++					if (px + sx < 0 || px + sx >= wmax)
++						continue;
++					*fb_pixel(p, px + sx, py + sy) = col;
++				}
++			}
++		}
++	}
++}
++
++static void fb_text(struct video_priv *p, int x, int y, int scale,
++		    u32 fg, u32 bg, const char *s)
++{
++	for (; *s; s++) {
++		fb_char(p, x, y, scale, fg, bg, (unsigned char)*s);
++		x += 16 * scale;
++	}
++}
++
++static void fb_text_center(struct video_priv *p, int y, int scale,
++			   u32 fg, u32 bg, const char *s)
++{
++	fb_text(p, (fb_w(p) - strlen(s) * 16 * scale) / 2, y, scale, fg, bg, s);
++}
++
++/* -------------------------------------------------------------- drawing -- */
++
++static void draw_item(struct video_priv *p, int idx, int selected)
++{
++	int y = ITEMS_Y + idx * ITEM_H;
++	u32 fg = selected ? COL_SEL_FG : COL_FG;
++	u32 bg = selected ? COL_SEL_BG : COL_BG;
++
++	fb_fill(p, SEL_X, y - 12, SEL_W, ITEM_H, bg);
++	fb_text(p, ITEM_X, y, 2, fg, bg, entries[idx].title);
++}
++
++static void draw_status(struct video_priv *p, const char *text,
++			int left_ms, int total_ms)
++{
++	int filled;
++
++	fb_fill(p, 0, STATUS_Y - 16, fb_w(p), STATUS_END - (STATUS_Y - 16),
++		COL_BG);
++	if (!text)
++		return;
++
++	fb_text_center(p, STATUS_Y, STATUS_SCALE, COL_FG, COL_BG, text);
++	if (total_ms <= 0)
++		return;
++
++	filled = (int)((long long)BAR_W * left_ms / total_ms);
++	if (filled < 0)
++		filled = 0;
++	if (filled > BAR_W)
++		filled = BAR_W;
++	fb_fill(p, BAR_X, BAR_Y, BAR_W, BAR_H, COL_BAR_BG);
++	fb_fill(p, BAR_X, BAR_Y, filled, BAR_H, COL_SEL_BG);
++}
++
++static void draw_full(struct video_priv *p, int sel)
++{
++	int i;
++
++	fb_fill(p, 0, 0, fb_w(p), fb_h(p), COL_BG);
++	fb_text_center(p, TITLE_Y, TITLE_SCALE, COL_TITLE, COL_BG,
++		       "Gemini PDA");
++	fb_text_center(p, SUB_Y, 1, COL_DIM, COL_BG,
++		       "eMMC \xfa extlinux \xfa U-Boot");
++	for (i = 0; i < n_entries; i++)
++		draw_item(p, i, i == sel);
++	fb_text_center(p, HINT_Y, 1, COL_DIM, COL_BG,
++		       "Up/Down: choose    Enter: start");
++}
++
++/* -------------------------------------------------------------- entries -- */
++
++static int load_entries(void)
++{
++	int i;
++
++	n_entries = 0;
++	for (i = 0; i < MAX_ENTRIES; i++) {
++		char var[16];
++		const char *val, *sep;
++		struct menu_entry *e = &entries[n_entries];
++
++		snprintf(var, sizeof(var), "bootmenu_%d", i);
++		val = env_get(var);
++		if (!val)
++			continue;
++		sep = strchr(val, '=');
++		if (!sep || sep == val)
++			continue;
++		memset(e, 0, sizeof(*e));
++		snprintf(e->title, sizeof(e->title), "%.*s",
++			 (int)(sep - val), val);
++		snprintf(e->cmd, sizeof(e->cmd), "%s", sep + 1);
++		n_entries++;
++	}
++
++	return n_entries;
++}
++
++/* "Linux (eMMC, extlinux)" -> "Linux" */
++static void entry_short(int idx, char *out, int len)
++{
++	const char *title = entries[idx].title;
++	const char *paren = strchr(title, '(');
++	int n;
++
++	n = paren ? (int)(paren - title) : (int)strlen(title);
++	while (n > 0 && title[n - 1] == ' ')
++		n--;
++	if (n >= len)
++		n = len - 1;
++	memcpy(out, title, n);
++	out[n] = 0;
++}
++
++static const char *boot_message(int idx, int secs)
++{
++	static char buf[128];
++	char short_name[48];
++
++	entry_short(idx, short_name, sizeof(short_name));
++	snprintf(buf, sizeof(buf), "Booting %s in %d s", short_name, secs);
++
++	return buf;
++}
++
++/* --------------------------------------------------------------- input -- */
++
++static int poll_key(struct cli_ch_state *cch)
++{
++	int ichar = cli_ch_process(cch, 0);
++
++	if (!ichar && tstc()) {
++		int c = getchar();
++
++		if (c >= 0)
++			ichar = cli_ch_process(cch, c);
++	}
++	if (!ichar)
++		return BKEY_NONE;
++
++	return bootmenu_conv_key(ichar);
++}
++
++/* ------------------------------------------------------------- actions -- */
++
++#define MISC_MESSAGE_SIZE	2048
++#define MISC_COMMAND_LEN	32
++
++/* Arm (cmd != NULL) or clear the Android misc bootloader message. */
++static int set_misc_command(const char *cmd)
++{
++	static const char *names[] = { "para", "misc" };
++	struct blk_desc *desc;
++	struct disk_partition info;
++	lbaint_t nblk;
++	u8 *buf;
++	int i, ret = -ENOENT;
++
++	desc = blk_get_devnum_by_uclass_id(UCLASS_MMC, 0);
++	if (!desc)
++		return -ENODEV;
++
++	for (i = 0; i < ARRAY_SIZE(names) && ret < 0; i++)
++		ret = part_get_info_by_name(desc, names[i], &info);
++	if (ret < 0)
++		return ret;
++
++	nblk = DIV_ROUND_UP(MISC_MESSAGE_SIZE, info.blksz);
++	buf = malloc(nblk * info.blksz);
++	if (!buf)
++		return -ENOMEM;
++
++	if (blk_dread(desc, info.start, nblk, buf) != nblk) {
++		ret = -EIO;
++		goto out;
++	}
++	memset(buf, 0, MISC_MESSAGE_SIZE);
++	if (cmd)
++		strlcpy((char *)buf, cmd, MISC_COMMAND_LEN);
++	ret = blk_dwrite(desc, info.start, nblk, buf) == nblk ? 0 : -EIO;
++out:
++	free(buf);
++
++	return ret;
++}
++
++static int do_gemini_recovery(struct cmd_tbl *cmdtp, int flag, int argc,
++			      char *const argv[])
++{
++	int ret = set_misc_command("boot-recovery");
++
++	if (ret)
++		printf("gemini_recovery: cannot write misc (%d)\n", ret);
++	printf("\nBooting Android recovery (misc: boot-recovery)\n");
++
++	if (run_command("boot_android recovery", 0)) {
++		set_misc_command(NULL);
++		printf("gemini_recovery: recovery boot failed, misc cleared\n");
++		return CMD_RET_FAILURE;
++	}
++
++	return CMD_RET_SUCCESS;
++}
++
++/* 0 = back to the menu, 1 = leave the menu, -1 = command failed */
++static int run_entry(int idx)
++{
++	const char *cmd = entries[idx].cmd;
++
++	if (!strcmp(cmd, "console") || !strcmp(cmd, "exit"))
++		return 1;
++
++	printf("\n%s\n", entries[idx].title);
++	if (run_command(cmd, 0))
++		return -1;
++
++	return 0;
++}
++
++/* --------------------------------------------------------------- menu --- */
++
++static int gemini_menu_fallback(void)
++{
++	printf("gemini_menu: no rot=3 32bpp framebuffer, using text bootmenu\n");
++
++	return run_command("bootmenu 5", 0) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++}
++
++static int do_gemini_menu(struct cmd_tbl *cmdtp, int flag, int argc,
++			  char *const argv[])
++{
++	struct udevice *vid, *wdt = NULL;
++	struct video_priv *priv;
++	struct cli_ch_state cch;
++	ulong t0, delay_ms;
++	int delay, sel = 0, armed, last_sec = -1, last_bar = -1;
++
++	delay = argc > 1 ? (int)simple_strtoul(argv[1], NULL, 10) : 5;
++	if (delay < 0)
++		delay = 0;
++
++	if (!load_entries())
++		return CMD_RET_FAILURE;
++
++	if (uclass_first_device_err(UCLASS_VIDEO, &vid))
++		return gemini_menu_fallback();
++	priv = dev_get_uclass_priv(vid);
++	if (!priv || priv->rot != 3 || priv->bpix != VIDEO_BPP32)
++		return gemini_menu_fallback();
++
++	cli_ch_init(&cch);
++	if (uclass_first_device_err(UCLASS_WDT, &wdt))
++		wdt = NULL;
++
++	delay_ms = (ulong)delay * 1000;
++	armed = delay_ms > 0;
++
++	draw_full(priv, sel);
++	draw_status(priv, armed ? boot_message(sel, delay) : NULL,
++		    delay_ms, delay_ms);
++	video_sync(vid, true);
++	t0 = get_timer(0);
++
++	for (;;) {
++		int key = poll_key(&cch);
++
++		if (key == BKEY_UP || key == BKEY_DOWN) {
++			int old = sel;
++
++			if (key == BKEY_UP)
++				sel = (sel + n_entries - 1) % n_entries;
++			else
++				sel = (sel + 1) % n_entries;
++			armed = 0;
++			last_sec = -1;
++			last_bar = -1;
++			draw_item(priv, old, 0);
++			draw_item(priv, sel, 1);
++			draw_status(priv, NULL, 0, 0);
++			video_sync(vid, true);
++		} else if (key == BKEY_SELECT) {
++			int ret = run_entry(sel);
++
++			if (ret > 0)
++				return CMD_RET_SUCCESS;
++			armed = 0;
++			last_sec = -1;
++			last_bar = -1;
++			if (ret < 0)
++				draw_status(priv, "Command failed", 0, 0);
++			else
++				draw_full(priv, sel);
++			video_sync(vid, true);
++			t0 = get_timer(0);
++		} else if (key == BKEY_QUIT) {
++			return CMD_RET_SUCCESS;
++		}
++
++		if (armed) {
++			ulong elapsed = get_timer(t0);
++
++			if (elapsed >= delay_ms) {
++				int ret = run_entry(sel);
++
++				if (ret > 0)
++					return CMD_RET_SUCCESS;
++				armed = 0;
++				last_sec = -1;
++				last_bar = -1;
++				if (ret < 0)
++					draw_status(priv, "Command failed", 0, 0);
++				else
++					draw_full(priv, sel);
++				video_sync(vid, true);
++				t0 = get_timer(0);
++			} else {
++				int sec = (int)((delay_ms - elapsed + 999) / 1000);
++				int bar = (int)((long long)BAR_W *
++						(delay_ms - elapsed) / delay_ms);
++
++				if (sec != last_sec) {
++					draw_status(priv,
++						    boot_message(sel, sec),
++						    delay_ms - elapsed, delay_ms);
++					last_sec = sec;
++					last_bar = bar;
++					video_sync(vid, true);
++				} else if (bar != last_bar) {
++					fb_fill(priv, BAR_X, BAR_Y, BAR_W, BAR_H,
++						COL_BAR_BG);
++					fb_fill(priv, BAR_X, BAR_Y, bar, BAR_H,
++						COL_SEL_BG);
++					last_bar = bar;
++					video_sync(vid, true);
++				}
++			}
++		}
++
++		if (wdt)
++			wdt_reset(wdt);
++		mdelay(10);
++	}
++}
++
++U_BOOT_CMD(gemini_menu, 2, 0, do_gemini_menu,
++	   "graphical boot menu",
++	   "[delay] - draw the pixel boot menu (seconds, default 5)\n");
++
++U_BOOT_CMD(gemini_recovery, 1, 0, do_gemini_recovery,
++	   "boot the recovery partition (misc: boot-recovery)",
++	   "\n    - set misc 'boot-recovery' and boot_android recovery\n");
+diff -ruN /tmp/uboot-base/configs/gemini-pda_defconfig out-gemini/uboot/src/configs/gemini-pda_defconfig
+--- a/configs/gemini-pda_defconfig	2026-12-05 21:07:33.905959304 +0800
++++ b/configs/gemini-pda_defconfig	2026-12-13 01:31:40.617079418 +0800
+@@ -13,7 +13,7 @@
+ CONFIG_SYS_LOAD_ADDR=0x48000000
+ CONFIG_BOOTDELAY=-2
+ CONFIG_USE_BOOTCOMMAND=y
+-CONFIG_BOOTCOMMAND="bootmenu 3"
++CONFIG_BOOTCOMMAND="gemini_menu 5"
+ CONFIG_BOOTCOUNT_LIMIT=y
+ CONFIG_BOOTCOUNT_GENERIC=y
+ CONFIG_SYS_BOOTCOUNT_ADDR=0x40000ff8
+diff -ruN /tmp/uboot-base/include/configs/gemini-pda.h out-gemini/uboot/src/include/configs/gemini-pda.h
+--- a/include/configs/gemini-pda.h	2026-10-13 23:00:33.000000000 +0800
++++ b/include/configs/gemini-pda.h	2026-12-13 01:31:40.617474967 +0800
+@@ -37,12 +37,14 @@
+ 	"fdtfile=mediatek/mt6797-gemini-pda.dtb\0" \
+ 	"stdout=serial,vidconsole\0" \
+ 	"stderr=serial,vidconsole\0" \
+-	"bootmenu_0=Boot Linux (extlinux on eMMC linux part)=" \
++	"bootmenu_0=Linux (eMMC, extlinux)=" \
+ 		"bootflow scan -b mmc0:29; fastboot usb 0\0" \
+-	"bootmenu_1=Fastboot (USB)=fastboot usb 0\0" \
+-	"bootmenu_2=USB mass storage (expose eMMC)=ums 0 mmc 0\0" \
+-	"bootmenu_3=U-Boot console=echo Entering U-Boot console\0" \
+-	"bootmenu_4=Android (stock kernel on eMMC boot3)=boot_android\0" \
+-	"bootmenu_5=Reset=reset\0"
++	"bootmenu_1=Android (eMMC boot3)=boot_android\0" \
++	"bootmenu_2=Recovery (eMMC recovery)=gemini_recovery\0" \
++	"bootmenu_3=Fastboot (USB)=fastboot usb 0\0" \
++	"bootmenu_4=USB mass storage (eMMC)=ums 0 mmc 0\0" \
++	"bootmenu_5=U-Boot console=console\0" \
++	"bootmenu_6=Reset=reset\0" \
++	"bootmenu_7=Exit to console=console\0"
+ 
+ #endif
