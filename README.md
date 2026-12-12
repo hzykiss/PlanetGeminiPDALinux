@@ -51,7 +51,7 @@
 | 键盘 | 逐键实测（`tools/keymap-probe.py`）：字母/数字/Enter/Tab 就是标准 US；`Del` 上报 `KEY_BACKSPACE`、`\|:` 键 `KEY_APOSTROPHE`、`Sym` 键 `KEY_COMMA`、`.?` 键 `KEY_DOT`。**Fn 层在 keyd 里**（Fn 上报 `KEY_LEFTMETA`），XKB 只补 4 个键；键位表见 `docs/gemini-keymap-check.xlsx` |
 | 桌面 | KDE Plasma 6（zh_CN + fcitx5，2160×1080，scale=1）/ Kali XFCE(labwc) / niri / Hyprland / XFCE；xorg-xwayland 可用，**X11 会话不行**（DSI 驱动在 CRTC 重编程后不返回） |
 | 输入 | `TouchpadEmulator` 把触摸屏当触摸板（相对模式），另有绝对模式；`gemini-config nonint do_touchpad` 切换 |
-| 引导 | BROM → preloader → ATF/TEE → 原厂 LK（p20）→ **U-Boot**（p22，上游 `miromraz/u-boot@32c7ef6a` + `patches/uboot/0001+0002`）→ extlinux（p29 `/boot`）→ 内核；initramfs 挂 `LABEL=GEMINIROOT`。`reboot bootloader` 进 fastboot 远程刷机，见 [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) |
+| 引导 | BROM → preloader → ATF/TEE → 原厂 LK（p20）→ **U-Boot**（p22，上游 `miromraz/u-boot@32c7ef6a` + `patches/uboot/0001+0002+0003`，0003 是 titan2-boot 风格的图形菜单 `gemini_menu`）→ extlinux（p29 `/boot`）→ 内核；initramfs 挂 `LABEL=GEMINIROOT`。`reboot bootloader` 进 fastboot 远程刷机，见 [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) |
 
 ---
 
@@ -388,7 +388,8 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | 文档 | 内容 |
 | --- | --- |
 | [docs/LK-A8-PORT-CN.md](docs/LK-A8-PORT-CN.md) | **自编译 LK 走通记录（Android 8 / `k97v1_64_bsp`）**：mblock v2 证据、可复现构建、启动成功所需的旁路、探针方法论、显示/背光待办 |
-| [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) | **U-Boot 启动菜单**：为什么是 U-Boot（自编译 LK 显示不过）、上游 `miromraz/u-boot` 能力清单、分区布局、extlinux 条目（`INITRD` 必需）、`patches/uboot/0001`（`/chosen` 回放）、`0002`（充电保活 + bootcount 自恢复）、fastboot 远程通道、恢复 |
+| [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) | **U-Boot 启动菜单**：为什么是 U-Boot（自编译 LK 显示不过）、上游 `miromraz/u-boot` 能力清单、分区布局、extlinux 条目（`INITRD` 必需）、`patches/uboot/0001`（`/chosen` 回放）、`0002`（充电保活 + bootcount 自恢复）、`0003`（titan2-boot 风格图形菜单 `gemini_menu` + `gemini_recovery`）、fastboot 远程通道、恢复 |
+| [docs/UBOOT-MENU-VS-TITAN2-CN.md](docs/UBOOT-MENU-VS-TITAN2-CN.md) | **我们的图形菜单 vs titan2-boot**：两者定位（菜单是 U-Boot 命令 vs 菜单就是引导器）、逐模块对比、各自优缺点、"照抄"三档评估（界面已抄完 / 抄架构 3–6 周 / 直接编译不可行）、只值得借的三个点 |
 | [docs/LK-CN.md](docs/LK-CN.md) | **LK（引导程序）+ 启动菜单（Android 7 线）**：源码来源、为什么不能直接 make、菜单/键盘实现、刷机与回滚（该线镜像未启动过，代码留作移植） |
 | [docs/VIDEO-DECODE-CN.md](docs/VIDEO-DECODE-CN.md) | 视频硬解（VDEC）：三个真因（vdecpll、dma-heap、ffmpeg 用法）、后台去瓦片线程（+48%）、逐字节对比数据、剩余优化 |
 | [docs/PROGRESS-CN.md](docs/PROGRESS-CN.md) | **工作进展与恢复手册**：实测快照、已完成修复、工作流（自助刷机）、待办 |

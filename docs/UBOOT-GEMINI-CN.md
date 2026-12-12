@@ -138,7 +138,10 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh \
 `CONFIG_CMD_IMPORTENV`，`BOOTCOMMAND` 也不读它）。
 
 想在主机上看效果（不用刷机）：`make -C tools/uboot-menu-preview preview`，
-用同一套字体/布局/配色渲染成 `preview/menu-*.png`。
+用同一套字体/布局/配色渲染成 `preview/menu-*.png`；改 `menu_ui.c` 后也可以用同一份源码
+在宿主上渲染核对（方法见 `tools/uboot-menu-preview/README.md`）。
+与 titan2-boot 的逐项对比、"能不能照抄"的评估见
+[docs/UBOOT-MENU-VS-TITAN2-CN.md](UBOOT-MENU-VS-TITAN2-CN.md)。
 
 ## 5. `reboot bootloader` → fastboot（远程刷机通道）
 
