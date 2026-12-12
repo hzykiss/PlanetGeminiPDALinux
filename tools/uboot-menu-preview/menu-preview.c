@@ -48,9 +48,9 @@
 #define TITLE_SCALE	3
 #define SUB_Y		140
 #define SUB_SCALE	1
-#define ITEMS_Y		196
-#define ITEM_H		88
-#define ITEM_X		120
+#define ITEMS_Y		196	/* top of the item area */
+#define ITEM_PAD_V	12	/* air above/below a 1x glyph row */
+#define ITEM_PAD_X	72	/* air left/right of the longest label */
 #define SEL_X		80
 #define SEL_W		(W - 2 * SEL_X)
 #define STATUS_Y	916
@@ -151,16 +151,46 @@ static void fb_text_center(int y, int s, uint32_t fg, uint32_t bg,
 	fb_text((W - fb_text_width(s, str)) / 2, y, s, fg, bg, str);
 }
 
+/* Item block geometry, computed from the label set (like titan2's layout()):
+ * the labels are centred as a block, and the selection bar is the block's
+ * width rather than the whole screen, because this panel is 2160 px wide. */
+static int item_scale = 1;	/* glyph scale: 1 = 32 px rows, 2 = 64 px */
+static int bar_full;		/* 1 = titan2-style full-width selection bar */
+static int item_h, box_x, box_w, items_y0;
+
+static void layout_items(void)
+{
+	int area_h = STATUS_Y - 24 - ITEMS_Y;
+	int maxw = 0;
+	int i;
+
+	item_h = 32 * item_scale + 2 * ITEM_PAD_V;
+	for (i = 0; i < N_ITEMS; i++) {
+		int tw = fb_text_width(item_scale, items[i]);
+
+		if (tw > maxw)
+			maxw = tw;
+	}
+	box_w = bar_full ? W - 2 * SEL_X : maxw + 2 * ITEM_PAD_X;
+	if (box_w > W - 2 * SEL_X)
+		box_w = W - 2 * SEL_X;
+	box_x = (W - box_w) / 2;
+	items_y0 = ITEMS_Y + (area_h - N_ITEMS * item_h) / 2;
+	if (items_y0 < ITEMS_Y)
+		items_y0 = ITEMS_Y;
+}
+
 static void draw_item(int i, int sel)
 {
-	int y = ITEMS_Y + i * ITEM_H;
-	int pad = (ITEM_H - 32 * 2) / 2;
+	int y = items_y0 + i * item_h;
 	uint32_t bg = sel ? COL_SEL_BG : COL_BG;
 	uint32_t fg = sel ? COL_SEL_FG : COL_FG;
 
-	if (sel)
-		fb_fill(SEL_X, y - pad, SEL_W, ITEM_H, COL_SEL_BG);
-	fb_text(ITEM_X, y, 2, fg, bg, items[i]);
+	/* Always repaint the whole row (parity with menu_ui.c: a partial
+	 * redraw would leave the old selection bar around the glyphs). */
+	fb_fill(box_x, y, box_w, item_h, bg);
+	fb_text_center(y + (item_h - 32 * item_scale) / 2, item_scale, fg, bg,
+		       items[i]);
 }
 
 static void draw_status(const char *s, uint32_t col)
@@ -195,6 +225,7 @@ static void draw_menu(int sel, int countdown, uint64_t left_us,
 	fb_fill(0, 0, W, H, COL_BG);
 	fb_text_center(TITLE_Y, TITLE_SCALE, COL_TITLE, COL_BG, menu_title);
 	fb_text_center(SUB_Y, SUB_SCALE, COL_DIM, COL_BG, sub_title);
+	layout_items();
 	for (i = 0; i < N_ITEMS; i++)
 		draw_item(i, i == sel);
 
@@ -237,21 +268,32 @@ static void write_ppm(const char *path)
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
-		"usage: %s [--out DIR]\n"
-		"Writes DIR/menu-default.ppm, DIR/menu-second.ppm, "
-		"DIR/menu-idle.ppm\n",
+		"usage: %s [--out DIR] [--scale 1|2] [--full] [--tag NAME]\n"
+		"  --scale N  item glyph scale (default 1 = 32 px rows)\n"
+		"  --full     full-width selection bar (titan2 style)\n"
+		"  --tag NAME write DIR/menu-NAME-{default,second,idle}.ppm\n"
+		"  (default tag: menu, i.e. DIR/menu-default.ppm ...)\n",
 		argv0);
 }
 
 int main(int argc, char **argv)
 {
 	const char *out = ".";
+	const char *tag = "menu";
 	char path[4096];
 	int i;
 
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--out") && i + 1 < argc) {
 			out = argv[++i];
+		} else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {
+			item_scale = atoi(argv[++i]);
+			if (item_scale < 1 || item_scale > 3)
+				item_scale = 1;
+		} else if (!strcmp(argv[i], "--full")) {
+			bar_full = 1;
+		} else if (!strcmp(argv[i], "--tag") && i + 1 < argc) {
+			tag = argv[++i];
 		} else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
 			usage(argv[0]);
 			return 0;
@@ -263,19 +305,20 @@ int main(int argc, char **argv)
 
 	/* default: first entry selected, full 3 s countdown */
 	draw_menu(0, 1, 3000000, 3000000);
-	snprintf(path, sizeof(path), "%s/menu-default.ppm", out);
+	snprintf(path, sizeof(path), "%s/%s-default.ppm", out, tag);
 	write_ppm(path);
 
 	/* second entry (Android) selected, 2 s left */
 	draw_menu(1, 1, 2000000, 3000000);
-	snprintf(path, sizeof(path), "%s/menu-second.ppm", out);
+	snprintf(path, sizeof(path), "%s/%s-second.ppm", out, tag);
 	write_ppm(path);
 
 	/* Recovery selected and a key was pressed: countdown stopped */
 	draw_menu(2, 0, 0, 0);
-	snprintf(path, sizeof(path), "%s/menu-idle.ppm", out);
+	snprintf(path, sizeof(path), "%s/%s-idle.ppm", out, tag);
 	write_ppm(path);
 
-	printf("wrote %s/menu-{default,second,idle}.ppm (%dx%d)\n", out, W, H);
+	printf("wrote %s/%s-{default,second,idle}.ppm (%dx%d, scale %d%s)\n",
+	       out, tag, W, H, item_scale, bar_full ? ", full bar" : "");
 	return 0;
 }

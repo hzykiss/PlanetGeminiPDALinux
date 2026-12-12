@@ -26,11 +26,19 @@ make -C tools/uboot-menu-preview preview
 | `W` / `H` | 2160 / 1080 | 逻辑分辨率 |
 | `TITLE_Y` / `TITLE_SCALE` | 32 / 3 | 标题（48x96 字体） |
 | `SUB_Y` / `SUB_SCALE` | 140 / 1 | 副标题（存储/版本信息） |
-| `ITEMS_Y` / `ITEM_H` | 196 / 88 | 条目区起点、行高（文字 2x = 64 高，8 项） |
-| `ITEM_X` / `SEL_X` / `SEL_W` | 120 / 80 / 2000 | 文字左边距、选中条左边距与宽度 |
+| `ITEMS_Y` / `ITEM_SCALE` | 196 / 1 | 条目区起点、字号（1x = 32 px 字高） |
+| `ITEM_PAD_V` / `ITEM_PAD_X` | 12 / 72 | 行内上下留白（行高 = 32+2×12 = 56）、选中条相对最长标签的左右留白 |
+| `SEL_X` | 80 | 选中条的最小侧边距（块宽上限 = 2160−2×80） |
+
+条目**整块水平居中**（块宽 = 最长标签 + 2×`ITEM_PAD_X`），并在 `ITEMS_Y..STATUS_Y−24`
+区间内**垂直居中**；每个标签在自己的行内水平居中。
 | `STATUS_Y` / `STATUS_SCALE` | 916 / 2 | 倒计时文本 |
 | `BAR_X` / `BAR_Y` / `BAR_W` / `BAR_H` | 200 / 996 / 1760 / 12 | 倒计时进度条 |
 | `HINT_Y` | 1028 | 底部按键提示 |
+
+预览命令行（默认就是设备上的那版：1x + 窄选中条）：
+`./menu-preview --out out [--scale 1|2] [--full] [--tag NAME]`，
+其中 `--full` 是 titan2 原样的整行宽选中条，`--scale 2` 是放大的旧版字号（仅对比用）。
 
 配色：`COL_BG #101418`、`COL_FG #d8dde3`、`COL_DIM #7d8590`、
 `COL_SEL_BG #3b82f6`、`COL_SEL_FG #ffffff`、`COL_TITLE #8ab4f8`、

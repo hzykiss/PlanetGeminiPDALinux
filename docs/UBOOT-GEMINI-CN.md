@@ -126,8 +126,9 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh \
 | --- | --- |
 | 背景 / 条目文字 / 标题 | `#101418` / `#d8dde3` / `#8ab4f8` |
 | 选中条 / 选中文字 | `#3b82f6` / `#ffffff` |
-| 标题 / 条目 / 状态字号 | 3x / 2x / 2x（16x32 字体） |
-| 条目起点 / 行高 | y=196 / 88 px |
+| 标题 / 条目 / 状态字号 | 3x / 1x / 2x（16x32 字体） |
+| 条目行 | 字高 32 px + 上下各 12 px ⇒ 行高 56 px；整块在 y=196..892 内**垂直居中** |
+| 条目宽度 | 标签**水平居中**，选中条宽度 = 最长标签 + 2×72 px（最大 2160−2×80） |
 | 倒计时条 | y=996，x=200，宽 1760，高 12 |
 
 ⚠️ 第 4 项 `ums 0 mmc 0` 会把**整个 eMMC**（含 GPT/lk/nvram）作为 U 盘暴露给主机，
@@ -140,6 +141,10 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh \
 想在主机上看效果（不用刷机）：`make -C tools/uboot-menu-preview preview`，
 用同一套字体/布局/配色渲染成 `preview/menu-*.png`；改 `menu_ui.c` 后也可以用同一份源码
 在宿主上渲染核对（方法见 `tools/uboot-menu-preview/README.md`）。
+
+⚠️ 增量重绘的坑（2026-12-13 真机踩到）：窄选中条下如果“移动选择”只重画受影响行的
+**文字**，旧蓝条会留在字形周围（每被选过一次就多一条，最后整列变蓝、字形背后是深色小方块）。
+`draw_item()` 必须**无条件整行填背景**，选择变化时直接 `draw_full()`，别做逐行局部刷新。
 与 titan2-boot 的逐项对比、"能不能照抄"的评估见
 [docs/UBOOT-MENU-VS-TITAN2-CN.md](UBOOT-MENU-VS-TITAN2-CN.md)。
 
