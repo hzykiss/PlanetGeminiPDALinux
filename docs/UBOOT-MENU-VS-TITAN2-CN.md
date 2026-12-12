@@ -100,6 +100,20 @@ Unihertz Titan 2 / MT6878）。我们的实现：`patches/uboot/0003-gemini-grap
 布局、配色、字体、进度条、条目顺序都已经按它的视觉做了，且用真实代码渲染核对过。
 这一档没有任何障碍。
 
+最终落地的样式在它的基础上做了两处**有意的偏离**（用户 2026-12-13 调整）：
+条目字号从 2x 收到 **1x**（32 px 字高、行高 56），选中条不是整行宽而是
+**最长标签 + 左右各 72 px 的窄条**，条目整块在 `ITEMS_Y..STATUS_Y−24` 里垂直居中、
+标签水平居中；另外加了标题 `Planet Gemini PDA` 与右下角署名 `Design By HZY`。
+理由：2160 px 宽屏上整行宽蓝条视觉过重，且 8 条 2x 条目会把中段塞满。
+
+踩到的两个坑都属于 U-Boot 自己的语义，与 titan2 无关，但如果将来走 L2 要重新实现：
+1. **`CONFIG_VIDEO_DAMAGE=y` 时 `video_sync()` 只清 `priv->damage`**，
+   不调用 `video_damage()` 就一个字节都不写回（dcache 脏行留在缓存里，屏幕上是旧内容）。
+   titan2 自己写帧缓冲没有这层抽象，所以不会有这个问题。
+2. **命令输出会画到菜单上**：U-Boot 的 `stdout` 含 `vidconsole`，`run_command()`
+   期间的日志直接写进同一个 framebuffer。`menu_ui.c` 现在用 `console_mute()`
+   在 `run_command` 前后把 `stdout/stderr` 临时换成 `serial`。
+
 ### L2 照抄架构（把 U-Boot 也去掉，让菜单成为 LK 之后那一级）
 
 技术上**可以做**（LK 允许我们任意替换 p22，我们已经证明能刷自编译镜像），

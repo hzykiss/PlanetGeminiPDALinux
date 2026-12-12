@@ -10,7 +10,7 @@
 > **一句话状态（2026-12-07）**：内核已滚到主线 **stable v7.3.6**（Gemini 支持整体移植，
 > 版本名默认 `7.3.6-gemini`，`KERNEL_LOCALVERSION_SHA=1` 时才是 `7.3.6-gemini-g<sha12>`；
 > 两台设备已刷入并验收），
-> **引导链改为 U-Boot**（p22；上游 `miromraz/u-boot@32c7ef6a` + `patches/uboot` 的两个补丁（`/chosen` 回放 + 充电保活/坏启动自恢复），
+> **引导链改为 U-Boot**（p22；上游 `miromraz/u-boot@32c7ef6a` + `patches/uboot` 的三个补丁（`/chosen` 回放 + 充电保活/坏启动自恢复 + 图形启动菜单），
 > 修复后启动 ~11 s、GPU/cpufreq/A72 全部正常），
 > 性能侧本轮再拿下 **ThinLTO**（`#239`，B 启动 12.6 s）、**libva 多帧在飞**（1080p 硬解 -7.5%）、
 > **IRQ 亲和**（VDEC→cpu8、WiFi/GPU/JPEG→cpu9）与 **A72 回归修复**（`cpufreq-dt` 必须先让 preflight 认领 OPP 表），
@@ -66,7 +66,7 @@ make kernel-gemini        # Image.gz + DTB + 内核模块
 make initramfs-gemini     # busybox initramfs（含 netconsole / pstore / USB 调试）
 make bootimg-gemini       # → out-gemini/gemini-boot.img
 make uboot-gemini         # → out-gemini/uboot/u-boot-gemini-boot.img（引导器，刷 boot/p22；
-                          #   上游 miromraz/u-boot 钉住提交 + patches/uboot/0001+0002）
+                          #   上游 miromraz/u-boot 钉住提交 + patches/uboot/0001+0002+0003）
 make bootimg-gemini-release  # 同上，但关掉 FTRACE/DYNAMIC_DEBUG/KALLSYMS_ALL（版本名带 -rel，体积 −22%）
                              # 镜像里 debug 与 -rel 两套模块共存 ⇒ 回滚只换 boot 分区；两台设备现在跑 -rel
 make rootfs-gemini        # Arch Linux ARM rootfs（docker + qemu-user）
@@ -179,10 +179,15 @@ DEVICE_PASSWORD=gemini ./scripts/81-spft-flash.sh -p linux --reboot 10.15.20.83 
 
 **U-Boot 启动菜单（2026-12-05 起）**：p22 现在是 U-Boot（`make uboot-gemini`），
 菜单第 0 项从 p29 的 `/boot/extlinux/extlinux.conf` 启动 Linux；`-p boot`/`--write boot=`
-刷的是**引导器**，内核刷 `--write boot2=`。源码补丁有两个：
+刷的是**引导器**，内核刷 `--write boot2=`。源码补丁有三个：
 `0001` 回放 LK 的 `/chosen`（缺它时 GPU/cpufreq/A72 全 deferred、启动 3 分钟）；
 `0002` 让 BQ25896 在菜单/fastboot 期间保持充电，并加 bootcount 自恢复
-（连续 3 次没进到用户态就改从 `boot2` 启动；清零由 `gemini-bootcount-clear.service` 做）。
+（连续 3 次没进到用户态就改从 `boot2` 启动；清零由 `gemini-bootcount-clear.service` 做）；
+`0003` 是 titan2-boot 风格的图形菜单 `gemini_menu`（`BOOTCOMMAND="gemini_menu 5"`，
+标题 `Planet Gemini PDA`、右下角署名、倒计时进度条，条目仍读 `bootmenu_N`，
+视频不可用/非 rot=3 时自动退回文本 `bootmenu`），详见
+[docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) §4 与
+[docs/UBOOT-MENU-VS-TITAN2-CN.md](docs/UBOOT-MENU-VS-TITAN2-CN.md)。
 远程进 fastboot：`printf bootloader > /run/systemd/reboot-param; systemctl reboot --no-block`。
 细节（分区布局、`INITRD` 必需、恢复）见 [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md)。
 

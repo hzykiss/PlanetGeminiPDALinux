@@ -29,12 +29,15 @@ make -C tools/uboot-menu-preview preview
 | `ITEMS_Y` / `ITEM_SCALE` | 196 / 1 | 条目区起点、字号（1x = 32 px 字高） |
 | `ITEM_PAD_V` / `ITEM_PAD_X` | 12 / 72 | 行内上下留白（行高 = 32+2×12 = 56）、选中条相对最长标签的左右留白 |
 | `SEL_X` | 80 | 选中条的最小侧边距（块宽上限 = 2160−2×80） |
+| `STATUS_Y` / `STATUS_SCALE` | 916 / 2 | 倒计时文本 |
+| `BAR_X` / `BAR_Y` / `BAR_W` / `BAR_H` | 200 / 996 / 1760 / 12 | 倒计时进度条 |
+| `HINT_Y` | 1028 | 底部按键提示（同一行右侧是署名） |
 
 条目**整块水平居中**（块宽 = 最长标签 + 2×`ITEM_PAD_X`），并在 `ITEMS_Y..STATUS_Y−24`
 区间内**垂直居中**；每个标签在自己的行内水平居中。
-| `STATUS_Y` / `STATUS_SCALE` | 916 / 2 | 倒计时文本 |
-| `BAR_X` / `BAR_Y` / `BAR_W` / `BAR_H` | 200 / 996 / 1760 / 12 | 倒计时进度条 |
-| `HINT_Y` | 1028 | 底部按键提示 |
+标题 `menu_title = "Planet Gemini PDA"`（3x 居中，`TITLE_Y`），
+右下角署名 `menu_sign = "Design By HZY"`（1x，`COL_DIM`，
+x = 2160−40−`strlen*16`，与居中提示行不重叠）。
 
 预览命令行（默认就是设备上的那版：1x + 窄选中条）：
 `./menu-preview --out out [--scale 1|2] [--full] [--tag NAME]`，
@@ -90,17 +93,6 @@ recovery 镜像，菜单项会打印读头失败并回到菜单，不会变砖�
 - 完整 16x32 CJK 字体会让 U-Boot 镜像膨胀，菜单文字保持英文；标题如需中文可做
   预渲染位图（本轮未做）。
 
-## 真机实现（下一步）
-
-1. 新增 `board/planet/gemini-pda/menu_ui.c`（把本工具的 `fb_fill`/`fb_text`/
-   `draw_menu` 搬过去，`u32 *fb` 换成 U-Boot `video_priv->fb` + `line_length`，
-   按 `rot=3` 做逻辑→物理映射）。
-2. `patches/uboot/0003-gemini-graphical-menu.patch`：Kconfig `CONFIG_CMD_GEMINI_MENU`、
-   `BOARD` Makefile、`gemini-pda_defconfig` 的 `CONFIG_BOOTCOMMAND="gemini_menu 3"`。
-3. 保留原 `bootmenu` 命令与串口 console 作为回退；`make uboot-gemini` 后刷 p22 验证。
-4. `include/configs/gemini-pda.h` 的 `bootmenu_0..7` 按上面的顺序重排，
-   Recovery 项执行 `gemini_recovery`（写 misc + `boot_android recovery`）。
-
 许可：本工具 GPL-2.0-or-later；字体头来自 U-Boot/Linux（GPL-2.0），见文件头。
 
 ## 真机实现
@@ -110,3 +102,12 @@ recovery 镜像，菜单项会打印读头失败并回到菜单，不会变砖�
 （`board/planet/gemini-pda/menu_ui.c`，命令 `gemini_menu` / `gemini_recovery`），
 所以预览图和设备上看到的是同一份逻辑；改布局时两边一起改
 （真机侧还要注意 rot=3 的像素映射，见 `docs/UBOOT-GEMINI-CN.md` §4）。
+
+⚠️ 预览**只验证内容**，不模拟缓存/显示链：上一版真机上选中条里的黑竖线就是
+`CONFIG_VIDEO_DAMAGE=y` 下 `video_sync()` 只清 damage 矩形、而 `menu_ui.c` 从不调用
+`video_damage()` ⇒ dcache 没写回（宿主渲染始终是干净的）。设备侧现在由
+`menu_ui.c` 的 `fb_sync()`（`video_damage(vid,0,0,xsize,ysize)` + `video_sync(vid,true)`）
+清整个扫描区。**宿主预览干净不等于设备干净**，改绘制代码后仍要在真机上目视一次。
+
+⚠️ 预览里 `draw_item()` 同样无条件整行填背景（与 `menu_ui.c` 对齐），但预览每次都是
+整帧重画，所以复现不了"增量重绘残留旧蓝条"这类问题——那类问题只能靠真机验证。
