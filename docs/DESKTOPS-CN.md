@@ -17,7 +17,7 @@ DESKTOP=none make rootfs-gemini   # 纯控制台（默认）
 | DESKTOP | 会话 | 启动命令 | 主要组件 |
 | --- | --- | --- | --- |
 | `kde` | Plasma 6 Wayland | `startplasma-wayland`（+ 旋转补丁脚本） | plasma-meta、konsole、dolphin |
-| `niri` | niri（可滚动平铺） | `niri` | waybar、mako、fuzzel、swaybg、swaylock、swayidle、foot/kitty、yazi、fcitx5 |
+| `niri` | niri（可滚动平铺）+ **DMS**（Dux Modular Shell） | `niri-session` | dux-shell/quickshell、swaybg、kitty/foot、yazi、fcitx5、gemini-tray、firefox |
 | `hyprland` | Hyprland | `Hyprland` | waybar、mako、fuzzel、hyprlock/hypridle、grim/slurp、foot/kitty、fcitx5 |
 | `xfce` | XFCE 4.20 **Wayland**（labwc） | `startxfce4 --wayland` | xfce4-session/panel、底部 Dock 面板、WhiteSur 主题（macOS） |
 
@@ -109,22 +109,29 @@ KMS 属性。所以只要换一个合成器，就得在那边写一行（见上�
 `touchscreen-inverted-x/y` 和 panel `rotation` 的组合不自洽，改 DTS 即可——
 改完是全局生效，不需要任何桌面配置。
 
-## niri（移植自 192.168.88.141 的 niri 迁移成果）
+## niri + DMS
 
-参考机是 Sunniwell Z96A（RK3568），打包时做了这些**针对 Gemini 的改动**：
+参考机是 Sunniwell Z96A（RK3568）。2026-11-22 起桌面壳从手搟的
+waybar/mako/fuzzel/swaylock/swayidle 换成 **DMS（Dux Modular Shell）**，
+2026-12-14 把非桌面部分和 KDE 镜像对齐了一遍（见 `docs/NIRI-IMAGE-CN.md`）。
 
 | 项目 | 参考机 | Gemini |
 | --- | --- | --- |
 | 输出 | `eDP-1` 1920×1080 | `DSI-1` 1080×2160 + `transform "normal"`（面板自带 rotation 90） |
-| VA-API | `LIBVA_DRIVER_NAME=v4l2_request`（VPU） | 删除，视频走 ffmpeg 软解（实测更快） |
-| 顶栏 | DMS / DankMaterialShell（AUR，无 ARM 包） | waybar |
-| 锁屏/通知/壁纸 | DMS 内置 | swaylock / mako / swaybg |
-| GL | Mali-G52 硬件 | `LIBGL_ALWAYS_SOFTWARE=1`：面板在 card0(mediatek)、
-渲染在 card1(panfrost)，niri 不能跨设备渲染，只能 kms_swrast |
+| 桌面壳 | DMS（AUR 装） | DMS（ALARM `dux-shell` 原生包，由 `dms.service` 拉起） |
+| 顶栏 / 锁屏 / 通知 / 启动器 / 壁纸取色 | DMS 内置 | 同（`dms ipc call ...`） |
+| GL | Mali-G52 硬件 | niri 自身 `LIBGL_ALWAYS_SOFTWARE=1`（card0 扫描 / card1 只有 renderD128）；
+**DMS 与普通应用走 panfrost**（`/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf`） |
+| 浏览器 | — | `firefox`（与 KDE 镜像同一个包） |
+| 屏共享/截图 portal | `gnome;gtk` | 加装 `xdg-desktop-portal-gnome`（niri 自己实现了 Mutter ScreenCast 接口） |
 
-保留的东西：Catppuccin Mocha 配色、全套 `Mod` 快捷键（平铺/工作区/列宽/截图）、
-动画全关、无阴影、圆角 8、fcitx5 输入法、cliphist 剪贴板、swayidle 5 分钟锁屏 /
-7 分钟关屏、`environment.d` 里的 Wayland/Qt/Electron 变量。
+别把 `LIBGL_ALWAYS_SOFTWARE` 写进 `environment.d`：`niri-session` 会把它广播给
+systemd/D-Bus，让 DMS、portal、Firefox 全部退化成 llvmpipe（原因与修法见
+`docs/NIRI-IMAGE-CN.md` 的「软光栅」一节）。
+
+快捷键用 **Ctrl+Alt**（Gemini 没有 Super 键，Fn 被 keyd 当符号层）；触摸/键盘/截图/
+电源/音频这些与 KDE 镜像共用同一套 overlay 工具与内核。锁屏归 DMS 管（KDE 那个
+“永不自动锁屏”的 `kde-lock-ac.sh` 不适用于 niri）。
 
 配置在 `rootfs/desktop-configs/niri/`，打包时整份复制到 `~gemini/.config/`。
 

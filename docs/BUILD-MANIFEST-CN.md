@@ -155,12 +155,15 @@
 - `niri/environment.d/90-niri.conf`
 - `niri/environment.d/fcitx5.conf`
 - `niri/environment.d/locale.conf`
-- `niri/fuzzel/fuzzel.ini`
-- `niri/mako/config`
+- `niri/fcitx5/profile`
+- `niri/kitty/kitty.conf`
 - `niri/niri/config.kdl`
-- `niri/waybar/config.jsonc`
-- `niri/waybar/power-menu.sh`
-- `niri/waybar/style.css`
+- `niri/niri/dms/alttab.kdl`
+- `niri/niri/dms/colors.kdl`
+- `niri/niri/dms/input.kdl`
+- `niri/niri/dms/layout.kdl`
+- `niri/niri/dms/windowrules.kdl`
+- `niri/niri/dms/wpblur.kdl`
 - `shell/zshrc`
 - `wallpapers/bigsur.png`
 - `wallpapers/catppuccin-mocha.png`
@@ -202,7 +205,8 @@
 - `rootfs/build.sh`（公共阶段 1..11，所有 Arch 镜像一样）
 - `rootfs/desktops/kde.sh`（**KDE 专有**）
 - `rootfs/desktops/nextkde.sh`（**NextKDE 专有**）
-- `rootfs/desktops/niri.sh`
+- `rootfs/desktops/niri.sh`（**niri + DMS 专有**：包列表 / zh_CN / `graphical-session.target.wants/dms.service`
+  + `/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf`（软光栅只作用于 niri）/ `.bash_profile` 用 `niri-session`）
 - `rootfs/desktops/hyprland.sh`
 - `rootfs/desktops/xfce.sh`
 - `rootfs/desktops/none.sh`

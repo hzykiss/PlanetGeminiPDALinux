@@ -34,7 +34,13 @@ grim
 pavucontrol
 polkit-gnome
 gnome-keyring
+# portal 后端：niri 自带 /usr/share/xdg-desktop-portal/niri-portals.conf，内容是
+#   default=gnome;gtk;  Access=gtk;  Notification=gtk;  Secret=gnome-keyring;
+# 所以只缺 gnome 那一半；没有它，DMS/浏览器要的 ScreenCast/Screenshot 没有后端。
 xdg-desktop-portal-gtk
+xdg-desktop-portal-gnome
+# 浏览器：KDE 镜像里是基础包，niri 之前漏了（用户要求“除桌面外和 KDE 一样”）
+firefox
 adw-gtk-theme
 papirus-icon-theme
 gsettings-desktop-schemas
@@ -62,6 +68,34 @@ desktop_system_units() {
 	#   * （换 DMS 之前这条更致命：waybar 会直接禁用 clock 模块。）
 	# 只有 kde.sh / nextkde.sh 调过这个函数，niri 之前漏了（2026-11-22 实测发现）。
 	common_zh_cn_locale
+
+	# DMS（Dux Shell）自己带 user unit，官方入口就是 `systemctl --user enable dms.service`。
+	# 以前靠 config.kdl 的 `spawn-sh-at-startup "... exec dms run"`，好处是简单，坏处是：
+	#   * niri 重启会再拉一个实例，抢 org.freedesktop.Notifications；
+	#   * 拿不到 dms.service 的 Restart=on-failure / Before=tray.target / notify 就绪语义。
+	# niri-session 会拉起 graphical-session.target，所以这里只需要一个 wants 链接。
+	install -d "$ROOT/etc/systemd/user/graphical-session.target.wants"
+	ln -sfn /usr/lib/systemd/user/dms.service \
+		"$ROOT/etc/systemd/user/graphical-session.target.wants/dms.service"
+
+	# niri 自己必须走 kms_swrast（只有一个 DRM 设备，panfrost 只有 renderD128，
+	# 合成器拿不到可扫描的 GL 设备），但 **不能**把这个变量放进 environment.d：
+	# niri-session 会 import-environment + dbus-update-activation-environment --all，
+	# 那会把 LIBGL_ALWAYS_SOFTWARE=1 灌给 systemd user manager，进而让 DMS、portal、
+	# 浏览器全部退化成 llvmpipe（Firefox 播视频会卡死）。
+	# 正确做法：只给 niri.service 一个 Environment=，其余用户单元保持干净。
+	write_file /etc/systemd/user/niri.service.d/50-gemini.conf <<'EOF'
+[Service]
+# 仅 niri 自身（以及它 spawn 的子进程）用 Mesa 软件光栅。
+# DMS 走 dms.service（systemd user manager 启动），见下一条 drop-in。
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+EOF
+	write_file /etc/systemd/user/dms.service.d/50-gemini.conf <<'EOF'
+[Service]
+# 保险：即使有人把 LIBGL_ALWAYS_SOFTWARE 写进了 environment.d，
+# DMS（quickshell/Qt Quick 场景图）也必须用 panfrost，否则顶栏/锁屏会卡成幻灯片。
+Environment=LIBGL_ALWAYS_SOFTWARE=0
+EOF
 }
 
 desktop_profile() {
@@ -82,7 +116,10 @@ if [ -d "$HOME/.config/environment.d" ]; then
     set +a
 fi
 if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
-    exec niri
+    # 用 niri-session 而不是裸 niri：它负责 import-environment、启动
+    # graphical-session.target 并把 niri.service 拉起来 —— dms.service 就挂在
+    # graphical-session.target.wants 上。
+    exec niri-session
 fi
 PROF
 }

@@ -18,7 +18,7 @@
 > **8×A53 + 2×A72 三簇全开**、cpufreq、热节流、**2.4/5 GHz WiFi**、经典蓝牙 + BLE 扫描、
 > **音频、FM 收音、摄像头、JPEG 与 H.264/HEVC/VP9 硬解**、GNSS（有测量无定位）、
 > **s2idle 合盖休眠**、SSH/USB/RDP 调试通道全部在新内核上复测通过；
-> 桌面跑 **KDE Plasma（中文 + fcitx5）**，另有 Kali XFCE / niri / Hyprland / XFCE / NextKDE。
+> 桌面跑 **KDE Plasma（中文 + fcitx5）**，另有 Kali XFCE / **niri + DMS** / Hyprland / XFCE / NextKDE。
 > 设备侧适配体检脚本 `tools/device-acceptance-check.sh` 在当前镜像上 **0 FAIL**
 > （B 机 129 OK / 1 WARN，A 机 127 OK / 3 WARN；WARN 都是开机后已经滚出 journal 的识别日志）。
 >
@@ -49,7 +49,7 @@
 | 蓝牙语音 | 驱动 + 独立声卡就绪（`mt6797-btcvsd`，CONSYS SRAM ↔ PCM） | 端到端通话要真蓝牙耳机验证，见 `docs/BTCVSD-CN.md` |
 | SD 卡 | 58.2 GiB SDXC，开机 0.65 s 枚举 |
 | 键盘 | 逐键实测（`tools/keymap-probe.py`）：字母/数字/Enter/Tab 就是标准 US；`Del` 上报 `KEY_BACKSPACE`、`\|:` 键 `KEY_APOSTROPHE`、`Sym` 键 `KEY_COMMA`、`.?` 键 `KEY_DOT`。**Fn 层在 keyd 里**（Fn 上报 `KEY_LEFTMETA`），XKB 只补 4 个键；键位表见 `docs/gemini-keymap-check.xlsx` |
-| 桌面 | KDE Plasma 6（zh_CN + fcitx5，2160×1080，scale=1）/ Kali XFCE(labwc) / niri / Hyprland / XFCE；xorg-xwayland 可用，**X11 会话不行**（DSI 驱动在 CRTC 重编程后不返回） |
+| 桌面 | KDE Plasma 6（zh_CN + fcitx5，2160×1080，scale=1）/ Kali XFCE(labwc) / niri + DMS / Hyprland / XFCE；xorg-xwayland 可用，**X11 会话不行**（DSI 驱动在 CRTC 重编程后不返回） |
 | 输入 | `TouchpadEmulator` 把触摸屏当触摸板（相对模式），另有绝对模式；`gemini-config nonint do_touchpad` 切换 |
 | 引导 | BROM → preloader → ATF/TEE → 原厂 LK（p20）→ **U-Boot**（p22，上游 `miromraz/u-boot@32c7ef6a` + `patches/uboot/0001+0002+0003`，0003 是 titan2-boot 风格的图形菜单 `gemini_menu`）→ extlinux（p29 `/boot`）→ 内核；initramfs 挂 `LABEL=GEMINIROOT`。`reboot bootloader` 进 fastboot 远程刷机，见 [docs/UBOOT-GEMINI-CN.md](docs/UBOOT-GEMINI-CN.md) |
 
@@ -380,7 +380,7 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | **视频硬解** | ✅ `mt6797-vdec` + VA-API（`LIBVA_DRIVER_NAME=v4l2_request`）实测：1080p 300 帧输出与软解**逐字节一致**，**80 fps**（442 MHz；0048 去掉 50 ms fetch 等待、libva 0008 多帧在飞，去瓦片跑在后台线程），CPU ~0.9 核（软解 5.7 核）；`ffmpeg -hwaccel vaapi -vaapi_device /dev/dri/renderD128 -i in.mp4 -f null -` 即可。软/硬解可在 `gemini-config` 里切（`gemini-vdec`） | 见 `docs/VIDEO-DECODE-CN.md` |
 | **空闲熄屏** | ✅ `gemini-idle-dim`：读 `/dev/input/event*` 的**真实输入**（`gemini-input-activity`，兼容 keyd/TouchpadEmulator 的 EVIOCGRAB），空闲 300 s 后只关背光（不走 DRM DPMS，避免 mtk-drm 面板"背光还亮、画面冻住"），按键/触摸立即恢复；有 `idle` 抑制锁或 RDP 会话时不熄；合盖让路给 `gemini-lid-power` | 见 `docs/OPTIMIZE-TODO-CN.md` §40（§37 的 IdleHint 判据已废弃） |
 | **GNSS** | ⚠️ DSP 由**内核**从固件引导（`gnss_dsp_6797.bin`），每秒出测量帧，**但没有定位** | 缺解算器 + 星历字段未标定，见 `docs/GNSS-CN.md`、`docs/GNSS-DSP-BOOT-CN.md` |
-| ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / niri / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
+| ~~图形桌面~~ | ✅ KDE Plasma / Kali XFCE(labwc) / **niri + DMS（dux-shell）** / Hyprland / XFCE / **NextKDE（Quickshell）**，2160×1080；**X11 会话不可用**（Xorg 在 DSI 重编程后卡住，已回退到 Wayland） | 见 `docs/DESKTOPS-CN.md`、`docs/NEXTKDE-CN.md` |
 | ~~触摸方向~~ | ✅ 面板 `rotation=270` + 合成器 transform；labwc 需 libinput 校准矩阵（XFCE 镜像专用，KDE/niri 不能装） | 已 4 角实测 |
 | ~~键盘~~ | ✅ 逐键实测 + keyd Fn 层 + XKB 四键覆盖 + 控制台 map；**Esc = PMIC 电源键，keyd 里 tap→Esc / 长按 ≥1 s→电源菜单（从按下计时）**（2026-11-03 实机确认） | 见 `docs/DESKTOPS-CN.md` 键盘章节 |
 | ~~闲置关屏~~ | ✅ 各桌面都关掉"空闲关屏"：DSI 面板不响应 DPMS 关且不灭背光，关屏后画面停在最后一帧（看着像死机） | `docs/DESKTOPS-CN.md` |
@@ -410,7 +410,8 @@ out-gemini/ out-kali/ out/    # 构建产物（不提交）
 | [docs/FUSB301-CN.md](docs/FUSB301-CN.md) | Type-C CC 控制器 fusb301：状态更新加锁、sleep PM ops（-95 的根因）、shutdown 留在 sink |
 | [docs/BT-BATTERY-CN.md](docs/BT-BATTERY-CN.md) | 蓝牙（含 BD 地址坑）、电池/充电/限压、音频、cpufreq、A72、5 GHz 现状 |
 | [docs/BUILD-LAYOUT-CN.md](docs/BUILD-LAYOUT-CN.md) | **构建脚本分层**：改一个桌面只动 `desktops/<flavour>.sh`；含"改哪里"决策表 |
-| [docs/DESKTOPS-CN.md](docs/DESKTOPS-CN.md) | 桌面环境构建：KDE / niri / Hyprland / XFCE（macOS 风格），`make rootfs-<桌面>` |
+| [docs/DESKTOPS-CN.md](docs/DESKTOPS-CN.md) | 桌面环境构建：KDE / niri + DMS / Hyprland / XFCE（macOS 风格），`make rootfs-<桌面>` |
+| [docs/NIRI-IMAGE-CN.md](docs/NIRI-IMAGE-CN.md) | niri + DMS 镜像：启动链、软光栅三分、与 KDE 镜像的对齐/差异、上机验收清单 |
 | [docs/NEXTKDE-CN.md](docs/NEXTKDE-CN.md) | **NextKDE（Quickshell shell）**：在主机上交叉编译再装进镜像（clang + lld + rootfs 当 sysroot，约 5 分钟）、`make nextkde-bake`、kosctl 补丁与四个坑、复现清单 |
 | [docs/GEMINI-CONFIG-CN.md](docs/GEMINI-CONFIG-CN.md) | `gemini-config`：raspi-config 风格的 whiptail TUI（空格切换/回车应用/Esc 返回），开关 SSH/蓝牙/WiFi/自动校时/传感器/大核/CPU 全频段/GPU 高频/音频唤醒/触摸板模式；含 `gemini-time-sync` 的三层校时方案 |
 | [docs/TOUCHPAD-CN.md](docs/TOUCHPAD-CN.md) | **触摸屏当触摸板**（`TouchpadEmulator`）：开关、手势、systemd 单元、arm64 构建、uinput 内核选项、排错 |

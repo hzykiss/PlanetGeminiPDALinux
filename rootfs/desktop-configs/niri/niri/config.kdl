@@ -12,14 +12,13 @@
 //   * 本机硬件的三处非默认：面板转屏、触摸板不要 dwt、niri 自身渲染走软光栅。
 // ============================================================
 
-// 给 niri 及其子进程设置环境变量。
-// 面板：扫描输出在 card0（mediatek DRM），渲染节点是 card1/renderD128（panfrost）。
-// niri 只用一个 DRM 设备，所以它自己必须走 Mesa 的软件光栅（kms_swrast）才起得来。
-// 注意：这会把子进程也一起拖成软光栅，DMS/Quickshell 需要硬件 GL 时在 spawn 里
-// 显式覆盖（见下面的 spawn-at-startup dms）。
-environment {
-    LIBGL_ALWAYS_SOFTWARE "1"
-}
+// 这里刻意 **不设** LIBGL_ALWAYS_SOFTWARE：
+//   * niri 自己必须走 Mesa 软件光栅（kms_swrast），否则起不来 ——
+//     但注入点是 /etc/systemd/user/niri.service.d/50-gemini.conf（只影响 niri 进程本身）；
+//   * 若写在这里，niri 会把它导出给所有 spawn 的子进程（swaybg/fcitx5/终端/
+//     从终端启动的浏览器），全部退化成 llvmpipe；
+//   * DMS 由 dms.service 启动，drop-in 里显式写了 0，永远走 panfrost。
+// 想临时在某个程序里强制软光栅就单独 `LIBGL_ALWAYS_SOFTWARE=1 <cmd>`。
 
 input {
     keyboard {
@@ -91,10 +90,14 @@ window-rule {
 }
 
 // ===== 开机自启 =====
-// DMS：顶栏 / 通知 / 锁屏 / 启动器 / 壁纸取色全在这一个进程里。
-// LIBGL_ALWAYS_SOFTWARE=0 覆盖上面的全局软光栅，让 Quickshell 走 panfrost，
-// 否则 DMS 的模糊和过渡动画在 llvmpipe 上会卡成幻灯片。
-spawn-sh-at-startup "LIBGL_ALWAYS_SOFTWARE=0 exec dms run"
+// DMS（顶栏 / 通知 / 锁屏 / 启动器 / 壁纸取色全在它里面）**不在这里 spawn**：
+// 它由 systemd user unit `dms.service` 启动（挂在 graphical-session.target.wants
+// 上，见 scripts/rootfs/desktops/niri.sh），并获得 Restart=on-failure 与 notify
+// 就绪语义；在这里再 spawn 一份会抢 org.freedesktop.Notifications。
+//
+// 托盘：FM 收音机 + GNSS 合并成一个进程（KDE 镜像靠 XDG autostart，niri 不读它）。
+// 它注册 StatusNotifierItem 失败会每 10 s 重试，DMS 的托盘宿主就绪后自动接上。
+spawn-at-startup "gemini-tray"
 spawn-at-startup "fcitx5" "-d"
 spawn-at-startup "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"
 spawn-sh-at-startup "cliphist wipe; wl-paste --type text --watch cliphist store"
