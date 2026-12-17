@@ -1,7 +1,7 @@
 # 内核滚动到 7.3.6（2026-11-24）：做了什么、怎么复现、怎么滚下一个 stable
 
 `sources/linux-gemini` 现在是「**mainline stable v7.3.6** + linux-gemini 7.2.9 的 Gemini 支持」
-的本地移植树，**42 个提交**全部在 v7.3.6 之上（`base-736..master`）。内核版本串默认
+的本地移植树，**51 个提交**全部在 v7.3.6 之上（`base-736..master`）。内核版本串默认
 **`7.3.6-gemini`**（不带提交号，2026-11-24 起；`KERNEL_LOCALVERSION_SHA=1` 才得到
 `7.3.6-gemini-g<源码树 HEAD 前 12 位>`），提交号始终写到 `out-gemini/kernel-source-sha.txt`。
 
@@ -10,7 +10,7 @@
 | 基准 | `config.env` 的 `GEMINI_KERNEL_BASE=v7.3.6` / `_BASE_SHA=7a6845e50665…`（= `base-736` 分支） |
 | vanilla tarball | `~/src/gemini-7.3.6`，`cdn.kernel.org` 的 `linux-7.3.6.tar.xz`，sha256 `8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723`（对过 `…/v7.x/sha256sums.asc`） |
 | 全部内核改动 | `sources/linux-gemini`（不入库，自带 git 历史，HEAD 进版本串） |
-| **自包含**的补丁序列（42 个） | `patches/kernel-7.3.6/`，见该目录的 `README.md`；`0001` 是整份 delta（7.9 MB） |
+| **自包含**的补丁序列（51 个） | `patches/kernel-7.3.6/`，见该目录的 `README.md`；`0001` 是整份 delta（7.9 MB） |
 | 上一代（7.3.5）的补丁与该次实测 | `patches/kernel-7.3.5/`、`docs/KERNEL-7.3.5-PORT-CN.md`（保留作历史） |
 | 第一次移植（7.3.4）的完整配方 | `docs/KERNEL-7.3.4-PORT-CN.md` |
 | 板级 DTS / 电池 dtsi | `patches/dts/`（整份覆盖，唯一权威） |
@@ -136,10 +136,10 @@ git -C sources/linux-gemini worktree remove --force /tmp/kvfy
 | --- | --- |
 | tarball | 162 613 036 B，sha256 `8183d475…` 与 `sha256sums.asc` 一致（16 路并行约 40 s） |
 | stable delta | 2508 文件 / +48194 −18040；与我们重叠 21 个，真冲突 4 个（都在第一个提交里） |
-| rebase | `--onto base-736 base-735 master`：42 个提交，只有第 1 个需要手工合（见 §1.1） |
+| rebase | `--onto base-736 base-735 master`：51 个提交，只有第 1 个需要手工合（见 §1.1） |
 | 内核构建 | 见 `docs/KERNEL-STATUS.md` 的 7.3.6 段（原地 .o 复用，全量 2508 文件重编） |
 | rootfs | `REUSE=1 ROOTFS_REUSE_FORCE=1`（KVER 变了） |
-| 补丁重建 | 50 个补丁 am 到干净 v7.3.6 后与 `master` 的 `git diff` 为空 |
+| 补丁重建 | 51 个补丁 am 到干净 v7.3.6 后与 `master` 的 `git diff` 为空 |
 
 ## 4. 三个必须记住的坑
 
