@@ -121,6 +121,9 @@ spawn-sh-at-startup "wl-paste --type image --watch cliphist store"
 //   niri 的匹配是精确 modifier 组合：按 Alt+C 只命中 Mod+C，按 Ctrl+Alt+C 只命中
 //   Ctrl+Alt+C；而含 Alt 的旧键位会被 niri 自动视为“Alt 已按下的 Mod 键位”，
 //   所以设 mod-key 不会破坏它们。Fn 层媒体键（音量/亮度/Fn+R 截图）不受影响。
+// 快捷键总览（Alt+H）只列 28 条核心键位，保证 1.5 倍缩放 1440x720 下完整显示：
+//   绑定带 `hotkey-overlay-title="…"` 才进总览（内置动作也可用 =null 隐藏）；
+//   文字仍是简体中文。媒体键 / 工作区数字 / ±10% 尺寸等次要项只保留键位不进总览。
 binds {
     Mod+H hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
     Mod+Slash hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
@@ -152,16 +155,16 @@ binds {
     Ctrl+Alt+Shift+E { quit; }
 
     // ---- 媒体 / 亮度（Fn+Q/W/E、Fn+C/V、Fn+B/N 由 keyd 直接发 XF86 键） ----
-    XF86AudioRaiseVolume allow-when-locked=true hotkey-overlay-title="音量 +" { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05+ -l 1.0"; }
-    XF86AudioLowerVolume allow-when-locked=true hotkey-overlay-title="音量 -" { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05-"; }
-    XF86AudioMute        allow-when-locked=true hotkey-overlay-title="静音切换" { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
-    XF86AudioMicMute     allow-when-locked=true hotkey-overlay-title="麦克风静音切换" { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
-    XF86AudioPlay        allow-when-locked=true hotkey-overlay-title="播放/暂停" { spawn-sh "playerctl play-pause"; }
-    XF86AudioStop        allow-when-locked=true hotkey-overlay-title="停止播放" { spawn-sh "playerctl stop"; }
-    XF86AudioPrev        allow-when-locked=true hotkey-overlay-title="上一曲" { spawn-sh "playerctl previous"; }
-    XF86AudioNext        allow-when-locked=true hotkey-overlay-title="下一曲" { spawn-sh "playerctl next"; }
-    XF86MonBrightnessUp   allow-when-locked=true hotkey-overlay-title="亮度 +" { spawn "brightnessctl" "--class=backlight" "set" "+5%"; }
-    XF86MonBrightnessDown allow-when-locked=true hotkey-overlay-title="亮度 -" { spawn "brightnessctl" "--class=backlight" "set" "5%-"; }
+    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05+ -l 1.0"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05-"; }
+    XF86AudioMute        allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    XF86AudioMicMute     allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
+    XF86AudioPlay        allow-when-locked=true { spawn-sh "playerctl play-pause"; }
+    XF86AudioStop        allow-when-locked=true { spawn-sh "playerctl stop"; }
+    XF86AudioPrev        allow-when-locked=true { spawn-sh "playerctl previous"; }
+    XF86AudioNext        allow-when-locked=true { spawn-sh "playerctl next"; }
+    XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+5%"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "5%-"; }
 
     // ---- 焦点：方向键（物理方向键在右下，Alt+方向 或 Ctrl+Alt+方向 均可） ----
     Mod+Left hotkey-overlay-title="向左聚焦列" { focus-column-left; }
@@ -200,44 +203,44 @@ binds {
     Ctrl+Alt+Shift+K { move-window-up; }
 
     // ---- 工作区：Alt+数字 或 Ctrl+Alt+数字 直达，Alt+Tab / Ctrl+Alt+Tab 顺序切 ----
-    Mod+1 hotkey-overlay-title="切换到工作区 1" { focus-workspace 1; }
+    Mod+1 { focus-workspace 1; }
     Ctrl+Alt+1 { focus-workspace 1; }
-    Mod+2 hotkey-overlay-title="切换到工作区 2" { focus-workspace 2; }
+    Mod+2 { focus-workspace 2; }
     Ctrl+Alt+2 { focus-workspace 2; }
-    Mod+3 hotkey-overlay-title="切换到工作区 3" { focus-workspace 3; }
+    Mod+3 { focus-workspace 3; }
     Ctrl+Alt+3 { focus-workspace 3; }
-    Mod+4 hotkey-overlay-title="切换到工作区 4" { focus-workspace 4; }
+    Mod+4 { focus-workspace 4; }
     Ctrl+Alt+4 { focus-workspace 4; }
-    Mod+5 hotkey-overlay-title="切换到工作区 5" { focus-workspace 5; }
+    Mod+5 { focus-workspace 5; }
     Ctrl+Alt+5 { focus-workspace 5; }
-    Mod+6 hotkey-overlay-title="切换到工作区 6" { focus-workspace 6; }
+    Mod+6 { focus-workspace 6; }
     Ctrl+Alt+6 { focus-workspace 6; }
-    Mod+7 hotkey-overlay-title="切换到工作区 7" { focus-workspace 7; }
+    Mod+7 { focus-workspace 7; }
     Ctrl+Alt+7 { focus-workspace 7; }
-    Mod+8 hotkey-overlay-title="切换到工作区 8" { focus-workspace 8; }
+    Mod+8 { focus-workspace 8; }
     Ctrl+Alt+8 { focus-workspace 8; }
-    Mod+9 hotkey-overlay-title="切换到工作区 9" { focus-workspace 9; }
+    Mod+9 { focus-workspace 9; }
     Ctrl+Alt+9 { focus-workspace 9; }
-    Mod+0 hotkey-overlay-title="切换到工作区 10" { focus-workspace 10; }
+    Mod+0 { focus-workspace 10; }
     Ctrl+Alt+0 { focus-workspace 10; }
 
-    Mod+Shift+1 hotkey-overlay-title="把列移到工作区 1" { move-column-to-workspace 1; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
     Ctrl+Alt+Shift+1 { move-column-to-workspace 1; }
-    Mod+Shift+2 hotkey-overlay-title="把列移到工作区 2" { move-column-to-workspace 2; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
     Ctrl+Alt+Shift+2 { move-column-to-workspace 2; }
-    Mod+Shift+3 hotkey-overlay-title="把列移到工作区 3" { move-column-to-workspace 3; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
     Ctrl+Alt+Shift+3 { move-column-to-workspace 3; }
-    Mod+Shift+4 hotkey-overlay-title="把列移到工作区 4" { move-column-to-workspace 4; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
     Ctrl+Alt+Shift+4 { move-column-to-workspace 4; }
-    Mod+Shift+5 hotkey-overlay-title="把列移到工作区 5" { move-column-to-workspace 5; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
     Ctrl+Alt+Shift+5 { move-column-to-workspace 5; }
-    Mod+Shift+6 hotkey-overlay-title="把列移到工作区 6" { move-column-to-workspace 6; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
     Ctrl+Alt+Shift+6 { move-column-to-workspace 6; }
-    Mod+Shift+7 hotkey-overlay-title="把列移到工作区 7" { move-column-to-workspace 7; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
     Ctrl+Alt+Shift+7 { move-column-to-workspace 7; }
-    Mod+Shift+8 hotkey-overlay-title="把列移到工作区 8" { move-column-to-workspace 8; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
     Ctrl+Alt+Shift+8 { move-column-to-workspace 8; }
-    Mod+Shift+9 hotkey-overlay-title="把列移到工作区 9" { move-column-to-workspace 9; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
     Ctrl+Alt+Shift+9 { move-column-to-workspace 9; }
 
     Mod+Tab hotkey-overlay-title="切换到下一工作区" { focus-workspace-down; }
@@ -266,48 +269,48 @@ binds {
     // ---- 列 / 窗口布局 ----
     // symbols/gemini 实测：<AB08>=[slash, comma]，<AB09>=[period, question]，
     // 所以 `,` 必须带 Shift、`.` 不用；`-` `=` `[` `]` 不在主层，要走 keyd 的 Fn 层。
-    Mod+BracketLeft hotkey-overlay-title="窗口并入/弹出左列" { consume-or-expel-window-left; }
+    Mod+BracketLeft hotkey-overlay-title=null { consume-or-expel-window-left; }
     Ctrl+Alt+BracketLeft  { consume-or-expel-window-left; }
-    Mod+BracketRight hotkey-overlay-title="窗口并入/弹出右列" { consume-or-expel-window-right; }
+    Mod+BracketRight hotkey-overlay-title=null { consume-or-expel-window-right; }
     Ctrl+Alt+BracketRight { consume-or-expel-window-right; }
-    Mod+Shift+Comma hotkey-overlay-title="把窗口并入当前列" { consume-window-into-column; }
+    Mod+Shift+Comma { consume-window-into-column; }
     Ctrl+Alt+Shift+Comma  { consume-window-into-column; }
-    Mod+Period hotkey-overlay-title="把窗口弹出为独立列" { expel-window-from-column; }
+    Mod+Period { expel-window-from-column; }
     Ctrl+Alt+Period       { expel-window-from-column; }
 
     Mod+R hotkey-overlay-title="切换预设列宽" { switch-preset-column-width; }
     Ctrl+Alt+R       { switch-preset-column-width; }
-    Mod+Shift+R hotkey-overlay-title="反向切换预设列宽" { switch-preset-column-width-back; }
+    Mod+Shift+R { switch-preset-column-width-back; }
     Ctrl+Alt+Shift+R { switch-preset-column-width-back; }
     Mod+F hotkey-overlay-title="最大化列" { maximize-column; }
     Ctrl+Alt+F       { maximize-column; }
     Mod+Shift+F hotkey-overlay-title="窗口全屏" { fullscreen-window; }
     Ctrl+Alt+Shift+F { fullscreen-window; }
-    Mod+M hotkey-overlay-title="窗口扩展到屏幕边缘" { maximize-window-to-edges; }
+    Mod+M { maximize-window-to-edges; }
     Ctrl+Alt+M       { maximize-window-to-edges; }
     Mod+C hotkey-overlay-title="当前列居中" { center-column; }
     Ctrl+Alt+C       { center-column; }
-    Mod+Shift+C hotkey-overlay-title="可见列居中" { center-visible-columns; }
+    Mod+Shift+C { center-visible-columns; }
     Ctrl+Alt+Shift+C { center-visible-columns; }
 
-    Mod+Minus hotkey-overlay-title="列宽 -10%" { set-column-width "-10%"; }
+    Mod+Minus { set-column-width "-10%"; }
     Ctrl+Alt+Minus { set-column-width "-10%"; }
-    Mod+Equal hotkey-overlay-title="列宽 +10%" { set-column-width "+10%"; }
+    Mod+Equal { set-column-width "+10%"; }
     Ctrl+Alt+Equal { set-column-width "+10%"; }
-    Mod+Shift+Minus hotkey-overlay-title="窗口高度 -10%" { set-window-height "-10%"; }
+    Mod+Shift+Minus { set-window-height "-10%"; }
     Ctrl+Alt+Shift+Minus { set-window-height "-10%"; }
-    Mod+Shift+Equal hotkey-overlay-title="窗口高度 +10%" { set-window-height "+10%"; }
+    Mod+Shift+Equal { set-window-height "+10%"; }
     Ctrl+Alt+Shift+Equal { set-window-height "+10%"; }
 
     Mod+V hotkey-overlay-title="切换窗口浮动" { toggle-window-floating; }
     Ctrl+Alt+V       { toggle-window-floating; }
     Mod+Shift+V hotkey-overlay-title="在浮动与平铺窗口间切换焦点" { switch-focus-between-floating-and-tiling; }
     Ctrl+Alt+Shift+V { switch-focus-between-floating-and-tiling; }
-    Mod+W hotkey-overlay-title="切换列标签页显示" { toggle-column-tabbed-display; }
+    Mod+W { toggle-column-tabbed-display; }
     Ctrl+Alt+W       { toggle-column-tabbed-display; }
 
     // 外接键盘（有 Print 键时）的截图，Fn+R 走 keyd→gemini-screenshot
-    Print hotkey-overlay-title="截图当前屏幕" { screenshot; }
-    Ctrl+Print hotkey-overlay-title="截图全部屏幕" { screenshot-screen; }
-    Alt+Print hotkey-overlay-title="截图当前窗口" { screenshot-window; }
+    Print hotkey-overlay-title=null { screenshot; }
+    Ctrl+Print { screenshot-screen; }
+    Alt+Print { screenshot-window; }
 }

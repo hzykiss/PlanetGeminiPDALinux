@@ -96,6 +96,10 @@ niri 自己 kms_swrast，其余应用 panfrost。
   niri 快捷键把 **Alt 设为 `mod-key`**（`Mod+…` 即 Alt+…），同时保留旧的整套
   **Ctrl+Alt+…** 作为兼容键位（如 Ctrl+Alt+C 行为不变）；Gemini 没有 Super 键，Fn 被 keyd 占作符号层。
   **Alt+H**（以及 Alt+Slash / Ctrl+Alt+Slash）弹出 niri 快捷键悬浮总览；Ctrl+Alt+H 仍保留为向左聚焦。
+  总览条目控制在 28 条核心快捷键，保证在默认 1.5 倍缩放（1440x720 逻辑分辨率）下**完整显示不被裁切**：
+  说明全部为简体中文（`hotkey-overlay-title`），并用 `hide-not-bound` 过滤未绑定项；媒体键、工作区数字
+  直达、±10% 列宽/窗口高度、`Ctrl+Print` 等次要/独立项不再进总览（**键位功能仍保留**）。
+  硬编码标题 `Important Hotkeys` 由 `gemini-image-patches` 改成「快捷键帮助」，niri 重启/重新登录后生效。
 - **截图**：`gemini-screenshot`（keyd Fn+R）在 niri 下走 `niri msg action screenshot-screen`
   —— 依赖 glob `NIRI_SOCKET`，因为 `niri msg` 不从 `WAYLAND_DISPLAY` 推导 socket 名。
 - **托盘**：`gemini-tray`（FM + GNSS 合并进程）由 `config.kdl` spawn，注册
