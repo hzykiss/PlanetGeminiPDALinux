@@ -21,6 +21,10 @@
 #        org.kde.KSplash 这个总线名，于是这个“D-Bus 激活”服务会被拉起来跑
 #        plasma_waitforname 并空等 60 s（每次开机一个 FAILURE 单元）。改掉之后
 #        谁都不用再覆盖它，也就没有“同名服务文件重复”的 error 级日志。
+#   6. /usr/bin/niri（niri）
+#        快捷键悬浮总览的硬编码标题 "Important Hotkeys" 改成等长的
+#        "快捷键帮助  "（17 字节，UTF-8；带 2 个尾随空格补长度），否则列表内容
+#        全是中文只有标题还是英文。niri 升级后由本脚本重打。
 #
 # 谁来调用：
 #   * /usr/share/libalpm/hooks/90-gemini-image-patches.hook（pacman PostTransaction，
@@ -354,10 +358,61 @@ check_noextract() {
 	fi
 }
 
+# --------------------------------------------- 6. niri 快捷键总览标题中文化
+# 源码 src/ui/hotkey_overlay.rs 的 `const TITLE: &str = "Important Hotkeys";`。
+# Rust 的 &str 没有 NUL 终止符、长度是编译期常量 17 字节，所以必须换成**等字节长度**
+# 的 UTF-8：5 个汉字（15 B）+ 2 个空格 = 17 B。定位用相邻的两个字面量
+# `FIXME: Unknown` ... `not bound`（同属 hotkey_overlay.rs 的常量池），避免误中
+# `Show Important Hotkeys` 里的同名后缀。先写临时文件再原子改名，不碰正在运行的映射。
+patch_niri_title() {
+	local bin="${P}/usr/bin/niri"
+	local orig='FIXME: UnknownImportant Hotkeysnot bound'
+	local patched='FIXME: Unknown快捷键帮助  not bound'
+	local new='快捷键帮助  '
+	[ -f "$bin" ] || { say "跳过 niri 标题：$bin 不存在"; return; }
+	if grep -aqF "$patched" "$bin"; then
+		say "niri 快捷键总览标题已是中文"
+		return
+	fi
+	local pos
+	pos=$(grep -abo -m1 -F "$orig" "$bin" | head -n1 | cut -d: -f1)
+	if [ -z "${pos:-}" ]; then
+		if [ "$CHECK" = 1 ]; then
+			echo "[gemini-patches] ✗ niri 里找不到快捷键总览标题定位串（版本变了？）"
+			needs=1
+		else
+			echo "[gemini-patches] ! niri 里找不到快捷键总览标题定位串，跳过（版本变了？）" >&2
+		fi
+		return
+	fi
+	local off=$((pos + 14))   # len('FIXME: Unknown') == 14
+	if [ "$CHECK" = 1 ]; then
+		echo "[gemini-patches] ✗ niri 快捷键总览标题还是英文 Important Hotkeys"
+		needs=1
+		return
+	fi
+	local tmp="${bin}.gemini-new.$$"
+	cp -p -- "$bin" "$tmp" || { rm -f -- "$tmp"; return; }
+	printf '%s' "$new" | dd of="$tmp" bs=1 seek="$off" conv=notrunc status=none || {
+		rm -f -- "$tmp"
+		echo "[gemini-patches] ! niri 标题写入失败，保留原文件" >&2
+		return
+	}
+	if [ "$(dd if="$tmp" bs=1 skip="$off" count=17 status=none)" != "$new" ]; then
+		rm -f -- "$tmp"
+		echo "[gemini-patches] ! niri 标题校验失败，保留原文件" >&2
+		return
+	fi
+	mv -f -- "$tmp" "$bin"
+	log "已把 niri 快捷键总览标题改成「快捷键帮助」"
+	changed=1
+}
+
 patch_xkb
 patch_kde_portals
 patch_kwallet_portal
 patch_ksplash
+patch_niri_title
 patch_ksysguard_pages
 check_noextract
 patch_makepkg_flags
