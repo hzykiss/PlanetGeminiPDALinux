@@ -75,7 +75,8 @@ niri 自己 kms_swrast，其余应用 panfrost。
   `gemini-touchpad.service` + `TouchpadEmulator`（overlay + 公共阶段编译），开关
   `gemini-config nonint do_touchpad 0|1`，默认相对。
 - **键盘**：`/etc/keyd/default.conf`（Fn 层）+ `pmic.conf`（Esc/电源键）与 KDE 相同；
-  niri 快捷键改用 **Ctrl+Alt**（Gemini 没有 Super 键，Fn 被 keyd 占作符号层）。
+  niri 快捷键把 **Alt 设为 `mod-key`**（`Mod+…` 即 Alt+…），同时保留旧的整套
+  **Ctrl+Alt+…** 作为兼容键位（如 Ctrl+Alt+C 行为不变）；Gemini 没有 Super 键，Fn 被 keyd 占作符号层。
 - **截图**：`gemini-screenshot`（keyd Fn+R）在 niri 下走 `niri msg action screenshot-screen`
   —— 依赖 glob `NIRI_SOCKET`，因为 `niri msg` 不从 `WAYLAND_DISPLAY` 推导 socket 名。
 - **托盘**：`gemini-tray`（FM + GNSS 合并进程）由 `config.kdl` spawn，注册
@@ -88,7 +89,7 @@ niri 自己 kms_swrast，其余应用 panfrost。
   `systemd-suspend.service` 的 drop-in 也是公共的，`gemini-suspend test 20` 可直接用。
   niri 没有 KDE 的 lid 守护，但合盖仍由 `gemini-lid-power`（系统级）处理。
 - **应用**：`firefox`、`kitty`、`foot`、`btop`、`yazi`、`pavucontrol`、`polkit-gnome` 等；
-  DMS 自带启动器（Ctrl+Alt+D 打开 `dms ipc call spotlight toggle`）。
+  DMS 自带启动器（Alt+D 或 Ctrl+Alt+D 打开 `dms ipc call spotlight toggle`）。
 
 ## 已知差异（有意为之）
 

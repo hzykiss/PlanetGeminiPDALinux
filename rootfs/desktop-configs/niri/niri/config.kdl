@@ -36,6 +36,9 @@ input {
         // 造的虚拟设备，打字时禁掉它只会让指针在输入过程中突然失灵。
         // 同理，下面不 include DMS 的 input.kdl —— 那份文件默认带 dwt。
     }
+
+    // Mod 键 = Alt（Mod+X 等价于 Alt+X；见下方快捷键段的兼容说明）
+    mod-key "Alt"
 }
 
 // 内屏：DSI-1 原生竖屏 1080x2160。
@@ -50,7 +53,7 @@ output "DSI-1" {
 // niri 自己不画标题栏，告诉应用也别自绘（DMS 窗口才不会出现双层边框）
 prefer-no-csd
 
-// 启动时不弹快捷键帮助（第一次上手想看可以按 Ctrl+Alt+Slash）
+// 启动时不弹快捷键帮助（第一次上手想看可以按 Alt+Slash 或 Ctrl+Alt+Slash）
 hotkey-overlay {
     skip-at-startup
 }
@@ -105,33 +108,44 @@ spawn-sh-at-startup "wl-paste --type image --watch cliphist store"
 
 // ============ 快捷键 ============
 //
-// 为什么不是 niri 默认的 Mod（Super）体系：
-//   Gemini 的键盘上**没有 Super/Win 键**。唯一上报 KEY_LEFTMETA 的是 Fn 键，
-//   而它已经被 keyd 拿去当符号层（/etc/keyd/default.conf 的 [main]
-//   leftmeta = layer(fn)），合成器根本收不到 Super。所以默认的 Mod+T /
-//   Mod+方向键在这台机器上**一个都按不出来**。
+// Mod 键 = Alt（input 段 `mod-key "Alt"`）。Gemini 的键盘上**没有 Super/Win 键**：
+//   唯一上报 KEY_LEFTMETA 的是 Fn 键，而它已经被 keyd 拿去当符号层
+//   （/etc/keyd/default.conf 的 [main] leftmeta = layer(fn)），合成器收不到 Super。
+//   所以这里不采用 niri 默认的 Super 体系，而是把物理 Alt 设为 Mod。
 //
-//   这里整套改成 Ctrl+Alt+…：Ctrl / Alt 都是物理键、keyd 不碰，两键在键盘
-//   左下/右侧单手能压住；Ctrl+Alt+数字在 Wayland 下不会和 VT 切换冲突。
-//   Fn 层原有的媒体键（音量/亮度/播放/Fn+R 截图）保持不变。
-//
-//   接 USB/蓝牙键盘（有真 Super 键）想用默认那套，把 Ctrl+Alt 前缀换成 Mod 即可。
+// 两套键位并存（功能完全相同）：
+//   * Mod+…      —— 用 Alt 当 Mod（Alt+T、Alt+方向键、Alt+1…9、Alt+C …）；
+//   * Ctrl+Alt+… —— 原来的整套键位保留作为兼容别名（Ctrl+Alt+C 等行为不变）。
+//   niri 的匹配是精确 modifier 组合：按 Alt+C 只命中 Mod+C，按 Ctrl+Alt+C 只命中
+//   Ctrl+Alt+C；而含 Alt 的旧键位会被 niri 自动视为“Alt 已按下的 Mod 键位”，
+//   所以设 mod-key 不会破坏它们。Fn 层媒体键（音量/亮度/Fn+R 截图）不受影响。
 binds {
+    Mod+Slash hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
     Ctrl+Alt+Slash hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
 
     // ---- 启动 ----
+    Mod+Return   hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
     Ctrl+Alt+Return   hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
+    Mod+T        hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
     Ctrl+Alt+T        hotkey-overlay-title="终端 (kitty)" { spawn "kitty"; }
+    Mod+Shift+T  hotkey-overlay-title="终端 (foot 轻量)" { spawn "foot"; }
     Ctrl+Alt+Shift+T  hotkey-overlay-title="终端 (foot 轻量)" { spawn "foot"; }
     // 启动器 / 文件管理器 / 锁屏：交给 DMS 的 spotlight、文件选择器、锁屏
+    Mod+D        hotkey-overlay-title="应用启动器 (DMS)" { spawn "dms" "ipc" "call" "spotlight" "toggle"; }
     Ctrl+Alt+D        hotkey-overlay-title="应用启动器 (DMS)" { spawn "dms" "ipc" "call" "spotlight" "toggle"; }
+    Mod+E        hotkey-overlay-title="文件管理器 (yazi)" { spawn "foot" "-e" "yazi"; }
     Ctrl+Alt+E        hotkey-overlay-title="文件管理器 (yazi)" { spawn "foot" "-e" "yazi"; }
+    Mod+Shift+L  hotkey-overlay-title="锁屏 (DMS)" { spawn "dms" "ipc" "call" "lock" "lock"; }
     Ctrl+Alt+Shift+L  hotkey-overlay-title="锁屏 (DMS)" { spawn "dms" "ipc" "call" "lock" "lock"; }
 
     // ---- 会话 ----
+    Mod+O repeat=false hotkey-overlay-title="总览 (overview)" { toggle-overview; }
     Ctrl+Alt+O repeat=false hotkey-overlay-title="总览 (overview)" { toggle-overview; }
+    Mod+Q repeat=false hotkey-overlay-title="关闭窗口" { close-window; }
     Ctrl+Alt+Q repeat=false hotkey-overlay-title="关闭窗口" { close-window; }
+    Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
     Ctrl+Alt+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
+    Mod+Shift+E { quit; }
     Ctrl+Alt+Shift+E { quit; }
 
     // ---- 媒体 / 亮度（Fn+Q/W/E、Fn+C/V、Fn+B/N 由 keyd 直接发 XF86 键） ----
@@ -146,85 +160,147 @@ binds {
     XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+5%"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "5%-"; }
 
-    // ---- 焦点：方向键（物理方向键在右下，Ctrl+Alt+方向 双手可完成） ----
+    // ---- 焦点：方向键（物理方向键在右下，Alt+方向 或 Ctrl+Alt+方向 均可） ----
+    Mod+Left  { focus-column-left; }
     Ctrl+Alt+Left  { focus-column-left; }
+    Mod+Down  { focus-window-down; }
     Ctrl+Alt+Down  { focus-window-down; }
+    Mod+Up    { focus-window-up; }
     Ctrl+Alt+Up    { focus-window-up; }
+    Mod+Right { focus-column-right; }
     Ctrl+Alt+Right { focus-column-right; }
 
     // ---- 移动窗口 / 列 ----
+    Mod+Shift+Left  { move-column-left; }
     Ctrl+Alt+Shift+Left  { move-column-left; }
+    Mod+Shift+Down  { move-window-down; }
     Ctrl+Alt+Shift+Down  { move-window-down; }
+    Mod+Shift+Up    { move-window-up; }
     Ctrl+Alt+Shift+Up    { move-window-up; }
+    Mod+Shift+Right { move-column-right; }
     Ctrl+Alt+Shift+Right { move-column-right; }
 
     // hjkl 别名（外接键盘用；Gemini 上 Ctrl+Alt+j/k/l 是普通层，物理照样能按）
+    Mod+H { focus-column-left; }
     Ctrl+Alt+H { focus-column-left; }
+    Mod+J { focus-window-down; }
     Ctrl+Alt+J { focus-window-down; }
+    Mod+K { focus-window-up; }
     Ctrl+Alt+K { focus-window-up; }
+    Mod+L { focus-column-right; }
     Ctrl+Alt+L { focus-column-right; }
+    Mod+Shift+H { move-column-left; }
     Ctrl+Alt+Shift+H { move-column-left; }
+    Mod+Shift+J { move-window-down; }
     Ctrl+Alt+Shift+J { move-window-down; }
+    Mod+Shift+K { move-window-up; }
     Ctrl+Alt+Shift+K { move-window-up; }
 
-    // ---- 工作区：Ctrl+Alt+数字 直达，Ctrl+Alt+Tab 顺序切 ----
+    // ---- 工作区：Alt+数字 或 Ctrl+Alt+数字 直达，Alt+Tab / Ctrl+Alt+Tab 顺序切 ----
+    Mod+1 { focus-workspace 1; }
     Ctrl+Alt+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
     Ctrl+Alt+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
     Ctrl+Alt+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
     Ctrl+Alt+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
     Ctrl+Alt+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
     Ctrl+Alt+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
     Ctrl+Alt+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
     Ctrl+Alt+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
     Ctrl+Alt+9 { focus-workspace 9; }
+    Mod+0 { focus-workspace 10; }
     Ctrl+Alt+0 { focus-workspace 10; }
 
+    Mod+Shift+1 { move-column-to-workspace 1; }
     Ctrl+Alt+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
     Ctrl+Alt+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
     Ctrl+Alt+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
     Ctrl+Alt+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
     Ctrl+Alt+Shift+5 { move-column-to-workspace 5; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
     Ctrl+Alt+Shift+6 { move-column-to-workspace 6; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
     Ctrl+Alt+Shift+7 { move-column-to-workspace 7; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
     Ctrl+Alt+Shift+8 { move-column-to-workspace 8; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
     Ctrl+Alt+Shift+9 { move-column-to-workspace 9; }
 
+    Mod+Tab       { focus-workspace-down; }
     Ctrl+Alt+Tab       { focus-workspace-down; }
+    Mod+Shift+Tab { focus-workspace-up; }
     Ctrl+Alt+Shift+Tab { focus-workspace-up; }
 
     // ---- 滚轮（接鼠标时可用） ----
+    Mod+WheelScrollDown      cooldown-ms=150 { focus-workspace-down; }
     Ctrl+Alt+WheelScrollDown      cooldown-ms=150 { focus-workspace-down; }
+    Mod+WheelScrollUp        cooldown-ms=150 { focus-workspace-up; }
     Ctrl+Alt+WheelScrollUp        cooldown-ms=150 { focus-workspace-up; }
+    Mod+Shift+WheelScrollDown cooldown-ms=150 { move-column-to-workspace-down; }
     Ctrl+Alt+Shift+WheelScrollDown cooldown-ms=150 { move-column-to-workspace-down; }
+    Mod+Shift+WheelScrollUp   cooldown-ms=150 { move-column-to-workspace-up; }
     Ctrl+Alt+Shift+WheelScrollUp   cooldown-ms=150 { move-column-to-workspace-up; }
+    Mod+WheelScrollRight      { focus-column-right; }
     Ctrl+Alt+WheelScrollRight      { focus-column-right; }
+    Mod+WheelScrollLeft       { focus-column-left; }
     Ctrl+Alt+WheelScrollLeft       { focus-column-left; }
+    Mod+Shift+WheelScrollRight { move-column-right; }
     Ctrl+Alt+Shift+WheelScrollRight { move-column-right; }
+    Mod+Shift+WheelScrollLeft  { move-column-left; }
     Ctrl+Alt+Shift+WheelScrollLeft  { move-column-left; }
 
     // ---- 列 / 窗口布局 ----
     // symbols/gemini 实测：<AB08>=[slash, comma]，<AB09>=[period, question]，
     // 所以 `,` 必须带 Shift、`.` 不用；`-` `=` `[` `]` 不在主层，要走 keyd 的 Fn 层。
+    Mod+BracketLeft  { consume-or-expel-window-left; }
     Ctrl+Alt+BracketLeft  { consume-or-expel-window-left; }
+    Mod+BracketRight { consume-or-expel-window-right; }
     Ctrl+Alt+BracketRight { consume-or-expel-window-right; }
+    Mod+Shift+Comma  { consume-window-into-column; }
     Ctrl+Alt+Shift+Comma  { consume-window-into-column; }
+    Mod+Period       { expel-window-from-column; }
     Ctrl+Alt+Period       { expel-window-from-column; }
 
+    Mod+R       { switch-preset-column-width; }
     Ctrl+Alt+R       { switch-preset-column-width; }
+    Mod+Shift+R { switch-preset-column-width-back; }
     Ctrl+Alt+Shift+R { switch-preset-column-width-back; }
+    Mod+F       { maximize-column; }
     Ctrl+Alt+F       { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
     Ctrl+Alt+Shift+F { fullscreen-window; }
+    Mod+M       { maximize-window-to-edges; }
     Ctrl+Alt+M       { maximize-window-to-edges; }
+    Mod+C       { center-column; }
     Ctrl+Alt+C       { center-column; }
+    Mod+Shift+C { center-visible-columns; }
     Ctrl+Alt+Shift+C { center-visible-columns; }
 
+    Mod+Minus { set-column-width "-10%"; }
     Ctrl+Alt+Minus { set-column-width "-10%"; }
+    Mod+Equal { set-column-width "+10%"; }
     Ctrl+Alt+Equal { set-column-width "+10%"; }
+    Mod+Shift+Minus { set-window-height "-10%"; }
     Ctrl+Alt+Shift+Minus { set-window-height "-10%"; }
+    Mod+Shift+Equal { set-window-height "+10%"; }
     Ctrl+Alt+Shift+Equal { set-window-height "+10%"; }
 
+    Mod+V       { toggle-window-floating; }
     Ctrl+Alt+V       { toggle-window-floating; }
+    Mod+Shift+V { switch-focus-between-floating-and-tiling; }
     Ctrl+Alt+Shift+V { switch-focus-between-floating-and-tiling; }
+    Mod+W       { toggle-column-tabbed-display; }
     Ctrl+Alt+W       { toggle-column-tabbed-display; }
 
     // 外接键盘（有 Print 键时）的截图，Fn+R 走 keyd→gemini-screenshot

@@ -129,7 +129,8 @@ waybar/mako/fuzzel/swaylock/swayidle 换成 **DMS（Dux Modular Shell）**，
 systemd/D-Bus，让 DMS、portal、Firefox 全部退化成 llvmpipe（原因与修法见
 `docs/NIRI-IMAGE-CN.md` 的「软光栅」一节）。
 
-快捷键用 **Ctrl+Alt**（Gemini 没有 Super 键，Fn 被 keyd 当符号层）；触摸/键盘/截图/
+快捷键把 **Alt 作为 niri `mod-key`**（`Mod+…` = Alt+…），同时保留旧的 **Ctrl+Alt+…** 兼容键位
+（Gemini 没有 Super 键，Fn 被 keyd 当符号层）；触摸/键盘/截图/
 电源/音频这些与 KDE 镜像共用同一套 overlay 工具与内核。锁屏归 DMS 管（KDE 那个
 “永不自动锁屏”的 `kde-lock-ac.sh` 不适用于 niri）。
 
