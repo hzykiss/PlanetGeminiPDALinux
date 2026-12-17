@@ -44,10 +44,11 @@ input {
 // 内屏：DSI-1 原生竖屏 1080x2160。
 // 设备树里面板带 "rotation 90"（panel orientation），niri 会先按这个摆正，
 // 所以这里用 "normal" 出来就是 2160x1080 横屏；写 "90" 会得到倒立的竖屏。
+// 默认缩放 1.5：6 寸屏上 UI 大小合适，逻辑分辨率 1440x720（kitty 字号见其配置）。
 output "DSI-1" {
     mode "1080x2160"
     transform "normal"
-    scale 1.0
+    scale 1.5
 }
 
 // niri 自己不画标题栏，告诉应用也别自绘（DMS 窗口才不会出现双层边框）

@@ -28,7 +28,7 @@ DESKTOP=none make rootfs-gemini   # 纯控制台（默认）
 配置里再写的 transform 是**相对这份补偿**的，别照抄别的机器：
 
 - niri（**已在设备上实测**）：`transform "normal"` → `niri msg outputs` 显示
-  `Logical size: 2160x1080`、`Transform: 90° counter-clockwise`，即横屏。
+  `Logical size: 1440x720`（scale 1.5）、`Transform: 90° counter-clockwise`，即横屏。
   写 `transform "90"` 会得到 180°（倒立的竖屏 1080×2160），这是最容易踩的坑。
 - Hyprland：`monitor = DSI-1,1080x2160,0x0,1,transform,1`；aquamarine 是否补偿
   panel orientation 没验证过，进会话先 `hyprctl monitors` 看 logical 尺寸，
@@ -266,7 +266,7 @@ Makefile                                     rootfs-{kde,niri,hyprland,xfce} 目
    （见 `docs/DEVICES-CN.md`；6 GiB 走 preloader 大约 3 分钟）；
 2. 开机进 tty1 自动登录，`df -h /` 应已经是整块盘；
 3. niri 已经实测通过（截图确认 waybar / 壁纸 / 窗口渲染正常）：
-   `niri msg outputs` 看 `Logical size: 2160x1080`；起不来时先看 `LIBGL_ALWAYS_SOFTWARE`；
+   `niri msg outputs` 看 `Logical size: 1440x720`、`Scale: 1.5`；起不来时先看 `LIBGL_ALWAYS_SOFTWARE`；
    `niri msg action screenshot-screen` 会自动存到 `~/Pictures/Screenshots/`，
    `scp` 回来就能当验收凭据；
 4. Hyprland：`AQ_DRM_DEVICES` 多 GPU 变量不对会黑屏；`hyprctl monitors` 核对方向；

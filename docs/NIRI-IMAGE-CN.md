@@ -161,7 +161,7 @@ runuser -u gemini -- journalctl --user -u dms.service -b | grep -E "tray item|Ge
 
 Gemini 的 DSI 面板物理是竖屏，板级 DTS 用 `rotation = <270>` 声明，所以 niri 在
 `output "DSI-1" { transform "normal" }` 下报出的**最终**变换是`90° counter-clockwise`
-（逻辑 2160x1080，正确）。DMS 的显示/缩放设置把 niri 报的**最终**变换当成“用户设置”
+（物理 2160x1080，默认 1.5 倍缩放 → 逻辑 1440x720，正确）。DMS 的显示/缩放设置把 niri 报的**最终**变换当成“用户设置”
 写回 niri IPC（`~/.config/niri/dms/outputs.kdl` 里就写着 `transform "90"`），于是每在
 DMS 里改一次缩放就多转 90°：实测变成 `Transform: 180°`、逻辑 `720x1440`（画面竖起来）。
 
@@ -183,7 +183,7 @@ DMS 里改一次缩放就多转 90°：实测变成 `Transform: 180°`、逻辑 
 | 锁屏策略 | KDE 镜像有 `kde-lock-ac.sh` 强行“永不自动锁屏”。niri 的锁屏归 DMS 管（DMS 设置里 “Automatically lock after”），默认策略与 KDE 不同；无人值守时建议在 DMS 设置里关掉它。 |
 | 系统监视器 | `plasma-systemmonitor` / `ksystemstats` 是 KDE 专属；niri 用 `btop` 或 DMS 的进程页。 |
 | KWallet | KDE 的 `kwalletrc`/`ksecretd` 那套补丁只作用于 KDE 镜像；niri 用 `gnome-keyring`（portal Secret 后端）。 |
-| 外观缩放 | KDE 镜像可 1.25/1.5 分式缩放（`gemini-scale-guard`）。niri 用 `GDK_SCALE=1`；要放大用 niri 的 `output { scale 1.25 }`（panfrost 已验证支持）。 |
+| 外观缩放 | KDE 镜像可 1.25/1.5 分式缩放（`gemini-scale-guard`）。niri 默认 `output "DSI-1" { scale 1.5 }`（逻辑 1440x720；需要改时直接改 `config.kdl` 的 scale，panfrost 已验证支持）；`kitty` 的 `font_size 8.0` 按 1.5 倍缩放等效原 12 号字。 |
 
 ## 构建
 
