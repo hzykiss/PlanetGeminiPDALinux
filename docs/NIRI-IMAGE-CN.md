@@ -95,6 +95,7 @@ niri 自己 kms_swrast，其余应用 panfrost。
 - **键盘**：`/etc/keyd/default.conf`（Fn 层）+ `pmic.conf`（Esc/电源键）与 KDE 相同；
   niri 快捷键把 **Alt 设为 `mod-key`**（`Mod+…` 即 Alt+…），同时保留旧的整套
   **Ctrl+Alt+…** 作为兼容键位（如 Ctrl+Alt+C 行为不变）；Gemini 没有 Super 键，Fn 被 keyd 占作符号层。
+  **Alt+H**（以及 Alt+Slash / Ctrl+Alt+Slash）弹出 niri 快捷键悬浮总览；Ctrl+Alt+H 仍保留为向左聚焦。
 - **截图**：`gemini-screenshot`（keyd Fn+R）在 niri 下走 `niri msg action screenshot-screen`
   —— 依赖 glob `NIRI_SOCKET`，因为 `niri msg` 不从 `WAYLAND_DISPLAY` 推导 socket 名。
 - **托盘**：`gemini-tray`（FM + GNSS 合并进程）由 `config.kdl` spawn，注册

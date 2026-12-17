@@ -54,7 +54,7 @@ output "DSI-1" {
 // niri 自己不画标题栏，告诉应用也别自绘（DMS 窗口才不会出现双层边框）
 prefer-no-csd
 
-// 启动时不弹快捷键帮助（第一次上手想看可以按 Alt+Slash 或 Ctrl+Alt+Slash）
+// 启动时不弹快捷键帮助（Alt+H / Alt+Slash，或 Ctrl+Alt+Slash）
 hotkey-overlay {
     skip-at-startup
 }
@@ -121,6 +121,7 @@ spawn-sh-at-startup "wl-paste --type image --watch cliphist store"
 //   Ctrl+Alt+C；而含 Alt 的旧键位会被 niri 自动视为“Alt 已按下的 Mod 键位”，
 //   所以设 mod-key 不会破坏它们。Fn 层媒体键（音量/亮度/Fn+R 截图）不受影响。
 binds {
+    Mod+H hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
     Mod+Slash hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
     Ctrl+Alt+Slash hotkey-overlay-title="快捷键帮助" { show-hotkey-overlay; }
 
@@ -182,7 +183,7 @@ binds {
     Ctrl+Alt+Shift+Right { move-column-right; }
 
     // hjkl 别名（外接键盘用；Gemini 上 Ctrl+Alt+j/k/l 是普通层，物理照样能按）
-    Mod+H { focus-column-left; }
+    // Alt+H 留给快捷键帮助；Ctrl+Alt+H 仍保持旧的向左聚焦。
     Ctrl+Alt+H { focus-column-left; }
     Mod+J { focus-window-down; }
     Ctrl+Alt+J { focus-window-down; }
