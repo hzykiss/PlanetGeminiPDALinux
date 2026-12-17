@@ -196,6 +196,9 @@ def _pixmaps(name, tint, alpha_scale=1.0):
 
 
 ICON_CACHE = {}
+# IconPixmap 的 GVariant 缓存。构造 "a(iiay)" 是按字节建 Python 对象，约 18 KB
+# 就要 ~0.8 s（A53），必须跟着像素缓存一起存，见 Gnss._pixmap_variant()。
+PIXMAP_VARIANT_CACHE = {}
 
 
 class Gnss(object):
@@ -334,7 +337,7 @@ class Gnss(object):
     def _props_variant(self):
         return {
             "IconName": GLib.Variant("s", ICON_ON if self.active else ICON_OFF),
-            "IconPixmap": GLib.Variant("a(iiay)", self._icon_fields()[1]),
+            "IconPixmap": self._pixmap_variant(),
             "Status": GLib.Variant("s", "Active"),   # 恒为 Active：Passive 会被 Plasma 隐藏
             "ToolTip": GLib.Variant("(sa(iiay)ss)",
                                     (ICON_ON if self.active else ICON_OFF, [],
@@ -381,42 +384,64 @@ class Gnss(object):
             return (ICON_ON if self.active else ICON_OFF), pm
         return (ICON_ON if self.active else ICON_OFF), []
 
+    def _pixmap_variant(self):
+        """IconPixmap 的 GVariant，跟着像素缓存一起存。
+
+        PyGObject 构造 "a(iiay)" 是按字节建 Python 对象的：5 个尺寸合计约 18 KB，
+        在 A53 上单次就要 ~0.8 s。旧版 _sni_prop() 每次调用都重建整张属性表，
+        于是一次 GetAll = 12 × 0.8 s ≈ 10 s → Quickshell/DMS 的 GetAll 超时，
+        整个托盘项被丢掉（niri 上表现为「GNSS 图标不出现」，2026-12-15 实测）。
+        """
+        tint = _fg_color_cached() if self.active else ICON_GREY
+        key = (tint, self.active)
+        var = PIXMAP_VARIANT_CACHE.get(key)
+        if var is None:
+            pm = ICON_CACHE.get(key)
+            if pm is None:
+                pm = self._icons()          # 顺便填充 ICON_CACHE
+            var = GLib.Variant("a(iiay)", pm)
+            PIXMAP_VARIANT_CACHE[key] = var
+        return var
+
     def _sni_prop(self, prop):
-        active = self.active
-        table = {
-            "Category": GLib.Variant("s", "SystemServices"),
-            "Id": GLib.Variant("s", "gemini-gnss"),
-            "Title": GLib.Variant("s", "GPS"),
-            "Status": GLib.Variant("s", "Active"),   # 恒为 Active：Passive 会被 Plasma 隐藏
-            "IconName": GLib.Variant("s", self._icon_fields()[0]),
-            "IconPixmap": GLib.Variant("a(iiay)", self._icon_fields()[1]),
-            "OverlayIconName": GLib.Variant("s", ""),
-            "OverlayIconPixmap": GLib.Variant("a(iiay)", []),
-            "AttentionIconName": GLib.Variant("s", ""),
-            "AttentionIconPixmap": GLib.Variant("a(iiay)", []),
-            "AttentionMovieName": GLib.Variant("s", ""),
-            "ToolTip": GLib.Variant("(sa(iiay)ss)",
-                                    (ICON_ON if active else ICON_OFF, [], "GPS", self.tooltip())),
-            "ItemIsMenu": GLib.Variant("b", True),
-            "Menu": GLib.Variant("o", MENU_PATH),
-        }
-        return table.get(prop, GLib.Variant("s", ""))
+        # 只构造被问到的那一个属性：旧版每次都建整张表，GetAll 要重复 12 遍。
+        if prop == "Category":
+            return GLib.Variant("s", "SystemServices")
+        if prop == "Id":
+            return GLib.Variant("s", "gemini-gnss")
+        if prop == "Title":
+            return GLib.Variant("s", "GPS")
+        if prop == "Status":
+            return GLib.Variant("s", "Active")   # 恒为 Active：Passive 会被 Plasma 隐藏
+        if prop == "IconName":
+            return GLib.Variant("s", self._icon_fields()[0])
+        if prop == "IconPixmap":
+            return self._pixmap_variant()
+        if prop == "OverlayIconName":
+            return GLib.Variant("s", "")
+        if prop == "OverlayIconPixmap":
+            return GLib.Variant("a(iiay)", [])
+        if prop == "AttentionIconName":
+            return GLib.Variant("s", "")
+        if prop == "AttentionIconPixmap":
+            return GLib.Variant("a(iiay)", [])
+        if prop == "AttentionMovieName":
+            return GLib.Variant("s", "")
+        if prop == "ToolTip":
+            return GLib.Variant("(sa(iiay)ss)",
+                                (ICON_ON if self.active else ICON_OFF, [], "GPS", self.tooltip()))
+        if prop == "ItemIsMenu":
+            return GLib.Variant("b", True)
+        if prop == "Menu":
+            return GLib.Variant("o", MENU_PATH)
+        return GLib.Variant("s", "")
 
     def _sni_all(self):
         props = ("Category", "Id", "Title", "Status", "IconName", "IconPixmap",
                  "OverlayIconName", "OverlayIconPixmap", "AttentionIconName",
                  "AttentionIconPixmap", "AttentionMovieName", "ToolTip",
                  "ItemIsMenu", "Menu")
-        fields = self._icon_fields()      # 一次算好，别让每个属性都重新栅格化
-        out = {}
-        for k in props:
-            if k == "IconName":
-                out[k] = GLib.Variant("s", fields[0])
-            elif k == "IconPixmap":
-                out[k] = GLib.Variant("a(iiay)", fields[1])
-            else:
-                out[k] = self._sni_prop(k)
-        return out
+        return {k: self._sni_prop(k) for k in props}
 
     def on_sni_get(self, conn, sender, path, iface, prop, inv=None):
         return self._ret(inv, self._sni_prop(prop))

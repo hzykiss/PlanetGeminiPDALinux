@@ -40,6 +40,7 @@
 | `gemini-info` / `gemini-health` / `gemini-audit` / `gemini-battery` | 状态/体检 |
 | `gemini-cpufreq` / `gemini-gpu-freq` / `gemini-a72-online` / `gemini-dvfsp-late-probe` / `gemini-fg-log` | 频率、A72 上电、电池采样 |
 | `gemini-output-rotate` / `gemini-display-scale` / `gemini-display-daemon` / `gemini-kde-rotation` / `gemini-brightness` / `gemini-scale-guard` / `gemini-screenshot` | 显示与截图 |
+| `gemini-niri-display` | **niri 专属**（2026-12-15）：守住屏幕方向。DMS 的显示/缩放设置会把 niri 报出的最终变换（已含 DT panel rotation 的 90°）当用户设置写回 IPC，每改一次缩放就多转 90°（实测 180°、720x1440）；脚本只盯 `DSI-1` 的 transform，不是 `90° counter-clockwise` 就 `niri msg output DSI-1 transform normal`，scale/mode 不动。用户单元 `gemini-niri-display.service`（`scripts/rootfs/desktops/niri.sh` 写 `/etc/systemd/user/` + wants 链到 `graphical-session.target`） |
 | `gemini-wifi-start` / `gemini-wifi-bestap` / `gemini-wifi-power` / `gemini-wifi-recover` / `gemini-bt` / `gemini-usb-gateway` | 网络（`gemini-wifi-recover`：唤醒/开盖后把被 CONSYS 摘掉的 wlan0 逐级救回来，`--status` 只看现状，配置 `/etc/gemini/wifi-recover.conf`） |
 | `gemini-fstrim` | `fstrim.service` 的包装：开机头 10 分钟内触发就推迟 15 分钟（这块板 RTC 每次开机都是出厂时间，`gemini-time-sync` 一跳时间就把本周的 trim 顶到"刚刚过去"，eMMC 上要跑 18 s，正好和桌面启动抢 I/O） |
 | `gemini-usb-addr` | RNDIS 网卡 `usb0` 的 IPv4 看门狗（`apply`/`status`）：地址平时只在 initramfs 里配一次，USB 重新枚举（拔插线、s2idle 后 fusb301 重探测）后就会丢，丢了主机就 ssh 不进来；由 `gemini-usb-addr.timer` 每 20 s 检查一次，按 eMMC 序列号补回 10.15.19.82 / 10.15.20.83 |
@@ -495,6 +496,7 @@ cbuild gemini-lid-watch tools/device/gemini-lid-watch.c
 cbuild gemini-gnss-nmea tools/device/gemini-gnss-nmea.c
 cbuild gemini-scale-guard tools/device/gemini-scale-guard.c
 cmd gemini-vdec
+cmd gemini-niri-display
 cmd gemini-wifi-start
 cmd gemini-fstrim
 cmd gemini-usb-addr

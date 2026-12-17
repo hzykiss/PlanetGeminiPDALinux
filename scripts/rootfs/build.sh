@@ -691,6 +691,13 @@ CONF
 	: > "$ROOT/home/gemini/.bash_profile"
 	hook desktop_profile >> "$ROOT/home/gemini/.bash_profile"
 	chown_gemini .bash_profile
+	# 登录 shell 换成 zsh 后读的是 ~/.zprofile（stage 9 会复制一份）；但 REUSE 构建在
+	# zsh/p10k 已就位时会在 stage 9 开头 exit 0，那一份就永远不刷新（2026-12-15 实测：
+	# 改了 niri-session 递归守卫，REUSE 出的镜像里 .zprofile 还是旧的）。这里补一次。
+	if [ -f "$ROOT/home/gemini/.zprofile" ] || grep -q '^gemini:.*:/usr/bin/zsh$' "$ROOT/etc/passwd" 2>/dev/null; then
+		cp -f "$ROOT/home/gemini/.bash_profile" "$ROOT/home/gemini/.zprofile"
+		chown_gemini .zprofile
+	fi
 fi
 
 # --- 键盘：Fn 层在 keyd，普通/Shift 修正在 XKB ------------------------------
@@ -1154,6 +1161,17 @@ done
 # REUSE 构建只覆盖不删除，上一版留下的 multi-user 链接会把它变成"开机也跑"，
 # 于是刚恢复的计数电量被当成"关机前的值"再存一遍（时间戳不再是真正的关机时刻）。
 rm -f "$ROOT/etc/systemd/system/multi-user.target.wants/gemini-fg-keep-save.service"
+
+# 2026-12-15：hicolor 的 icon-theme.cache 必须在 overlay 图标落盘之后再刷一次。
+# 构建时 pacman/包内 hook 生成的那份是 overlay 之前做的（4776 B，里面一个 gemini-*
+# 都没有，`strings … | grep -c gemini` = 0），而 Qt 的 QIconLoader 优先读 cache。
+# KDE 的 KIconLoader 直接扫目录所以看不出来；niri/DMS（Quickshell）按 IconName 查
+# 托盘图标，查不到就画成品红方块（2026-12-15 上机：FM/GNSS 两个托盘图标都是彩色块）。
+if [ -x "$ROOT/usr/bin/gtk-update-icon-cache" ] && [ -d "$ROOT/usr/share/icons/hicolor" ]; then
+	in_root <<'EOS' && say "刷新 hicolor 图标缓存（Qt/QIconLoader 依赖它，否则 gemini-* 托盘图标找不到）"
+for d in /usr/share/icons/hicolor; do gtk-update-icon-cache -f -t "$d" >/dev/null 2>&1 || true; done
+EOS
+fi
 
 umount "$ROOT/proc" 2>/dev/null || true
 umount "$ROOT/sys" 2>/dev/null || true

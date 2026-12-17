@@ -24,7 +24,7 @@ systemd 系统级/`default.target` 级单元，niri 会话里照常工作。
 
 ```
 getty@tty1 (autologin gemini)
-  └─ ~/.zprofile  →  exec niri-session
+  └─ ~/.zprofile  →  exec niri-session   （重入时靠 *_EXECUTION_STRING 守卫跳过，见下）
        ├─ systemctl --user import-environment
        ├─ dbus-update-activation-environment --all
        └─ systemctl --user --wait start niri.service
@@ -34,6 +34,24 @@ getty@tty1 (autologin gemini)
                  └─ config.kdl spawn-at-startup:
                       swaybg、fcitx5 -d、polkit-gnome、cliphist、gemini-tray
 ```
+
+### `niri-session` 的登录-shell 重入（2026-12-15 上机踩到，必须保留守卫）
+
+`niri-session` 发现自己在登录 shell 里（`$SHELL` 在 `/etc/shells` 且 `$1 != -l`）时会
+`exec bash -c "exec -l '$SHELL' -c '$0 -l $*'"`，即**再开一个登录 shell**。
+而 Gemini 的会话正是从 `~/.zprofile` 里 `exec niri-session` 起来的，那个重入的
+`zsh -l -c 'niri-session -l'` 会**再读一遍 `~/.zprofile`** → 无限递归
+（实测：`niri-session` 烧 32% CPU 空转、`niri.service` 永远 inactive、只有黑屏+光标）。
+
+守卫（`scripts/rootfs/desktops/niri.sh` 的 `desktop_profile()`，已进镜像）：
+
+```sh
+case "${ZSH_EXECUTION_STRING}${BASH_EXECUTION_STRING}" in
+    *niri-session*) ;;                 # 是 niri-session 的重入 → 什么都不做
+    *) exec niri-session ;;            # 原始登录 shell → 正常启动会话
+ esac
+```
+
 
 `~/.config/systemd/user/default.target.wants/` 里的三个用户单元
 （`gemini-audio-jack`、`gemini-audio-session`、`gemini-libs-preload`）由 user manager
@@ -80,7 +98,55 @@ niri 自己 kms_swrast，其余应用 panfrost。
 - **截图**：`gemini-screenshot`（keyd Fn+R）在 niri 下走 `niri msg action screenshot-screen`
   —— 依赖 glob `NIRI_SOCKET`，因为 `niri msg` 不从 `WAYLAND_DISPLAY` 推导 socket 名。
 - **托盘**：`gemini-tray`（FM + GNSS 合并进程）由 `config.kdl` spawn，注册
-  StatusNotifierItem 失败会每 10 s 重试，等 DMS 的托盘宿主就绪。
+  StatusNotifierItem 失败会每 10 s 重试，等 DMS 的托盘宿主就绪。图标解析有两个只在
+  niri/DMS 上才暴露的坑，见下一节。
+
+### 托盘图标：两个只有 niri/DMS 才暴露的坑（2026-12-15 上机定案）
+
+症状：顶栏里 FM/GNSS 两个图标先是**品红色方块**，把 hicolor cache 修好后 FM 正常、
+GNSS 仍然不见。两个独立原因，缺一不可：
+
+1. **`hicolor/icon-theme.cache` 是在 overlay 之前生成的**。构建时 pacman/包内 hook 做的
+   那份（4776 B）里 `strings … | grep -c gemini` = 0，而 Qt 的 `QIconLoader` **优先读 cache**。
+   所以两种表现：
+   - KDE（`KIconLoader` 直接扫目录）从来不出问题 —— 这也是它一直没被发现的原因；
+   - DMS（Quickshell）按 `IconName` 查 `gemini-fm-off` / `gemini-gnss-off`，cache 里没有
+     → 画成品红占位块。
+   修法已固化进 `scripts/rootfs/build.sh` stage 10（overlay 之后）：
+   `in_root` 里跑 `gtk-update-icon-cache -f -t /usr/share/icons/hicolor`。
+   现场手工验证：`gtk-update-icon-cache -f -t /usr/share/icons/hicolor` → cache 从 4776 B
+   变 5012 B 且含 6 个 gemini 条目；**但 DMS 进程必须重启**（`QIconLoader` 在进程内缓存目录
+   索引），`systemctl --user restart dms.service` 后品红块消失。
+2. **GNSS 托盘的 `GetAll` 要 13 秒**，DMS 直接把它整个丢掉：
+   `WARN quickshell.dbus.properties: Error updating properties … via GetAll` +
+   `WARN quickshell.service.sni.item: Failed to load tray item "…-2/StatusNotifierItem"`，
+   随后 `TrayRecovery: re-registered` 也只恢复 FM。根因在 `gemini-gnss-tray`：
+   PyGObject 构造 `a(iiay)` 是**按字节建 Python 对象**，5 个尺寸（16/22/24/32/48）合计约
+   18 KB，A53 上单次要 **0.81 s**；旧 `_sni_prop()` 每次调用都重建整张 14 属性表，
+   `_sni_all()` 对 12 个属性各调一次 → `GetAll` 实测 **12.5 s**（单属性 `busctl` 也 ~1 s）。
+   Plasma 逐属性读且容忍慢，所以 KDE 下没事；Quickshell 一次性 `GetAll` 且超时短。
+   修法（`rootfs/overlay-linux-gemini/usr/local/bin/gemini-gnss-tray`）：
+   - 新增 `PIXMAP_VARIANT_CACHE` + `_pixmap_variant()`，像素和 `GLib.Variant` 一起按
+     `(tint, active)` 缓存；
+   - `_sni_prop()` 改成 if/elif 只构造被问到的那一个属性（不再建整张表）。
+   实测 `_sni_all()`：12.5 s → 首次 1.15 s / 之后 **0.001 s**；重启 tray + dms 后
+   `TrayRecovery` 同时恢复 `gemini-fm` 与 `gemini-gnss`，截图里键盘布局 + `FM` + 十字准星
+   三个图标齐全。
+
+诊断命令（复现/回归都用得上）：
+
+```bash
+E="env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus"
+P=$(pgrep -f "python3 /usr/local/bin/ge" | head -1)
+runuser -u gemini -- $E busctl --user call org.kde.StatusNotifierItem-$P-2 \
+  /StatusNotifierItem org.freedesktop.DBus.Properties GetAll s org.kde.StatusNotifierItem  # 计时
+gtk-update-icon-cache -f -t /usr/share/icons/hicolor; strings /usr/share/icons/hicolor/icon-theme.cache | grep -c gemini
+runuser -u gemini -- journalctl --user -u dms.service -b | grep -E "tray item|GetAll|re-registered"
+```
+
+⚠️ `pkill -f "gemini-tray"` 若同一条 ssh 命令行里也写了这个字面量会**杀掉自己的 ssh**；
+取 PID 用 `pgrep -f "gemini""-tray"` 或 `pgrep -f "python3 /usr/local/bin/ge"`。
+
 - **输入法**：fcitx5 全家桶 + `~/.config/fcitx5/profile`（pinyin 默认，与 KDE 同一份内容）
   + `environment.d/fcitx5.conf`（GTK/GLFW）+ `90-niri.conf`（`QT_IM_MODULE=fcitx`）。
 - **音频**：`gemini-audio-jack`/`gemini-audio-session` 用户单元（overlay）与 KDE 相同。
@@ -90,6 +156,24 @@ niri 自己 kms_swrast，其余应用 panfrost。
   niri 没有 KDE 的 lid 守护，但合盖仍由 `gemini-lid-power`（系统级）处理。
 - **应用**：`firefox`、`kitty`、`foot`、`btop`、`yazi`、`pavucontrol`、`polkit-gnome` 等；
   DMS 自带启动器（Alt+D 或 Ctrl+Alt+D 打开 `dms ipc call spotlight toggle`）。
+
+### 屏幕方向：DMS 的显示设置会多转 90°（2026-12-15 上机定案）
+
+Gemini 的 DSI 面板物理是竖屏，板级 DTS 用 `rotation = <270>` 声明，所以 niri 在
+`output "DSI-1" { transform "normal" }` 下报出的**最终**变换是`90° counter-clockwise`
+（逻辑 2160x1080，正确）。DMS 的显示/缩放设置把 niri 报的**最终**变换当成“用户设置”
+写回 niri IPC（`~/.config/niri/dms/outputs.kdl` 里就写着 `transform "90"`），于是每在
+DMS 里改一次缩放就多转 90°：实测变成 `Transform: 180°`、逻辑 `720x1440`（画面竖起来）。
+
+- 守护：`gemini-niri-display`（overlay）+ 用户单元
+  `gemini-niri-display.service`（`scripts/rootfs/desktops/niri.sh` 写
+  `/etc/systemd/user/` 并链到 `graphical-session.target`，`ExecStart=… loop`）。
+  它只盯 transform：不是 `90° counter-clockwise` 就 `niri msg output DSI-1 transform normal`，
+  **scale/mode/position 不动**，所以在 DMS 里改缩放仍然生效（守护 5 s 内把方向掰回来）。
+- 手工：`gemini-niri-display status|once|loop`；临时改方向用
+  `niri msg output DSI-1 transform normal`（要 `NIRI_SOCKET`）。
+- 实测：模拟 DMS 写 `transform 90`（→ 180°、720x1440），5 s 后守护改回 `90° counter-clockwise`
+  / 1440x720（scale 1.5 保留），日志 `方向不对（180°），改回 transform normal` → `已纠正`。
 
 ## 已知差异（有意为之）
 

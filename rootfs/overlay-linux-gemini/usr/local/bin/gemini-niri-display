@@ -1,0 +1,104 @@
+#!/bin/bash
+# gemini-niri-display —— 守住 niri 的屏幕方向（DMS 显示设置 bug 的补丁）。
+#
+# 背景（2026-12-15 上机定案）：
+#   Gemini 的 DSI 面板物理是竖屏，板级 DTS 用 `rotation = <270>` 声明，niri 因此
+#   在 `output "DSI-1" { transform "normal" }` 下报出的**最终**变换是
+#   `90° counter-clockwise`（逻辑 2160x1080，横屏，正确）。
+#   DMS（dux-shell）的显示/缩放设置会把这个"最终变换"当成用户设置写回 niri IPC
+#   （`~/.config/niri/dms/outputs.kdl` 里是 transform "90"），于是每改一次缩放就
+#   多转 90°：实测变成 `Transform: 180°`、逻辑 720x1440（竖起来/方向错）。
+#
+#   所以这里只盯 transform：只要 DSI-1 的最终变换不是 90°，就 `transform normal`
+#   改回去。scale / mode / position 一律不动 —— 在 DMS 里改缩放仍然生效。
+#
+# 用法：
+#   gemini-niri-display            # 检查一次（默认）
+#   gemini-niri-display once
+#   gemini-niri-display loop       # 常驻（systemd 用户单元用）
+#   gemini-niri-display status     # 只打印当前状态
+#
+# 环境变量：OUTPUT（默认 DSI-1）、WANT（期望文本，默认 "90° counter-clockwise"）、
+#           INTERVAL（loop 间隔秒，默认 5）。
+set -u
+
+OUTPUT=${OUTPUT:-DSI-1}
+WANT=${WANT:-90° counter-clockwise}
+INTERVAL=${INTERVAL:-5}
+LOG_TAG=gemini-niri-display
+
+log() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+
+find_socket() {
+	if [ -n "${NIRI_SOCKET:-}" ] && [ -S "${NIRI_SOCKET}" ]; then
+		printf '%s' "$NIRI_SOCKET"
+		return 0
+	fi
+	local d=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+	local s
+	for s in "$d"/niri.*.sock; do
+		[ -S "$s" ] && { printf '%s' "$s"; return 0; }
+	done
+	# 用 glob+[ -S ] 而不是 ls：没匹配时 zsh/bash 的 nomatch 行为不同
+	return 1
+}
+
+current_transform() {
+	# 只取目标输出下面那一行的 "Transform:"，避免抓到别的输出
+	niri msg outputs 2>/dev/null | awk -v out="($OUTPUT)" '
+		$0 ~ "\\(" out "\\)$" { inside = 1; next }
+		inside && /^Output / { exit }
+		inside && /Transform:/ { sub(/^[[:space:]]*Transform:[[:space:]]*/, ""); print; exit }
+	'
+}
+
+check_once() {
+	local cur
+	cur=$(current_transform)
+	if [ -z "$cur" ]; then
+		log "找不到 $OUTPUT（niri socket 不对？）"
+		return 2
+	fi
+	if [ "$cur" = "$WANT" ]; then
+		return 0
+	fi
+	log "方向不对（$cur），改回 transform normal"
+	niri msg output "$OUTPUT" transform normal >/dev/null 2>&1 || true
+	sleep 1
+	local after
+	after=$(current_transform)
+	if [ "$after" = "$WANT" ]; then
+		log "已纠正（$after）"
+		return 0
+	fi
+	log "纠正后仍是 $after，稍后重试"
+	return 1
+}
+
+main() {
+	local cmd=${1:-once}
+	local sock
+	sock=$(find_socket) || { log "niri socket 不存在（不在 niri 会话里？）"; exit 1; }
+	export NIRI_SOCKET=$sock
+	case "$cmd" in
+	status)
+		log "socket=$sock output=$OUTPUT transform=$(current_transform)"
+		;;
+	once | check)
+		check_once
+		;;
+	loop)
+		log "守方向：output=$OUTPUT 期望=$WANT 每 ${INTERVAL}s"
+		while :; do
+			check_once || true
+			sleep "$INTERVAL"
+		done
+		;;
+	*)
+		echo "用法：$0 [once|status|loop]" >&2
+		exit 2
+		;;
+	esac
+}
+
+main "$@"

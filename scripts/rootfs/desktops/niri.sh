@@ -96,6 +96,30 @@ EOF
 # DMS（quickshell/Qt Quick 场景图）也必须用 panfrost，否则顶栏/锁屏会卡成幻灯片。
 Environment=LIBGL_ALWAYS_SOFTWARE=0
 EOF
+
+	# 方向守护（2026-12-15 上机踩到）：DMS 的显示/缩放设置会把 niri 报出的**最终**
+	# 变换（已经含 DT 面板 rotation 的 90°）当成用户设置写回 niri IPC，于是每在 DMS
+	# 里改一次缩放就多转 90°（实测变成 `Transform: 180°`、逻辑 720x1440，画面竖起）。
+	# gemini-niri-display 只盯 transform：不是 90° 就改回 `transform normal`，
+	# scale/mode/position 一律不动，所以 DMS 里改缩放仍然生效。
+	write_file /etc/systemd/user/gemini-niri-display.service <<'EOF'
+[Unit]
+Description=Gemini：守住 niri 的屏幕方向（DMS 显示设置会多转 90°）
+Documentation=file:/usr/local/bin/gemini-niri-display
+PartOf=graphical-session.target
+After=niri.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gemini-niri-display loop
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+	ln -sfn ../gemini-niri-display.service \
+		"$ROOT/etc/systemd/user/graphical-session.target.wants/gemini-niri-display.service"
 }
 
 desktop_profile() {
@@ -106,7 +130,7 @@ desktop_profile() {
 # orientation in the device tree already accounts for the 90 deg).
 # environment.d/*.conf is normally consumed by the systemd *user manager*,
 # but this session is started straight from the login shell, so those files
-# would never reach the compositor (KWIN_DRM_DEVICES, LIBGL_ALWAYS_SOFTWARE, ...).
+# would never reach the compositor (LIBGL_ALWAYS_SOFTWARE, QT_QPA_PLATFORM, ...).
 # Emulate what systemd does and export them here.
 if [ -d "$HOME/.config/environment.d" ]; then
     set -a
@@ -119,7 +143,16 @@ if [ -z "${WAYLAND_DISPLAY}" ] && [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1
     # 用 niri-session 而不是裸 niri：它负责 import-environment、启动
     # graphical-session.target 并把 niri.service 拉起来 —— dms.service 就挂在
     # graphical-session.target.wants 上。
-    exec niri-session
+    #
+    # 但 niri-session 发现自己在登录 shell 里时会
+    #   exec bash -c "exec -l $SHELL -c 'niri-session -l'"
+    # 重新进入登录 shell，那一步会再读本文件 → 无限递归（2026-12-15 实测：
+    # tty1 上 niri-session 烧 32% CPU 空转、niri.service 永远 inactive）。
+    # 重入时 *_EXECUTION_STRING 里带着 niri-session，据此跳过。
+    case "${ZSH_EXECUTION_STRING}${BASH_EXECUTION_STRING}" in
+        *niri-session*) ;;
+        *) exec niri-session ;;
+    esac
 fi
 PROF
 }
