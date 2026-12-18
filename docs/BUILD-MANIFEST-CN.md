@@ -154,6 +154,7 @@
 - `nextkde/kwinrc`
 - `nextkde/plasma-localerc`
 - `niri/autostart/geoclue-demo-agent.desktop`
+- `niri/dms/settings.json`（默认 `desktopContextMenu: off`，避免全屏交互层在鼠标移动时重绘）
 - `niri/environment.d/90-niri.conf`
 - `niri/environment.d/fcitx5.conf`
 - `niri/environment.d/locale.conf`
@@ -208,7 +209,7 @@
 - `rootfs/desktops/kde.sh`（**KDE 专有**）
 - `rootfs/desktops/nextkde.sh`（**NextKDE 专有**）
 - `rootfs/desktops/niri.sh`（**niri + DMS 专有**：包列表 / zh_CN / `graphical-session.target.wants/dms.service`
-  + `/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf`（软光栅只作用于 niri）/ `.bash_profile` 用 `niri-session`）
+  + `/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf`（niri/DMS 均走 panfrost，renderD128）/ `.bash_profile` 用 `niri-session`）
 - `rootfs/desktops/hyprland.sh`
 - `rootfs/desktops/xfce.sh`
 - `rootfs/desktops/none.sh`

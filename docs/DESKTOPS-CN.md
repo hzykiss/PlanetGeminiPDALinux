@@ -120,14 +120,13 @@ waybar/mako/fuzzel/swaylock/swayidle 换成 **DMS（Dux Modular Shell）**，
 | 输出 | `eDP-1` 1920×1080 | `DSI-1` 1080×2160 + `transform "normal"`（面板自带 rotation 90） |
 | 桌面壳 | DMS（AUR 装） | DMS（ALARM `dux-shell` 原生包，由 `dms.service` 拉起） |
 | 顶栏 / 锁屏 / 通知 / 启动器 / 壁纸取色 | DMS 内置 | 同（`dms ipc call ...`） |
-| GL | Mali-G52 硬件 | niri 自身 `LIBGL_ALWAYS_SOFTWARE=1`（card0 扫描 / card1 只有 renderD128）；
-**DMS 与普通应用走 panfrost**（`/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf`） |
+| GL | Mali-G52 硬件 | **niri 与 DMS 都走 panfrost**：niri 在 `config.kdl` 指定 `render-drm-device /dev/dri/renderD128`，panfrost 渲染、card0 扫描输出（`/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf` 均写 `LIBGL_ALWAYS_SOFTWARE=0`）；排障时才改回 1 走 kms_swrast |
 | 浏览器 | — | `firefox`（与 KDE 镜像同一个包） |
 | 屏共享/截图 portal | `gnome;gtk` | 加装 `xdg-desktop-portal-gnome`（niri 自己实现了 Mutter ScreenCast 接口） |
 
 别把 `LIBGL_ALWAYS_SOFTWARE` 写进 `environment.d`：`niri-session` 会把它广播给
-systemd/D-Bus，让 DMS、portal、Firefox 全部退化成 llvmpipe（原因与修法见
-`docs/NIRI-IMAGE-CN.md` 的「软光栅」一节）。
+systemd/D-Bus，让 DMS、portal、Firefox 全部一起切换渲染路径（说明见
+`docs/NIRI-IMAGE-CN.md` 的「渲染（panfrost）」一节）。
 
 快捷键把 **Alt 作为 niri `mod-key`**（`Mod+…` = Alt+…），同时保留旧的 **Ctrl+Alt+…** 兼容键位
 （Gemini 没有 Super 键，Fn 被 keyd 当符号层）；触摸/键盘/截图/

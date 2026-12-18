@@ -67,25 +67,42 @@ case "${ZSH_EXECUTION_STRING}${BASH_EXECUTION_STRING}" in
 对应实现：`scripts/rootfs/desktops/niri.sh` 的 `desktop_system_units()` 建
 `/etc/systemd/user/graphical-session.target.wants/dms.service` 符号链接。
 
-## 软光栅（LIBGL）的三处设置，别改错
+## 渲染（panfrost）：niri 不再走软光栅（2026-12-18 实测更正）
 
-这台机器只有一个可扫描的 DRM 设备（`/dev/dri/card0`，mediatek-drm），panfrost 只有
-`renderD128`，所以 **niri 自己**必须用 Mesa `kms_swrast`；但 DMS/Qt Quick、portal、
-浏览器必须用 panfrost，否则 2160×1080 上卡成幻灯片。
+这台机器只有 `card0`（mediatek-drm）能扫描输出，panfrost 只有 `renderD128`。
+但 niri 26.04 支持在 `config.kdl` 里指定 render node：
+
+```kdl
+debug {
+    render-drm-device "/dev/dri/renderD128"
+}
+```
+
+niri 会选 panfrost 用 `renderD128` 渲染，再自动配同卡的 primary node，显示仍走
+`card0` 的 DSI-1。日志会有一条 `card1` 不能加载 resource handles 的预期告警
+（`Operation not supported (os error 95)`），随后正常输出 1080x2160@65。
+
+以前认为“niri 自己必须 kms_swrast”，把 `niri.service` 设成
+`LIBGL_ALWAYS_SOFTWARE=1`；实测概览/大面积重绘时 CPU 明显偏高、滑动更容易掉帧。
+现在 niri 和 DMS 都走 panfrost：
 
 | 位置 | 值 | 作用范围 |
 | --- | --- | --- |
-| `/etc/systemd/user/niri.service.d/50-gemini.conf` | `LIBGL_ALWAYS_SOFTWARE=1` | niri 进程本身（`niri.service` 的 Environment） |
-| `/etc/systemd/user/dms.service.d/50-gemini.conf` | `0` | 只覆盖 DMS（保险，DMS 必须 panfrost） |
-| `~/.config/niri/config.kdl` 的 `environment {}` | **不设** | 曾经写过 `1`，会把 niri spawn 的终端/输入法/托盘一起拖成 llvmpipe，已删除 |
-
-`niri.service` 的 `Environment=` 只进 niri 自己的 environ，**不会**传给 spawn 的
-子进程（子进程继承的是登录会话的环境，那里没有 LIBGL 变量）——这正是我们要的：
-niri 自己 kms_swrast，其余应用 panfrost。
+| `/etc/systemd/user/niri.service.d/50-gemini.conf` | `LIBGL_ALWAYS_SOFTWARE=0` | niri 进程本身（`niri.service` 的 Environment） |
+| `/etc/systemd/user/dms.service.d/50-gemini.conf` | `0` | 只覆盖 DMS（保险） |
+| `~/.config/niri/config.kdl` 的 `environment {}` | **不设 LIBGL** | 写进 config 或 environment.d 会把变量传给子进程/整个 user manager |
 
 **不要**写进 `~/.config/environment.d/90-niri.conf`：`niri-session` 会
-`import-environment` + `dbus-update-activation-environment --all`，等于把软光栅灌给
-整个 user manager 和 D-Bus（DMS、portal、Firefox 全部 llvmpipe）。
+`import-environment` + `dbus-update-activation-environment --all`，等于把设置灌给
+整个 user manager 和 D-Bus。排障时临时把 niri 的 drop-in 改回 `1` 即可回到 kms_swrast。
+
+### DMS 桌面右键交互层（移动鼠标时 CPU 偏高）
+
+DMS 在 niri 上开启 `desktopContextMenu` 时会额外映射全屏的 `dms:desktop-input` 层。
+实测鼠标在桌面上移动时，DMS 每秒产生约 46 次 panfrost 渲染、qs 约占 6% 单核；
+关闭后约 1 次/秒、qs <1%。niri 镜像默认在 `~/.config/dms/settings.json` 里写
+`"desktopContextMenu": "off"`。需要桌面右键菜单时可在 DMS 设置里改回 `auto`，
+代价是移动指针时多一份 DMS 重绘。
 
 ## 与 KDE 镜像对齐的桌面能力
 

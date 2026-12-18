@@ -78,17 +78,15 @@ desktop_system_units() {
 	ln -sfn /usr/lib/systemd/user/dms.service \
 		"$ROOT/etc/systemd/user/graphical-session.target.wants/dms.service"
 
-	# niri 自己必须走 kms_swrast（只有一个 DRM 设备，panfrost 只有 renderD128，
-	# 合成器拿不到可扫描的 GL 设备），但 **不能**把这个变量放进 environment.d：
-	# niri-session 会 import-environment + dbus-update-activation-environment --all，
-	# 那会把 LIBGL_ALWAYS_SOFTWARE=1 灌给 systemd user manager，进而让 DMS、portal、
-	# 浏览器全部退化成 llvmpipe（Firefox 播视频会卡死）。
-	# 正确做法：只给 niri.service 一个 Environment=，其余用户单元保持干净。
+	# niri 用 panfrost 渲染（config.kdl 末尾 debug.render-drm-device=/dev/dri/renderD128），
+	# 由 mediatek-drm card0 扫描输出。2026-12-18 实测旧方案 kms_swrast 会在这块
+	# A53/A72 上让概览/大面积重绘 CPU 偏高；niri 26.04 支持指定 render node 后
+	# 不再需要软光栅。两个 drop-in 都显式写 0，且仍不要写进 environment.d：
+	# niri-session 会把它们 import 给整个 user manager。
 	write_file /etc/systemd/user/niri.service.d/50-gemini.conf <<'EOF'
 [Service]
-# 仅 niri 自身（以及它 spawn 的子进程）用 Mesa 软件光栅。
-# DMS 走 dms.service（systemd user manager 启动），见下一条 drop-in。
-Environment=LIBGL_ALWAYS_SOFTWARE=1
+# niri 自身用 panfrost；仅在需要排障时才临时改为 1 走 kms_swrast。
+Environment=LIBGL_ALWAYS_SOFTWARE=0
 EOF
 	write_file /etc/systemd/user/dms.service.d/50-gemini.conf <<'EOF'
 [Service]

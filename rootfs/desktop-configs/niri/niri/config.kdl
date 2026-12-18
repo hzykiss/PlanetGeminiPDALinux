@@ -9,15 +9,17 @@
 //     存档在 git 分支 archive/niri-custom（commit e683183），需要可回滚。
 //   * DMS 会把自己的片段写进 ~/.config/niri/dms/*.kdl 并在下面 include；
 //     镜像里预置了同名空文件，保证 DMS 首次运行前 niri 也能起来。
-//   * 本机硬件的三处非默认：面板转屏、触摸板不要 dwt、niri 自身渲染走软光栅。
+//   * 本机硬件的三处非默认：面板转屏、触摸板不要 dwt、niri 用 panfrost（renderD128）渲染。
 // ============================================================
 
-// 这里刻意 **不设** LIBGL_ALWAYS_SOFTWARE：
-//   * niri 自己必须走 Mesa 软件光栅（kms_swrast），否则起不来 ——
-//     但注入点是 /etc/systemd/user/niri.service.d/50-gemini.conf（只影响 niri 进程本身）；
-//   * 若写在这里，niri 会把它导出给所有 spawn 的子进程（swaybg/fcitx5/终端/
-//     从终端启动的浏览器），全部退化成 llvmpipe；
-//   * DMS 由 dms.service 启动，drop-in 里显式写了 0，永远走 panfrost。
+// 渲染路径（2026-12-18 实测更正）：
+//   * 这台板子只有 card0(mediatek-drm) 可扫描，panfrost 只有 renderD128；但 niri
+//     26.04 的 debug.render-drm-device 可以指定 render node，niri 会自动找同卡
+//     primary node 并用 panfrost 渲染、card0 显示。
+//   * 以前被迫用 LIBGL_ALWAYS_SOFTWARE=1 走 kms_swrast；实测滑动/概览时 CPU 明显
+//     偏高、掉帧。现在 niri.service 的 drop-in 已改为 0，并保留下面的 debug 块。
+//   * 这里仍 **不设** LIBGL_ALWAYS_SOFTWARE：写进 config.kdl / environment.d 会把
+//     变量导出给 niri spawn 的终端/输入法/托盘以及整个 user manager。
 // 想临时在某个程序里强制软光栅就单独 `LIBGL_ALWAYS_SOFTWARE=1 <cmd>`。
 
 input {
@@ -313,4 +315,9 @@ binds {
     Print hotkey-overlay-title=null { screenshot; }
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
+}
+
+// niri 由 panfrost(renderD128) 渲染，输出仍落在 mediatek-drm(card0) 的 DSI-1。
+debug {
+    render-drm-device "/dev/dri/renderD128"
 }
