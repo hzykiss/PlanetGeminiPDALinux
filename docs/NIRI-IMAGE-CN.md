@@ -290,3 +290,26 @@ free -m; gemini-vdec status
   只有 `sleep`、`docker ps` 为空、镜像 mtime 已是本次构建。处置：确认
   `check-image-ownership.sh` 通过 + `make manifest-check-rootfs` 一致后直接
   `kill <pid>`（产物都在，`72-pack-rootfs.sh` 的属主修复已生效）。
+
+## 夜间模式关闭后仍偏暖（2026-12-18 修复）
+
+现象：DMS 打开夜间模式（Night Mode / gamma 调色）后再关掉，UI 显示已关闭、
+`wayland.gamma.getState` 和 DRM 的 `GAMMA_LUT` 属性都变回 `0`，但屏幕依然是暖色。
+
+根因在 MTK DRM 的 gamma 驱动而不是 DMS：`mtk_gamma_set()`（以及同类的
+`mtk_aal_gamma_set()`）在 `state->gamma_lut == NULL` 时直接 `return`，没有关掉
+硬件 gamma 表。关闭夜间模式时 niri 把 CRTC 的 `GAMMA_LUT` blob 清成 0，
+`mtk_gamma_set()` 被调用却什么也不做，AAL/gamma 硬件仍保持上一次的暖色 LUT。
+
+修复（`patches/kernel-7.3.6/0052-drm-mediatek-disable-hardware-gamma-lut-when-property-is-cleared.patch`）：
+LUT 为空时清 `GAMMA_LUT_EN`，并在支持 relay 的平台上置 `GAMMA_RELAY_MODE`
+（AAL 同样处理 `AAL_GAMMA_LUT_EN`/`AAL_RELAY_MODE`），恢复线性输出。
+
+验证用 `/tmp/gamma_lut.py`（DRM atomic `GAMMA_LUT` 属性）：开启夜间模式时属性为非零 blob
+（512 项 LUT，例如中点为 32831/28610/22814），关闭后属性回到 0；刷入修复内核后
+硬件 gamma 表也会真正关闭。DMS 自身无需改动；下次开启夜间模式会重新写 LUT。
+
+2026-12-19 已用修复内核重建 niri 镜像并刷入 B：`7.3.6-gemini #244`
+（`/boot/Image` md5 `7660e8b2e52cd908629908c017c4a3aa`），`dms ipc call night
+enable/disable` 状态切换正常，`niri`/`dms` active，DMS `desktopContextMenu:"off"`
+在新 rootfs 里保留；niri 仍走 panfrost `/dev/dri/renderD128`。
