@@ -15,7 +15,7 @@ SHELL := /bin/bash
         prepare-gemini-release kernel-gemini-release initramfs-gemini-release bootimg-gemini-release \
         initramfs-gemini bootimg-gemini rootfs-gemini arch-x25-spflash lk-gemini lk-vanilla lk-a8 lk-a8-exp37 \
         rootfs-kde rootfs-niri rootfs-hyprland rootfs-xfce rootfs-nextkde \
-        nextkde-bake rootfs-repack arch-x25-spflash-nextkde kali-image \
+        nextkde-bake niri-bake rootfs-repack arch-x25-spflash-nextkde kali-image \
         netconsole netconsole-host status check test spflash clean clean-images distclean
 
 help:
@@ -33,6 +33,7 @@ help:
 	  "rootfs-kde|rootfs-niri|rootfs-hyprland|rootfs-xfce|rootfs-nextkde" "rootfs with that desktop (DESKTOP=...); 默认增量（基线一致时 6 分钟），FULL=1 全量" \
 	  "rootfs-repack" "re-pack the existing rootfs tree into gemini-rootfs.img（不再默认压 tar）" \
 	  "nextkde-bake" "cross-compile NextKDE into out-gemini/rootfs" \
+	  "niri-bake"   "cross-compile patched niri into out-gemini/rootfs and repack" \
 	  "image"     "assemble boot.img, rootfs image, SD card image and checksums" \
 	  "all"       "everything above" \
 	  "status"    "show versions, source revisions and built artifacts" \
@@ -157,6 +158,12 @@ rootfs-nextkde:
 # 把 NextKDE 交叉编译进已有的 nextkde rootfs 并重打镜像（约 5–10 分钟）
 nextkde-bake:
 	@$(GEMINI_ARCH_ENV) bash scripts/61-nextkde-bake.sh
+
+# 把带本地优化的 niri 交叉编译进已有 rootfs 并重打镜像（rootfs-niri 会自动调用 bake；
+# 这个入口用于改 patches/niri 后手工重编；无补丁变化时只复用缓存，约 1–2 分钟 pack）
+niri-bake:
+	@$(GEMINI_ARCH_ENV) bash scripts/61-niri-bake.sh
+	@$(GEMINI_ARCH_ENV) bash scripts/71-repack-rootfs.sh
 
 # 核对构建清单（docs/BUILD-MANIFEST-CN.md）与仓库/镜像是否一致
 # 加脚本、加单元、加补丁、加软件后先更新清单再跑这个。

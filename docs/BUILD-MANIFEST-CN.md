@@ -215,6 +215,13 @@
 - `rootfs/desktops/none.sh`
 - `rootfs/desktops/common.sh`（多桌面共用片段）
 - `61-nextkde-bake.sh`
+- `61-niri-bake.sh`（niri 26.04 本地优化补丁的宿主交叉编译：clone/fetch 固定 `v26.04` →
+  应用 `patches/niri/*.patch` → 用 out-gemini/rootfs 作为 sysroot 编译 → strip/缓存 →
+  覆盖 `$ROOT/usr/bin/niri`；`scripts/60-rootfs.sh` 在 `DESKTOP=niri` 容器完成后、打包前自动调用；
+  `NIRI_SRC`/`NIRI_REF`/`NIRI_TARGET_DIR`/`NIRI_FORCE` 可覆盖；`make niri-bake` 可手动重编 + repack）
+- `patches/niri/0001-optimize-pointer-motion-hot-paths.patch`（2026-12-19，niri/DMS 指针移动热路径：
+  ext_workspace 空实例早退、pointer_contents 避免重复 hit-test、CursorManager last-name 缓存；
+  配套 `patches/niri/README.md`）
 - `64-build-kali-image.sh`
 - `65-kali-packages.sh`
 - `66-touchpad-emulator.sh`
@@ -498,6 +505,7 @@ cbuild gemini-lid-watch tools/device/gemini-lid-watch.c
 cbuild gemini-gnss-nmea tools/device/gemini-gnss-nmea.c
 cbuild gemini-scale-guard tools/device/gemini-scale-guard.c
 cmd gemini-vdec
+patch niri/0001-optimize-pointer-motion-hot-paths.patch
 cmd gemini-niri-display
 cmd gemini-wifi-start
 cmd gemini-fstrim

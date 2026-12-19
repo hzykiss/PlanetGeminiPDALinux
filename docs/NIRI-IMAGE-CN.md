@@ -104,6 +104,49 @@ DMS 在 niri 上开启 `desktopContextMenu` 时会额外映射全屏的 `dms:des
 `"desktopContextMenu": "off"`。需要桌面右键菜单时可在 DMS 设置里改回 `auto`，
 代价是移动指针时多一份 DMS 重绘。
 
+## 指针移动/启动优化（2026-12-19 固化）
+
+这三项都由构建流程带入镜像，设备侧不需要手工改：
+
+1. **niri 本地补丁**（`patches/niri/0001-optimize-pointer-motion-hot-paths.patch`，上游固定 tag
+   `v26.04` / `8ed0da44`）：
+   - `ext_workspace` 无客户端时不再每帧构建/遍历 HashMap；manager 销毁后清缓存，下一次
+     bind 后的 refresh 正常重建。DMS 实际走 niri IPC，不使用该协议；
+   - 指针移动已算过 `contents_under` 时，`pointer_contents_fresh` 让紧随其后的
+     `refresh_pointer_contents()` 不重复做一次全屏 surface hit-test（其他会改变场景/重绘的
+     入口清掉标记）；
+   - `CursorManager` 缓存最近一次 `(CursorIcon, scale, XCursor)`，避免每帧/动画检查反复查
+     `RefCell<HashMap>`，reload 主题时清空。
+   注意：`on_pointer_motion` 末尾的 `queue_redraw_all()`（上游）仍是必要的光标位置更新，
+   DMS/客户端 frame callback 仍会触发；这项只削掉重复查找/构建，不改变渲染后端。
+2. **DMS 启动**（`scripts/rootfs/desktops/niri.sh` 生成的
+   `/etc/systemd/user/dms.service.d/50-gemini.conf`）：`DMS_DISABLE_HOT_RELOAD=1`（镜像的
+   48 MB 运行时 shell 目录是只读拷贝，不需要 Quickshell watchFiles）、`DMS_DISABLE_CAVA=1`
+   （cava 未安装）、`DMS_DISABLE_POLKIT=1`（niri 已 spawn polkit-gnome，DMS 自带的
+   PolkitService 再注册只会冲突）。**不关** `matugen`：Dynamic/Material You 取色依赖它；
+   也不关默认音乐/天气控件。重启时间实测约 15 s（其中 Quickshell 首个日志约 10 s、
+   QML 初始化约 5 s），旧设置的 30–40 s 是 DMS 与 niri/主题/热重载叠加的结果。
+3. **开机 boost**（`rootfs/overlay-linux-gemini/usr/local/bin/gemini-boot-boost`）：现在除
+   `plasmashell` 外也识别 niri 会话语义下的 `dms` 和 `qs`，不绑 `niri` 本体（避免 swaybg/
+   fcitx5/托盘等子进程继承 A72 绑核）；A72 上线后把桌面壳暂时绑 CPU 8,9 并提一点优先级，
+   收尾恢复 CPU online/nice/ionice 再 `gemini-cpufreq apply`。提前收尾：plasmashell 跑满
+   25 s 或 `qs` 跑满 12 s（`PLASMA_READY_SECS`/`NIRI_READY_SECS` 可调），最长仍受
+   `BOOST_SECS`/`--seconds` 限制。
+
+构建侧：`scripts/61-niri-bake.sh` 在**宿主**用 rustup aarch64 target + rootfs sysroot 交叉编译
+niri（不在 qemu 里从源码编），reset 到 `NIRI_REF` 后套 `patches/niri/*.patch`，默认 strip
+（137 MB → 约 23 MB）并安装到 rootfs 的 `/usr/bin/niri`；装完自动跑一次
+`gemini-image-patches --root`（快捷键总览标题“快捷键帮助”）。脚本按补丁/提交/脚本哈希
+缓存二进制在 `out-gemini/cache/niri-build/`，源码在 `out-gemini/cache/niri-src/`，cargo 增量
+目标在 `out-gemini/cache/niri-target/`（`NIRI_FORCE=1` 可强制重编；`NIRI_STRIP=0` 可保留
+调试符号）。`scripts/60-rootfs.sh` 在 `DESKTOP=niri` 的 rootfs 容器完成后、打包前会自动
+调用；改完补丁后可 `make niri-bake` 手工重编 + repack。
+
+实测（B 机 2026-12-19，60 Hz 合成指针移动 240 次）：带符号基线约 444.5M cycles，优化版约
+366.2M cycles（不同次采样有波动，约 −18%）；`ext_workspace::refresh`、重复
+`contents_under` 从热点消失，优化版 perf 仍看到 DRM atomic/Panfrost、内存分配和
+`PointerHandle::motion`。真实触摸滑动手感仍需按上面的验收步骤复验。
+
 ## 与 KDE 镜像对齐的桌面能力
 
 - **触摸**：绝对模式由合成器处理（面板 `rotation` + niri）；相对/触摸板模式由
@@ -211,10 +254,13 @@ DMS 里改一次缩放就多转 90°：实测变成 `Transform: 180°`、逻辑 
 
 ```bash
 make rootfs-niri            # 首次是全量（约 20-30 min）；之后 REUSE=1 约 6-10 min
+make niri-bake              # 改 patches/niri 后手工重编 niri 并 repack（复用 cargo 缓存）
 ```
 
-首次还需要 `patches/`、`vendor-blobs/`（FM/GNSS/SPM 固件）和 `~/.pi/agent/.secrets/pi/`
-（pi API key）；缺 vendor blob 时只告警。构建完：
+`rootfs-niri` 结束前会自动运行 `scripts/61-niri-bake.sh`（`SKIP_NIRI_BAKE=1` 可调试跳过）；
+首次编译 niri 全部依赖在宿主交叉编译约 8–12 分钟（视机器负载；本次实测 11 分钟），
+之后同哈希只安装缓存（约 0–2 秒），改补丁会触发 cargo 增量重编。首次还需要 `patches/`、`vendor-blobs/`（FM/GNSS/SPM 固件）和
+`~/.pi/agent/.secrets/pi/`（pi API key）；缺 vendor blob 时只告警。构建完：
 
 ```bash
 ls -l out-gemini/gemini-rootfs-niri.img
@@ -256,8 +302,10 @@ free -m; gemini-vdec status
 
 ## 已知注意点
 
-- **DMS 首帧较慢**（Quickshell 场景图 + 字体，约 30-40 s）；`swaybg` 先铺壁纸，
-  `gemini-boot-boost` 会在开机阶段钉高频 25 s 帮它。
+- **DMS 首帧/启动**：已用 `DMS_DISABLE_HOT_RELOAD/CAVA/POLKIT=1` 把冷启动压到约 15 s
+  （见「指针移动/启动优化」）；Quickshell 首次 QML 初始化仍占约 10+5 s，`swaybg` 先铺
+  壁纸，`gemini-boot-boost` 会在开机阶段钉高频（niri 下 `qs` 满 12 s 或上限 100 s）帮它；
+  如果换回 DMS 默认设置或开了桌面右键交互层，指针移动时 CPU 会回升。
 - **DMS 会写 `~/.config/niri/dms/*.kdl`**；镜像里预置了同名空文件，保证首次启动前
   `config.kdl` 的 `include` 能解析。**不要 include `dms/input.kdl`**（它默认带 dwt，
   会禁掉虚拟触摸板）。

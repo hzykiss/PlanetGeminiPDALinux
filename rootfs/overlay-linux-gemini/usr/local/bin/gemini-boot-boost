@@ -1,17 +1,26 @@
 #!/bin/bash
-# gemini-boot-boost -- 开机早期把三个 CPU 簇都钉到 performance，等底栏画出来再交回去
+# gemini-boot-boost -- 开机早期把三个 CPU 簇都钉到 performance，等桌面壳画出来再交回去
 #
 # 为什么：0-46 s 只有 A53（小簇 1.5 GHz / 大簇 2.0 GHz），A72 要等 gemini-a72-online
-# 提交 PSCI CPU_ON 才上线；而 schedutil 空载时会把簇压到 338-800 MHz，KWin 初始化 +
-# plasmashell 加载面板（26 个 plasmoid，全是单核 QML 求值/dlopen）正好落在这段时间。
-# 实测（A 机，plasmashell 重启、同一套面板配置）：壁纸->底栏 schedutil 8.4 s、
-# performance 5.5 s；整机开机实测壁纸从 42.2 s 提前到 38.5 s。
+# 提交 PSCI CPU_ON 才上线；而 schedutil 空载时会把簇压到 338-800 MHz，KWin/DMS 初始化 +
+# 面板加载（QML 求值/dlopen）正好落在这段时间。实测（A 机，plasmashell 重启、同一套面板
+# 配置）：壁纸->底栏 schedutil 8.4 s、performance 5.5 s；整机开机实测壁纸从 42.2 s 提前
+# 到 38.5 s。
 #
-# 用法：gemini-boot-boost [--seconds N] [--force]（--force 忽略"plasmashell 已跑 25 s"，手动测试用）（默认最长 100 s，由 gemini-boot-boost.service 调用）
+# 用法：gemini-boot-boost [--seconds N] [--force]
+#   --force 忽略“桌面壳已跑够久”的提前收尾，手动测试用。
+#   默认最长 100 s，由 gemini-boot-boost.service 调用。
 #   * 每秒重扫 /sys/devices/system/cpu/cpufreq/policy*，晚出现的簇（A72 ~46 s）也会被钉住；
-#   * 收尾条件：plasmashell 已运行 25 s（底栏通常已画出）或到达 --seconds 上限；
-#   * 结束时 /usr/local/bin/gemini-cpufreq apply，回到 state.conf 里配置的 cpu 模式；
+#   * 目标桌面壳：KDE 的 plasmashell；niri/DMS 的 dms 与 Quickshell（qs）。
+#     不给 niri 本体绑核：niri 会 spawn swaybg/fcitx5/托盘等常驻子进程，绑核会被继承。
+#     dms/qs 的绑核、nice、ionice 在收尾时恢复，避免之后从 DMS 启动的应用继承 8,9/-5；
+#     plasmashell 习惯保持绑 8,9/-5（它不 spawn 桌面应用）。
+#   * 收尾条件：plasmashell 已运行 25 s，或 DMS 的 qs 已运行 12 s（面板通常已画出）；
+#     到达 --seconds 上限也会收尾；
+#   * 结束时恢复 DMS/qs 的 CPU 亲和性并 /usr/local/bin/gemini-cpufreq apply，回到 state.conf
+#     里配置的 cpu 模式；
 #   * touch /etc/gemini/no-boot-boost 可整体关闭。
+#   * /etc/gemini/boot-boost.conf 可设 BOOST_SECS、PLASMA_READY_SECS、NIRI_READY_SECS。
 # 循环里只用 bash 内建 + /proc 读取，不再每秒 fork 一堆 cut/pgrep（第一版实测自己
 # 41 s 内吃掉 5.7 s CPU）。
 set -u
@@ -22,7 +31,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--seconds) MAX="${2:-100}"; shift 2 ;;
 	--force) FORCE=1; shift ;;
-	-h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+	-h | --help) sed -n '2,29p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -30,6 +39,8 @@ done
 # shellcheck disable=SC1091
 [ -r /etc/gemini/boot-boost.conf ] && . /etc/gemini/boot-boost.conf
 MAX=${BOOST_SECS:-$MAX}
+PLASMA_READY_SECS=${PLASMA_READY_SECS:-25}
+NIRI_READY_SECS=${NIRI_READY_SECS:-12}
 HZ=$(( $(getconf CLK_TCK 2>/dev/null || echo 100) ))
 
 up() { local u _; read -r u _ </proc/uptime; echo "${u%.*}"; }
@@ -45,37 +56,44 @@ pin_perf() {
 	done
 }
 
-# plasmashell 的 pid（没有就返回 1）
-shell_pid() {
-	local d c
+# 找指定 comm 的 pid（只返回第一个）
+pid_by_comm() {
+	local want=$1 d c
 	for d in /proc/[0-9]*; do
 		read -r c 2>/dev/null <"$d/comm" || continue
-		[ "$c" = plasmashell ] || continue
-		printf '%s' "${d#/proc/}"; return 0
+		[ "$c" = "$want" ] || continue
+		printf '%s' "${d#/proc/}"
+		return 0
 	done
 	return 1
 }
 
-# 面板那 5-6 s 是单核 QML 求值，落在 A53 上（1.5 GHz）还是 A72（2.6 GHz）差一倍。
-# 开机时 schedutil 常把它留在小核，这里显式挪到大核（A72 上线之后）并提一点优先级，
-# 结束后不还原——它本来就是桌面进程，-5 的 nice 没有副作用。
-assist_shell() {
-	local pid cpus
-	pid=$(shell_pid) || return 0
-	[ -w "/proc/$pid/stat" ] || return 0
-	cpus=""
-	[ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null || echo 0)" = 1 ] && cpus="8,9"
-	if [ -n "$cpus" ] && command -v taskset >/dev/null 2>&1; then
-		if taskset -cp "$cpus" "$pid" >/dev/null 2>&1; then
-			logger -t gemini-boot-boost "plasmashell($pid) 绑到 CPU $cpus" || true
-		fi
-	fi
-	renice -n -5 -p "$pid" >/dev/null 2>&1 && logger -t gemini-boot-boost "plasmashell($pid) nice -5" || true
-	ionice -c 2 -n 0 -p "$pid" >/dev/null 2>&1 || true
-	printf '%s' "$pid"
+# 进程已经运行了多少秒
+pid_age() {
+	local pid=$1 f st
+	read -r -a f 2>/dev/null <"/proc/$pid/stat" || return 1
+	st=${f[21]:-}
+	[ -n "$st" ] || return 1
+	echo $(( $(up) - st / HZ ))
 }
 
-# plasmashell 到目前为止吃掉多少 CPU 秒（utime+stime，单位 tick）
+# 桌面壳是否已经跑够久（按桌面类型）
+desktop_ready() {
+	local pid age
+	if pid=$(pid_by_comm plasmashell); then
+		age=$(pid_age "$pid") || return 1
+		[ "$age" -ge "$PLASMA_READY_SECS" ]
+		return
+	fi
+	if pid=$(pid_by_comm qs); then
+		age=$(pid_age "$pid") || return 1
+		[ "$age" -ge "$NIRI_READY_SECS" ]
+		return
+	fi
+	return 1
+}
+
+# 桌面壳到目前为止吃掉多少 CPU 秒（utime+stime，单位 tick）
 shell_cpu() {
 	local pid=$1 f
 	read -r -a f 2>/dev/null <"/proc/$pid/stat" || return 0
@@ -83,35 +101,79 @@ shell_cpu() {
 	echo $(( (f[13] + f[14]) / HZ ))
 }
 
-# 打印 plasmashell 已经运行了多少秒；没有就返回 1
-shell_age() {
-	local d c pid="" st
+assisted_pids=" "
+pinned_pids=" "
+
+# 把桌面壳进程挪到 A72 并提高一点优先级；A72 还没上线就每秒重试绑核。
+assist_shells() {
+	local d c pid f st
+	local cpus=""
+	if [ "$(cat /sys/devices/system/cpu/cpu8/online 2>/dev/null || echo 0)" = 1 ]; then
+		cpus="8,9"
+	fi
 	for d in /proc/[0-9]*; do
 		read -r c 2>/dev/null <"$d/comm" || continue
-		[ "$c" = plasmashell ] || continue
+		case "$c" in
+		plasmashell | dms | qs) ;;
+		*) continue ;;
+		esac
 		pid=${d#/proc/}
-		break
+		[ -w "/proc/$pid/stat" ] || continue
+
+		# nice/ionice 每个进程只设一次（子进程继承后也能减少重复；新 pid 仍会补上）
+		case "$assisted_pids" in
+		*" $pid:$c "*) ;;
+		*)
+			assisted_pids="$assisted_pids$pid:$c "
+			renice -n -5 -p "$pid" >/dev/null 2>&1 && logger -t gemini-boot-boost "$c($pid) nice -5" || true
+			ionice -c 2 -n 0 -p "$pid" >/dev/null 2>&1 || true
+			;;
+		esac
+
+		# 绑核在 cpu8 上线后做；成功一次就记下来，收尾时再按需恢复
+		[ -n "$cpus" ] || continue
+		case "$pinned_pids" in
+		*" $pid:$c "*) continue ;;
+		esac
+		if taskset -cp "$cpus" "$pid" >/dev/null 2>&1; then
+			pinned_pids="$pinned_pids$pid:$c "
+			logger -t gemini-boot-boost "$c($pid) 绑到 CPU $cpus" || true
+		fi
 	done
-	[ -n "$pid" ] || return 1
-	local f
-	read -r -a f 2>/dev/null <"/proc/$pid/stat" || return 1
-	st=${f[21]:-}
-	[ -n "$st" ] || return 1
-	echo $(( $(up) - st / HZ ))
+}
+
+# DMS/qs 的绑核和 -5 nice/ionice 只在启动阶段用，避免之后 DMS 拉起的 GUI/终端继承；
+# plasmashell 保持旧行为（它本身不 spawn 桌面应用）。
+restore_dms_state() {
+	local pid c all
+	all=$(cat /sys/devices/system/cpu/online 2>/dev/null || echo 0-9)
+	for item in $assisted_pids; do
+		pid=${item%%:*}
+		c=${item#*:}
+		[ "$c" = plasmashell ] && continue
+		[ -d "/proc/$pid" ] || continue
+		taskset -pc "$all" "$pid" >/dev/null 2>&1 || true
+		renice -n 0 -p "$pid" >/dev/null 2>&1 || true
+		ionice -c 0 -p "$pid" >/dev/null 2>&1 || true
+		logger -t gemini-boot-boost "恢复 $c($pid) 到 CPU $all / nice 0 / ionice 默认" || true
+	done
 }
 
 start=$(up)
 end=$((start + MAX))
-shell=""
 while [ "$(up)" -lt "$end" ]; do
 	pin_perf
-	if [ -z "$shell" ]; then shell=$(assist_shell); fi
-	[ "$FORCE" = 1 ] || { age=$(shell_age) && [ "$age" -ge 25 ] && break; }
+	assist_shells
+	if [ "$FORCE" != 1 ] && desktop_ready; then break; fi
 	sleep 1
 done
 
+restore_dms_state
 /usr/local/bin/gemini-cpufreq apply >/dev/null 2>&1 || true
 govs=$(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor 2>/dev/null | tr '\n' ' ')
 extra=""
-[ -n "$shell" ] && extra=", plasmashell 启动 CPU=$(shell_cpu "$shell")s"
+for c in plasmashell dms qs; do
+	pid=$(pid_by_comm "$c") || continue
+	extra="$extra, $c 启动 CPU=$(shell_cpu "$pid")s"
+done
 logger -t gemini-boot-boost "boost window closed after $(( $(up) - start ))s, governors now: $govs$extra" || true

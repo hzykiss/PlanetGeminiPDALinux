@@ -337,6 +337,19 @@ elif [ "${HOST_INSTALL_PI:-1}" = 1 ]; then
 	log "pi 已在树里（增量构建的基线自带），跳过宿主 npm"
 fi
 
+# niri/DMS 镜像带本地优化补丁：niri 不在 qemu 里从源码编，而是容器结束后在宿主
+# 交叉编译并覆盖 /usr/bin/niri，必须赶在 pack 之前；脚本按补丁/提交哈希缓存二进制，
+# 重复构建只做安装（约 0.1 s）。SKIP_NIRI_BAKE=1 是调试/应急开关。
+if [ "${DESKTOP:-none}" = niri ] && [ "${SKIP_NIRI_BAKE:-0}" != 1 ]; then
+	stage "niri 优化版（宿主交叉编译，装进 rootfs）"
+	beat_start "niri 交叉编译" 'echo "$(du -sh "$OUT_DIR/cache/niri-target" 2>/dev/null | cut -f1)"'
+	if ! OUT_DIR="$OUT_DIR" ROOT="$ROOTFS_DIR" bash "$PWD/scripts/61-niri-bake.sh"; then
+		beat_stop
+		die "niri 交叉编译/安装失败"
+	fi
+	beat_stop
+fi
+
 # 打包（mke2fs + tar.zst）默认在原生 x86_64 容器里做：同样一棵树，qemu 里 371 s，
 # 宿主原生 ~70 s。ROOTFS_PACK=container 时容器内已经打好了，这里跳过。
 if [ "${ROOTFS_PACK:-host}" != container ]; then

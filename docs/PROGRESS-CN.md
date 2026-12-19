@@ -6095,3 +6095,31 @@ SHA256SUMS / README-BOOT.txt（刷机命令、分区对应、自恢复说明、�
   `patches/kernel-7.3.6/0050-wifi-mt6797-hif-ap-dma-for-bulk-cmd53-reads.patch`；
   `patches/config/gemini-arch-linux-gemini.fragment` 加 `CONFIG_DMADEVICES=y` +
   `CONFIG_MTK_HIF_DMA=m`，`patches/dts/...` 加 `dmas`/`hif_dma okay`。
+
+## 2026-12-19：niri/DMS 指针移动与启动优化 + 构建固化
+
+用户要求把三项优化全部做完、固化到构建流程并提交仓库。
+
+- **niri 本地补丁** `patches/niri/0001-optimize-pointer-motion-hot-paths.patch`（上游 v26.04）：
+  `ext_workspace` 无 manager 时跳过每帧 refresh 并清 Map；pointer motion 已算 `contents_under`
+  后，用 `pointer_contents_fresh` 让紧随其后的 `refresh_pointer_contents()` 不重复 hit-test；
+  `CursorManager` 缓存最近命名光标。配套 `patches/niri/README.md`。
+- **DMS 启动**：`scripts/rootfs/desktops/niri.sh` 的 `dms.service.d/50-gemini.conf` 加
+  `DMS_DISABLE_HOT_RELOAD=1`、`DMS_DISABLE_CAVA=1`、`DMS_DISABLE_POLKIT=1`（不关 matugen；
+  niri 已 spawn polkit-gnome，再开 DMS 内置 agent 会冲突）。B 上冷启动约 15 s，日志无
+  polkit 重复注册错误。
+- **boot-boost**：`gemini-boot-boost` 识别 niri 会话的 `dms`/`qs`（不绑 niri 本体），
+  A72 上线后临时绑 8,9 + nice/ionice，DMS 就绪后提前收尾并恢复 CPU/nice/ionice；保留
+  `--seconds/--force/no-boost` 与 plasmashell 旧行为。
+- **构建固化**：新增 `scripts/61-niri-bake.sh`（宿主用 rustup aarch64 target + rootfs sysroot
+  交叉编译，按补丁/提交/脚本哈希缓存，strip 后安装并自动重打 `gemini-image-patches` 标题），
+  `scripts/60-rootfs.sh` 在 `DESKTOP=niri` 打包前自动调用，`make niri-bake` 可手动重编+repack；
+  `tools/check-manifest.sh` 支持并检查 `patches/niri/`，已登记 `docs/BUILD-MANIFEST-CN.md`。
+- **实测**：B 上 60 Hz 合成指针移动 240 次，带符号基线约 444.5M cycles、优化版约 366.2M
+  cycles（不同次采样有波动，约 −18%，真实触摸仍需复验）；`ext_workspace::refresh` 与重复
+  `contents_under` 已退出热点。B 此前已实机跑过优化版 niri + DMS flags + 新 boot-boost；
+  A 仍离线。
+- **镜像**：`REUSE=1 ROOTFS_REUSE_FORCE=1 make rootfs-niri` 成功，生成
+  `out-gemini/gemini-rootfs-niri.img`（6.0 GiB，md5 `00d47533724bb60956a4f9634f8c79be`），
+  镜像内 `/usr/bin/niri` 23,349,664 B、DMS flags 与中文快捷键标题均通过 manifest-check-rootfs；
+  本镜像尚未 SPFT 刷机。

@@ -67,7 +67,10 @@ for u in "${UNITS[@]}"; do
 	[ -f "$OVERLAY/etc/systemd/system/$u" ] || { err "单元缺失: $u"; missing=1; }
 done
 for p in "${PATCHES[@]}"; do
-	[ -f "patches/kernel/$p" ] || { err "补丁缺失: $p"; missing=1; }
+	case "$p" in
+		*/*) [ -f "patches/$p" ] || { err "补丁缺失: $p"; missing=1; } ;;
+		*)   [ -f "patches/kernel/$p" ] || { err "补丁缺失: $p"; missing=1; } ;;
+	esac
 done
 for c in "${CFGS[@]}"; do
 	[ -f "$OVERLAY/$c" ] || { err "配置缺失: $c"; missing=1; }
@@ -93,6 +96,10 @@ while read -r f; do
 	base=$(basename "$f")
 	printf '%s\n' "${PATCHES[@]}" | grep -qx -- "$base" || { err "未登记的补丁: $base"; unregistered=1; }
 done < <(find patches/kernel -maxdepth 1 -name '*.patch' -type f | sort)
+while read -r f; do
+	rel=${f#patches/}
+	printf '%s\n' "${PATCHES[@]}" | grep -qx -- "$rel" || { err "未登记的非内核补丁: $rel"; unregistered=1; }
+done < <(find patches/niri -maxdepth 1 -name '*.patch' -type f 2>/dev/null | sort)
 # overlay 里的 drop-in 和 D-Bus 服务覆盖最容易"加了却没人发现"（2026-11-07 就有一次
 # 因为宿主机上 .d 目录不存在而根本没生成），所以这两类也强制登记。
 while read -r f; do

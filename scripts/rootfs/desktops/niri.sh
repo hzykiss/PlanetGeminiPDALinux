@@ -93,6 +93,14 @@ EOF
 # 保险：即使有人把 LIBGL_ALWAYS_SOFTWARE 写进了 environment.d，
 # DMS（quickshell/Qt Quick 场景图）也必须用 panfrost，否则顶栏/锁屏会卡成幻灯片。
 Environment=LIBGL_ALWAYS_SOFTWARE=0
+# 启动/常驻优化（2026-12-19 实测）：
+#   * 生产镜像不需要 Quickshell 监视 48 MB 的运行时 QML 目录热重载；
+#   * cava 未安装，跳过每次启动的 which cava；
+#   * polkit-gnome 已在 niri config.kdl 的 spawn-at-startup 注册成认证代理，
+#     DMS 内置 PolkitService 再注册只会报 "An authentication agent already exists"。
+Environment=DMS_DISABLE_HOT_RELOAD=1
+Environment=DMS_DISABLE_CAVA=1
+Environment=DMS_DISABLE_POLKIT=1
 EOF
 
 	# 方向守护（2026-12-15 上机踩到）：DMS 的显示/缩放设置会把 niri 报出的**最终**

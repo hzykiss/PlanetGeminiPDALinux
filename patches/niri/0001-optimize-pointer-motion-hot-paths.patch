@@ -1,0 +1,245 @@
+diff --git a/src/cursor.rs b/src/cursor.rs
+index a856de9..b5df38d 100644
+--- a/src/cursor.rs
++++ b/src/cursor.rs
+@@ -25,6 +25,7 @@ pub struct CursorManager {
+     size: u8,
+     current_cursor: CursorImageStatus,
+     named_cursor_cache: RefCell<XCursorCache>,
++    last_named_cursor: RefCell<Option<(CursorIcon, i32, Rc<XCursor>)>>,
+ }
+ 
+ impl CursorManager {
+@@ -38,6 +39,7 @@ impl CursorManager {
+             size,
+             current_cursor: CursorImageStatus::default_named(),
+             named_cursor_cache: Default::default(),
++            last_named_cursor: Default::default(),
+         }
+     }
+ 
+@@ -47,6 +49,7 @@ impl CursorManager {
+         self.theme = CursorTheme::load(theme);
+         self.size = size;
+         self.named_cursor_cache.get_mut().clear();
++        *self.last_named_cursor.get_mut() = None;
+     }
+ 
+     /// Checks if the cursor WlSurface is alive, and if not, cleans it up.
+@@ -60,10 +63,10 @@ impl CursorManager {
+ 
+     /// Get the current rendering cursor.
+     pub fn get_render_cursor(&self, scale: i32) -> RenderCursor {
+-        match self.current_cursor.clone() {
++        match &self.current_cursor {
+             CursorImageStatus::Hidden => RenderCursor::Hidden,
+             CursorImageStatus::Surface(surface) => {
+-                let hotspot = with_states(&surface, |states| {
++                let hotspot = with_states(surface, |states| {
+                     states
+                         .data_map
+                         .get::<CursorImageSurfaceData>()
+@@ -73,34 +76,56 @@ impl CursorManager {
+                         .hotspot
+                 });
+ 
+-                RenderCursor::Surface { hotspot, surface }
++                RenderCursor::Surface {
++                    hotspot,
++                    surface: surface.clone(),
++                }
+             }
+-            CursorImageStatus::Named(icon) => self.get_render_cursor_named(icon, scale),
++            CursorImageStatus::Named(icon) => self.get_render_cursor_named(*icon, scale),
+         }
+     }
+ 
+     fn get_render_cursor_named(&self, icon: CursorIcon, scale: i32) -> RenderCursor {
+-        self.get_cursor_with_name(icon, scale)
+-            .map(|cursor| RenderCursor::Named {
+-                icon,
+-                scale,
+-                cursor,
+-            })
+-            .unwrap_or_else(|| RenderCursor::Named {
+-                icon: Default::default(),
+-                scale,
+-                cursor: self.get_default_cursor(scale),
+-            })
++        let mut last = self.last_named_cursor.borrow_mut();
++        if let Some((last_icon, last_scale, cursor)) = &*last {
++            if *last_icon == icon && *last_scale == scale {
++                return RenderCursor::Named {
++                    icon,
++                    scale,
++                    cursor: cursor.clone(),
++                };
++            }
++        }
++
++        let cursor = self
++            .get_cursor_with_name(icon, scale)
++            .unwrap_or_else(|| self.get_default_cursor(scale));
++        *last = Some((icon, scale, cursor.clone()));
++
++        RenderCursor::Named {
++            icon,
++            scale,
++            cursor,
++        }
+     }
+ 
+     pub fn is_current_cursor_animated(&self, scale: i32) -> bool {
+         match &self.current_cursor {
+             CursorImageStatus::Hidden => false,
+             CursorImageStatus::Surface(_) => false,
+-            CursorImageStatus::Named(icon) => self
+-                .get_cursor_with_name(*icon, scale)
+-                .unwrap_or_else(|| self.get_default_cursor(scale))
+-                .is_animated_cursor(),
++            CursorImageStatus::Named(icon) => {
++                {
++                    let last = self.last_named_cursor.borrow();
++                    if let Some((last_icon, last_scale, cursor)) = &*last {
++                        if *last_icon == *icon && *last_scale == scale {
++                            return cursor.is_animated_cursor();
++                        }
++                    }
++                }
++                self.get_cursor_with_name(*icon, scale)
++                    .unwrap_or_else(|| self.get_default_cursor(scale))
++                    .is_animated_cursor()
++            }
+         }
+     }
+ 
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index f1ad493..38f6144 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -2633,6 +2633,7 @@ impl State {
+         // Redraw to update the cursor position.
+         // FIXME: redraw only outputs overlapping the cursor.
+         self.niri.queue_redraw_all();
++        self.niri.pointer_contents_fresh = true;
+     }
+ 
+     fn on_pointer_motion_absolute<I: InputBackend>(
+@@ -2731,6 +2732,7 @@ impl State {
+         // Redraw to update the cursor position.
+         // FIXME: redraw only outputs overlapping the cursor.
+         self.niri.queue_redraw_all();
++        self.niri.pointer_contents_fresh = true;
+     }
+ 
+     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+diff --git a/src/niri.rs b/src/niri.rs
+index ec40e01..2b91f76 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -355,6 +355,9 @@ pub struct Niri {
+     /// taking grabs into account is expected, because we pass the information to pointer.motion()
+     /// which passes it down through grabs, which decide what to do with it as they see fit.
+     pub pointer_contents: PointContents,
++    /// Whether `pointer_contents` was freshly computed by a pointer motion event that has not
++    /// yet been processed by `refresh_pointer_contents`.
++    pub pointer_contents_fresh: bool,
+     pub pointer_visibility: PointerVisibility,
+     pub pointer_inactivity_timer: Option<RegistrationToken>,
+     /// Whether the pointer inactivity timer got reset this event loop iteration.
+@@ -1022,6 +1025,11 @@ impl State {
+     pub fn refresh_pointer_contents(&mut self) {
+         let _span = tracy_client::span!("Niri::refresh_pointer_contents");
+ 
++        if self.niri.pointer_contents_fresh {
++            self.niri.pointer_contents_fresh = false;
++            return;
++        }
++
+         let pointer = &self.niri.seat.get_pointer().unwrap();
+         let location = pointer.current_location();
+ 
+@@ -1054,6 +1062,8 @@ impl State {
+     pub fn update_pointer_contents(&mut self) -> bool {
+         let _span = tracy_client::span!("Niri::update_pointer_contents");
+ 
++        self.niri.pointer_contents_fresh = false;
++
+         let pointer = &self.niri.seat.get_pointer().unwrap();
+         let location = pointer.current_location();
+         let mut under = match self.niri.pointer_visibility {
+@@ -2574,6 +2584,7 @@ impl Niri {
+             cursor_shape_manager_state,
+             dnd_icon: None,
+             pointer_contents: PointContents::default(),
++            pointer_contents_fresh: false,
+             pointer_visibility: PointerVisibility::Visible,
+             pointer_inactivity_timer: None,
+             pointer_inactivity_timer_got_reset: false,
+@@ -3657,6 +3668,7 @@ impl Niri {
+ 
+     /// Schedules an immediate redraw on all outputs if one is not already scheduled.
+     pub fn queue_redraw_all(&mut self) {
++        self.pointer_contents_fresh = false;
+         for state in self.output_state.values_mut() {
+             state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
+         }
+@@ -3664,6 +3676,7 @@ impl Niri {
+ 
+     /// Schedules an immediate redraw if one is not already scheduled.
+     pub fn queue_redraw(&mut self, output: &Output) {
++        self.pointer_contents_fresh = false;
+         let state = self.output_state.get_mut(output).unwrap();
+         state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
+     }
+diff --git a/src/protocols/ext_workspace.rs b/src/protocols/ext_workspace.rs
+index 3d97cc4..913346a 100644
+--- a/src/protocols/ext_workspace.rs
++++ b/src/protocols/ext_workspace.rs
+@@ -86,6 +86,16 @@ pub fn refresh(state: &mut State) {
+ 
+     let protocol_state = &mut state.niri.ext_workspace_state;
+ 
++    if protocol_state.instances.is_empty() {
++        // No client is currently using the protocol. Avoid refreshing the workspace maps and
++        // building temporary hash maps every frame.
++        if !protocol_state.workspaces.is_empty() || !protocol_state.workspace_groups.is_empty() {
++            protocol_state.workspaces.clear();
++            protocol_state.workspace_groups.clear();
++        }
++        return;
++    }
++
+     let mut changed = false;
+ 
+     // Remove workspaces that no longer exist (sending workspace_leave to workspace groups).
+@@ -239,6 +249,13 @@ fn send_workspace_enter_leave(
+     }
+ }
+ 
++fn clear_if_no_instances(state: &mut ExtWorkspaceManagerState) {
++    if state.instances.is_empty() {
++        state.workspaces.clear();
++        state.workspace_groups.clear();
++    }
++}
++
+ fn remove_workspace_instances(
+     workspace_groups: &HashMap<Output, ExtWorkspaceGroupData>,
+     data: &ExtWorkspaceData,
+@@ -590,6 +607,7 @@ where
+                     data.instances
+                         .retain(|instance| instance.data() != Some(resource));
+                 }
++                clear_if_no_instances(state);
+             }
+             _ => unreachable!(),
+         }
+@@ -598,6 +616,7 @@ where
+     fn destroyed(state: &mut D, _client: ClientId, resource: &ExtWorkspaceManagerV1, _data: &()) {
+         let state = state.ext_workspace_manager_state();
+         state.instances.retain(|x, _| x != resource);
++        clear_if_no_instances(state);
+     }
+ }
+ 
