@@ -6122,7 +6122,7 @@ SHA256SUMS / README-BOOT.txt（刷机命令、分区对应、自恢复说明、�
 - **镜像**：`REUSE=1 ROOTFS_REUSE_FORCE=1 make rootfs-niri` 成功，生成
   `out-gemini/gemini-rootfs-niri.img`（6.0 GiB，md5 `00d47533724bb60956a4f9634f8c79be`），
   镜像内 `/usr/bin/niri` 23,349,664 B、DMS flags 与中文快捷键标题均通过 manifest-check-rootfs；
-  本镜像尚未 SPFT 刷机。
+  该 12-19 版本随后已 SPFT 刷入 B 机（2026-12-20 又刷入含 cursor-only 优化的新镜像，见下）。
 
 ## 2026-12-20：niri 指针移动第二轮（cursor-only 快速渲染）+ 构建固化
 
@@ -6150,3 +6150,17 @@ niri 10.55%→9.7% 单核（约 -8%）；motion 期间 niri user/sys ≈7.0%/2.4
 12.6%→7.3-8.0% 含环境差异，不作为稳定值。perf 剩余主要在内核 DRM atomic、libgallium/EGL、
 内存分配与事件循环；`queue_cursor_only_frame` 确认被调用。交互测试（foot 输入、DMS 搜索
 框输入/Esc、overview、workspace 切换）均正常，无 panic/ERROR。
+
+
+### 镜像与刷机验证（2026-12-20 12:45）
+
+- `DESKTOP=niri make niri-bake` 重新打包：`out-gemini/gemini-rootfs.img` 与
+  `out-gemini/gemini-rootfs-niri.img`（6,442,450,944 B；sha256
+  `11ee0b20343125103d2be3c3fcf6b6c54e5f19d9935544b0514de98a0942cfbe`，md5
+  `09fa23dbdff9a220e8c9afc743155482`），内嵌 `/usr/bin/niri` md5
+  `7372c75d406918c0f286877167986483`（含 0002 + Smithay 补丁与中文标题）。
+- `make manifest-check` 与 `make manifest-check-rootfs` 均通过。
+- 已用 `scripts/81-spft-flash.sh --write linux=out-gemini/gemini-rootfs-niri.img --reboot
+  192.168.88.184` 刷入 B（`0x5b3ff93b`）p29（176 s）；重启后内核 `7.3.6-gemini`、
+  `systemctl is-system-running = running`、失败单元 0、niri/dms 均 active、
+  `/usr/bin/niri` md5 与镜像一致、Wi-Fi 回到 `192.168.88.184/24`。A 仍离线。

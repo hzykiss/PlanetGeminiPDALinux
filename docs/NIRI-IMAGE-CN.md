@@ -172,6 +172,12 @@ Smithay `ff5fa7df`）：
 - 交互回归：foot 打开/点击聚焦/键盘输入、DMS 搜索框弹出/输入/Esc、overview 开关、
   workspace 切换均正常，无 niri panic/ERROR 日志；真实触摸滑动手感仍待按验收步骤复验。
 - 构建缓存/源码默认全部在 `out-gemini/cache/`，不使用 `/tmp`（宿主 /tmp 是 tmpfs）。
+- **固化与上机验证（2026-12-20）**：`DESKTOP=niri make niri-bake` 重新打包出
+  `out-gemini/gemini-rootfs-niri.img`（sha256
+  `11ee0b20343125103d2be3c3fcf6b6c54e5f19d9935544b0514de98a0942cfbe`）；镜像内
+  `/usr/bin/niri` md5 `7372c75d406918c0f286877167986483`。已用 SPFT 刷入 B 机
+  （`0x5b3ff93b`）`linux` 分区（176 s）：重启后 `7.3.6-gemini`、`running`、失败单元 0、
+  `niri.service`/`dms.service` active、Wi-Fi `192.168.88.184/24`；A 机离线未刷。
 
 ## 与 KDE 镜像对齐的桌面能力
 

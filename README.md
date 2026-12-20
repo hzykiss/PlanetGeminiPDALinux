@@ -308,6 +308,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | **7.2.9 时代的 113 个补丁（历史，构建不再使用）** | `patches/kernel-archive/` |
 | 板级 DTS（唯一权威，整份覆盖进树） | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` |
 | **U-Boot 源码补丁**（非内核，构建时套） | `patches/uboot/`（目前 2 个：`0001` extlinux 路径回放 LK 的 `/chosen`；`0002` fastboot 充电保活 + bootcount 自恢复；`make uboot-gemini` 解包上游后 `patch -p1` 应用） |
+| **niri / Smithay 本地补丁**（非内核，niri 镜像构建时套） | `patches/niri/`（`0001` 指针热路径、`0002` cursor-only 快路径 + rule cache）与 `patches/smithay/`（`0001` DRM cursor-only frame）；由 `scripts/61-niri-bake.sh` 固定上游并交叉编译，见 [docs/NIRI-IMAGE-CN.md](docs/NIRI-IMAGE-CN.md) |
 
 为什么归档：那些补丁的效果**已经全部在移植树里**（树的 git 历史 + `patches/kernel-7.3.6/`
 的 42 个导出提交），构建时再套一遍既没必要，也会因为 7.3.4/7.3.5 的代码变化产生误判
