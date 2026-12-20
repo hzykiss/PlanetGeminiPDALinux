@@ -6123,3 +6123,30 @@ SHA256SUMS / README-BOOT.txt（刷机命令、分区对应、自恢复说明、�
   `out-gemini/gemini-rootfs-niri.img`（6.0 GiB，md5 `00d47533724bb60956a4f9634f8c79be`），
   镜像内 `/usr/bin/niri` 23,349,664 B、DMS flags 与中文快捷键标题均通过 manifest-check-rootfs；
   本镜像尚未 SPFT 刷机。
+
+## 2026-12-20：niri 指针移动第二轮（cursor-only 快速渲染）+ 构建固化
+
+在 0001 的指针缩短路径之后，B 机实测 CPU 仍集中在 DRM atomic/Panfrost/重复场景工作。
+本轮增加：
+
+- **patches/niri/0002-cursor-only-fast-redraw-and-rule-cache.patch**（6 文件 +257/-39）：
+  - 纯指针移动走 cursor-only 快速路径（`Backend::try_render_cursor_only` / tty vblank /
+    `Niri::render_cursor_only_element`），只提交 cursor plane；不能安全走快路径时自动回退
+    全量渲染；
+  - `pointer_contents_fresh` 跨帧保留，避免重复 `contents_under` hit-test；
+  - window rules 用全局 dirty generation 控制 `refresh_window_rules()` 重算；
+- **patches/smithay/0001-drm-compositor-cursor-only-frame.patch**（Smithay `ff5fa7df`）：
+  `DrmCompositor::queue_cursor_only_frame`，克隆上一帧 plane 状态、跳过非 cursor plane，
+  仅更新 cursor 位置（无变化返回 NoChange，不适用返回 NotApplicable）。
+
+构建固化：`scripts/61-niri-bake.sh` 自动把 Smithay clone/reset 到
+`out-gemini/cache/smithay-src`、应用 `patches/smithay/*.patch`，给 niri `Cargo.toml`
+追加 `[patch]` 覆盖依赖（去掉 `--locked`），缓存键同时包含 Smithay 补丁与提交；
+`tools/check-manifest.sh` 与 `docs/BUILD-MANIFEST-CN.md` 已登记两个新补丁。
+源码/缓存/产物全部在 `~/.` 或 `out-gemini/cache/`，不走 `/tmp`。
+
+实测（B 机，60 Hz uinput 指针移动 9 s）：受控 A/B（重启后空桌面、丢弃 DMS 启动首轮）
+niri 10.55%→9.7% 单核（约 -8%）；motion 期间 niri user/sys ≈7.0%/2.4%。带窗口首测
+12.6%→7.3-8.0% 含环境差异，不作为稳定值。perf 剩余主要在内核 DRM atomic、libgallium/EGL、
+内存分配与事件循环；`queue_cursor_only_frame` 确认被调用。交互测试（foot 输入、DMS 搜索
+框输入/Esc、overview、workspace 切换）均正常，无 panic/ERROR。

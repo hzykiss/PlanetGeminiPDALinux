@@ -1,0 +1,553 @@
+diff --git a/src/backend/mod.rs b/src/backend/mod.rs
+index 49fbc6b..9c5c1cc 100644
+--- a/src/backend/mod.rs
++++ b/src/backend/mod.rs
+@@ -96,6 +96,18 @@ impl Backend {
+         }
+     }
+ 
++    pub fn try_render_cursor_only(
++        &mut self,
++        niri: &mut Niri,
++        output: &Output,
++        target_presentation_time: Duration,
++    ) -> Option<RenderResult> {
++        match self {
++            Backend::Tty(tty) => tty.try_render_cursor_only(niri, output, target_presentation_time),
++            Backend::Winit(_) | Backend::Headless(_) => None,
++        }
++    }
++
+     pub fn mod_key(&self, config: &Config) -> ModKey {
+         match self {
+             Backend::Winit(_) => config.input.mod_key_nested.unwrap_or({
+diff --git a/src/backend/tty.rs b/src/backend/tty.rs
+index 5368c7e..402c6d3 100644
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -1786,7 +1786,14 @@ impl Tty {
+                 .non_continuous_frame(surface.vblank_frame_name);
+             surface.vblank_frame = Some(vblank_frame);
+ 
+-            niri.queue_redraw(&output);
++            if redraw_needed
++                && !output_state.unfinished_animations_remain
++                && output_state.cursor_only_redraw
++            {
++                niri.queue_redraw_cursor_only(&output);
++            } else {
++                niri.queue_redraw(&output);
++            }
+         } else {
+             niri.send_frame_callbacks(&output);
+         }
+@@ -1840,6 +1847,84 @@ impl Tty {
+         Some(f(renderer.as_gles_renderer()))
+     }
+ 
++    pub fn try_render_cursor_only(
++        &mut self,
++        niri: &mut Niri,
++        output: &Output,
++        target_presentation_time: Duration,
++    ) -> Option<RenderResult> {
++        let tty_state: &TtyOutputState = output.user_data().get()?;
++        let device = self.devices.get_mut(&tty_state.node)?;
++        let surface = device.surfaces.get_mut(&tty_state.crtc)?;
++        if !device.drm.is_active() {
++            return None;
++        }
++
++        let config_debug = {
++            let debug = &self.config.borrow().debug;
++            if debug.disable_cursor_plane
++                || debug.preview_render.is_some()
++                || debug.wait_for_frame_completion_before_queueing
++            {
++                return None;
++            }
++            let primary_scanout_flag = if debug.restrict_primary_scanout_to_matching_format {
++                FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
++            } else {
++                FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
++            };
++            let mut flags = primary_scanout_flag | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
++            if debug.enable_overlay_planes {
++                flags.insert(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT);
++            }
++            flags
++        };
++
++        let mut renderer = self.gpu_manager.renderer(
++            &self.primary_render_node,
++            &device.render_node.unwrap_or(self.primary_render_node),
++            surface.compositor.format(),
++        ).ok()?;
++        let ctx = RenderCtx {
++            renderer: &mut renderer,
++            target: RenderTarget::Output,
++            xray: None,
++        };
++        // Build just the single cursor render element.
++        let element = niri.render_cursor_only_element(ctx.renderer, output)?;
++        drop(ctx);
++
++        let drm_compositor = &mut surface.compositor;
++        let feedback = OutputPresentationFeedback::new(output);
++        let data = (feedback, target_presentation_time);
++        match drm_compositor.queue_cursor_only_frame::<_, _>(&element, config_debug, data) {
++            smithay::backend::drm::compositor::CursorOnlyFrameResult::Queued => {
++                let output_state = niri.output_state.get_mut(output)?;
++                let new_state = RedrawState::WaitingForVBlank {
++                    redraw_needed: false,
++                };
++                match mem::replace(&mut output_state.redraw_state, new_state) {
++                    RedrawState::Idle => unreachable!(),
++                    RedrawState::Queued => (),
++                    RedrawState::WaitingForVBlank { .. } => unreachable!(),
++                    RedrawState::WaitingForEstimatedVBlank(_) => unreachable!(),
++                    RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
++                        niri.event_loop.remove(token);
++                    }
++                }
++                output_state.frame_callback_sequence =
++                    output_state.frame_callback_sequence.wrapping_add(1);
++                Some(RenderResult::Submitted)
++            }
++            smithay::backend::drm::compositor::CursorOnlyFrameResult::NoChange => {
++                drop(surface.vblank_frame.take());
++                queue_estimated_vblank_timer(niri, output.clone(), target_presentation_time);
++                Some(RenderResult::NoDamage)
++            }
++            smithay::backend::drm::compositor::CursorOnlyFrameResult::NotApplicable => None,
++        }
++    }
++
+     pub fn render(
+         &mut self,
+         niri: &mut Niri,
+diff --git a/src/handlers/mod.rs b/src/handlers/mod.rs
+index 3532078..ad6148d 100644
+--- a/src/handlers/mod.rs
++++ b/src/handlers/mod.rs
+@@ -157,7 +157,8 @@ delegate_tablet_manager!(State);
+ impl PointerConstraintsHandler for State {
+     fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>) {
+         // Pointer constraints track pointer focus internally, so make sure it's up to date before
+-        // activating a new one.
++        // activating a new one. Force a refresh even if pointer contents were recently computed.
++        self.niri.pointer_contents_fresh = false;
+         self.refresh_pointer_contents();
+ 
+         self.niri.maybe_activate_pointer_constraint();
+@@ -209,6 +210,8 @@ impl PointerConstraintsHandler for State {
+                 (origin + location).constrain(output_geometry.to_f64())
+             });
+         pointer.set_location(target);
++        // Contents under the new location are stale until the next refresh.
++        self.niri.pointer_contents_fresh = false;
+ 
+         // Redraw to update the cursor position if it's visible.
+         if self.niri.pointer_visibility.is_visible() {
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 38f6144..80900b6 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -2386,6 +2386,7 @@ impl State {
+     }
+ 
+     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
++        self.niri.pointer_contents_fresh = false;
+         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
+         // Any of the early returns here mean that the pointer is not inside the hot corner.
+         self.niri.pointer_inside_hot_corner = false;
+@@ -2580,6 +2581,7 @@ impl State {
+         self.niri.handle_focus_follows_mouse(&under);
+ 
+         self.niri.pointer_contents.clone_from(&under);
++        self.niri.pointer_contents_fresh = true;
+ 
+         pointer.motion(
+             self,
+@@ -2632,14 +2634,14 @@ impl State {
+ 
+         // Redraw to update the cursor position.
+         // FIXME: redraw only outputs overlapping the cursor.
+-        self.niri.queue_redraw_all();
+-        self.niri.pointer_contents_fresh = true;
++        self.niri.queue_redraw_all_cursor_only();
+     }
+ 
+     fn on_pointer_motion_absolute<I: InputBackend>(
+         &mut self,
+         event: I::PointerMotionAbsoluteEvent,
+     ) {
++        self.niri.pointer_contents_fresh = false;
+         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
+         // Any of the early returns here mean that the pointer is not inside the hot corner.
+         self.niri.pointer_inside_hot_corner = false;
+@@ -2684,6 +2686,7 @@ impl State {
+         self.niri.handle_focus_follows_mouse(&under);
+ 
+         self.niri.pointer_contents.clone_from(&under);
++        self.niri.pointer_contents_fresh = true;
+ 
+         pointer.motion(
+             self,
+@@ -2731,8 +2734,7 @@ impl State {
+ 
+         // Redraw to update the cursor position.
+         // FIXME: redraw only outputs overlapping the cursor.
+-        self.niri.queue_redraw_all();
+-        self.niri.pointer_contents_fresh = true;
++        self.niri.queue_redraw_all_cursor_only();
+     }
+ 
+     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+diff --git a/src/niri.rs b/src/niri.rs
+index 2b91f76..f6b9755 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -358,6 +358,7 @@ pub struct Niri {
+     /// Whether `pointer_contents` was freshly computed by a pointer motion event that has not
+     /// yet been processed by `refresh_pointer_contents`.
+     pub pointer_contents_fresh: bool,
++    last_window_rules_generation: u64,
+     pub pointer_visibility: PointerVisibility,
+     pub pointer_inactivity_timer: Option<RegistrationToken>,
+     /// Whether the pointer inactivity timer got reset this event loop iteration.
+@@ -451,6 +452,8 @@ pub struct OutputState {
+     pub global: GlobalId,
+     pub frame_clock: FrameClock,
+     pub redraw_state: RedrawState,
++    /// The currently queued redraw was requested only by a pointer motion.
++    pub cursor_only_redraw: bool,
+     pub on_demand_vrr_enabled: bool,
+     // After the last redraw, some ongoing animations still remain.
+     pub unfinished_animations_remain: bool,
+@@ -1026,7 +1029,6 @@ impl State {
+         let _span = tracy_client::span!("Niri::refresh_pointer_contents");
+ 
+         if self.niri.pointer_contents_fresh {
+-            self.niri.pointer_contents_fresh = false;
+             return;
+         }
+ 
+@@ -1041,12 +1043,14 @@ impl State {
+             if let Some((output, _)) = self.niri.output_under(location) {
+                 let monitor = self.niri.layout.monitor_for_output(output).unwrap();
+                 if monitor.are_transitions_ongoing() {
++                    self.niri.pointer_contents_fresh = false;
+                     return;
+                 }
+             }
+         }
+ 
+         if !self.update_pointer_contents() {
++            self.niri.pointer_contents_fresh = true;
+             return;
+         }
+ 
+@@ -1057,13 +1061,14 @@ impl State {
+ 
+         // FIXME: granular
+         self.niri.queue_redraw_all();
++        // The redraw is only for the pointer transition; contents are still up to date for the
++        // current scene until something actually changes and invalidates it.
++        self.niri.pointer_contents_fresh = true;
+     }
+ 
+     pub fn update_pointer_contents(&mut self) -> bool {
+         let _span = tracy_client::span!("Niri::update_pointer_contents");
+ 
+-        self.niri.pointer_contents_fresh = false;
+-
+         let pointer = &self.niri.seat.get_pointer().unwrap();
+         let location = pointer.current_location();
+         let mut under = match self.niri.pointer_visibility {
+@@ -2585,6 +2590,7 @@ impl Niri {
+             dnd_icon: None,
+             pointer_contents: PointContents::default(),
+             pointer_contents_fresh: false,
++            last_window_rules_generation: crate::window::mapped::window_rules_dirty_generation(),
+             pointer_visibility: PointerVisibility::Visible,
+             pointer_inactivity_timer: None,
+             pointer_inactivity_timer_got_reset: false,
+@@ -2873,6 +2879,7 @@ impl Niri {
+         let state = OutputState {
+             global,
+             redraw_state: RedrawState::Idle,
++            cursor_only_redraw: false,
+             on_demand_vrr_enabled: false,
+             unfinished_animations_remain: false,
+             frame_clock: FrameClock::new(refresh_interval, vrr),
+@@ -3670,6 +3677,7 @@ impl Niri {
+     pub fn queue_redraw_all(&mut self) {
+         self.pointer_contents_fresh = false;
+         for state in self.output_state.values_mut() {
++            state.cursor_only_redraw = false;
+             state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
+         }
+     }
+@@ -3678,9 +3686,35 @@ impl Niri {
+     pub fn queue_redraw(&mut self, output: &Output) {
+         self.pointer_contents_fresh = false;
+         let state = self.output_state.get_mut(output).unwrap();
++        state.cursor_only_redraw = false;
+         state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
+     }
+ 
++    fn mark_cursor_only_redraw(state: &mut OutputState) {
++        let old = mem::take(&mut state.redraw_state);
++        let newly_queued = matches!(&old, RedrawState::Idle | RedrawState::WaitingForEstimatedVBlank(_))
++            || matches!(&old, RedrawState::WaitingForVBlank { redraw_needed: false });
++        if newly_queued {
++            state.redraw_state = old.queue_redraw();
++            state.cursor_only_redraw = true;
++        } else {
++            state.redraw_state = old;
++        }
++    }
++
++    /// Schedules an immediate pointer-motion-only redraw on all outputs.
++    pub fn queue_redraw_all_cursor_only(&mut self) {
++        for state in self.output_state.values_mut() {
++            Self::mark_cursor_only_redraw(state);
++        }
++    }
++
++    /// Schedules an immediate pointer-motion-only redraw on one output.
++    pub fn queue_redraw_cursor_only(&mut self, output: &Output) {
++        let state = self.output_state.get_mut(output).unwrap();
++        Self::mark_cursor_only_redraw(state);
++    }
++
+     pub fn redraw_queued_outputs(&mut self, backend: &mut Backend) {
+         let _span = tracy_client::span!("Niri::redraw_queued_outputs");
+ 
+@@ -3777,6 +3811,30 @@ impl Niri {
+         }
+     }
+ 
++    /// Builds render elements for a pointer-motion-only cursor-only frame.
++    ///
++    /// Returns `None` unless the scene update can be represented by moving a single cursor
++    /// element on the hardware cursor plane without touching any other element.
++    pub fn render_cursor_only_element<R: NiriRenderer>(
++        &self,
++        renderer: &mut R,
++        output: &Output,
++    ) -> Option<OutputRenderElements<R>> {
++        if !self.pointer_visibility.is_visible()
++            || self.dnd_icon.is_some()
++            || self.tablet_cursor_location.is_some()
++        {
++            return None;
++        }
++
++        let mut elements = Vec::with_capacity(1);
++        self.render_pointer(renderer, output, &mut |elem| elements.push(elem.into()));
++        if elements.len() != 1 {
++            return None;
++        }
++        elements.pop()
++    }
++
+     /// Checks if the pointer should be included on a window cast or screenshot.
+     ///
+     /// Returns `(cursor_global_pos, win_pos)` if the pointer should be included, or `None`
+@@ -4030,6 +4088,12 @@ impl Niri {
+     pub fn refresh_window_rules(&mut self) {
+         let _span = tracy_client::span!("Niri::refresh_window_rules");
+ 
++        let generation = crate::window::mapped::window_rules_dirty_generation();
++        if self.last_window_rules_generation == generation {
++            return;
++        }
++        self.last_window_rules_generation = generation;
++
+         let config = self.config.borrow();
+         let window_rules = &config.window_rules;
+ 
+@@ -4599,41 +4663,65 @@ impl Niri {
+         ));
+ 
+         let target_presentation_time = state.frame_clock.next_presentation_time();
++        let cursor_only_requested = mem::take(&mut state.cursor_only_redraw);
+ 
+         // Freeze the clock at the target time.
+         self.clock.set_unadjusted(target_presentation_time);
+ 
+-        self.update_render_elements(Some(output));
+-
++        let is_locked = self.is_locked();
+         let mut res = RenderResult::Skipped;
+-        if self.monitors_active {
+-            let state = self.output_state.get_mut(output).unwrap();
+-            state.unfinished_animations_remain = self.layout.are_animations_ongoing(Some(output));
+-            state.unfinished_animations_remain |=
+-                self.config_error_notification.are_animations_ongoing();
+-            state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
+-            state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
+-            state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
+-            state.unfinished_animations_remain |= state.screen_transition.is_some();
+-
+-            // Also keep redrawing if the current cursor is animated.
+-            state.unfinished_animations_remain |= self
+-                .cursor_manager
+-                .is_current_cursor_animated(output.current_scale().integer_scale());
+-
+-            // Also check layer surfaces.
+-            if !state.unfinished_animations_remain {
+-                state.unfinished_animations_remain |= layer_map_for_output(output)
+-                    .layers()
+-                    .filter_map(|surface| self.mapped_layer_surfaces.get(surface))
+-                    .any(|mapped| mapped.are_animations_ongoing());
++        let mut cursor_only_rendered = false;
++        if self.monitors_active
++            && cursor_only_requested
++            && !is_locked
++            && !self.debug_draw_damage
++            && !self.debug_draw_opaque_regions
++            && !self.exit_confirm_dialog.is_open()
++            && !self.screenshot_ui.is_open()
++            && !self.window_mru_ui.is_open()
++            && !self.output_state.get(output).unwrap().unfinished_animations_remain
++        {
++            if let Some(cursor_res) =
++                backend.try_render_cursor_only(self, output, target_presentation_time)
++            {
++                res = cursor_res;
++                cursor_only_rendered = true;
+             }
++        }
+ 
+-            // Render.
+-            res = backend.render(self, output, target_presentation_time);
++        if !cursor_only_rendered {
++            self.update_render_elements(Some(output));
++
++            if self.monitors_active {
++                let state = self.output_state.get_mut(output).unwrap();
++                state.unfinished_animations_remain =
++                    self.layout.are_animations_ongoing(Some(output));
++                state.unfinished_animations_remain |=
++                    self.config_error_notification.are_animations_ongoing();
++                state.unfinished_animations_remain |=
++                    self.exit_confirm_dialog.are_animations_ongoing();
++                state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
++                state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
++                state.unfinished_animations_remain |= state.screen_transition.is_some();
++
++                // Also keep redrawing if the current cursor is animated.
++                state.unfinished_animations_remain |= self
++                    .cursor_manager
++                    .is_current_cursor_animated(output.current_scale().integer_scale());
++
++                // Also check layer surfaces.
++                if !state.unfinished_animations_remain {
++                    state.unfinished_animations_remain |= layer_map_for_output(output)
++                        .layers()
++                        .filter_map(|surface| self.mapped_layer_surfaces.get(surface))
++                        .any(|mapped| mapped.are_animations_ongoing());
++                }
++
++                // Render.
++                res = backend.render(self, output, target_presentation_time);
++            }
+         }
+ 
+-        let is_locked = self.is_locked();
+         let state = self.output_state.get_mut(output).unwrap();
+ 
+         if res == RenderResult::Skipped {
+diff --git a/src/window/mapped.rs b/src/window/mapped.rs
+index 3db1f66..55da4d0 100644
+--- a/src/window/mapped.rs
++++ b/src/window/mapped.rs
+@@ -1,4 +1,5 @@
+ use std::cell::{Cell, Ref, RefCell};
++use std::sync::atomic::{AtomicU64, Ordering};
+ use std::time::Duration;
+ 
+ use niri_config::{Color, Config, CornerRadius, GradientInterpolation, WindowRule};
+@@ -28,6 +29,19 @@ use crate::layout::{
+     LayoutElementRenderSnapshot, SizingMode,
+ };
+ use crate::niri_render_elements;
++
++/// Monotonic generation bumped whenever a mapped window starts needing its window rules recomputed.
++///
++/// Lets `State::refresh()` skip walking every window when no rule inputs changed.
++static WINDOW_RULES_DIRTY_GENERATION: AtomicU64 = AtomicU64::new(0);
++
++fn mark_window_rules_dirty() {
++    WINDOW_RULES_DIRTY_GENERATION.fetch_add(1, Ordering::Relaxed);
++}
++
++pub fn window_rules_dirty_generation() -> u64 {
++    WINDOW_RULES_DIRTY_GENERATION.load(Ordering::Relaxed)
++}
+ use crate::render_helpers::background_effect::BackgroundEffectElement;
+ use crate::render_helpers::border::BorderRenderElement;
+ use crate::render_helpers::offscreen::OffscreenData;
+@@ -395,6 +409,7 @@ impl Mapped {
+         self.is_focused = is_focused;
+         self.is_urgent = false;
+         self.need_to_recompute_rules = true;
++        mark_window_rules_dirty();
+     }
+ 
+     pub fn set_is_window_cast_target(&mut self, value: bool) {
+@@ -404,6 +419,7 @@ impl Mapped {
+ 
+         self.is_window_cast_target = value;
+         self.need_to_recompute_rules = true;
++        mark_window_rules_dirty();
+     }
+ 
+     /// Renders a snapshot of the window without popups.
+@@ -605,7 +621,10 @@ impl Mapped {
+ 
+         let changed = self.is_urgent != urgent;
+         self.is_urgent = urgent;
+-        self.need_to_recompute_rules |= changed;
++        if changed {
++            self.need_to_recompute_rules = true;
++            mark_window_rules_dirty();
++        }
+     }
+ 
+     pub fn is_urgent(&self) -> bool {
+@@ -986,19 +1005,28 @@ impl LayoutElement for Mapped {
+                 state.states.unset(xdg_toplevel::State::Activated)
+             }
+         });
+-        self.need_to_recompute_rules |= changed;
++        if changed {
++            self.need_to_recompute_rules = true;
++            mark_window_rules_dirty();
++        }
+     }
+ 
+     fn set_active_in_column(&mut self, active: bool) {
+         let changed = self.is_active_in_column != active;
+         self.is_active_in_column = active;
+-        self.need_to_recompute_rules |= changed;
++        if changed {
++            self.need_to_recompute_rules = true;
++            mark_window_rules_dirty();
++        }
+     }
+ 
+     fn set_floating(&mut self, floating: bool) {
+         let changed = self.is_floating != floating;
+         self.is_floating = floating;
+-        self.need_to_recompute_rules |= changed;
++        if changed {
++            self.need_to_recompute_rules = true;
++            mark_window_rules_dirty();
++        }
+     }
+ 
+     fn set_bounds(&self, bounds: Size<i32, Logical>) {

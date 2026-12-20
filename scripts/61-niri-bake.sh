@@ -20,6 +20,10 @@
 #   NIRI_BUILD_CACHE   构建产物缓存目录（默认 $OUT_DIR/cache/niri-build）
 #   NIRI_FORCE=1       忽略二进制缓存，强制重编
 #   NIRI_STRIP=0       安装未 strip 的二进制（默认 strip，137 MB → 23 MB）
+#   NIRI_SMITHY_SRC    Smithay 源码树（默认 $OUT_DIR/cache/smithay-src；不存在会 clone）
+#   NIRI_SMITHY_REPO   Smithay 仓库（默认 https://github.com/Smithay/smithay.git）
+#   NIRI_SMITHY_REF    上游提交（默认 ff5fa7df392cecfba049ffed55cdaa4e98a8e7ef，niri v26.04 钉住）
+#   NIRI_SMITHY_NO_FETCH=1  离线/调试：跳过 Smithay fetch
 set -euo pipefail
 
 PROJECT_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -32,6 +36,10 @@ REF=${NIRI_REF:-v26.04}
 REPO=${NIRI_REPO:-https://github.com/YaLTeR/niri.git}
 STRIP=${NIRI_STRIP:-1}
 PATCH_DIR="$PROJECT_ROOT/patches/niri"
+SMITHAY_PATCH_DIR="$PROJECT_ROOT/patches/smithay"
+SMITHAY_SRC=${NIRI_SMITHY_SRC:-$OUT_DIR/cache/smithay-src}
+SMITHAY_REF=${NIRI_SMITHY_REF:-ff5fa7df392cecfba049ffed55cdaa4e98a8e7ef}
+SMITHAY_REPO=${NIRI_SMITHY_REPO:-https://github.com/Smithay/smithay.git}
 
 abspath() {
 	case "$1" in
@@ -44,6 +52,7 @@ ROOT=$(abspath "$ROOT")
 SRC=$(abspath "$SRC")
 CACHE=$(abspath "$CACHE")
 TARGET_DIR=$(abspath "$TARGET_DIR")
+SMITHAY_SRC=$(abspath "$SMITHAY_SRC")
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!!\033[0m %s\n' "$*" >&2; }
@@ -81,13 +90,61 @@ for p in "$PATCH_DIR"/*.patch; do
 	log "已应用补丁 $(basename "$p")"
 done
 
+# --- 1b. Smithay 本地补丁（DRM compositor cursor-only 快速路径） ---------------
+# niri 依赖的 Smithay 钉在 ff5fa7d；我们改一处 drm compositor，让光标移动只更新
+# cursor plane（硬件光标），不动其它 plane。补丁放 patches/smithay/，源码树在
+# out-gemini/cache 下，用 [patch] 覆盖依赖里的 git 源。
+SMITHAY_SHA=""
+if ls "$SMITHAY_PATCH_DIR"/*.patch >/dev/null 2>&1; then
+	if [ ! -d "$SMITHAY_SRC/.git" ]; then
+		log "clone Smithay $SMITHAY_REF（$SMITHAY_REPO → $SMITHAY_SRC）"
+		mkdir -p "$(dirname "$SMITHAY_SRC")"
+		rm -rf "$SMITHAY_SRC"
+		git clone --filter=blob:none --no-checkout "$SMITHAY_REPO" "$SMITHAY_SRC" \
+			|| die "clone Smithay 失败；可手动设 NIRI_SMITHY_SRC=/已有源码树"
+	fi
+	if ! git -C "$SMITHAY_SRC" cat-file -e "${SMITHAY_REF}^{commit}" 2>/dev/null; then
+		if [ "${NIRI_SMITHY_NO_FETCH:-0}" = 1 ]; then
+			die "Smithay 源码树里没有 $SMITHAY_REF（NIRI_SMITHY_NO_FETCH=1）"
+		fi
+		git -C "$SMITHAY_SRC" fetch -q --filter=blob:none origin "$SMITHAY_REF" \
+			|| warn "Smithay fetch $SMITHAY_REF 失败，使用本地已有提交"
+	fi
+	SMITHAY_SHA=$(git -C "$SMITHAY_SRC" rev-parse --verify "${SMITHAY_REF}^{commit}" 2>/dev/null) \
+		|| die "Smithay 源码树里找不到 $SMITHAY_REF"
+	git -C "$SMITHAY_SRC" checkout -q -f --detach "$SMITHAY_SHA" \
+		|| die "Smithay checkout $SMITHAY_SHA 失败"
+	git -C "$SMITHAY_SRC" reset -q --hard "$SMITHAY_SHA"
+	git -C "$SMITHAY_SRC" clean -q -fd
+	log "Smithay 源码：$SMITHAY_REF ($SMITHAY_SHA)"
+	for p in "$SMITHAY_PATCH_DIR"/*.patch; do
+		git -C "$SMITHAY_SRC" apply --check "$p" || die "Smithay 补丁无法应用: $(basename "$p")"
+		git -C "$SMITHAY_SRC" apply "$p"
+		log "已应用 Smithay 补丁 $(basename "$p")"
+	done
+	if ! grep -q '^\[patch."https://github.com/Smithay/smithay.git"\]' "$SRC/Cargo.toml"; then
+		cat >>"$SRC/Cargo.toml" <<EOF
+
+[patch."https://github.com/Smithay/smithay.git"]
+smithay = { path = "$SMITHAY_SRC" }
+EOF
+	fi
+else
+	warn "$SMITHAY_PATCH_DIR 里没有补丁，跳过 Smithay 本地覆盖"
+fi
+
 # --- 2. 二进制缓存键：补丁 / 源码提交 / 是否 strip / 脚本本身 ------------------
 HASH=$(
 	{
 		echo "ref=$REF"
 		echo "commit=$TARGET_SHA"
 		echo "strip=$STRIP"
+		echo "smithay_ref=$SMITHAY_REF"
+		echo "smithay_commit=$SMITHAY_SHA"
 		cat "$PATCH_DIR"/*.patch
+		if ls "$SMITHAY_PATCH_DIR"/*.patch >/dev/null 2>&1; then
+			cat "$SMITHAY_PATCH_DIR"/*.patch
+		fi
 		sha256sum "$PROJECT_ROOT/scripts/61-niri-bake.sh"
 	} | sha256sum | cut -d' ' -f1
 )
@@ -153,7 +210,7 @@ EOF
 		export PKG_CONFIG_LIBDIR="$ROOT/usr/lib/pkgconfig:$ROOT/usr/share/pkgconfig"
 		export CC_aarch64_unknown_linux_gnu=clang
 		export CFLAGS_aarch64_unknown_linux_gnu="--target=aarch64-linux-gnu --sysroot=$ROOT -I$ROOT/usr/include"
-		cargo build --locked --release --target aarch64-unknown-linux-gnu --bin niri
+		cargo build --release --target aarch64-unknown-linux-gnu --bin niri
 	)
 	BUILT="$TARGET_DIR/aarch64-unknown-linux-gnu/release/niri"
 	[ -s "$BUILT" ] || die "编译完成但产物不在：$BUILT"

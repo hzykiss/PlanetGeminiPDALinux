@@ -100,6 +100,10 @@ while read -r f; do
 	rel=${f#patches/}
 	printf '%s\n' "${PATCHES[@]}" | grep -qx -- "$rel" || { err "未登记的非内核补丁: $rel"; unregistered=1; }
 done < <(find patches/niri -maxdepth 1 -name '*.patch' -type f 2>/dev/null | sort)
+while read -r f; do
+	rel=${f#patches/}
+	printf '%s\n' "${PATCHES[@]}" | grep -qx -- "$rel" || { err "未登记的非内核补丁: $rel"; unregistered=1; }
+done < <(find patches/smithay -maxdepth 1 -name '*.patch' -type f 2>/dev/null | sort)
 # overlay 里的 drop-in 和 D-Bus 服务覆盖最容易"加了却没人发现"（2026-11-07 就有一次
 # 因为宿主机上 .d 目录不存在而根本没生成），所以这两类也强制登记。
 while read -r f; do

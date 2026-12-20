@@ -134,18 +134,44 @@ DMS 在 niri 上开启 `desktopContextMenu` 时会额外映射全屏的 `dms:des
    `BOOST_SECS`/`--seconds` 限制。
 
 构建侧：`scripts/61-niri-bake.sh` 在**宿主**用 rustup aarch64 target + rootfs sysroot 交叉编译
-niri（不在 qemu 里从源码编），reset 到 `NIRI_REF` 后套 `patches/niri/*.patch`，默认 strip
-（137 MB → 约 23 MB）并安装到 rootfs 的 `/usr/bin/niri`；装完自动跑一次
-`gemini-image-patches --root`（快捷键总览标题“快捷键帮助”）。脚本按补丁/提交/脚本哈希
-缓存二进制在 `out-gemini/cache/niri-build/`，源码在 `out-gemini/cache/niri-src/`，cargo 增量
-目标在 `out-gemini/cache/niri-target/`（`NIRI_FORCE=1` 可强制重编；`NIRI_STRIP=0` 可保留
-调试符号）。`scripts/60-rootfs.sh` 在 `DESKTOP=niri` 的 rootfs 容器完成后、打包前会自动
-调用；改完补丁后可 `make niri-bake` 手工重编 + repack。
+niri（不在 qemu 里从源码编），reset 到 `NIRI_REF` 后套 `patches/niri/*.patch`；同时把 Smithay
+钉到 `ff5fa7df`（`out-gemini/cache/smithay-src`）并应用 `patches/smithay/*.patch`，通过 Cargo
+`[patch]` 让 niri 用本地 Smithay 编译。默认 strip（137 MB → 约 23 MB）并安装到 rootfs 的
+`/usr/bin/niri`；装完自动跑一次 `gemini-image-patches --root`（快捷键总览标题“快捷键帮助”）。
+脚本按补丁/提交/脚本哈希缓存二进制在 `out-gemini/cache/niri-build/`，niri 源码在
+`out-gemini/cache/niri-src/`，Smithay 源码在 `out-gemini/cache/smithay-src/`，cargo 增量目标在
+`out-gemini/cache/niri-target/`（`NIRI_FORCE=1` 可强制重编；`NIRI_STRIP=0` 可保留调试符号）。
+`scripts/60-rootfs.sh` 在 `DESKTOP=niri` 的 rootfs 容器完成后、打包前会自动调用；改完补丁后
+可 `make niri-bake` 手工重编 + repack。
 
-实测（B 机 2026-12-19，60 Hz 合成指针移动 240 次）：带符号基线约 444.5M cycles，优化版约
+实测（B 机，60 Hz 合成指针移动 240 次）：0001 版本带符号基线约 444.5M cycles、优化版约
 366.2M cycles（不同次采样有波动，约 −18%）；`ext_workspace::refresh`、重复
 `contents_under` 从热点消失，优化版 perf 仍看到 DRM atomic/Panfrost、内存分配和
-`PointerHandle::motion`。真实触摸滑动手感仍需按上面的验收步骤复验。
+`PointerHandle::motion`。
+
+## 2026-12-20：cursor-only 快速渲染与 window rules generation
+
+在 0001 之上新增 `patches/niri/0002-cursor-only-fast-redraw-and-rule-cache.patch` 与
+`patches/smithay/0001-drm-compositor-cursor-only-frame.patch`（上游 niri `v26.04` /
+Smithay `ff5fa7df`）：
+
+1. **cursor-only 快速路径**：纯指针移动引起的重绘只更新 DRM cursor plane（通过 Smithay
+   `DrmCompositor::queue_cursor_only_frame` 提交 partial atomic），跳过全场景合成；不适用
+   （锁屏、弹窗、调试叠加、未完成动画、元素形状/commit 变化等）时自动回退原全量渲染。
+2. **`pointer_contents_fresh` 持久化**：同一次指针位置不重复做 `contents_under` hit-test；
+   约束/捕获/全量重绘等会清掉标记。
+3. **window rules generation**：`refresh_window_rules()` 只在窗口状态变动 bump 的全局
+   generation 变化时重算，不再每帧重复求值。
+
+实测（B 机）：
+- 受控 A/B（重启后空桌面、丢弃 DMS 启动首轮）：niri 稳态 10.55%（10.4/10.7）→ 9.7%
+  （9.8/9.6），约 −8%；motion 期间 niri 7.0% user + 2.4% sys。首轮带窗口测试的
+  12.6%→7.3-8.0% 包含设备/DMS 状态差异，不能作为稳定收益。
+- perf 剩余热点主要是内核 DRM atomic（`drm_mode_atomic_ioctl`、`queue_work_on`）、
+  EGL/libgallium、内存分配与事件循环。
+- 交互回归：foot 打开/点击聚焦/键盘输入、DMS 搜索框弹出/输入/Esc、overview 开关、
+  workspace 切换均正常，无 niri panic/ERROR 日志；真实触摸滑动手感仍待按验收步骤复验。
+- 构建缓存/源码默认全部在 `out-gemini/cache/`，不使用 `/tmp`（宿主 /tmp 是 tmpfs）。
 
 ## 与 KDE 镜像对齐的桌面能力
 

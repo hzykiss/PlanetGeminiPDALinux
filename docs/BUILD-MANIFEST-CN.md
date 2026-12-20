@@ -216,12 +216,21 @@
 - `rootfs/desktops/common.sh`（多桌面共用片段）
 - `61-nextkde-bake.sh`
 - `61-niri-bake.sh`（niri 26.04 本地优化补丁的宿主交叉编译：clone/fetch 固定 `v26.04` →
-  应用 `patches/niri/*.patch` → 用 out-gemini/rootfs 作为 sysroot 编译 → strip/缓存 →
-  覆盖 `$ROOT/usr/bin/niri`；`scripts/60-rootfs.sh` 在 `DESKTOP=niri` 容器完成后、打包前自动调用；
-  `NIRI_SRC`/`NIRI_REF`/`NIRI_TARGET_DIR`/`NIRI_FORCE` 可覆盖；`make niri-bake` 可手动重编 + repack）
+  应用 `patches/niri/*.patch`；clone/fetch Smithay `ff5fa7df` 到 `out-gemini/cache/smithay-src`、
+  应用 `patches/smithay/*.patch` 并通过 Cargo `[patch]` 覆盖依赖 Smithay 源；用 out-gemini/rootfs
+  作为 sysroot 编译 → strip/缓存 → 覆盖 `$ROOT/usr/bin/niri`；`scripts/60-rootfs.sh` 在
+  `DESKTOP=niri` 容器完成后、打包前自动调用；`NIRI_SRC`/`NIRI_REF`/`NIRI_TARGET_DIR`/
+  `NIRI_SMITHY_SRC`/`NIRI_SMITHY_REF`/`NIRI_FORCE` 可覆盖；`make niri-bake` 可手动重编 + repack）
 - `patches/niri/0001-optimize-pointer-motion-hot-paths.patch`（2026-12-19，niri/DMS 指针移动热路径：
   ext_workspace 空实例早退、pointer_contents 避免重复 hit-test、CursorManager last-name 缓存；
   配套 `patches/niri/README.md`）
+- `patches/niri/0002-cursor-only-fast-redraw-and-rule-cache.patch`（2026-12-20，在 0001 上增量：指针
+  移动只提交 cursor plane 的 DRM 快速路径（`Backend::try_render_cursor_only` / tty 的 vblank
+  分支）、`pointer_contents_fresh` 跨帧保留、window rules 脏标记 generation 避免无效重算；
+  配套 `patches/niri/README.md`）
+- `patches/smithay/0001-drm-compositor-cursor-only-frame.patch`（2026-12-20，上游 Smithay
+  `ff5fa7df` 的 `DrmCompositor::queue_cursor_only_frame`：仅改变鼠标 plane 位置并提交 partial
+  atomic，跳过全场景合成；配合 niri 0002 使用，见 `patches/smithay/README.md`）
 - `64-build-kali-image.sh`
 - `65-kali-packages.sh`
 - `66-touchpad-emulator.sh`
@@ -506,6 +515,8 @@ cbuild gemini-gnss-nmea tools/device/gemini-gnss-nmea.c
 cbuild gemini-scale-guard tools/device/gemini-scale-guard.c
 cmd gemini-vdec
 patch niri/0001-optimize-pointer-motion-hot-paths.patch
+patch niri/0002-cursor-only-fast-redraw-and-rule-cache.patch
+patch smithay/0001-drm-compositor-cursor-only-frame.patch
 cmd gemini-niri-display
 cmd gemini-wifi-start
 cmd gemini-fstrim

@@ -1,0 +1,165 @@
+--- a/src/backend/drm/compositor/mod.rs
++++ b/src/backend/drm/compositor/mod.rs
+@@ -570,6 +570,14 @@
+     planes: SmallVec<[(plane::Handle, PlaneState<B, F>); 10]>,
+ }
+ 
++impl<B: Buffer, F: Framebuffer> Clone for FrameState<B, F> {
++    fn clone(&self) -> Self {
++        Self {
++            planes: self.planes.iter().map(|(handle, state)| (*handle, state.clone())).collect(),
++        }
++    }
++}
++
+ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
+     #[inline]
+     fn is_assigned(&self, handle: plane::Handle) -> bool {
+@@ -1044,6 +1052,17 @@
+ /// Composite an output using a combination of planes and rendering
+ ///
+ /// see the [`module docs`](crate::backend::drm::compositor) for more information
++/// Result of attempting to submit a cursor-plane-only frame.
++#[derive(Debug, Copy, Clone, PartialEq, Eq)]
++pub enum CursorOnlyFrameResult {
++    /// The cursor-plane-only frame was queued (or rejected by submission).
++    Queued,
++    /// The cursor did not move, no frame was queued.
++    NoChange,
++    /// The fast path is not applicable and the caller must render normally.
++    NotApplicable,
++}
++
+ #[derive(Debug)]
+ pub struct DrmCompositor<A, F, U, G>
+ where
+@@ -2431,6 +2450,129 @@
+     /// Otherwise the underlying swapchain will eventually run out of buffers.
+     ///
+     /// `user_data` can be used to attach some data to a specific buffer and later retrieved with [`DrmCompositor::frame_submitted`]
++    /// Attempts to queue a cursor-plane-only frame without rebuilding or rendering the full scene.
++    ///
++    /// `element` must be the single cursor render element for the current frame. Returns
++    /// [`CursorOnlyFrameResult::NotApplicable`] when the cursor plane cannot be repositioned
++    /// from the previous state, in which case the caller should perform a normal render.
++    #[profiling::function]
++    pub fn queue_cursor_only_frame<R, E>(
++        &mut self,
++        element: &E,
++        frame_flags: FrameFlags,
++        user_data: U,
++    ) -> CursorOnlyFrameResult
++    where
++        R: Renderer,
++        E: RenderElement<R>,
++        <A as Allocator>::Error: 'static,
++        <<A as Allocator>::Buffer as AsDmabuf>::Error: 'static,
++        <F as ExportFramebuffer<<A as Allocator>::Buffer>>::Error: 'static,
++    {
++        if !self.surface.is_active()
++            || !frame_flags.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT)
++            || element.kind() != Kind::Cursor
++            || self.reset_pending
++            || self.surface.commit_pending()
++            || self.pending_frame.is_some()
++            || self.queued_frame.is_some()
++            || self.next_frame.is_some()
++        {
++            return CursorOnlyFrameResult::NotApplicable;
++        }
++
++        let Some(cursor_state) = self.cursor_state.as_ref() else {
++            return CursorOnlyFrameResult::NotApplicable;
++        };
++
++        let Ok((current_size, output_scale, output_transform)) =
++            (&self.output_mode_source).try_into()
++        else {
++            return CursorOnlyFrameResult::NotApplicable;
++        };
++        let output_transform = output_transform.invert();
++        let output_geometry: Rectangle<i32, Physical> =
++            Rectangle::from_size(output_transform.transform_size(current_size));
++
++        let element_geometry = element.geometry(output_scale);
++        if element_geometry.intersection(output_geometry).is_none() {
++            return CursorOnlyFrameResult::NotApplicable;
++        }
++        let element_size = output_transform.transform_size(element_geometry.size);
++        if element_size.w > self.cursor_size.w || element_size.h > self.cursor_size.h {
++            return CursorOnlyFrameResult::NotApplicable;
++        }
++
++        if cursor_state.previous_output_transform != Some(output_transform)
++            || cursor_state.previous_output_scale != Some(output_scale)
++        {
++            return CursorOnlyFrameResult::NotApplicable;
++        }
++
++        let previous_state = &self.current_frame;
++        let Some((plane_info, previous_plane_state, cursor_plane_size)) =
++            self.planes.cursor.iter().find_map(|plane_info| {
++                let plane_state = previous_state.plane_state(plane_info.handle)?;
++                if plane_state.skip {
++                    return None;
++                }
++                let config = plane_state.config.as_ref()?;
++                let element_state = plane_state.element_state.as_ref()?;
++                if element_state.cursor_size != Some(element_size)
++                    || element_state.id != *element.id()
++                    || element_state.commit != element.current_commit()
++                {
++                    return None;
++                }
++                Some((plane_info, plane_state, config.properties.dst.size))
++            })
++        else {
++            return CursorOnlyFrameResult::NotApplicable;
++        };
++
++        let cursor_plane_location = output_transform
++            .transform_point_in(element_geometry.loc, &output_geometry.size)
++            - output_transform.transform_point_in(Point::default(), &cursor_plane_size);
++
++        let previous_location = previous_plane_state
++            .config
++            .as_ref()
++            .map(|config| config.properties.dst.loc)
++            .unwrap();
++
++        if previous_location == cursor_plane_location {
++            return CursorOnlyFrameResult::NoChange;
++        }
++
++        let mut frame = self.current_frame.clone();
++        for (_, state) in frame.planes.iter_mut() {
++            state.skip = true;
++            state.needs_test = false;
++        }
++        let cursor_plane_state = frame.plane_state_mut(plane_info.handle).unwrap();
++        cursor_plane_state.skip = false;
++        cursor_plane_state.needs_test = false;
++        cursor_plane_state
++            .config
++            .as_mut()
++            .unwrap()
++            .properties
++            .dst
++            .loc = cursor_plane_location;
++
++        self.next_frame = Some(PreparedFrame {
++            frame,
++            kind: PreparedFrameKind::Partial,
++        });
++        match self.queue_frame(user_data) {
++            Ok(()) => CursorOnlyFrameResult::Queued,
++            Err(_) => {
++                let _ = self.next_frame.take();
++                CursorOnlyFrameResult::NotApplicable
++            }
++        }
++    }
++
+     #[profiling::function]
+     pub fn queue_frame(&mut self, user_data: U) -> FrameResult<(), A, F> {
+         if !self.surface.is_active() {
