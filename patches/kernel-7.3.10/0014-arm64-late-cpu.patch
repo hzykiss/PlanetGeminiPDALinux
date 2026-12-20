@@ -1,0 +1,31 @@
+From de518cac3daba1e7a291c2fe8a7590c3cf8fc9d5 Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 18:40:28 +0800
+Subject: [PATCH 14/55] =?UTF-8?q?arm64:=20=E5=8E=BB=E6=8E=89=20late-cpu=20?=
+ =?UTF-8?q?=E8=A7=84=E5=88=92=E7=9A=84=E4=B8=B4=E6=97=B6=E8=AF=8A=E6=96=AD?=
+ =?UTF-8?q?=E8=BE=93=E5=87=BA?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ arch/arm64/kernel/late_cpu_profile.c | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/arch/arm64/kernel/late_cpu_profile.c b/arch/arm64/kernel/late_cpu_profile.c
+index 94ed13656..b31f52e77 100644
+--- a/arch/arm64/kernel/late_cpu_profile.c
++++ b/arch/arm64/kernel/late_cpu_profile.c
+@@ -896,9 +896,6 @@ void __init arm64_prepare_late_cpu_profile(void)
+ 		draft.evidence.blocker_mask |=
+ 			ARM64_LATE_CPU_BLOCK_PLAN_VALIDATION;
+ 
+-	pr_info("TEMP-DIAG rets: ret=%d plan=%d effect=%d hwcap=%d identity=%d validate=%d blockers=%#llx\n",
+-		ret, plan_ret, effect_ret, hwcap_ret, identity_ret, validate_ret,
+-		draft.evidence.blocker_mask);
+ 	if (ret || plan_ret || effect_ret || hwcap_ret || identity_ret ||
+ 	    validate_ret ||
+ 	    draft.evidence.blocker_mask) {
+-- 
+2.56.0
+

@@ -1,0 +1,38 @@
+From df203b42888218c2497fc85596d70a8fd833fab1 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 14:49:08 +0800
+Subject: [PATCH 23/55] =?UTF-8?q?arm64:=20gemini=5Fdefconfig:=20g=5Fether?=
+ =?UTF-8?q?=20=E6=94=B9=E6=88=90=E6=A8=A1=E5=9D=97=EF=BC=88MAC=20=E6=8C=89?=
+ =?UTF-8?q?=E5=BA=8F=E5=88=97=E5=8F=B7=E6=AF=8F=E5=8F=B0=E4=B8=8D=E5=90=8C?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+CONFIG_CMDLINE 里的 g_ether.dev_addr/host_addr/iSerialNumber 两台机器完全一样，
+宿主机看到两个 gadget 口同 MAC + 同网段，只能靠 /32 路由猜哪个口是哪台。
+改成模块后由 /etc/modprobe.d/10-gemini-usb-gadget.conf 给参数
+（gemini-usb-mac 按 eMMC 序列号派生）。
+---
+ arch/arm64/configs/gemini_defconfig | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/configs/gemini_defconfig b/arch/arm64/configs/gemini_defconfig
+index f617881bc..1becffae9 100644
+--- a/arch/arm64/configs/gemini_defconfig
++++ b/arch/arm64/configs/gemini_defconfig
+@@ -544,7 +544,10 @@ CONFIG_USB_ONBOARD_DEV=m
+ CONFIG_USB_ONBOARD_DEV_USB5744=y
+ CONFIG_NOP_USB_XCEIV=y
+ CONFIG_USB_GADGET=y
+-CONFIG_USB_ETH=y
++# g_ether 必须是模块：MAC / iSerialNumber 要按 eMMC 序列号每台不同
++# （CONFIG_CMDLINE 里的 g_ether.* 参数两台机器完全一样，宿主机分不清两个网口）。
++# 参数由 /etc/modprobe.d/10-gemini-usb-gadget.conf 提供（gemini-usb-mac 生成）。
++CONFIG_USB_ETH=m
+ CONFIG_TYPEC=y
+ CONFIG_TYPEC_TCPM=m
+ CONFIG_TYPEC_TCPCI=m
+-- 
+2.56.0
+

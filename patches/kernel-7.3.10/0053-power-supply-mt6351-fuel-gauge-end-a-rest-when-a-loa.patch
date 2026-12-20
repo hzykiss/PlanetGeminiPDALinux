@@ -1,0 +1,35 @@
+From 9a9cc39b35bba5447a5980c77b581bdc80229c8e Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Sun, 20 Dec 2026 14:52:04 +0800
+Subject: [PATCH 53/55] power: supply: mt6351-fuel-gauge: end a rest when a
+ load starts late in a window (ixoo 1055)
+
+---
+ drivers/power/supply/mt6351-fuel-gauge.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6351-fuel-gauge.c
+index bb1847910..ecf8ccb38 100644
+--- a/drivers/power/supply/mt6351-fuel-gauge.c
++++ b/drivers/power/supply/mt6351-fuel-gauge.c
+@@ -449,6 +449,17 @@ static bool mt6351_fg_window(struct mt6351_fg *fg, s64 car, int reg_ua)
+ 			dev_dbg(fg->dev, "step resistance: %lld uOhm\n",
+ 				div_s64((s64)(uv - fg->win_prev_uv) * 1000000,
+ 					fg->win_ua - fg->win_prev_ua));
++		/*
++		 * A load that starts late in a window hardly moves its average
++		 * current, but this voltage carries it: the rest is over.
++		 */
++		if (fg->resting && fg->win_prev_valid &&
++		    abs(uv - fg->win_prev_uv) > MT6351_FG_REST_DV_UV) {
++			dev_dbg(fg->dev, "rest ended: window closed at %d uV after %d uV\n",
++				uv, fg->win_prev_uv);
++			fg->resting = false;
++			fg->full_rest = false;
++		}
+ 		fg->win_prev_ua = fg->win_ua;
+ 		fg->win_prev_uv = uv;
+ 		fg->win_prev_valid = true;
+-- 
+2.56.0
+

@@ -1,0 +1,146 @@
+From bc7bef6892156c93624f96e6483dc088a027fb5d Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 00:22:47 +0800
+Subject: [PATCH 16/55] =?UTF-8?q?gemini:=20A72=20=E7=B0=87=20PMU=EF=BC=88?=
+ =?UTF-8?q?=E5=BB=B6=E8=BF=9F=E6=8E=A2=E6=B5=8B=E9=87=8D=E8=AF=95=EF=BC=89?=
+ =?UTF-8?q?+=20microSD=20cd-supply=20=E8=84=89=E5=86=B2=E9=99=90=E9=80=9F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- arm_pmuv3: 该簇没有任何在线核时返回 -EPROBE_DEFER（原来 smp_call 返回 -EAGAIN
+  直接失败），A72 由用户态延后拉起时也能 probe 成功。
+- mt6797-a72-power: A72 online 回调投一个 work 做 bus_rescan_devices(&platform_bus_type)
+  （driver_deferred_probe_trigger 没有导出，这个驱动是 built-in）。
+- mt6797.dtsi: pmu-a72 不再是 disabled（PPI7 与 A53 共用，靠 GIC partitioned PPI 区分）。
+- mtk-sd: cd-supply 脉冲 3 s 内只做一次——broken-cd 的空槽位每秒重探测，原来每次
+  MMC_POWER_OFF 都会断电 100 ms（开机头两秒 6 条 'card powered off'）。
+---
+ arch/arm64/boot/dts/mediatek/mt6797.dtsi | 15 +++++----------
+ drivers/mmc/host/mtk-sd.c                | 15 +++++++++++++++
+ drivers/perf/arm_pmuv3.c                 | 11 +++++++++++
+ drivers/soc/mediatek/mt6797-a72-power.c  | 19 +++++++++++++++++++
+ 4 files changed, 50 insertions(+), 10 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797.dtsi b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+index 320f3aac0..5ab34fa36 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6797.dtsi
+@@ -172,17 +172,12 @@ pmu-a72 {
+ 		interrupt-parent = <&gic>;
+ 		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW &ppi_a72>;
+ 		/*
+-		 * MT6797 的两个 A72 核出厂就是离线的，由用户态 gemini-a72-online
+-		 * 在开机十几秒后才拉起来；而 armv8pmu_probe_pmu() 必须在该簇
+-		 * 至少一个核在线时才能读 PMCNT 之类的寄存器
+-		 * （smp_call_function_any(&supported_cpus) 会直接失败），
+-		 * 于是 probe 永远报 "failed to probe PMU!"。
+-		 * 默认关掉：A53 簇的 PMU（pmu-a53）带 IRQ，perf 正常可用。
+-		 * 想让 A72 簇也有 PMU 的话，把 A72 改成常在线（gemini-cpufreq 的
+-		 * full 档不会下线它们，但 a72-online 仍然晚于 probe），再把这里
+-		 * 的 status 去掉。
++		 * 两个 A72 出厂是离线的，由用户态 gemini-a72-online 在开机十几秒
++		 * 后才拉起来；armv8pmu_probe_pmu() 必须在该簇至少一个核在线时才能
++		 * 读 PMCNT，所以 probe 现在返回 -EPROBE_DEFER，等
++		 * mt6797-a72-power 的 online 回调触发延迟探测重试（2026-11-16）。
++		 * PPI7 与 A53 共用，靠 GIC 的 partitioned PPI（ppi_a72 分区）区分。
+ 		 */
+-		status = "disabled";
+ 	};
+ 
+ 	clk26m: oscillator-26m {
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+index 85994269f..642450bbb 100644
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -534,6 +534,7 @@ struct msdc_host {
+ 	bool vqmmc_enabled;
+ 	struct regulator *cd_supply; /* also holds vmmc on for card detect */
+ 	bool cd_supply_enabled;
++	unsigned long cd_pulse_jiffies; /* when the card was last power-cycled */
+ 	u32 latch_ck;
+ 	u32 ckgen_dly;
+ 	u32 hs400_ds_delay;
+@@ -2547,6 +2548,20 @@ static void msdc_cd_supply_pulse(struct msdc_host *host)
+ {
+ 	int ret;
+ 
++	/*
++	 * The slot has no card-detect line we can trust (broken-cd), so an empty
++	 * slot is re-probed once a second and every attempt ends in
++	 * MMC_POWER_OFF.  Pulsing the rail for each of those would sleep 100 ms in
++	 * the rescan worker and cycle VMCH forever (2026-11-16: six pulses in the
++	 * first two seconds of boot with no card inserted).  One pulse every few
++	 * seconds is enough to power-cycle a hung card (the recovery path is an
++	 * unbind/bind, which pulses immediately), so rate-limit it.
++	 */
++	if (host->cd_pulse_jiffies &&
++	    time_before(jiffies, host->cd_pulse_jiffies + msecs_to_jiffies(3000)))
++		return;
++	host->cd_pulse_jiffies = jiffies;
++
+ 	regulator_disable(host->cd_supply);
+ 	msleep(card_off_ms);
+ 	ret = regulator_enable(host->cd_supply);
+diff --git a/drivers/perf/arm_pmuv3.c b/drivers/perf/arm_pmuv3.c
+index 03359e078..fe2d20599 100644
+--- a/drivers/perf/arm_pmuv3.c
++++ b/drivers/perf/arm_pmuv3.c
+@@ -1422,6 +1422,17 @@ static int armv8pmu_probe_pmu(struct arm_pmu *cpu_pmu)
+ 	};
+ 	int ret;
+ 
++	/*
++	 * On the MT6797 the two Cortex-A72s come up long after the A53s: the
++	 * firmware leaves them off and userspace onlines them (the A72 cluster
++	 * needs its rail and PSCI CPU_ON prepared first).  smp_call_function_any()
++	 * fails with -EAGAIN when no CPU of the cluster is online, which used to
++	 * kill the probe for good; defer instead, so the PMU shows up once the
++	 * cluster is up (mt6797-a72-power kicks deferred probing on commit).
++	 */
++	if (!cpumask_intersects(&cpu_pmu->supported_cpus, cpu_online_mask))
++		return -EPROBE_DEFER;
++
+ 	ret = smp_call_function_any(&cpu_pmu->supported_cpus,
+ 				    __armv8pmu_probe_pmu,
+ 				    &probe, 1);
+diff --git a/drivers/soc/mediatek/mt6797-a72-power.c b/drivers/soc/mediatek/mt6797-a72-power.c
+index d50d10ed9..97276cfc2 100644
+--- a/drivers/soc/mediatek/mt6797-a72-power.c
++++ b/drivers/soc/mediatek/mt6797-a72-power.c
+@@ -1040,6 +1040,20 @@ mt6797_a72_cpu_online_commit_locked(unsigned int cpu, struct hlist_node *node)
+ 	return ret;
+ }
+ 
++/*
++ * The A72 cluster's PMU (arm,cortex-a72-pmu) can only be probed while one of
++ * its cores is running, because armv8pmu_probe_pmu() reads PMCNT through
++ * smp_call_function_any().  It therefore returns -EPROBE_DEFER at boot (the
++ * firmware leaves both A72s off) and the core only kicks deferred probing for
++ * devices it knows about, so re-scan the platform bus once a core is up.
++ * Done from a work item: the CPU online callback must not block on probing.
++ */
++static void mt6797_a72_reprobe_work_fn(struct work_struct *work)
++{
++	bus_rescan_devices(&platform_bus_type);
++}
++static DECLARE_WORK(mt6797_a72_reprobe_work, mt6797_a72_reprobe_work_fn);
++
+ static int mt6797_a72_cpu_online_commit(unsigned int cpu, struct hlist_node *node)
+ {
+ 	int ret;
+@@ -1047,6 +1061,11 @@ static int mt6797_a72_cpu_online_commit(unsigned int cpu, struct hlist_node *nod
+ 	mutex_lock(&mt6797_a72_owner_lock);
+ 	ret = mt6797_a72_cpu_online_commit_locked(cpu, node);
+ 	mutex_unlock(&mt6797_a72_owner_lock);
++
++	/* Kick the re-probe of devices whose probe needed an online A72 core. */
++	if (!ret)
++		schedule_work(&mt6797_a72_reprobe_work);
++
+ 	return ret;
+ }
+ 
+-- 
+2.56.0
+

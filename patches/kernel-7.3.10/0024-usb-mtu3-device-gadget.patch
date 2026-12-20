@@ -1,0 +1,49 @@
+From 1b28b71e94ddbcce74796a76c807bdedd15df2d2 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 15:27:59 +0800
+Subject: [PATCH 24/55] =?UTF-8?q?usb:=20mtu3:=20=E8=A7=92=E8=89=B2?=
+ =?UTF-8?q?=E5=B7=B2=E6=98=AF=20device=20=E6=97=B6=E4=B9=9F=E8=A6=81?=
+ =?UTF-8?q?=E5=90=AF=E5=8A=A8=20gadget?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+g_ether 从内建改成模块后，userspace 要开机十几秒才 insmod，而 Type-C 角色在
+~1 s 就由 fusb301 定成 device 了。mtu3 的角色切换只在角色**变化**时才调
+mtu3_start()，这时 gadget 驱动还没注册；等驱动注册进来，mtu3_gadget_start()
+只在 dr_mode=peripheral 下启动，OTG 模式下什么都不做 → is_active 永远是 0，
+g_ether 的 usb_gadget_connect() 只把 softconnect 记下来而不拉 D+，宿主机看不到
+设备（usb0 一直 NO-CARRIER，只能靠 fusb301 来回 bounce 碰运气）。
+
+修法：驱动注册时只要当前不是 host 角色就 mtu3_start()。
+---
+ drivers/usb/mtu3/mtu3_gadget.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/mtu3/mtu3_gadget.c b/drivers/usb/mtu3/mtu3_gadget.c
+index 5e2f6de08..4bb817331 100644
+--- a/drivers/usb/mtu3/mtu3_gadget.c
++++ b/drivers/usb/mtu3/mtu3_gadget.c
+@@ -534,7 +534,18 @@ static int mtu3_gadget_start(struct usb_gadget *gadget,
+ 	mtu->softconnect = 0;
+ 	mtu->gadget_driver = driver;
+ 
+-	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
++	/*
++	 * 也要在"角色已经是 device"时启动。
++	 *
++	 * 以前只在 dr_mode=peripheral 时启动，是因为 OTG 模式下 mtu3_start() 由角色
++	 * 切换（mtu3_role_set → ssusb_role_sw_set）负责。但角色切换只在"角色真的
++	 * 变化"时才发生：gadget 驱动如果是**晚于角色确定才注册**的（例如 g_ether
++	 * 从内建改成模块，userspace 在开机十几秒后才 insmod），那时 mtu3 里
++	 * is_host 早已是 0、角色事件不会再发一遍，于是 is_active 永远是 0，
++	 * 后面 usb_gadget_connect() 只把 softconnect 记下来而不拉 D+ —— 宿主机
++	 * 完全看不到 gadget（usb0 一直 NO-CARRIER）。这里补上这条路径。
++	 */
++	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL || !mtu->ssusb->is_host)
+ 		mtu3_start(mtu);
+ 
+ 	spin_unlock_irqrestore(&mtu->lock, flags);
+-- 
+2.56.0
+

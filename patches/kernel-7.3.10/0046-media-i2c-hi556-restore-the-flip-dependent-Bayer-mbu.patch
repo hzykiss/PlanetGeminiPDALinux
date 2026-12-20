@@ -1,0 +1,90 @@
+From 2af5183aea70f543f2748e08859e501d588a022d Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Sat, 5 Dec 2026 23:59:39 +0800
+Subject: [PATCH 46/55] media: i2c: hi556: restore the flip-dependent Bayer
+ mbus code
+
+The 7.2.9 tree reported SRGGB10 when the sensor was horizontally flipped and
+SGRBG10 otherwise (the first line swaps with the flip). The 7.3.4 port dropped
+that and always reported SGRBG10, so a flip changed the real Bayer phase while
+the driver/seninf kept GRBG (red/green swapped) and the matching MBRA fourcc
+was rejected with -EPIPE.
+
+Restore hi556_mbus_code() and use it from the pad-format helpers and
+enum_mbus_code().
+---
+ drivers/media/i2c/hi556.c | 23 +++++++++++++++++------
+ 1 file changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/i2c/hi556.c b/drivers/media/i2c/hi556.c
+index 955a1c66c..0221cabba 100644
+--- a/drivers/media/i2c/hi556.c
++++ b/drivers/media/i2c/hi556.c
+@@ -1367,12 +1367,21 @@ static int hi556_init_controls(struct hi556 *hi556)
+ 	return 0;
+ }
+ 
+-static void hi556_assign_pad_format(const struct hi556_mode *mode,
++/* The order of the first line swaps with the flip (restored from the
++ * 7.2.9 tree; the 7.3.4 port dropped this and always reported GRBG). */
++static u32 hi556_mbus_code(struct hi556 *hi556)
++{
++	return hi556->hflip->val ? MEDIA_BUS_FMT_SRGGB10_1X10
++				 : MEDIA_BUS_FMT_SGRBG10_1X10;
++}
++
++static void hi556_assign_pad_format(struct hi556 *hi556,
++				    const struct hi556_mode *mode,
+ 				    struct v4l2_mbus_framefmt *fmt)
+ {
+ 	fmt->width = mode->width;
+ 	fmt->height = mode->height;
+-	fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	fmt->code = hi556_mbus_code(hi556);
+ 	fmt->field = V4L2_FIELD_NONE;
+ }
+ 
+@@ -1551,7 +1560,7 @@ static int hi556_set_format(struct v4l2_subdev *sd,
+ 				      fmt->format.height);
+ 
+ 	mutex_lock(&hi556->mutex);
+-	hi556_assign_pad_format(mode, &fmt->format);
++	hi556_assign_pad_format(hi556, mode, &fmt->format);
+ 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
+ 		*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
+ 	} else {
+@@ -1590,7 +1599,7 @@ static int hi556_get_format(struct v4l2_subdev *sd,
+ 		fmt->format = *v4l2_subdev_state_get_format(sd_state,
+ 							    fmt->pad);
+ 	else
+-		hi556_assign_pad_format(hi556->cur_mode, &fmt->format);
++		hi556_assign_pad_format(hi556, hi556->cur_mode, &fmt->format);
+ 
+ 	mutex_unlock(&hi556->mutex);
+ 
+@@ -1601,10 +1610,12 @@ static int hi556_enum_mbus_code(struct v4l2_subdev *sd,
+ 				struct v4l2_subdev_state *sd_state,
+ 				struct v4l2_subdev_mbus_code_enum *code)
+ {
++	struct hi556 *hi556 = to_hi556(sd);
++
+ 	if (code->index > 0)
+ 		return -EINVAL;
+ 
+-	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	code->code = hi556_mbus_code(hi556);
+ 
+ 	return 0;
+ }
+@@ -1635,7 +1646,7 @@ static int hi556_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ 	struct v4l2_rect *try_crop;
+ 
+ 	mutex_lock(&hi556->mutex);
+-	hi556_assign_pad_format(&hi556->config->modes[0],
++	hi556_assign_pad_format(hi556, &hi556->config->modes[0],
+ 				v4l2_subdev_state_get_format(fh->state, 0));
+ 
+ 	/* Initialize try_crop rectangle. */
+-- 
+2.56.0
+

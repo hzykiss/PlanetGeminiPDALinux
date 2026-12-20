@@ -1,0 +1,234 @@
+From e91776a640db38c4dfab4aa98bf53cf31690fbd0 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Thu, 19 Nov 2026 20:41:38 +0800
+Subject: [PATCH 41/55] wifi: mt6797: read the WCIR readiness bit, and
+ optionally verify it after resume
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+现状是"被动发现"坏状态：s2idle 返回后 HIF 往往是坏的，NetworkManager 恢复后
+立刻发起扫描，`mt6797_radio_scan_work` 摸到坏 HIF 就打出
+
+  mt6797-wifi 180f0000.wifi: runtime HIF fault -110 from
+    mt6797_wifi_ais_hif_real_terminal+0x14/0x20 [mt6797_wifi];
+    WLAN firmware powered off and stopped
+
+驱动再走"重下固件"（5–90 s）。这段窗口里如果再进一次冻结，下载被打断就升成
+`failed to start verified WLAN firmware: -108`，CONSYS 终局 fence，只能冷启动。
+当前只有 `scan_guard_ms`（默认 10 s）把"醒来立刻扫"挡住，之后任何一次扫描都可能
+再踩一次，能保证的只是不升级成 -108。
+
+这一提交只做两件事，行为默认不变：
+
+1. 导出 `mt6797_wifi_hif_wcir_ready()`：读一次 WCIR 的 READY 位（固件自己举的
+   "我准备好了"，power-off 序列也用它确认固件还活着），纯只读、不改变状态。
+   调用方必须已持有 lifecycle_lock（AHB 读写走同一条命令通道）。
+2. 加 `resume_check_ms` 模块参数（默认 **0 = 关**）与 `resume_check_work`：
+   唤醒后延迟该毫秒数、在没人用射频时读一次 WCIR.READY，为 0 就**在扫描踩到之前**
+   主动排一次 recovery（走现有的 `mt6797_wifi_queue_recovery`，仍受
+   `MT6797_WIFI_RECOVERY_MAX/WINDOW` 预算保护）。拿不到锁、读失败、正在挂起/移除
+   都直接放弃，绝不比现状更激进。
+   debugfs 里同时加只读的 `wcir`（`ready=0/1` 或 `n/a (-errno)`），给现场判据。
+
+默认关闭的原因：这条路径要等实机确认"健康状态下 WCIR.READY 恒为 1"才敢打开。
+打开方式（不用刷机）：
+  echo 2500 > /sys/module/mt6797_wifi/parameters/resume_check_ms
+然后 `gemini-suspend test 20`，看
+  cat /sys/kernel/debug/180f0000.wifi/wcir
+和 dmesg 里的 `WLAN ready N ms after resume` / `WLAN not ready ... restarting`。
+
+另外修掉 musb_virthub.c 里一处双重编码的中文注释（æ¬¡ → 本次），
+避免以后 grep 中文注释时漏行。
+---
+ drivers/net/wireless/mediatek/mt6797/core.c   | 89 +++++++++++++++++++
+ .../wireless/mediatek/mt6797/hif_runtime.c    | 22 +++++
+ .../wireless/mediatek/mt6797/hif_runtime.h    |  1 +
+ 3 files changed, 112 insertions(+)
+
+diff --git a/drivers/net/wireless/mediatek/mt6797/core.c b/drivers/net/wireless/mediatek/mt6797/core.c
+index 42c87d1eb..5f6144e34 100644
+--- a/drivers/net/wireless/mediatek/mt6797/core.c
++++ b/drivers/net/wireless/mediatek/mt6797/core.c
+@@ -55,6 +55,8 @@ struct mt6797_wifi {
+ 	/* Serializes recovery with fault injection; remove cancels it first. */
+ 	struct mutex lock;
+ 	struct delayed_work recovery_work;
++	/* 唤醒后的可服务性探测（见 mt6797_wifi_resume_check_work）。 */
++	struct delayed_work resume_check_work;
+ 	spinlock_t recovery_lock;	/* Orders recovery queueing with remove. */
+ 	unsigned long recovery_stamp[MT6797_WIFI_RECOVERY_MAX];
+ 	unsigned int recoveries;
+@@ -221,6 +223,59 @@ static void mt6797_wifi_terminal_notify(void *context, int reason)
+ 	mt6797_wifi_queue_recovery(context, 0);
+ }
+ 
++/*
++ * 唤醒后主动查一次固件是否真的回来了（WCIR.READY）。
++ *
++ * 现状是"被动发现"：s2idle 之后 HIF 往往是坏的，NetworkManager 恢复后立刻发起
++ * 扫描，mt6797_radio_scan_work 摸到坏 HIF 就打出 runtime HIF fault（-110/-125），
++ * 驱动再走重下固件。重下期间如果又进冻结，就升成 -108 终局（只能重启）。
++ * 这一段把"发现坏状态"提前到唤醒后 resume_check_ms 毫秒、在没人用射频的时候做，
++ * 于是重下固件总能落在系统醒着的窗口里。
++ *
++ * 默认 0 = 关：这条路径要等实机确认 WCIR.READY 在健康状态下恒为 1 才敢默认开
++ * （写 /sys/module/mt6797_wifi/parameters/resume_check_ms 可以在不刷机的情况下测）。
++ * 只读一次寄存器，不改变任何状态；读失败/拿不到锁就什么都不做。
++ */
++static unsigned int resume_check_ms;
++module_param(resume_check_ms, uint, 0644);
++MODULE_PARM_DESC(resume_check_ms,
++	"verify WCIR.READY this many ms after resume and restart early if it is clear (0 = off)");
++
++static void mt6797_wifi_resume_check_work(struct work_struct *work)
++{
++	struct mt6797_wifi *wifi = container_of(to_delayed_work(work),
++						struct mt6797_wifi,
++						resume_check_work);
++	bool ready = false;
++	int ret;
++
++	if (READ_ONCE(wifi->suspending) || READ_ONCE(wifi->removing))
++		return;
++	/* 有人正在重下固件/操作射频时不掺和，它会自己处理。 */
++	if (!mutex_trylock(&wifi->lock))
++		return;
++	if (wifi->radio && mt6797_wifi_hif_irq_mode(&wifi->hif_irq) ==
++			   MT6797_WIFI_HIF_IRQ_RUNTIME) {
++		mutex_lock(&wifi->hif_irq.lifecycle_lock);
++		ret = mt6797_wifi_hif_wcir_ready(&wifi->hif_irq, &ready);
++		mutex_unlock(&wifi->hif_irq.lifecycle_lock);
++		if (ret)
++			dev_info(wifi->dev,
++				 "post-resume readiness read failed: %d\n", ret);
++		else if (!ready) {
++			dev_warn(wifi->dev,
++				 "WLAN not ready %u ms after resume (WCIR.READY clear); restarting before a scan hits the HIF\n",
++				 resume_check_ms);
++			mt6797_wifi_queue_recovery(wifi, 0);
++		} else {
++			dev_info(wifi->dev,
++				 "WLAN ready %u ms after resume\n",
++				 resume_check_ms);
++		}
++	}
++	mutex_unlock(&wifi->lock);
++}
++
+ /*
+  * 系统挂起/唤醒：把"重下固件"从冻结窗口里挪出来。
+  *
+@@ -253,6 +308,10 @@ static int mt6797_wifi_pm_notify(struct notifier_block *nb,
+ 		WRITE_ONCE(wifi->suspending, false);
+ 		if (wifi->radio)
+ 			mt6797_wifi_radio_resume_done(wifi->radio);
++		if (resume_check_ms)
++			queue_delayed_work(system_long_wq,
++					   &wifi->resume_check_work,
++					   msecs_to_jiffies(resume_check_ms));
+ 		spin_lock_irqsave(&wifi->recovery_lock, flags);
+ 		if (wifi->recovery_pending) {
+ 			wifi->recovery_pending = false;
+@@ -383,9 +442,36 @@ static int mt6797_wifi_recovery_show(struct seq_file *file, void *data)
+ }
+ DEFINE_SHOW_ATTRIBUTE(mt6797_wifi_recovery);
+ 
++static int mt6797_wifi_wcir_show(struct seq_file *file, void *data)
++{
++	struct mt6797_wifi *wifi = file->private;
++	bool ready = false;
++	int ret;
++
++	mutex_lock(&wifi->lock);
++	if (!wifi->radio ||
++	    mt6797_wifi_hif_irq_mode(&wifi->hif_irq) != MT6797_WIFI_HIF_IRQ_RUNTIME) {
++		ret = -ENOTCONN;
++	} else {
++		mutex_lock(&wifi->hif_irq.lifecycle_lock);
++		ret = mt6797_wifi_hif_wcir_ready(&wifi->hif_irq, &ready);
++		mutex_unlock(&wifi->hif_irq.lifecycle_lock);
++	}
++	mutex_unlock(&wifi->lock);
++	if (ret)
++		seq_printf(file, "n/a (%d)\n", ret);
++	else
++		seq_printf(file, "ready=%u\n", ready);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(mt6797_wifi_wcir);
++
+ static void mt6797_wifi_debugfs_init(struct mt6797_wifi *wifi)
+ {
+ 	wifi->debugfs = debugfs_create_dir(dev_name(wifi->dev), NULL);
++	/* 只读：固件的 WCIR.READY（唤醒后可服务性判据，见 resume_check_ms）。 */
++	debugfs_create_file("wcir", 0400, wifi->debugfs, wifi,
++			    &mt6797_wifi_wcir_fops);
+ 	/* Write a negative errno to declare a runtime HIF fault. */
+ 	debugfs_create_file("hif_fault", 0200, wifi->debugfs, wifi,
+ 			    &mt6797_wifi_hif_fault_fops);
+@@ -475,6 +561,8 @@ static int mt6797_wifi_probe(struct platform_device *pdev)
+ 	mutex_init(&wifi->lock);
+ 	spin_lock_init(&wifi->recovery_lock);
+ 	INIT_DELAYED_WORK(&wifi->recovery_work, mt6797_wifi_recovery_work);
++	INIT_DELAYED_WORK(&wifi->resume_check_work,
++			  mt6797_wifi_resume_check_work);
+ 	mt6797_wifi_hif_runtime_set_terminal_notify(&wifi->hif_irq,
+ 		mt6797_wifi_terminal_notify, wifi);
+ 	mt6797_wifi_debugfs_init(wifi);
+@@ -508,6 +596,7 @@ static void mt6797_wifi_remove(struct platform_device *pdev)
+ 	spin_unlock_irq(&wifi->recovery_lock);
+ 	/* A terminal worker that runs from here on observes removing. */
+ 	cancel_delayed_work_sync(&wifi->recovery_work);
++	cancel_delayed_work_sync(&wifi->resume_check_work);
+ 	if (wifi->radio)
+ 		mt6797_wifi_radio_unregister(wifi->radio);
+ #endif
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+index 5cc03f19f..d536502e6 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+@@ -1089,6 +1089,28 @@ static int mt6797_wifi_hif_power_off_drain(void *context, bool *pending)
+ 	return ret == MT6797_WIFI_HIF_PUMP_MORE ? 0 : ret;
+ }
+ 
++/**
++ * mt6797_wifi_hif_wcir_ready - 读一次 WCIR 的 READY 位
++ * @irq: HIF 运行时
++ * @ready: 输出，芯片是否已经回到可服务状态
++ *
++ * 纯只读探针，不改任何状态。WCIR.READY 是固件自己举的"我准备好了"标志
++ * （power-off 序列也用它确认固件还活着），所以它比"命令发下去再看返回码"
++ * 更适合当扫描前的健康判据：坏状态下发命令只会打出 runtime HIF fault。
++ *
++ * 调用方必须已经持有 @irq 的 lifecycle_lock（AHB 读写走同一条命令通道）。
++ */
++int mt6797_wifi_hif_wcir_ready(struct mt6797_wifi_hif_irq *irq, bool *ready)
++{
++	u32 wcir;
++	int ret;
++
++	ret = mt6797_wifi_hif_reg_read(irq, MT6797_WIFI_MCR_WCIR, &wcir);
++	if (!ret)
++		*ready = !!(wcir & MT6797_WIFI_WCIR_READY);
++	return ret;
++}
++
+ static int mt6797_wifi_hif_power_off_ready(void *context, bool *ready)
+ {
+ 	u32 wcir;
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_runtime.h b/drivers/net/wireless/mediatek/mt6797/hif_runtime.h
+index 675bd06c6..7e5f5343c 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.h
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.h
+@@ -219,6 +219,7 @@ void mt6797_wifi_hif_runtime_set_terminal_notify(
+ 	struct mt6797_wifi_hif_irq *irq,
+ 	void (*notify)(void *context, int reason), void *context);
+ bool mt6797_wifi_hif_runtime_recoverable(struct mt6797_wifi_hif_irq *irq);
++int mt6797_wifi_hif_wcir_ready(struct mt6797_wifi_hif_irq *irq, bool *ready);
+ int mt6797_wifi_hif_runtime_reset(struct mt6797_wifi_hif_irq *irq);
+ 
+ #endif /* __MT6797_WIFI_HIF_RUNTIME_H */
+-- 
+2.56.0
+

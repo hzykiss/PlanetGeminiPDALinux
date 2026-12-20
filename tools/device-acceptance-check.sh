@@ -56,8 +56,15 @@ done
 [ -n "$DTROT" ] && pass "DT 面板 rotation=$DTROT" || warnf "DT 里没找到 panel rotation"
 DSIT=$(journalctl -k -b -o cat | grep -c "DSI timeout")
 [ "$DSIT" = 0 ] && pass "无 DSI 超时" || warnf "DSI 超时 $DSIT 条"
-chk "kwin_wayland 在跑" pgrep -x kwin_wayland
-chk "plasmashell 在跑" pgrep -x plasmashell
+# 桌面合成器：niri+DMS 镜像不再有 KWin/plasmashell（2026-12-20 起 B/默认 niri 镜像）
+if pgrep -x niri >/dev/null || pgrep -x dms >/dev/null; then
+	chk "niri 合成器在跑" pgrep -x niri
+	chk "DMS (dms) 在跑" pgrep -x dms
+	chk "quickshell (qs) 在跑" pgrep -x qs
+else
+	chk "kwin_wayland 在跑" pgrep -x kwin_wayland
+	chk "plasmashell 在跑" pgrep -x plasmashell
+fi
 
 echo
 echo "======== 2. 键盘 / 触摸 / 输入 ========"

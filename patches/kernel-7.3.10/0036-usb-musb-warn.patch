@@ -1,0 +1,37 @@
+From 24719aa62d4f49215847c1793b78b65052ffeaa2 Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Thu, 19 Nov 2026 02:11:37 +0800
+Subject: [PATCH 36/55] =?UTF-8?q?usb:=20musb:=20=E6=8B=92=E7=BB=9D?=
+ =?UTF-8?q?=E4=BF=A1=E6=81=AF=E9=99=8D=E5=88=B0=20warn=20=E7=BA=A7?=
+ =?UTF-8?q?=EF=BC=88=E8=AE=BE=E5=A4=87=E4=B8=8D=E6=94=AF=E6=8C=81=E4=B8=8D?=
+ =?UTF-8?q?=E6=98=AF=E6=95=85=E9=9A=9C=EF=BC=8C=E5=88=AB=E8=AE=A9=E5=BC=80?=
+ =?UTF-8?q?=E6=9C=BA=E6=97=A5=E5=BF=97=E5=B8=B8=E9=A9=BB=E7=BA=A2=E5=AD=97?=
+ =?UTF-8?q?=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ drivers/usb/musb/musb_host.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/musb/musb_host.c b/drivers/usb/musb/musb_host.c
+index aa93dbfdf..e6584ad3a 100644
+--- a/drivers/usb/musb/musb_host.c
++++ b/drivers/usb/musb/musb_host.c
+@@ -2167,8 +2167,10 @@ static int musb_urb_enqueue(
+ 	 */
+ 	if (!split_supported && urb->dev->tt &&
+ 	    urb->dev->speed < USB_SPEED_HIGH) {
+-		dev_err_once(&urb->dev->dev,
+-			     "full/low-speed device behind a high-speed hub needs split transactions, which this MUSB core cannot do; plug it directly (or set musb_hdrc.force_fs=1 to run the whole bus at full speed)\n");
++		/* dev_warn_once：这是"设备不支持"的说明，不是故障；用 err 级会让
++		 * 开机日志常驻一条红字（项目规范是开机 0 条 err）。 */
++		dev_warn_once(&urb->dev->dev,
++			      "full/low-speed device behind a high-speed hub needs split transactions, which this MUSB core cannot do; plug it directly\n");
+ 		return -ENOTSUPP;
+ 	}
+ 
+-- 
+2.56.0
+

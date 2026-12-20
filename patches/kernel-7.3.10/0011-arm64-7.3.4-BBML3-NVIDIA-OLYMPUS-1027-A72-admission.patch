@@ -1,0 +1,56 @@
+From fc703cb06f43d7d4e0fe0de7f61331c363cb7f6c Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 18:19:22 +0800
+Subject: [PATCH 11/55] =?UTF-8?q?arm64:=20=E5=88=86=E7=B1=BB=207.3.4=20?=
+ =?UTF-8?q?=E6=96=B0=E5=A2=9E=E7=9A=84=20BBML3=20/=20NVIDIA=20OLYMPUS=2010?=
+ =?UTF-8?q?27=20=E8=83=BD=E5=8A=9B=EF=BC=88A72=20admission=20=E7=9A=84?=
+ =?UTF-8?q?=E4=B8=80=E9=83=A8=E5=88=86=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ arch/arm64/kernel/mt6797_psci.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm64/kernel/mt6797_psci.c b/arch/arm64/kernel/mt6797_psci.c
+index d2ccaec4e..a4d113806 100644
+--- a/arch/arm64/kernel/mt6797_psci.c
++++ b/arch/arm64/kernel/mt6797_psci.c
+@@ -113,6 +113,8 @@ mt6797_a72_classify_local_cap(const struct arm64_cpu_capabilities *cap,
+ 							   MIDR_CORTEX_A72);
+ 	case ARM64_HAS_GICV5_LEGACY:
+ 	case ARM64_HAS_ICH_HCR_EL2_TDIR:
++	/* 7.3.4 新增：FEAT_BBML3 是 EARLY_LOCAL_CPU_FEATURE，A53/A72 都没有。 */
++	case ARM64_HAS_BBML3:
+ 		if (cap->type != ARM64_CPUCAP_EARLY_LOCAL_CPU_FEATURE)
+ 			break;
+ 		return arm64_late_cpu_early_system_cap_state(cap, match,
+@@ -172,6 +174,8 @@ mt6797_a72_classify_local_cap(const struct arm64_cpu_capabilities *cap,
+ 	case ARM64_WORKAROUND_CAVIUM_30115:
+ 	case ARM64_WORKAROUND_CAVIUM_TX2_219_PRFM:
+ 	case ARM64_WORKAROUND_CAVIUM_TX2_219_TVM:
++	/* 7.3.4 新增的 NVIDIA Olympus 勘误，A72 不受影响。 */
++	case ARM64_WORKAROUND_NVIDIA_OLYMPUS_1027:
+ 	case ARM64_WORKAROUND_CLEAN_CACHE:
+ 	case ARM64_WORKAROUND_DEVICE_LOAD_ACQUIRE:
+ 	case ARM64_WORKAROUND_DISABLE_CNP:
+@@ -260,6 +264,7 @@ static const u16 mt6797_a72_early_caps[] __initconst = {
+ 
+ static const u16 mt6797_a72_absent_caps[] __initconst = {
+ 	ARM64_MISMATCHED_CACHE_TYPE,
++	ARM64_HAS_BBML3,
+ 	ARM64_HAS_GICV5_LEGACY,
+ 	ARM64_HAS_ICH_HCR_EL2_TDIR,
+ 	ARM64_UNMAP_KERNEL_AT_EL0,
+@@ -282,6 +287,7 @@ static const u16 mt6797_a72_absent_caps[] __initconst = {
+ 	ARM64_WORKAROUND_CAVIUM_30115,
+ 	ARM64_WORKAROUND_CAVIUM_TX2_219_PRFM,
+ 	ARM64_WORKAROUND_CAVIUM_TX2_219_TVM,
++	ARM64_WORKAROUND_NVIDIA_OLYMPUS_1027,
+ 	ARM64_WORKAROUND_CLEAN_CACHE,
+ 	ARM64_WORKAROUND_DEVICE_LOAD_ACQUIRE,
+ 	ARM64_WORKAROUND_DISABLE_CNP,
+-- 
+2.56.0
+

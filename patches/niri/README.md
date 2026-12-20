@@ -58,3 +58,21 @@ niri 是 niri/DMS 镜像的合成器，来自 Arch Linux ARM 的 `niri` 26.04 �
   EGL/libgallium、内存分配与事件循环；Smithay 的 `queue_cursor_only_frame` 确认被调用；
 - 交互回归（B 实机）：打开 foot 窗口、点击聚焦并输入、DMS 搜索框弹出与输入、Esc 关闭、
   overview 开关、workspace 切换均正常，无 niri panic/ERROR 日志。
+
+
+## 0003-power-key-wake-ignore-tty-idle-and-cursor-warp.patch
+
+2026-12-20 在 0001+0002 之上的增量（6 文件，+131/-15），从 niri main 回移并对 v26.04 适配：
+
+1. **唤醒后 3 秒忽略电源键**（上游 `04e36733a50e`）：监听 logind
+   `PrepareForSleep(bool)` 信号；进入睡眠时设置 `ignore_power_key_until=Duration::MAX`，
+   醒来后设置 `now+3s`。输入层的 `Action::PowerKeySuspend` 在窗口期内 no-op，
+   避免合盖唤醒/口袋误触立刻又睡。
+2. **不重复 warp 光标**（上游 `b116e1a`）：`move_cursor_to_output()` 发现指针已在目标
+   输出内就提前返回；`focus_default_monitor()` 启动时仍显式把指针居中（保持首次进入行为）。
+3. **TTY 不活跃/空闲输出不重绘**（上游 `78b7adf`/`835d6be`/`1bff286`）：`Backend::is_active()`
+   + `Tty::is_active()`，redraw 只在 `monitors_active && backend.is_active()` 时合成；
+   `send_frame_callbacks(output, monitors_active)` 在无活动输出时跳过，但兜底定时器仍以
+   1 FPS 发送 frame callbacks，避免客户端卡在等待回调。
+4. 0001/0002 的优化保留；补丁由 `git diff` 生成，可 `git apply --check` 在干净的
+   v26.04 + 0001 + 0002 上验证。B 机编译通过（5m44s），已随 niri 镜像刷入验证。

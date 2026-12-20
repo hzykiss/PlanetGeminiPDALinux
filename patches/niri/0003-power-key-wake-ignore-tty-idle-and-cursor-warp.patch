@@ -1,0 +1,342 @@
+diff --git a/niri-config/src/binds.rs b/niri-config/src/binds.rs
+index 0be7596..a634869 100644
+--- a/niri-config/src/binds.rs
++++ b/niri-config/src/binds.rs
+@@ -104,6 +104,8 @@ pub enum Action {
+     #[knuffel(skip)]
+     ChangeVt(i32),
+     Suspend,
++    #[knuffel(skip)]
++    PowerKeySuspend,
+     PowerOffMonitors,
+     PowerOnMonitors,
+     ToggleDebugTint,
+diff --git a/src/backend/mod.rs b/src/backend/mod.rs
+index 9c5c1cc..eaa0e3c 100644
+--- a/src/backend/mod.rs
++++ b/src/backend/mod.rs
+@@ -189,6 +189,14 @@ impl Backend {
+         }
+     }
+ 
++    pub fn is_active(&self) -> bool {
++        match self {
++            Backend::Tty(tty) => tty.is_active(),
++            Backend::Winit(_) => true,
++            Backend::Headless(_) => true,
++        }
++    }
++
+     pub fn set_output_on_demand_vrr(&mut self, niri: &mut Niri, output: &Output, enable_vrr: bool) {
+         match self {
+             Backend::Tty(tty) => tty.set_output_on_demand_vrr(niri, output, enable_vrr),
+diff --git a/src/backend/tty.rs b/src/backend/tty.rs
+index 402c6d3..46eec84 100644
+--- a/src/backend/tty.rs
++++ b/src/backend/tty.rs
+@@ -1795,7 +1795,8 @@ impl Tty {
+                 niri.queue_redraw(&output);
+             }
+         } else {
+-            niri.send_frame_callbacks(&output);
++            let monitors_active = niri.monitors_active && self.is_active();
++            niri.send_frame_callbacks(&output, monitors_active);
+         }
+     }
+ 
+@@ -1828,10 +1829,15 @@ impl Tty {
+         if output_state.unfinished_animations_remain {
+             niri.queue_redraw(&output);
+         } else {
+-            niri.send_frame_callbacks(&output);
++            let monitors_active = niri.monitors_active && self.is_active();
++            niri.send_frame_callbacks(&output, monitors_active);
+         }
+     }
+ 
++    pub fn is_active(&self) -> bool {
++        self.session.is_active()
++    }
++
+     pub fn seat_name(&self) -> String {
+         self.session.seat()
+     }
+diff --git a/src/dbus/freedesktop_login1.rs b/src/dbus/freedesktop_login1.rs
+index 5964d45..6e3bbc7 100644
+--- a/src/dbus/freedesktop_login1.rs
++++ b/src/dbus/freedesktop_login1.rs
+@@ -4,6 +4,7 @@ use zbus::names::InterfaceName;
+ 
+ pub enum Login1ToNiri {
+     LidClosedChanged(bool),
++    PrepareForSleep(bool),
+ }
+ 
+ pub fn start(
+@@ -11,6 +12,8 @@ pub fn start(
+ ) -> anyhow::Result<zbus::blocking::Connection> {
+     let conn = zbus::blocking::Connection::system()?;
+ 
++    let to_niri_sleep = to_niri.clone();
++
+     let async_conn = conn.inner().clone();
+     let future = async move {
+         let proxy = fdo::PropertiesProxy::new(
+@@ -101,5 +104,51 @@ pub fn start(
+         .spawn(future, "monitor login1 property changes");
+     task.detach();
+ 
++    let async_conn = conn.inner().clone();
++    let sleep_future = async move {
++        let proxy = zbus::Proxy::new(
++            &async_conn,
++            "org.freedesktop.login1",
++            "/org/freedesktop/login1",
++            "org.freedesktop.login1.Manager",
++        )
++        .await;
++        let proxy = match proxy {
++            Ok(x) => x,
++            Err(err) => {
++                warn!("error creating login1 Manager proxy: {err:?}");
++                return;
++            }
++        };
++
++        let mut signals = match proxy.receive_signal("PrepareForSleep").await {
++            Ok(x) => x,
++            Err(err) => {
++                warn!("error subscribing to PrepareForSleep: {err:?}");
++                return;
++            }
++        };
++
++        while let Some(message) = signals.next().await {
++            let start: bool = match message.body().deserialize() {
++                Ok(x) => x,
++                Err(err) => {
++                    warn!("error parsing PrepareForSleep: {err:?}");
++                    continue;
++                }
++            };
++
++            if let Err(err) = to_niri_sleep.send(Login1ToNiri::PrepareForSleep(start)) {
++                warn!("error sending message to niri: {err:?}");
++                return;
++            }
++        }
++    };
++
++    conn.inner()
++        .executor()
++        .spawn(sleep_future, "monitor login1 sleep")
++        .detach();
++
+     Ok(conn)
+ }
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index 80900b6..0b9859a 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -676,6 +676,14 @@ impl State {
+                 // Suspend may not deliver the key releases, so clear the state.
+                 self.niri.suppressed_keys.clear();
+             }
++            Action::PowerKeySuspend => {
++                // Don't let the key press that woke the system up put it right back to sleep.
++                if self.niri.should_ignore_power_key() {
++                    return;
++                }
++
++                self.do_action(Action::Suspend, allow_when_locked);
++            }
+             Action::PowerOffMonitors => {
+                 self.niri.deactivate_monitors(&mut self.backend);
+             }
+@@ -4415,7 +4423,7 @@ fn find_bind<'a>(
+             let vt = (modified - KEY_XF86Switch_VT_1 + 1) as i32;
+             Some(Action::ChangeVt(vt))
+         }
+-        KEY_XF86PowerOff if !disable_power_key_handling => Some(Action::Suspend),
++        KEY_XF86PowerOff if !disable_power_key_handling => Some(Action::PowerKeySuspend),
+         _ => None,
+     };
+ 
+@@ -4596,6 +4604,7 @@ fn allowed_when_locked(action: &Action) -> bool {
+         Action::Quit(_)
+             | Action::ChangeVt(_)
+             | Action::Suspend
++            | Action::PowerKeySuspend
+             | Action::PowerOffMonitors
+             | Action::PowerOnMonitors
+             | Action::SwitchLayout(_)
+@@ -4609,6 +4618,7 @@ fn allowed_during_screenshot(action: &Action) -> bool {
+         Action::Quit(_)
+             | Action::ChangeVt(_)
+             | Action::Suspend
++            | Action::PowerKeySuspend
+             | Action::PowerOffMonitors
+             | Action::PowerOnMonitors
+             // The screenshot UI can handle these.
+diff --git a/src/niri.rs b/src/niri.rs
+index f6b9755..b7b91a5 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -191,6 +191,12 @@ const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
+ // should be ~1.995 seconds.
+ const FRAME_CALLBACK_THROTTLE: Option<Duration> = Some(Duration::from_millis(995));
+ 
++/// How long to keep ignoring the power key after waking up.
++///
++/// Same as GNOME, which found 1 second to be too short on some devices.
++#[cfg(feature = "dbus")]
++const POWER_KEY_IGNORE_AFTER_WAKE: Duration = Duration::from_secs(3);
++
+ pub struct Niri {
+     pub config: Rc<RefCell<Config>>,
+ 
+@@ -265,6 +271,9 @@ pub struct Niri {
+     /// Libinput guarantees that the lid switch starts in open state, and if it was closed during
+     /// startup, libinput will immediately send a closed event.
+     pub is_lid_closed: bool,
++    /// Power key presses before this time get ignored. Set while asleep, and for a bit after
++    /// waking up since the press that woke the system up may arrive after logind says it's awake.
++    pub ignore_power_key_until: Option<Duration>,
+ 
+     pub devices: HashSet<input::Device>,
+     pub tablets: HashMap<input::Device, TabletData>,
+@@ -972,7 +981,10 @@ impl State {
+         drop(config);
+ 
+         self.niri.layout.focus_output(&target);
+-        self.move_cursor_to_output(&target);
++
++        // Center the cursor at startup, even if the first output is already under it.
++        let geo = self.niri.global_space.output_geometry(&target).unwrap();
++        self.move_cursor(center(geo).to_f64());
+     }
+ 
+     /// Focus a specific window, taking care of a potential active output change and cursor
+@@ -1113,6 +1125,9 @@ impl State {
+     }
+ 
+     pub fn move_cursor_to_output(&mut self, output: &Output) {
++        if self.niri.output_under_cursor().as_ref() == Some(output) {
++            return;
++        }
+         let geo = self.niri.global_space.output_geometry(output).unwrap();
+         self.move_cursor(center(geo).to_f64());
+     }
+@@ -2210,10 +2225,21 @@ impl State {
+ 
+     #[cfg(feature = "dbus")]
+     pub fn on_login1_msg(&mut self, msg: Login1ToNiri) {
+-        let Login1ToNiri::LidClosedChanged(is_closed) = msg;
+-
+-        trace!("login1 lid {}", if is_closed { "closed" } else { "opened" });
+-        self.set_lid_closed(is_closed);
++        match msg {
++            Login1ToNiri::LidClosedChanged(is_closed) => {
++                trace!("login1 lid {}", if is_closed { "closed" } else { "opened" });
++                self.set_lid_closed(is_closed);
++            }
++            Login1ToNiri::PrepareForSleep(start) => {
++                trace!("login1 {}", if start { "going to sleep" } else { "woke up" });
++                let until = if start {
++                    Duration::MAX
++                } else {
++                    get_monotonic_time() + POWER_KEY_IGNORE_AFTER_WAKE
++                };
++                self.niri.ignore_power_key_until = Some(until);
++            }
++        }
+     }
+ 
+     #[cfg(feature = "dbus")]
+@@ -2525,6 +2551,7 @@ impl Niri {
+             blocker_cleared_rx,
+             monitors_active: true,
+             is_lid_closed: false,
++            ignore_power_key_until: None,
+ 
+             devices: HashSet::new(),
+             tablets: HashMap::new(),
+@@ -4664,6 +4691,7 @@ impl Niri {
+ 
+         let target_presentation_time = state.frame_clock.next_presentation_time();
+         let cursor_only_requested = mem::take(&mut state.cursor_only_redraw);
++        let monitors_active = self.monitors_active && backend.is_active();
+ 
+         // Freeze the clock at the target time.
+         self.clock.set_unadjusted(target_presentation_time);
+@@ -4671,7 +4699,7 @@ impl Niri {
+         let is_locked = self.is_locked();
+         let mut res = RenderResult::Skipped;
+         let mut cursor_only_rendered = false;
+-        if self.monitors_active
++        if monitors_active
+             && cursor_only_requested
+             && !is_locked
+             && !self.debug_draw_damage
+@@ -4692,7 +4720,7 @@ impl Niri {
+         if !cursor_only_rendered {
+             self.update_render_elements(Some(output));
+ 
+-            if self.monitors_active {
++            if monitors_active {
+                 let state = self.output_state.get_mut(output).unwrap();
+                 state.unfinished_animations_remain =
+                     self.layout.are_animations_ongoing(Some(output));
+@@ -4736,9 +4764,13 @@ impl Niri {
+             };
+         }
+ 
+-        // Update the lock render state on successful render, or if monitors are inactive. When
+-        // monitors are inactive on a TTY, they have no framebuffer attached, so no sensitive data
+-        // from a last render will be visible.
++        // Update the lock render state on successful render, or if monitors are inactive.
++        //
++        // When monitors are inactive on a TTY, they have no framebuffer attached,
++        // so no sensitive data from a last render will be visible.
++        //
++        // When the TTY is inactive, we don't know what the framebuffer state is. It might very well
++        // remain drawing the old frame, meaning we can't signal the lock yet.
+         if res != RenderResult::Skipped || !self.monitors_active {
+             state.lock_render_state = if is_locked {
+                 LockRenderState::Locked
+@@ -4787,7 +4819,7 @@ impl Niri {
+         //
+         // However, this should probably be restricted to sending frame callbacks to more surfaces,
+         // to err on the safe side.
+-        self.send_frame_callbacks(output);
++        self.send_frame_callbacks(output, monitors_active);
+         backend.with_primary_renderer(|renderer| {
+             #[cfg(feature = "xdp-gnome-screencast")]
+             {
+@@ -5113,9 +5145,13 @@ impl Niri {
+         }
+     }
+ 
+-    pub fn send_frame_callbacks(&mut self, output: &Output) {
++    pub fn send_frame_callbacks(&mut self, output: &Output, monitors_active: bool) {
+         let _span = tracy_client::span!("Niri::send_frame_callbacks");
+ 
++        if !monitors_active {
++            return;
++        }
++
+         let state = self.output_state.get(output).unwrap();
+         let sequence = state.frame_callback_sequence;
+ 
+@@ -5921,6 +5957,11 @@ impl Niri {
+         Ok(())
+     }
+ 
++    pub fn should_ignore_power_key(&self) -> bool {
++        self.ignore_power_key_until
++            .is_some_and(|until| get_monotonic_time() < until)
++    }
++
+     pub fn is_locked(&self) -> bool {
+         match self.lock_state {
+             LockState::Unlocked | LockState::WaitingForSurfaces { .. } => false,

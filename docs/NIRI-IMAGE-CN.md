@@ -393,3 +393,42 @@ LUT 为空时清 `GAMMA_LUT_EN`，并在支持 relay 的平台上置 `GAMMA_RELA
 （`/boot/Image` md5 `7660e8b2e52cd908629908c017c4a3aa`），`dms ipc call night
 enable/disable` 状态切换正常，`niri`/`dms` active，DMS `desktopContextMenu:"off"`
 在新 rootfs 里保留；niri 仍走 panfrost `/dev/dri/renderD128`。
+
+
+## 2026-12-20（第二轮）：TERMINAL / validate / niri 0003 / Smithay 0002
+
+- **DMS 缺终端**：DMS 2.1.2 从 `Quickshell.env("TERMINAL")` 取终端，缺失时 launcher 打开
+  `htop/nvim` 等 TUI 应用会瞬间退出。已在 `rootfs/desktop-configs/niri/environment.d/90-niri.conf`
+  加 `TERMINAL=foot`，并在 `scripts/rootfs/desktops/niri.sh` 的 `dms.service.d/50-gemini.conf`
+  再加 `Environment=TERMINAL=foot` 兜底。
+- **构建期校验**：`niri.sh` 的 `desktop_post()` 在 chroot 内执行
+  `niri validate -c /tmp/niri-validate.$$/config.kdl`，失败即 `die`；随后断言
+  `output "DSI-1"` 的 mode `1080x2160` / transform `normal` / scale 1.5、
+  `debug.render-drm-device "/dev/dri/renderD128"`、无 active `include "dms/input.kdl"`、
+  touchpad 无 `dwt`、`dms/settings.json` 的 `desktopContextMenu` 为 `off`。本次 REUSE
+  rootfs 构建日志出现 `niri 配置校验通过（niri validate + 语义断言）`。
+- **niri 0003**：合入上游 `04e36733a50e`（睡眠唤醒后 3 秒忽略电源键，logind
+  `PrepareForSleep` 监听）、`b116e1a`（不重复 warp 光标，启动仍居中）、
+  `78b7adf`/`835d6be`/`1bff286`（TTY 不活跃/空闲输出不合成，frame callback 兜底 1 FPS）。
+- **Smithay 0002**：合入 `0eee982`（cursor buffer 映射失败不 panic）、`82b88fd`
+  （cursor buffer 越界写防护）与 `4645e03`（commit 成功才更新 pending/current frame）。
+- 构建：`NIRI_NO_FETCH=1 NIRI_SMITHY_NO_FETCH=1 bash scripts/61-niri-bake.sh`（5m44s，
+  smithay + niri 编译、strip、安装并重打中文标题）；`make rootfs-niri REUSE=1
+  ROOTFS_REUSE_FORCE=1`（4m38s）→ `out-gemini/gemini-rootfs-niri.img`，
+  镜像内 `/usr/bin/niri` md5 `53c61890f988b440458ebf020d4a6b13`（23,314,968 B）。本次同时将
+  内核升到 7.3.10（详见 `docs/KERNEL-7.3.10-PORT-CN.md`），旧 7.3.5 release 模块残留已清理。
+- 刷机与验证：见 `docs/PROGRESS-CN.md` 2026-12-20 末尾记录。
+
+- 最终镜像：`out-gemini/gemini-rootfs-niri.img` 与 `gemini-rootfs.img` 同一 inode
+  （6,442,450,944 B，sha256 `3fefb0e16870a9eb5e2dcbee70885f1954e9cf968337042323fd1577a8ffc375`）；
+  `boot2` 内核 `out-gemini/gemini-boot.img` sha256
+  `e97914ed6a368779d91424f6c80d53986d4b55ed8467315b69d00b5b742752ea`；
+  `bootimg-gemini` 因版本变更整棵重编，旧 7.3.5 release 残留模块/头文件已清掉。
+- 设备 B（`0x5b3ff93b`，`192.168.88.184`）一次刷 `boot2` + `linux`（170 s），重启 21 s
+  后 `uname -r = 7.3.10-gemini`、`running`、0 failed；`niri.service`/`dms.service` active，
+  `niri validate -c config.kdl` = valid，用户进程环境 `TERMINAL=foot`；`foot` 窗口可 spawn、
+  `grim` 截图 2160x1080（101236 色）；硬件 H.264 640x360 2 s 与软解输出 MD5 完全一致
+  （`cd97f402c948fcbdd901dc9f8ea02cf9`）；摄像头抓拍 1296x972 正常；`gemini-suspend test 20`
+  返回 0（醒来 WiFi 出现一次已知自愈 `runtime HIF fault -125`，10 s 后恢复 192.168.88.184，
+  USB/eMMC/显示/键盘/音频/摄像头/FM 自检正常）；`device-acceptance-check.sh` 适配 niri/DMS 后
+  **129 OK / 2 WARN / 0 FAIL**（WARN 是两条已知 md1 pre-LK -EEXIST 日志与 Hi-556 开机识别日志滚出 journal）。

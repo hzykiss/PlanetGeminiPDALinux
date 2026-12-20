@@ -1,0 +1,184 @@
+From 3994e41d55ef06ecea4f1518c7e577c88c6d0191 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 21:59:39 +0800
+Subject: [PATCH 27/55] =?UTF-8?q?=E4=BF=AE=E5=9B=9B=E6=9D=A1=E5=BC=80?=
+ =?UTF-8?q?=E6=9C=BA=E5=B0=B1=E4=B8=80=E7=9B=B4=E5=9C=A8=E5=88=B7=E7=9A=84?=
+ =?UTF-8?q?=E9=A9=B1=E5=8A=A8=E9=97=AE=E9=A2=98=EF=BC=88=E7=A9=BA=E5=8D=A1?=
+ =?UTF-8?q?=E6=A7=BD=E5=88=87=E7=94=B5=20/=20=E5=BA=9F=E5=BC=83=20wq=20/?=
+ =?UTF-8?q?=20OVL=20blend=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+1. mmc: mtk-sd 空卡槽每 3 秒切一次 VMCH
+   `card_off_ms`（0083/上游 0758）在每次 MMC_POWER_OFF 都给卡槽断电 100 ms 用来复位
+   挂住的卡；但 microSD 槽是 broken-cd，空槽每秒重扫一次、每次重扫都以 POWER_OFF
+   结束，于是没有卡的时候它也每 3 s（限流值）切一次电。A 机实测：开机 1 h 52 min
+   刷了 1842 条 "card powered off for 100 ms"（16 次/分钟），纯属浪费。现在只在
+   mmc->card 存在（真插着卡）时才脉冲，unbind/bind 恢复路径不受影响。刷后 0 条。
+
+2. 三处 "enqueued on deprecated workqueue"（7.3.4 把 system_wq 和
+   system_unbound_wq 都标成废弃，要分别换成 system_percpu_wq / system_dfl_wq）：
+   - sound/soc/codecs/mt6351-accdet.c（mt6797_accdet_work）
+   - drivers/soc/mediatek/mt6797-btif-stp-bootstrap.c（…_full_retry）
+   - drivers/devfreq/mt6797-cci-devfreq.c（mt6797_cci_update，原本用 system_unbound_wq）
+
+3. drm/mediatek: mt6797 的 OVL 声明 blend_modes
+   OVL_CON 本来就有 AEN（逐像素 alpha）+ 常量 alpha，与 mt8192 之后一致，但数据表里
+   没写 blend_modes，mtk_plane_init() 因此不建 blend_mode 属性，
+   drm_mode_config_validate() 每个 plane 报一次 "pixel format with alpha exposed but
+   blend mode not setup"（实测每次开机 6 条）。只声明 PREMULTI/COVERAGE（不给
+   PIXEL_NONE），于是 mtk_ovl_layer_config() 里 "blend_mode || has_alpha" 的 AEN
+   条件与原行为等价。刷后 0 条，桌面渲染无变化。
+---
+ drivers/devfreq/mt6797-cci-devfreq.c             |  2 +-
+ drivers/gpu/drm/mediatek/mtk_disp_ovl.c          | 14 ++++++++++++++
+ drivers/mmc/host/mtk-sd.c                        |  8 +++++++-
+ drivers/soc/mediatek/mt6797-btif-stp-bootstrap.c |  2 +-
+ sound/soc/codecs/mt6351-accdet.c                 | 12 ++++++------
+ 5 files changed, 29 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/devfreq/mt6797-cci-devfreq.c b/drivers/devfreq/mt6797-cci-devfreq.c
+index 875c5927f..4aed4aa1f 100644
+--- a/drivers/devfreq/mt6797-cci-devfreq.c
++++ b/drivers/devfreq/mt6797-cci-devfreq.c
+@@ -241,7 +241,7 @@ static void mt6797_cci_queue(struct mt6797_cci *cci, unsigned long delay)
+ {
+ 	if (!READ_ONCE(cci->stopping) && !READ_ONCE(cci->suspended) &&
+ 	    !READ_ONCE(cci->state.faulted))
+-		mod_delayed_work(system_unbound_wq, &cci->work, delay);
++		mod_delayed_work(system_dfl_wq, &cci->work, delay);
+ }
+ 
+ int mt6797_cci_run_a72(struct device *consumer, unsigned long rate,
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+index 52f19b4d5..eba7cc9b7 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+@@ -776,12 +776,25 @@ static const struct mtk_disp_ovl_data mt8173_ovl_driver_data = {
+ 	.num_formats = ARRAY_SIZE(mt8173_formats),
+ };
+ 
++/*
++ * MT6797 的 OVL_CON 有 AEN（逐像素 alpha）+ 8 bit 常量 alpha，和 mt8192 之后的
++ * 实现一样；以前没在这里声明 blend_modes，于是 mtk_plane_init() 不建
++ * blend_mode 属性，drm_mode_config_validate() 每个 plane 报一次
++ * "pixel format with alpha exposed but blend mode not setup"（2026-11-17
++ * 实测每次开机 6 条）。只声明 PREMULTI/COVERAGE 两种，不给 PIXEL_NONE，
++ * 这样 mtk_ovl_layer_config() 里 "blend_mode || has_alpha" 的 AEN 条件
++ * 与原来完全等价，只是把控制权交给用户态。
++ */
++#define MT6797_OVL_BLEND_MODES	(BIT(DRM_MODE_BLEND_PREMULTI) | \
++				 BIT(DRM_MODE_BLEND_COVERAGE))
++
+ static const struct mtk_disp_ovl_data mt6797_ovl_driver_data = {
+ 	.addr = DISP_REG_OVL_ADDR_MT8173,
+ 	.gmc_bits = 8,
+ 	.layer_nr = 4,
+ 	.fmt_rgb565_is_0 = true,
+ 	.smi_id_en = true,
++	.blend_modes = MT6797_OVL_BLEND_MODES,
+ 	.formats = mt8173_formats,
+ 	.num_formats = ARRAY_SIZE(mt8173_formats),
+ };
+@@ -792,6 +805,7 @@ static const struct mtk_disp_ovl_data mt6797_ovl_2l_driver_data = {
+ 	.layer_nr = 2,
+ 	.fmt_rgb565_is_0 = true,
+ 	.smi_id_en = true,
++	.blend_modes = MT6797_OVL_BLEND_MODES,
+ 	.formats = mt8173_formats,
+ 	.num_formats = ARRAY_SIZE(mt8173_formats),
+ };
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+index 642450bbb..0483950d3 100644
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -2626,7 +2626,13 @@ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
+ 			host->vqmmc_enabled = false;
+ 		}
+ 
+-		if (host->cd_supply_enabled && card_off_ms)
++		/*
++		 * 空槽位（broken-cd 每秒重扫一次）每次重扫都以 POWER_OFF 结束，那时
++		 * 根本没有卡可复位，别再去切 VMCH：2026-11-17 实测空槽时它每 3 s
++		 * 切一次（一次开机 1800+ 次），白白费电还刷屏。
++		 * 卡真的挂着时 mmc->card 是有的，恢复路径（unbind/bind）也照旧脉冲。
++		 */
++		if (host->cd_supply_enabled && card_off_ms && mmc->card)
+ 			msdc_cd_supply_pulse(host);
+ 		break;
+ 	default:
+diff --git a/drivers/soc/mediatek/mt6797-btif-stp-bootstrap.c b/drivers/soc/mediatek/mt6797-btif-stp-bootstrap.c
+index a507a8dfe..045f26f39 100644
+--- a/drivers/soc/mediatek/mt6797-btif-stp-bootstrap.c
++++ b/drivers/soc/mediatek/mt6797-btif-stp-bootstrap.c
+@@ -433,7 +433,7 @@ int mt6797_btif_stp_bootstrap_active_arm_retry(
+ 	    !mt6797_consys_stp_session_lease_active(session_lease))
+ 		return -ESHUTDOWN;
+ 	WRITE_ONCE(bootstrap->full_retry_armed, true);
+-	mod_delayed_work(system_wq, &bootstrap->full_retry_work,
++	mod_delayed_work(system_percpu_wq, &bootstrap->full_retry_work,
+ 			 msecs_to_jiffies(MT6797_CONSYS_STP_TX_TIMEOUT_MS));
+ 	return 0;
+ }
+diff --git a/sound/soc/codecs/mt6351-accdet.c b/sound/soc/codecs/mt6351-accdet.c
+index e1b2d0dff..85523d068 100644
+--- a/sound/soc/codecs/mt6351-accdet.c
++++ b/sound/soc/codecs/mt6351-accdet.c
+@@ -266,7 +266,7 @@ static int mt6351_accdet_presence(struct mt6351_accdet *accdet, bool present)
+ 		accdet->status = SND_JACK_HEADPHONE;
+ 		accdet->classify_at = jiffies + msecs_to_jiffies(100);
+ 		accdet->bias_off_at = jiffies + msecs_to_jiffies(6000);
+-		mod_delayed_work(system_wq, &accdet->bias_off_work, msecs_to_jiffies(6000));
++		mod_delayed_work(system_percpu_wq, &accdet->bias_off_work, msecs_to_jiffies(6000));
+ 	}
+ 	if (!present) {
+ 		accdet->status = 0;
+@@ -311,7 +311,7 @@ static void mt6351_accdet_bias_off_work(struct work_struct *work)
+ 		goto out;
+ 	/* A timer from a previous plug must not shorten the new plug's interval. */
+ 	if (time_before(jiffies, accdet->bias_off_at)) {
+-		mod_delayed_work(system_wq, &accdet->bias_off_work, accdet->bias_off_at - jiffies);
++		mod_delayed_work(system_percpu_wq, &accdet->bias_off_work, accdet->bias_off_at - jiffies);
+ 		goto out;
+ 	}
+ 	if (accdet->status != SND_JACK_HEADPHONE)
+@@ -361,7 +361,7 @@ static void mt6351_accdet_work(struct work_struct *work)
+ 	}
+ 	if (present) {
+ 		if (time_before(jiffies, accdet->classify_at)) {
+-			mod_delayed_work(system_wq, &accdet->work, accdet->classify_at - jiffies);
++			mod_delayed_work(system_percpu_wq, &accdet->work, accdet->classify_at - jiffies);
+ 			goto report;
+ 		}
+ 		ret = regmap_read(accdet->regmap, ACCDET_STATE, &ab);
+@@ -424,7 +424,7 @@ static irqreturn_t mt6351_accdet_irq(int irq, void *data)
+ 	if (ret)
+ 		goto fault;
+ 	/* Report presence promptly; work defers microphone classification only. */
+-	mod_delayed_work(system_wq, &accdet->work, 0);
++	mod_delayed_work(system_percpu_wq, &accdet->work, 0);
+ 	goto out;
+ fault:
+ 	mt6351_accdet_fault(accdet, ret);
+@@ -485,7 +485,7 @@ int mt6351_accdet_set_jack(struct mt6351_accdet *accdet, struct snd_soc_jack *ja
+ 		enable_irq(accdet->irq[0]);
+ 		enable_irq(accdet->irq[1]);
+ 		/* Also detects a plug already inserted at boot, without an edge. */
+-		mod_delayed_work(system_wq, &accdet->work, msecs_to_jiffies(300));
++		mod_delayed_work(system_percpu_wq, &accdet->work, msecs_to_jiffies(300));
+ 		dev_info(accdet->dev, "internal PMIC headset detector enabled\n");
+ 	}
+ out:
+@@ -527,7 +527,7 @@ int mt6351_accdet_ignore_plug(struct mt6351_accdet *accdet, bool ignore)
+ 		} else {
+ 			ret = mt6351_accdet_presence(accdet, true);
+ 			if (!ret)
+-				mod_delayed_work(system_wq, &accdet->work,
++				mod_delayed_work(system_percpu_wq, &accdet->work,
+ 						 msecs_to_jiffies(300));
+ 		}
+ 	}
+-- 
+2.56.0
+

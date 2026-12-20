@@ -201,3 +201,32 @@ insmod gemini_simplefb.ko width=1080 height=2160 stride=4320 format=a8r8g8b8 for
   （`gemini_defconfig` 原先是 SIZE，厂商为了省空间；这台 10 核机器不需要）。
   注意 `patches/config/gemini.fragment` 是 **vanilla 目标**用的另一份，别改错。
 - 详见 `docs/KERNEL-7.3.6-PORT-CN.md`（含下载、套 delta、解 reject、验证的完整步骤）。
+
+
+## 2026-12-20：滚到 stable v7.3.10 + 合入 ixoo 1055/1040/1038
+
+- **基座**：`sources/linux-gemini` 从 v7.3.6 滚到 **stable v7.3.10**
+  （`base-7310` = vanilla 提交 `8d80ca1f37129583f77d91799c808a29a45a9b86`，tarball sha256
+  `42d0e97a7573…`；`config.env` 已更新，旧树分支 `pre-7310` 保留）。
+  原 52 个 Gemini 提交 `git rebase --onto base-7310 base-736 master` 重放（2 处冲突：
+  `matrix_keypad.c` 采用 7.3.10 的 `input_dev`+mutex 结构；`mmc/core/queue.c` 采用 stable
+  已含的 `flags=0` single-block 修复），再合入 3 个 ixoo 修复 → **55 个提交**。
+- **新合入**：ixoo/gemini-pda-linux patch **1055**（`mt6351-fuel-gauge` rest 窗口带载判据）、
+  **1040**（`mtk_disp_ovl` probe 停 bootloader overlay 并 poll `FLOW_CTRL_DBG`）、
+  **1038**（`mtk_iommu` 空指针保护 + DT reserved regions）。已导出为
+  `patches/kernel-7.3.10/0053..0055`。
+- **验证**：自包含导出 55 个（`patches/kernel-7.3.10/`，9.1 MB）；干净 v7.3.10 + 全部
+  `git am` 的 tree = `sources/linux-gemini master^{tree}` =
+  `c2993658eb5888b259e45d2cdfd07b4f89c58b46`。构建 `7.3.10-gemini` boot 镜像
+  (`out-gemini/gemini-boot.img` 12,150,784 B, sha256
+  `e97914ed6a368779d91424f6c80d53986d4b55ed8467315b69d00b5b742752ea`)；rootfs 重新打包并清掉
+  旧 7.3.5 release 残留模块（镜像仅 `7.3.10-gemini` 模块目录）。
+- **部署**：B 机（`0x5b3ff93b` / `192.168.88.184`）用 `--write boot2=... --write linux=...`
+  刷入（U-Boot 仍在 p22）；详细步骤见 `docs/KERNEL-7.3.10-PORT-CN.md`。
+
+- 部署结果：B 机 `192.168.88.184` / serial `0x5b3ff93b` 一次刷 `boot2`+`linux` 170 s，
+  重启后 `uname -r 7.3.10-gemini`、`is-system-running=running`、failed 0；WiFi/USB/摄像头/
+  VDEC 硬件解码（H.264 640x360 与软解 MD5 相同）/音频/显示/niri+DMS 正常；
+  `gemini-suspend test 20` rc=0（醒后一次已知 WiFi HIF -125 自愈），
+  `device-acceptance-check.sh`（已适配 niri/DMS 桌面检测）**129 OK / 2 WARN / 0 FAIL**。
+  最终 rootfs 镜像 sha256 `3fefb0e16870a9eb5e2dcbee70885f1954e9cf968337042323fd1577a8ffc375`。

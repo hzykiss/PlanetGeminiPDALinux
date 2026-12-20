@@ -6164,3 +6164,39 @@ niri 10.55%→9.7% 单核（约 -8%）；motion 期间 niri user/sys ≈7.0%/2.4
   192.168.88.184` 刷入 B（`0x5b3ff93b`）p29（176 s）；重启后内核 `7.3.6-gemini`、
   `systemctl is-system-running = running`、失败单元 0、niri/dms 均 active、
   `/usr/bin/niri` md5 与镜像一致、Wi-Fi 回到 `192.168.88.184/24`。A 仍离线。
+
+
+## 2026-12-20 晚：内核滚到 stable v7.3.10 + ixoo 1055/1040/1038 + niri/Smithay 安全修复
+
+- **内核**：`sources/linux-gemini` 从 v7.3.6 滚到 stable **v7.3.10**
+  （vanilla 提交 `8d80ca1f3712…`，tarball sha256 `42d0e97a7573…`）。原 52 提交经
+  `git rebase --onto base-7310 base-736 master` 重放（仅 2 处冲突：`matrix_keypad.c`
+  采用 7.3.10 的 input_dev+mutex；`mmc/core/queue.c` 接受 stable 已内置的
+  `flags=0` 修复）；合入 ixoo **1055**（fuel-gauge rest 窗口末尾带载判据）、
+  **1040**（`mtk_disp_ovl` probe 停 bootloader overlay 并轮询 FLOW_CTRL_DBG）、
+  **1038**（`mtk_iommu` 空指针保护 + DT reserved regions）。共 55 提交，
+  自包含补丁 `patches/kernel-7.3.10/`（0001 + 54 增量，干净 v7.3.10 `git am` 后 tree
+  `c2993658…` 与 master^{tree} 一致）。配方见 `docs/KERNEL-7.3.10-PORT-CN.md`。
+  产物 `gemini-boot.img` sha256 `e97914ed6a368779d91424f6c80d53986d4b55ed8467315b69d00b5b742752ea`。
+- **niri / Smithay**：新增 `patches/niri/0003-power-key-wake-ignore-tty-idle-and-cursor-warp.patch`
+  （04e367 wake 后 3s 忽略电源键、b116e1a 不重复 warp、78b7adf/835d6be/1bff286 tty 空闲不合成但
+  1 FPS 回调；6 文件 +131/-15）与 `patches/smithay/0002-drm-compositor-cursor-buffer-safety.patch`
+  （0eee982 不 panic、82b88fd 越界防护、4645e03 commit 成功后再更新帧）；`scripts/61-niri-bake.sh`
+  已自动套并编译成功（5m44s）。DMS 缺 `TERMINAL` 修复：`90-niri.conf` 与 DMS drop-in 加
+  `TERMINAL=foot`；`desktop_post` 在构建期 chroot 内 `niri validate -c` 并断言显示 1.5 倍/
+  renderD128/无 dms input 层/无 dwt/desktopContextMenu off，实测通过。
+- **镜像与刷机**：清掉旧 7.3.5 release 模块/头/启动图残留后 repack，最终
+  `out-gemini/gemini-rootfs-niri.img`（= `gemini-rootfs.img` 硬链接）sha256
+  `3fefb0e16870a9eb5e2dcbee70885f1954e9cf968337042323fd1577a8ffc375`。
+  B（`0x5b3ff93b` / `192.168.88.184`）用
+  `--write boot2=out-gemini/gemini-boot.img --write linux=out-gemini/gemini-rootfs-niri.img`
+  一次刷入（170 s；U-Boot p22 未动）。重启 21 s 验证：`uname -r 7.3.10-gemini`、running、
+  0 failed、`niri`/`dms` active、`niri validate` valid、`TERMINAL=foot` 注入所有用户进程；
+  WiFi BM_WIFI_5G 192.168.88.184/24、battery 100% 4.31V；VDEC H.264 640x360 硬件与软解
+  MD5 相同（`cd97f402…`）；摄像头抓拍 1296x972；niri 窗口 spawn + grim 截图 2160x1080
+  （101236 色）；`gemini-suspend test 20` rc=0（醒后一次已知 `runtime HIF fault -125` 自愈，
+  约 10 s 内恢复 IPv4，USB/eMMC/显示/键盘/音频/摄像头/FM 正常）。`device-acceptance-check.sh`
+  已适配 niri/DMS（原无条件检查 KWin/plasmashell 导致 2 个假 FAIL），重跑 **129 OK / 2 WARN / 0 FAIL**
+  （WARN 为已知 md1 pre-LK -EEXIST 两条日志和 Hi-556 启动日志已滚出 journal）。
+- **未做**：7.3.10 的 `-rel` release 变体未重编（旧 7.3.5 release 产物已清理）；需要时再
+  `make bootimg-gemini-release` 并用新的 rootfs 重打/刷入。

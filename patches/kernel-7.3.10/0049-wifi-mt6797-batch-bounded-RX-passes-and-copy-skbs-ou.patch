@@ -1,0 +1,101 @@
+From ac6ccc57034a80f456a60a6fc319d7285fde921f Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Mon, 7 Dec 2026 00:33:28 +0800
+Subject: [PATCH 49/55] wifi: mt6797: batch bounded RX passes and copy skbs
+ outside the lock
+
+The firmware delivers roughly one frame per HIF status/FIFO handshake, so a
+pass that stops as soon as WRPLR reads zero costs a fresh IRQ plus a thread
+wakeup for the next frame (irq/frame measured 1.08 on a 5 GHz download). GEN3
+runs a resident IST loop of 32 passes; poll up to 4 extra passes 20 us apart
+inside the already masked service window, bounded to 150 us.
+
+Also move the two skb_put_data() calls and eth_type_trans() after the
+spin_unlock_irqrestore(&radio->lock): they only touch this pass's skb and the
+HIF RX buffer, which stays valid until the pump returns.
+---
+ .../wireless/mediatek/mt6797/hif_runtime.c    | 35 +++++++++++++++++++
+ drivers/net/wireless/mediatek/mt6797/radio.c  | 10 ++++--
+ 2 files changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+index d536502e6..54cff8edf 100644
+--- a/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
++++ b/drivers/net/wireless/mediatek/mt6797/hif_runtime.c
+@@ -23,6 +23,12 @@
+ #include "hif_runtime.h"
+ #include "protocol.h"
+ 
++/* Bounded in-service polling: 4 extra passes, 20 us apart, never more than
++ * 150 us inside one masked-IRQ window (see mt6797_wifi_hif_runtime_service). */
++#define MT6797_WIFI_HIF_IRQ_BURST		4U
++#define MT6797_WIFI_HIF_IRQ_BURST_DELAY_US	20U
++#define MT6797_WIFI_HIF_IRQ_BURST_NS		(150 * NSEC_PER_USEC)
++
+ #define MT6797_WIFI_HIF_RX_APPEND_LENGTH	4U
+ /* Diagnostic only: a slower pass is reported, never treated as a fault. */
+ #define MT6797_WIFI_HIF_PUMP_SLOW_NS		(100ULL * NSEC_PER_MSEC)
+@@ -1215,6 +1221,35 @@ static void mt6797_wifi_hif_runtime_service(struct mt6797_wifi_hif_irq *irq,
+ 	ret = mt6797_wifi_hif_pump_run(&ops, &irq->pump_stats,
+ 				     &irq->acknowledged_status);
+ 	elapsed = ktime_to_ns(ktime_sub(ktime_get(), started));
++	/* Firmware delivers roughly one frame per "status read -> FIFO read"
++	 * handshake, so a pass that stops as soon as WRPLR reads zero forces a
++	 * fresh IRQ + thread wakeup for the next frame. GEN3 instead runs a
++	 * resident IST loop (CFG_IST_LOOP_COUNT 32). Meet it halfway: while
++	 * the gate stays masked for this service anyway, poll a few times in
++	 * a bounded window so back-to-back frames coalesce into one wakeup.
++	 * -ENODATA here only means "FIFO empty right now" and is not a fault. */
++	if (from_irq && ret == 0) {
++		unsigned int burst;
++
++		for (burst = 0; burst < MT6797_WIFI_HIF_IRQ_BURST; burst++) {
++			ktime_t round;
++
++			if (irq->pump_stats.rx_pending ||
++			    elapsed >= MT6797_WIFI_HIF_IRQ_BURST_NS)
++				break;
++			udelay(MT6797_WIFI_HIF_IRQ_BURST_DELAY_US);
++			round = ktime_get();
++			ret = mt6797_wifi_hif_pump_run(&ops, &irq->pump_stats,
++						      &irq->acknowledged_status);
++			elapsed += ktime_to_ns(ktime_sub(ktime_get(), round));
++			if (ret == -ENODATA) {
++				ret = 0;
++				break;
++			}
++			if (ret)
++				break;
++		}
++	}
+ 	if (ret < 0) {
+ 		dev_err(irq->dev, "HIF pump failed %d status=%#x after %lld us\n",
+ 			ret, irq->acknowledged_status, elapsed / NSEC_PER_USEC);
+diff --git a/drivers/net/wireless/mediatek/mt6797/radio.c b/drivers/net/wireless/mediatek/mt6797/radio.c
+index 3c894e2d4..844eaae20 100644
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -1080,13 +1080,17 @@ static int mt6797_radio_data_frame(struct mt6797_wifi_radio *radio,
+ 			"EAPOL RX pairwise_message=%u protected=%u length=%zu\n",
+ 			message, data.protected, data.length - ETH_HLEN);
+ 	}
++	connection->rx_packets++;
++	connection->rx_bytes += data.length;
++	spin_unlock_irqrestore(&radio->lock, flags);
++	/* The copies and eth_type_trans only touch this pass's skb and the
++	 * HIF RX buffer, which stays valid until the pump returns: keep them
++	 * out of the IRQ-off window (2x skb_put_data on 1500 B is measurable
++	 * on the per-frame path). */
+ 	skb_put_data(skb, data.ethernet, ETH_HLEN);
+ 	skb_put_data(skb, data.payload, data.length - ETH_HLEN);
+ 	skb->protocol = eth_type_trans(skb, radio->netdev);
+ 	skb->ip_summed = CHECKSUM_NONE;
+-	connection->rx_packets++;
+-	connection->rx_bytes += data.length;
+-	spin_unlock_irqrestore(&radio->lock, flags);
+ 	DEV_STATS_INC(radio->netdev, rx_packets);
+ 	DEV_STATS_ADD(radio->netdev, rx_bytes, data.length);
+ 	netif_rx(skb);
+-- 
+2.56.0
+

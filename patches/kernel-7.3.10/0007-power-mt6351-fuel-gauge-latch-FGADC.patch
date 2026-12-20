@@ -1,0 +1,59 @@
+From 71ecfe2a5139929c32a1b6c211b78bde2fa6778e Mon Sep 17 00:00:00 2001
+From: gemini <dev@local>
+Date: Mon, 16 Nov 2026 17:25:36 +0800
+Subject: [PATCH 07/55] =?UTF-8?q?power:=20mt6351-fuel-gauge=20=E5=9C=A8=20?=
+ =?UTF-8?q?latch=20=E8=B6=85=E6=97=B6=E5=90=8E=E9=87=8D=E6=96=B0=E4=B8=8A?=
+ =?UTF-8?q?=E7=94=B5=20FGADC=20=E5=86=8D=E8=AF=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+开机几秒 mt6351-usb-type 做 BC1.1 检测时会把 TOP_CKPDN 的 FGADC 时钟位写回去，
+之后每次读都 -110（UPower 把容量画成 0 %、电压停在 5.4 V 满量程）。
+电流与电压两个读路径都改成：超时 → mt6351_fg_init_hw() → 重试一次。
+---
+ drivers/power/supply/mt6351-fuel-gauge.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6351-fuel-gauge.c
+index 4156be7c4..ade1672d3 100644
+--- a/drivers/power/supply/mt6351-fuel-gauge.c
++++ b/drivers/power/supply/mt6351-fuel-gauge.c
+@@ -496,6 +496,22 @@ static int mt6351_fg_read(struct mt6351_fg *fg, int *current_ua, int *charge_uah
+ 	ret = regmap_read_poll_timeout(fg->regmap, MT6351_FGADC_CON0, con0,
+ 				       con0 & MT6351_FG_LATCHDATA_ST,
+ 				       MT6351_FG_POLL_US, MT6351_FG_TIMEOUT_US);
++	/*
++	 * latch 不就绪 = FGADC 的时钟又被关了。实测开机后几秒 mt6351-usb-type
++	 * 做 BC1.1 检测时会把 TOP_CKPDN 里那两位写回去，之后每次读都等满超时
++	 * （-110，UPower 于是把容量画成 0 %）。这里补一次重新上电再重试。
++	 */
++	if (ret == -ETIMEDOUT) {
++		dev_warn_once(fg->dev, "FGADC latch 超时，重新初始化再试\n");
++		mt6351_fg_init_hw(fg);
++		ret = regmap_update_bits(fg->regmap, MT6351_FGADC_CON0,
++					 MT6351_FG_CTRL_MASK,
++					 MT6351_FG_SW_READ_PRE);
++		if (!ret)
++			ret = regmap_read_poll_timeout(fg->regmap, MT6351_FGADC_CON0, con0,
++						       con0 & MT6351_FG_LATCHDATA_ST,
++						       MT6351_FG_POLL_US, MT6351_FG_TIMEOUT_US);
++	}
+ 	if (!ret)
+ 		ret = regmap_read(fg->regmap, MT6351_FGADC_CON11, &cur);
+ 	if (!ret)
+@@ -543,6 +559,11 @@ static int mt6351_fg_voltage(struct mt6351_fg *fg, int *uv)
+ 	int raw, scale_mv, scale_den, ret;
+ 
+ 	ret = iio_read_channel_raw(fg->vbat, &raw);
++	if (ret == -ETIMEDOUT || ret == -ENODATA) {
++		/* 和电流通道同一个原因：FGADC 的时钟被关过，重新上电再读。 */
++		mt6351_fg_init_hw(fg);
++		ret = iio_read_channel_raw(fg->vbat, &raw);
++	}
+ 	if (ret < 0)
+ 		return ret;
+ 	/* The channel scale is the full-scale millivolts of its 15-bit code. */
+-- 
+2.56.0
+

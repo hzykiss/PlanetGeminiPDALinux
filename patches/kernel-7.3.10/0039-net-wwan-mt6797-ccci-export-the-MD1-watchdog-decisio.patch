@@ -1,0 +1,107 @@
+From be9294a538a0694127c81bedad13a8542f617e47 Mon Sep 17 00:00:00 2001
+From: gemini <gemini@local>
+Date: Thu, 19 Nov 2026 11:54:32 +0800
+Subject: [PATCH 39/55] net: wwan: mt6797-ccci: export the MD1 watchdog
+ decision and dump its registers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+CCCI 现在把 md-wdt IRQ 直接当"链路已死"（quiesce -ETIMEDOUT）。第一次真机跑通
+MD1 冷启动后看到，固件在校准/写 NVRAM 期间会重新武装 MD_WDT
+（读回 MD_RGU[00]=0x20140922），随后发出这条 IRQ——把它当致命会拆掉一条健康的链路。
+
+改动：
+- 新增模块参数 wdt_fatal（/sys/module/mtk_mt6797_ccci/parameters/wdt_fatal，
+  默认 true = 厂商语义不变）。false 时打印寄存器证据 + 重写厂商的禁用钥匙
+  （MD 0x55000008 / L1 0x00002200，见 vendor cldma_platform.c 步骤 5）后继续。
+- IRQ 里打印 MD_RGU[00/10/34]、L1_RGU[00/04/08/0c]、boot status 两个字，
+  否则单个边沿什么也说明不了（vendor md_cd_wdt_isr 也只 dump）。
+- probe 里建三处只读映射（0x20120000/0xd0、0x200f0100/0x300、0x10201300/0x8）。
+
+实测（A 机，真实 NV 分区注册后）：5 分钟 0 次 WDT IRQ；用空 tmpfs 注册时会出现
+并可用 wdt_fatal=0 继续跑。
+---
+ .../boot/dts/mediatek/mt6797-gemini-pda.dts   |  3 +-
+ drivers/net/wwan/mediatek/mtk_mt6797_ccci.c   | 33 +++++++++++++++++++
+ 2 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+index e6bcc5938..d0756fe5e 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6797-gemini-pda.dts
+@@ -2189,7 +2189,8 @@ led@13 {
+ 	 * CMMCLK1 = SENINF 的 TG1。
+ 	 */
+ 	camera_sub: camera@20 {
+-		compatible = "hynix,hi556";
++		/* SUB 口焊的是 SiliconFile SP5509（Hi-556 寄存器兼容，链路 440 MHz）。 */
++		compatible = "siliconfile,sp5509", "hynix,hi556";
+ 		reg = <0x20>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&camera_sub_pins>;
+diff --git a/drivers/net/wwan/mediatek/mtk_mt6797_ccci.c b/drivers/net/wwan/mediatek/mtk_mt6797_ccci.c
+index 0325274a4..145aa15a7 100644
+--- a/drivers/net/wwan/mediatek/mtk_mt6797_ccci.c
++++ b/drivers/net/wwan/mediatek/mtk_mt6797_ccci.c
+@@ -206,6 +206,10 @@ struct mt6797_ccci {
+ 	int ccif_irq;
+ 	int wdt_irq;
+ 	bool started;
++	/* 诊断用：MD/L1 复位控制器的 WDT 寄存器 + MD1 启动状态（只读观察） */
++	void __iomem *md_rgu;
++	void __iomem *l1_rgu;
++	void __iomem *boot_status;
+ };
+ 
+ static u16 mt6797_ccci_next_sequence(struct mt6797_ccci *ccci, u16 channel)
+@@ -1996,10 +2000,36 @@ static irqreturn_t mt6797_ccci_cldma_irq(int irq, void *data)
+ 	return IRQ_HANDLED;
+ }
+ 
++static bool wdt_fatal = true;
++module_param(wdt_fatal, bool, 0644);
++MODULE_PARM_DESC(wdt_fatal,
++	"Treat the MD1 watchdog IRQ as terminal (default). 0 = log the evidence, re-write the vendor disable keys and keep running, for bring-up experiments.");
++
+ static irqreturn_t mt6797_ccci_wdt_irq(int irq, void *data)
+ {
+ 	struct mt6797_ccci *ccci = data;
+ 
++	/* Vendor md_cd_wdt_isr() only dumps and (under ENABLE_MD_WDT_DBG)
++	 * re-disables the MD WDT. Print the same evidence here: without it a
++	 * single edge tells us nothing about whether the modem really bit.
++	 */
++	if (ccci->md_rgu)
++		dev_warn(ccci->dev,
++			 "MD1 WDT irq: MD_RGU[00]=%#010x [10]=%#010x [34]=%#010x; L1_RGU[00]=%#010x [04]=%#010x [08]=%#010x [0c]=%#010x; boot=%#010x/%#010x\n",
++			 readl(ccci->md_rgu + 0x00), readl(ccci->md_rgu + 0x10),
++			 readl(ccci->md_rgu + 0x34),
++			 readl(ccci->l1_rgu + 0x00), readl(ccci->l1_rgu + 0x04),
++			 readl(ccci->l1_rgu + 0x08), readl(ccci->l1_rgu + 0x0c),
++			 ccci->boot_status ? readl(ccci->boot_status) : 0,
++			 ccci->boot_status ? readl(ccci->boot_status + 4) : 0);
++	if (!wdt_fatal) {
++		/* cldma_platform.c step 5: the exact vendor disable keys. */
++		writel(0x55000008, ccci->md_rgu + 0x00);
++		writel(0x00002200, ccci->l1_rgu + 0x00);
++		dev_warn(ccci->dev,
++			 "MD1 WDT irq not treated as terminal (wdt_fatal=0); vendor disable keys re-written\n");
++		return IRQ_HANDLED;
++	}
+ 	mt6797_ccci_quiesce_from(ccci, -ETIMEDOUT, "md-wdt-irq");
+ 	return IRQ_HANDLED;
+ }
+@@ -2450,6 +2480,9 @@ static int mt6797_ccci_probe(struct platform_device *pdev)
+ 	ret = mt6797_ccci_alloc_rings(ccci);
+ 	if (ret)
+ 		return ret;
++	ccci->md_rgu = devm_ioremap(&pdev->dev, 0x20120000, 0xd0);
++	ccci->l1_rgu = devm_ioremap(&pdev->dev, 0x200f0100, 0x300);
++	ccci->boot_status = devm_ioremap(&pdev->dev, 0x10201300, 0x8);
+ 	ccci->cldma_irq = platform_get_irq_byname(pdev, "cldma");
+ 	ccci->ccif_irq = platform_get_irq_byname(pdev, "ap-ccif");
+ 	ccci->wdt_irq = platform_get_irq_byname(pdev, "md-wdt");
+-- 
+2.56.0
+

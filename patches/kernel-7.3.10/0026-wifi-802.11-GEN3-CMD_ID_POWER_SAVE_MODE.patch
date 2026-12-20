@@ -1,0 +1,356 @@
+From e232a74065148a8c4fd1c007cb72aa5d0892897c Mon Sep 17 00:00:00 2001
+From: hzy <hzy@local>
+Date: Tue, 17 Nov 2026 19:23:43 +0800
+Subject: [PATCH 26/55] =?UTF-8?q?wifi:=20=E6=94=AF=E6=8C=81=E5=9B=BA?=
+ =?UTF-8?q?=E4=BB=B6=20802.11=20=E7=9C=81=E7=94=B5=EF=BC=88GEN3=20CMD=5FID?=
+ =?UTF-8?q?=5FPOWER=5FSAVE=5FMODE=EF=BC=89?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+照 ixoo 上游 0812-0815 的思路做的，但那边是 mac80211（BSS_CHANGED_PS +
+join.c 的 one-shot 命令），我们这棵树是 cfg80211 直连（radio.c），所以：
+- ais_protocol：新增 PS profile 编解码，命令 0x05 + CMD_PS_PROFILE_T
+  { ucBssIndex, ucPsProfile, 0, 0 }（GEN3 nic_cmd_event.h:78/623 权威）
+- radio：新增 cfg80211 .set_power_mgmt（iw ... set power_save on|off）、
+  ps_work 与 mt6797_radio_ps_send()，只在关联 + 端口授权（数据阶段）
+  之后下发；失败只记日志，不拆链路；按 BSS generation 去重，
+  重连/唤醒不会重复发；未授权时只允许发 profile 0（常醒）
+- module 参数 power_save 选档（0 关 / 1 最大 / 2 fast，默认 2）、
+  power_save_default 决定开机是否直接启用（默认开，置
+  WIPHY_FLAG_PS_ON_BY_DEFAULT 让 cfg80211 报一致状态）
+
+A 机实测（7.3.4-gemini-gb68173a3cec5，电池供电、屏幕亮、静止链路，
+输入限流 100 mA 让系统从电池取电）：
+  off -217/-211 mA，fast(2) -152/-158 mA，max(1) -157 mA
+  → fast 约省 60 mA（27%），与上游 143→86/93 mA 一致；
+  RTT min/avg：off 0.9/1.8 ms，fast 1.4/2.4 ms，max 9.5/74 ms（等 DTIM）。
+max 并不比 fast 更省，但延迟差 30 倍，所以默认 fast。
+---
+ .../wireless/mediatek/mt6797/ais_protocol.c   |  24 +++
+ .../wireless/mediatek/mt6797/ais_protocol.h   |   9 ++
+ drivers/net/wireless/mediatek/mt6797/radio.c  | 153 +++++++++++++++++-
+ 3 files changed, 185 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/mediatek/mt6797/ais_protocol.c b/drivers/net/wireless/mediatek/mt6797/ais_protocol.c
+index 01641a47a..856f7a2f4 100644
+--- a/drivers/net/wireless/mediatek/mt6797/ais_protocol.c
++++ b/drivers/net/wireless/mediatek/mt6797/ais_protocol.c
+@@ -11,6 +11,7 @@
+ #define MT6797_WIFI_AIS_CMD_BSS_ACTIVATE	0x11U
+ #define MT6797_WIFI_AIS_CMD_STA_UPDATE		0x13U
+ #define MT6797_WIFI_AIS_CMD_STA_REMOVE		0x14U
++#define MT6797_WIFI_AIS_CMD_PS_PROFILE		0x05U
+ #define MT6797_WIFI_AIS_CMD_CHANNEL		0x1cU
+ #define MT6797_WIFI_AIS_EVENT_STA_ACTIVE	0x0cU
+ #define MT6797_WIFI_AIS_EVENT_CHANNEL		0x10U
+@@ -55,6 +56,10 @@
+ #define MT6797_WIFI_AIS_CHANNEL_TYPE_OFFSET	17U
+ #define MT6797_WIFI_AIS_CHANNEL_INTERVAL_OFFSET	20U
+ 
++/* GEN3 CMD_PS_PROFILE_T: { ucBssIndex, ucPsProfile, aucReserved[2] }. */
++#define MT6797_WIFI_AIS_PS_BSS_OFFSET		MT6797_WIFI_AIS_BODY_OFFSET
++#define MT6797_WIFI_AIS_PS_PROFILE_OFFSET	9U
++
+ static bool mt6797_wifi_ais_wtbl_valid(
+ 	const struct mt6797_wifi_ais_wtbl_handle *wtbl,
+ 	enum mt6797_wifi_ais_wtbl_role role, u64 generation, u64 owner_cookie)
+@@ -280,6 +285,25 @@ int mt6797_wifi_ais_channel_abort_build(
+ 	return 0;
+ }
+ 
++int mt6797_wifi_ais_ps_profile_build(
++	const struct mt6797_wifi_ais_bss_handle *bss, u8 profile,
++	u8 command_sequence, u8 *command, size_t capacity)
++{
++	int ret;
++
++	if (!command || profile > MT6797_WIFI_AIS_PS_MAX_PROFILE ||
++	    !mt6797_wifi_ais_bss_valid(bss))
++		return -EINVAL;
++	ret = mt6797_wifi_ais_command_init(command, capacity,
++			MT6797_WIFI_AIS_PS_COMMAND_LENGTH,
++			MT6797_WIFI_AIS_CMD_PS_PROFILE, command_sequence);
++	if (ret)
++		return ret;
++	command[MT6797_WIFI_AIS_PS_BSS_OFFSET] = bss->bss_index;
++	command[MT6797_WIFI_AIS_PS_PROFILE_OFFSET] = profile;
++	return 0;
++}
++
+ int mt6797_wifi_ais_sta_pending_init(
+ 	const struct mt6797_wifi_ais_bss_handle *bss,
+ 	const struct mt6797_wifi_ais_sta_handle *sta, u8 command_sequence,
+diff --git a/drivers/net/wireless/mediatek/mt6797/ais_protocol.h b/drivers/net/wireless/mediatek/mt6797/ais_protocol.h
+index cbb17adbb..b8301f160 100644
+--- a/drivers/net/wireless/mediatek/mt6797/ais_protocol.h
++++ b/drivers/net/wireless/mediatek/mt6797/ais_protocol.h
+@@ -11,6 +11,8 @@
+ #define MT6797_WIFI_AIS_STA_UPDATE_LENGTH	132U
+ #define MT6797_WIFI_AIS_STA_REMOVE_LENGTH	12U
+ #define MT6797_WIFI_AIS_CHANNEL_COMMAND_LENGTH	24U
++#define MT6797_WIFI_AIS_PS_COMMAND_LENGTH	12U
++#define MT6797_WIFI_AIS_PS_MAX_PROFILE		2U
+ #define MT6797_WIFI_AIS_STA_EVENT_LENGTH		16U
+ #define MT6797_WIFI_AIS_CHANNEL_EVENT_LENGTH	24U
+ #define MT6797_WIFI_AIS_JOIN_MAX_INTERVAL_MS	4000U
+@@ -100,6 +102,13 @@ int mt6797_wifi_ais_channel_request_build(
+ int mt6797_wifi_ais_channel_abort_build(
+ 	const struct mt6797_wifi_ais_bss_handle *bss, u8 token,
+ 	u8 command_sequence, u8 *command, size_t capacity);
++/* GEN3 CMD_ID_POWER_SAVE_MODE for one BSS: 0 constantly awake, 1 maximum
++ * power save, 2 fast power save. The firmware sends its own null frames and
++ * wakes for DTIMs; this only tells it that it may sleep.
++ */
++int mt6797_wifi_ais_ps_profile_build(
++	const struct mt6797_wifi_ais_bss_handle *bss, u8 profile,
++	u8 command_sequence, u8 *command, size_t capacity);
+ 
+ int mt6797_wifi_ais_sta_pending_init(
+ 	const struct mt6797_wifi_ais_bss_handle *bss,
+diff --git a/drivers/net/wireless/mediatek/mt6797/radio.c b/drivers/net/wireless/mediatek/mt6797/radio.c
+index cd956244d..5309e208e 100644
+--- a/drivers/net/wireless/mediatek/mt6797/radio.c
++++ b/drivers/net/wireless/mediatek/mt6797/radio.c
+@@ -189,6 +189,15 @@ struct mt6797_wifi_radio {
+ 	 */
+ 	unsigned long wake_jiffies;
+ 	bool wake_guard;
++	/*
++	 * 802.11 省电（GEN3 CMD_ID_POWER_SAVE_MODE）。ps_enabled 来自 cfg80211
++	 * set_power_mgmt；ps_sent_* 记着本次关联（BSS generation）已经下发的档位，
++	 * 重连、唤醒、重复调用都不必重发。只有 ps_work 写 ps_sent_*。
++	 */
++	struct work_struct ps_work;
++	bool ps_enabled;
++	u8 ps_sent_profile;
++	u64 ps_sent_generation;
+ 
+ 	/*
+ 	 * Connection quality monitoring.  The firmware never reports a signal
+@@ -745,6 +754,8 @@ void mt6797_wifi_radio_resume_done(struct mt6797_wifi_radio *radio)
+ 	spin_lock_irqsave(&radio->lock, flags);
+ 	radio->suspended = false;
+ 	spin_unlock_irqrestore(&radio->lock, flags);
++	/* 固件若在休眠中重启，generation 已经变了；没变则去重后什么也不发。 */
++	queue_work(system_long_wq, &radio->ps_work);
+ }
+ 
+ /* 系统挂起前：让在跑的扫描/关联收尾、并暂时拒绝新扫描。
+@@ -767,6 +778,32 @@ static bool mt6797_radio_ht40 = true;
+ module_param_named(ht40, mt6797_radio_ht40, bool, 0644);
+ MODULE_PARM_DESC(ht40, "Admit HT40 when the access point offers it (default on)");
+ 
++/* 802.11 省电档位（GEN3 CMD_ID_POWER_SAVE_MODE，payload CMD_PS_PROFILE_T）：
++ * 0 = 不支持（始终保持常醒），1 = 最大省电，2 = fast。
++ * 用户态用 `iw dev wlan0 set power_save on|off`（cfg80211 set_power_mgmt）
++ * 开关；这里只决定“打开时用哪一档”。开机默认档写 /etc/modprobe.d 下的
++ * `options mt6797-wifi power_save=` 即可。
++ */
++static unsigned int mt6797_radio_ps_profile = 2;
++module_param_named(power_save, mt6797_radio_ps_profile, uint, 0644);
++MODULE_PARM_DESC(power_save,
++	"802.11 power save offered to the firmware: 0 none, 1 maximum, 2 fast (default 2)");
++
++/* 默认就打开：A 机实测（电池供电、屏幕亮着、静止链路）fast 档少约 60 mA，
++ * ping 平均只从 1.8 ms 变到 2.4 ms。要恢复旧行为就 power_save_default=0，
++ * 或者运行时 `iw dev wlan0 set power_save off`。
++ */
++static bool mt6797_radio_ps_default = true;
++module_param_named(power_save_default, mt6797_radio_ps_default, bool, 0644);
++MODULE_PARM_DESC(power_save_default,
++	"Start with 802.11 power save enabled (default on)");
++
++static u8 mt6797_radio_ps_profile_get(void)
++{
++	return mt6797_radio_ps_profile <= MT6797_WIFI_AIS_PS_MAX_PROFILE ?
++		(u8)mt6797_radio_ps_profile : 0;
++}
++
+ static bool mt6797_radio_connection_cancelled(struct mt6797_wifi_radio *radio)
+ {
+ 	unsigned long flags;
+@@ -1117,6 +1154,104 @@ static int mt6797_radio_pm_send(struct mt6797_wifi_radio *radio, bool connected)
+ 	return ret;
+ }
+ 
++/*
++ * 802.11 省电：GEN3 CMD_ID_POWER_SAVE_MODE(0x05)，payload CMD_PS_PROFILE_T。
++ * 只在数据阶段（已关联、PM connected 已下发）之后发；未授权时只允许发
++ * profile 0（常醒）。失败只记日志 —— 省电发不出去不该拆一条能用的链路。
++ * 调用方必须持有 connection_lock（它钉住 connection 的生命周期）。
++ */
++static int mt6797_radio_ps_send(struct mt6797_wifi_radio *radio, u8 profile,
++	bool *sent)
++{
++	struct mt6797_radio_connection *connection;
++	struct mt6797_wifi_ais_runtime *runtime;
++	unsigned long flags;
++	u8 command[MT6797_WIFI_AIS_PS_COMMAND_LENGTH];
++	u64 generation;
++	int ret;
++
++	*sent = false;
++	spin_lock_irqsave(&radio->lock, flags);
++	connection = radio->connection;
++	if (!connection || !connection->connected || !connection->pm_started ||
++	    connection->cancel || radio->stopping ||
++	    (profile && !connection->authorized)) {
++		spin_unlock_irqrestore(&radio->lock, flags);
++		return 0;
++	}
++	generation = connection->ais.runtime.bss.generation;
++	spin_unlock_irqrestore(&radio->lock, flags);
++	/* 新的一次关联默认就是常醒，不必专门喊一遍 profile 0。 */
++	if (!profile && radio->ps_sent_generation != generation)
++		return 0;
++	if (radio->ps_sent_generation == generation &&
++	    radio->ps_sent_profile == profile)
++		return 0;
++
++	runtime = &connection->ais.runtime;
++	mutex_lock(&radio->irq->lifecycle_lock);
++	if (mt6797_wifi_hif_irq_mode(radio->irq) != MT6797_WIFI_HIF_IRQ_RUNTIME) {
++		ret = -ENOTCONN;
++		goto out;
++	}
++	if (++radio->command_sequence > 255)
++		radio->command_sequence = 3;
++	ret = mt6797_wifi_ais_ps_profile_build(&runtime->bss, profile,
++		radio->command_sequence, command, sizeof(command));
++	if (ret)
++		goto out;
++	ret = mt6797_wifi_hif_runtime_send(radio->irq, MT6797_WIFI_MCR_WTDR1,
++		command, sizeof(command));
++	if (ret) {
++		mt6797_wifi_hif_runtime_fail(radio->irq, ret);
++		goto out;
++	}
++	radio->ps_sent_profile = profile;
++	radio->ps_sent_generation = generation;
++	*sent = true;
++out:
++	mutex_unlock(&radio->irq->lifecycle_lock);
++	return ret;
++}
++
++/* 唯一写 ps_sent_* 的地方；档位来自 module 参数，开关来自 cfg80211。 */
++static void mt6797_radio_ps_work(struct work_struct *work)
++{
++	struct mt6797_wifi_radio *radio =
++		container_of(work, struct mt6797_wifi_radio, ps_work);
++	u8 profile = radio->ps_enabled ? mt6797_radio_ps_profile_get() : 0;
++	bool sent;
++	int ret;
++
++	mutex_lock(&radio->connection_lock);
++	ret = mt6797_radio_ps_send(radio, profile, &sent);
++	mutex_unlock(&radio->connection_lock);
++	if (sent)
++		dev_info(wiphy_dev(radio->wdev.wiphy),
++			 "WLAN power save profile=%u sent\n", profile);
++	else if (ret && ret != -ENOTCONN)
++		dev_info_ratelimited(wiphy_dev(radio->wdev.wiphy),
++			"WLAN power save profile=%u not sent: %d\n",
++			profile, ret);
++}
++
++/* NL80211_CMD_SET_POWER_SAVE（`iw ... set power_save on|off`）。 */
++static int mt6797_radio_set_power_mgmt(struct wiphy *wiphy,
++	struct net_device *netdev, bool enabled, int timeout)
++{
++	struct mt6797_wifi_radio *radio = wiphy_priv(wiphy);
++
++	if (netdev != radio->netdev)
++		return -EINVAL;
++	if (timeout != -1)
++		return -EOPNOTSUPP;
++	if (enabled && !mt6797_radio_ps_profile_get())
++		return -EOPNOTSUPP;
++	radio->ps_enabled = enabled;
++	queue_work(system_long_wq, &radio->ps_work);
++	return 0;
++}
++
+ static int mt6797_radio_finish_pm(struct mt6797_wifi_radio *radio)
+ {
+ 	struct mt6797_radio_connection *connection = radio->connection;
+@@ -1139,9 +1274,12 @@ static int mt6797_radio_finish_pm(struct mt6797_wifi_radio *radio)
+ 	if (mt6797_radio_connection_cancelled(radio))
+ 		return -ECANCELED;
+ 	ret = mt6797_wifi_ais_hif_release_channel(&connection->ais);
+-	if (!ret)
++	if (!ret) {
+ 		dev_info(wiphy_dev(radio->wdev.wiphy),
+ 			"associated beacon accepted; PM connected and join channel released\n");
++		/* 开放网络在这里就已经授权，省电可以打开了。 */
++		queue_work(system_long_wq, &radio->ps_work);
++	}
+ 	return ret;
+ }
+ 
+@@ -1945,6 +2083,8 @@ static void mt6797_radio_authorize_pending(struct mt6797_wifi_radio *radio)
+ 	    !radio->stopping && mt6797_radio_keys_ready(radio)) {
+ 		connection->authorize_pending = false;
+ 		connection->authorized = true;
++		/* 端口已授权：可以让固件开始省电（worker 里做，这里持 spinlock）。 */
++		queue_work(system_long_wq, &radio->ps_work);
+ 	}
+ }
+ 
+@@ -2771,6 +2911,9 @@ static int mt6797_radio_change_station(struct wiphy *wiphy, struct wireless_dev
+ 		ret = -ENOKEY;
+ 	}
+ 	spin_unlock_irqrestore(&radio->lock, flags);
++	/* 授权/取消授权都会影响省电：未授权时只能发 profile 0（常醒）。 */
++	if (!ret)
++		queue_work(system_long_wq, &radio->ps_work);
+ out:
+ 	mutex_unlock(&radio->connection_lock);
+ 	return ret;
+@@ -3024,6 +3167,7 @@ static const struct cfg80211_ops mt6797_radio_ops = {
+ 	.external_auth = mt6797_radio_external_auth,
+ 	.set_cqm_rssi_config = mt6797_radio_set_cqm_rssi_config,
+ 	.set_cqm_rssi_range_config = mt6797_radio_set_cqm_rssi_range_config,
++	.set_power_mgmt = mt6797_radio_set_power_mgmt,
+ };
+ 
+ static const struct ieee80211_txrx_stypes
+@@ -3066,6 +3210,7 @@ static int mt6797_radio_stop(struct net_device *netdev)
+ 	flush_work(&radio->connection_work);
+ 	flush_work(&radio->tx_work);
+ 	flush_work(&radio->management_work);
++	cancel_work_sync(&radio->ps_work);
+ 	cancel_work_sync(&radio->cqm_work);
+ 	cancel_delayed_work_sync(&radio->sa_query_work);
+ 	mt6797_radio_purge_tx(radio);
+@@ -3351,6 +3496,7 @@ struct mt6797_wifi_radio *mt6797_wifi_radio_register(struct device *dev,
+ 	INIT_WORK(&radio->tx_work, mt6797_radio_tx_work);
+ 	INIT_WORK(&radio->management_work, mt6797_radio_management_work);
+ 	INIT_WORK(&radio->cqm_work, mt6797_radio_cqm_work);
++	INIT_WORK(&radio->ps_work, mt6797_radio_ps_work);
+ 	INIT_DELAYED_WORK(&radio->sa_query_work, mt6797_radio_sa_query_work);
+ 	skb_queue_head_init(&radio->tx_queue);
+ 	radio->tx_diag.lifetime_start_ns = ktime_get_ns();
+@@ -3364,6 +3510,10 @@ struct mt6797_wifi_radio *mt6797_wifi_radio_register(struct device *dev,
+ 	wiphy->n_cipher_suites = ARRAY_SIZE(ciphers);
+ 	/* WPA3-Personal: user space runs SAE via NL80211_CMD_EXTERNAL_AUTH. */
+ 	wiphy->features |= NL80211_FEATURE_SAE;
++	/* 省电默认开（power_save_default），cfg80211 据此把 wdev->ps 报成 on。 */
++	radio->ps_enabled = mt6797_radio_ps_profile_get() && mt6797_radio_ps_default;
++	if (radio->ps_enabled)
++		wiphy->flags |= WIPHY_FLAG_PS_ON_BY_DEFAULT;
+ 	wiphy->mgmt_stypes = mt6797_radio_mgmt_stypes;
+ 	/*
+ 	 * wpa_supplicant also asks for management-frame registrations with the
+@@ -3456,6 +3606,7 @@ void mt6797_wifi_radio_unregister(struct mt6797_wifi_radio *radio)
+ 	flush_work(&radio->connection_work);
+ 	flush_work(&radio->tx_work);
+ 	flush_work(&radio->management_work);
++	cancel_work_sync(&radio->ps_work);
+ 	cancel_work_sync(&radio->cqm_work);
+ 	cancel_delayed_work_sync(&radio->sa_query_work);
+ 	mt6797_radio_purge_tx(radio);
+-- 
+2.56.0
+

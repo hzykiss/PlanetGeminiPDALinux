@@ -1,0 +1,73 @@
+From b519224a86a5cf0d23299a435b501c112cf7d28a Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Fri, 18 Dec 2026 13:57:46 +0800
+Subject: [PATCH 52/55] drm/mediatek: disable hardware gamma LUT when property
+ is cleared
+
+mtk_gamma_set() and mtk_aal_gamma_set() returned early when
+state->gamma_lut was NULL.  The DRM GAMMA_LUT property becomes NULL when
+userspace disables a color LUT (for example turning off Night Mode), but
+the hardware table was left enabled with the old warm LUT, so the panel
+stayed tinted after Night Mode was switched off.
+
+When the LUT is NULL, clear GAMMA_LUT_EN and re-enable relay/bypass mode
+where supported, restoring linear output.
+---
+ drivers/gpu/drm/mediatek/mtk_disp_aal.c   | 13 +++++++++++--
+ drivers/gpu/drm/mediatek/mtk_disp_gamma.c | 14 ++++++++++++--
+ 2 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_aal.c b/drivers/gpu/drm/mediatek/mtk_disp_aal.c
+index 9b4b3f2bf..8f2ee608a 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_aal.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_aal.c
+@@ -112,9 +112,18 @@ void mtk_aal_gamma_set(struct device *dev, struct drm_crtc_state *state)
+ 	if (!(aal->data && aal->data->has_gamma))
+ 		return;
+ 
+-	/* Also, if there's no gamma lut there's nothing to do here. */
+-	if (!state->gamma_lut)
++	/* A NULL LUT means linear output: disable the hardware gamma table so a
++	 * previously enabled night-mode LUT does not linger after userspace
++	 * clears the DRM GAMMA_LUT property.
++	 */
++	if (!state->gamma_lut) {
++		cfg_val = readl(aal->regs + DISP_AAL_CFG);
++		cfg_val &= ~AAL_GAMMA_LUT_EN;
++		if (aal->data && aal->data->default_relay)
++			cfg_val |= AAL_RELAY_MODE;
++		writel(cfg_val, aal->regs + DISP_AAL_CFG);
+ 		return;
++	}
+ 
+ 	lut = (struct drm_color_lut *)state->gamma_lut->data;
+ 	for (i = 0; i < DISP_AAL_LUT_SIZE; i++) {
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_gamma.c b/drivers/gpu/drm/mediatek/mtk_disp_gamma.c
+index 0999691e3..093d2b1fc 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_gamma.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_gamma.c
+@@ -125,9 +125,19 @@ void mtk_gamma_set(struct device *dev, struct drm_crtc_state *state)
+ 	struct drm_color_lut *lut;
+ 	unsigned int i;
+ 
+-	/* If there's no gamma lut there's nothing to do here. */
+-	if (!state->gamma_lut)
++	/* A NULL LUT means linear (identity) output: disable the hardware gamma
++	 * table and bypass the block when the platform supports relay mode.
++	 * Returning early here would leave the previously programmed LUT active,
++	 * so clearing GAMMA_LUT from userspace would not restore the panel color.
++	 */
++	if (!state->gamma_lut) {
++		cfg_val = readl(gamma->regs + DISP_GAMMA_CFG);
++		cfg_val &= ~GAMMA_LUT_EN;
++		if (gamma->data && gamma->data->default_relay)
++			cfg_val |= GAMMA_RELAY_MODE;
++		writel(cfg_val, gamma->regs + DISP_GAMMA_CFG);
+ 		return;
++	}
+ 
+ 	num_lut_banks = gamma->data->lut_size / gamma->data->lut_bank_size;
+ 	lut = (struct drm_color_lut *)state->gamma_lut->data;
+-- 
+2.56.0
+

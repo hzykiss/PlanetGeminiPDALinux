@@ -1,0 +1,102 @@
+From 88658682847d4cd5973fbf608dabfdfb1ea7f329 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Tue, 24 Nov 2026 22:10:36 +0800
+Subject: [PATCH 42/55] power: supply: mt6351-fuel-gauge: skip the start-up OCV
+ with a charger attached
+
+The start-up OCV is the PMIC's battery sample at power-on, taken before the
+system loads the battery. With a charger attached it is not a rested voltage:
+a power-on while charging samples the charge current's I*R, and a power-on
+seconds after a cut under load (cable plugged in to recover) samples a cell
+that has not recovered yet.
+
+ixoo measured both on card-32 (proposal 0853): cable-out boots read
+3.726/3.730/3.727 V -> 16-18 %, while a cable-in boot seconds after a cut
+read 3.566 V -> 1 %, and UPower took the 1 % as critical and powered the
+system off; a later cable-in boot while charging read 35 % for a cell at
+about 10 %.
+
+Use the sample only when the PMIC's charger detection (CHR_CON0 0x0f78 bit 5,
+RGS_CHRDET, the same bit mt6351-usb-type.c reads) reports no charger at probe.
+Otherwise take the first OCV reading from the counter window, as before: on
+a charger the steady charge current keeps that close, and the taper and
+finished-charge readings correct it.
+
+The existing "difference from the live terminal voltage" gate stays: it
+covers a bogus sample without a charger, this covers a non-rested sample
+with one. Logs "charger present: start-up OCV not used".
+
+Based on ixoo/gemini-pda-mainline proposal 0853 (Julien Etienne).
+---
+ drivers/gpu/drm/panfrost/panfrost_device.h |  2 +-
+ drivers/gpu/drm/panfrost/panfrost_gpu.h    |  2 +-
+ drivers/power/supply/mt6351-fuel-gauge.c   | 13 +++++++++++++
+ 3 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_device.h b/drivers/gpu/drm/panfrost/panfrost_device.h
+index a2eba64a8..b2cf3763e 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_device.h
++++ b/drivers/gpu/drm/panfrost/panfrost_device.h
+@@ -277,7 +277,7 @@ int panfrost_unstable_ioctl_check(void);
+ 
+ int panfrost_device_init(struct panfrost_device *pfdev);
+ void panfrost_device_fini(struct panfrost_device *pfdev);
+-int panfrost_device_reset(struct panfrost_device *pfdev, bool enable_job_int);
++void panfrost_device_reset(struct panfrost_device *pfdev, bool enable_job_int);
+ 
+ extern const struct dev_pm_ops panfrost_pm_ops;
+ 
+diff --git a/drivers/gpu/drm/panfrost/panfrost_gpu.h b/drivers/gpu/drm/panfrost/panfrost_gpu.h
+index 9482ed450..3540e8f5e 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.h
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.h
+@@ -23,7 +23,7 @@ u32 panfrost_gpu_get_latest_flush_id(struct panfrost_device *pfdev);
+ 
+ int panfrost_gpu_soft_reset(struct panfrost_device *pfdev);
+ int panfrost_gpu_prepare_power_on(struct panfrost_device *pfdev);
+-int panfrost_gpu_power_on(struct panfrost_device *pfdev);
++void panfrost_gpu_power_on(struct panfrost_device *pfdev);
+ void panfrost_gpu_power_off(struct panfrost_device *pfdev);
+ void panfrost_gpu_suspend_irq(struct panfrost_device *pfdev);
+ 
+diff --git a/drivers/power/supply/mt6351-fuel-gauge.c b/drivers/power/supply/mt6351-fuel-gauge.c
+index 02960b8b9..e43ff447c 100644
+--- a/drivers/power/supply/mt6351-fuel-gauge.c
++++ b/drivers/power/supply/mt6351-fuel-gauge.c
+@@ -47,6 +47,9 @@
+ #define MT6351_PWRON_MIN_UV		3000000
+ #define MT6351_PWRON_MAX_UV		4450000
+ #define MT6351_PWRON_TOL_UV		300000	/* 与实测端电压的允许差 */
++/* PMIC 的充电器检测（实时），bit5 = RGS_CHRDET，与 mt6351-usb-type 同源。 */
++#define MT6351_CHR_CON0			0x0f78
++#define MT6351_RGS_CHRDET		BIT(5)
+ /* The software read controls in CON0's upper byte; the lower byte is left. */
+ #define MT6351_FG_CTRL_MASK		GENMASK(15, 8)
+ #define MT6351_FG_SW_READ_PRE		BIT(9)
+@@ -1127,6 +1130,11 @@ static const enum power_supply_property mt6351_fg_props[] = {
+  * 而不是"开机时读到的端电压 + 5 s 平均电流 × 内阻"校正值——开机负载摆动很大，
+  * 电芯 0.4 Ω 时那个校正能差半伏（实测容量几秒内 70 % → 100 %）。
+  * 充完电马上开机时表面电荷会让它偏高几个点，下一次静置/充电会纠正。
++ * **插着充电器时这个采样不是静置电压**（2026-11-24，上游 0853）：充着电开机时它
++ * 带着充电电流的 I×R 压降；而在带载断电后几秒插线上电时，电芯还停在被拉低的电压上
++ * （实测 3.566 V → 1 %，UPower 判为电量临界直接关机）。所以只有 PMIC 的充电器检测
++ * 读到"没有充电器"时才用这个采样，否则退回原来的"端电压 + 电流×内阻"校正
++ * （充电时电流稳定，第一次 OCV 读数也够准，之后的涓流/充满读数会再纠正）。
+  * 只在 probe 调一次。
+  */
+ static void mt6351_fg_pwron_anchor(struct mt6351_fg *fg)
+@@ -1134,6 +1142,11 @@ static void mt6351_fg_pwron_anchor(struct mt6351_fg *fg)
+ 	unsigned int val;
+ 	int uv, mc, pct, now_uv = 0;
+ 
++	if (!regmap_read(fg->regmap, MT6351_CHR_CON0, &val) &&
++	    (val & MT6351_RGS_CHRDET)) {
++		dev_info(fg->dev, "charger present: start-up OCV not used\n");
++		return;
++	}
+ 	if (regmap_read(fg->regmap, MT6351_AUXADC_ADC21, &val) ||
+ 	    !(val & MT6351_PWRON_RDY) || thermal_zone_get_temp(fg->tz, &mc))
+ 		return;
+-- 
+2.56.0
+

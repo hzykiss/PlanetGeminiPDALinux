@@ -1,0 +1,202 @@
+From e10379b906094b73766bb7a1e5b51c91ab7e1d69 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Thu, 17 Dec 2026 23:55:24 +0800
+Subject: [PATCH 51/55] input: matrix_keypad: never mask row IRQs in atomic
+ context
+
+The AW9523 irq_bus_lock takes sleeping mutexes and its sync_unlock
+performs I2C transfers.  matrix_keypad_interrupt() held spinlock_irqsave
+around disable_irq_nosync(), and matrix_keypad_scan() likewise called
+disable_row_irqs()/enable_row_irqs() inside spinlock_irq guards.  On the
+Gemini PDA this produced 'BUG: scheduling while atomic' in
+aw9523_irq_bus_lock, wedged CPU9 (no NMI response, RCU stalls), and
+eventually blocked all eMMC I/O until a hard reset.
+
+Update scan_pending under the spinlock, then drop it before calling
+enable_irq()/disable_irq_nosync().  The row IRQ handler is nested in the
+AW9523 threaded IRQ and therefore runs in process context, so the
+bus-lock mutex is safe to take there.
+---
+ drivers/input/keyboard/matrix_keypad.c | 120 +++++++++++++++++++------
+ 1 file changed, 92 insertions(+), 28 deletions(-)
+
+diff --git a/drivers/input/keyboard/matrix_keypad.c b/drivers/input/keyboard/matrix_keypad.c
+index 90953e331..729f4a994 100644
+--- a/drivers/input/keyboard/matrix_keypad.c
++++ b/drivers/input/keyboard/matrix_keypad.c
+@@ -82,6 +82,14 @@ struct matrix_keypad {
+ 	uint32_t last_key_state[MATRIX_MAX_COLS];
+ 	struct delayed_work work;
+ 	spinlock_t lock;
++	/*
++	 * Serializes the actual row IRQ mask/unmask operations.  The AW9523
++	 * irq_bus_lock takes sleeping mutexes and does I2C transfers, so these
++	 * operations cannot run under keypad->lock (spinlock) or in atomic
++	 * context.  This mutex is only ever taken in process context.
++	 */
++	struct mutex irq_lock;
++	bool row_irqs_masked;
+ 	bool scan_pending;
+ 	bool stopped;
+ };
+@@ -129,8 +137,13 @@ static void enable_row_irqs(struct matrix_keypad *keypad)
+ 	if (keypad->poll_interval_ms)
+ 		return;
+ 
+-	for (i = 0; i < keypad->num_row_gpios; i++)
+-		enable_irq(keypad->row_irqs[i]);
++	mutex_lock(&keypad->irq_lock);
++	if (keypad->row_irqs_masked) {
++		for (i = 0; i < keypad->num_row_gpios; i++)
++			enable_irq(keypad->row_irqs[i]);
++		keypad->row_irqs_masked = false;
++	}
++	mutex_unlock(&keypad->irq_lock);
+ }
+ 
+ static void disable_row_irqs(struct matrix_keypad *keypad)
+@@ -140,8 +153,13 @@ static void disable_row_irqs(struct matrix_keypad *keypad)
+ 	if (keypad->poll_interval_ms)
+ 		return;
+ 
+-	for (i = 0; i < keypad->num_row_gpios; i++)
+-		disable_irq_nosync(keypad->row_irqs[i]);
++	mutex_lock(&keypad->irq_lock);
++	if (!keypad->row_irqs_masked) {
++		for (i = 0; i < keypad->num_row_gpios; i++)
++			disable_irq_nosync(keypad->row_irqs[i]);
++		keypad->row_irqs_masked = true;
++	}
++	mutex_unlock(&keypad->irq_lock);
+ }
+ 
+ static int read_row_state(struct matrix_keypad *keypad, u32 *row_state)
+@@ -287,48 +305,93 @@ static void matrix_keypad_scan(struct work_struct *work)
+ 
+ 	activate_all_cols(keypad, true);
+ 
+-	/* Enable IRQs again */
+-	scoped_guard(spinlock_irq, &keypad->lock) {
+-		keypad->scan_pending = false;
+-		enable_row_irqs(keypad);
+-	}
++	/*
++	 * Enable IRQs again.  enable_irq() reaches the AW9523 irq_bus_lock,
++	 * which takes sleeping mutexes and must not be called with
++	 * keypad->lock held and IRQs disabled.  Drop the lock first; an IRQ
++	 * arriving right after the enable will set scan_pending and is then
++	 * observed by the check below.
++	 */
++	spin_lock_irq(&keypad->lock);
++	keypad->scan_pending = false;
++	spin_unlock_irq(&keypad->lock);
++	enable_row_irqs(keypad);
+ 
+ 	/* read new row state and detect if value has changed */
+ 	if (read_row_state(keypad, &new_row_state))
+ 		scan_failed = true;
+ 	if (scan_failed || init_row_state != new_row_state) {
+-		guard(spinlock_irq)(&keypad->lock);
+-		if (unlikely(keypad->scan_pending || keypad->stopped))
++		spin_lock_irq(&keypad->lock);
++		if (unlikely(keypad->scan_pending || keypad->stopped)) {
++			spin_unlock_irq(&keypad->lock);
+ 			return;
+-		disable_row_irqs(keypad);
++		}
+ 		keypad->scan_pending = true;
+-		schedule_delayed_work(&keypad->work,
+-				      msecs_to_jiffies(scan_failed ?
+-					max(keypad->debounce_ms, 1U) :
+-					keypad->debounce_ms));
++		spin_unlock_irq(&keypad->lock);
++
++		/* disable_irq_nosync() also takes the sleeping bus lock. */
++		disable_row_irqs(keypad);
++
++		/*
++		 * Re-check stopped under the spinlock before queueing: stop()
++		 * can set stopped and flush the work while we were outside the
++		 * lock disabling the row IRQs.
++		 */
++		spin_lock_irq(&keypad->lock);
++		if (keypad->stopped)
++			keypad->scan_pending = false;
++		else
++			schedule_delayed_work(&keypad->work,
++					      msecs_to_jiffies(scan_failed ?
++						max(keypad->debounce_ms, 1U) :
++						keypad->debounce_ms));
++		spin_unlock_irq(&keypad->lock);
+ 	}
+ }
+ 
+ static irqreturn_t matrix_keypad_interrupt(int irq, void *id)
+ {
+ 	struct matrix_keypad *keypad = id;
+-
+-	guard(spinlock_irqsave)(&keypad->lock);
++	unsigned long flags;
++	bool arm = false;
+ 
+ 	/*
+-	 * See if another IRQ beaten us to it and scheduled the
+-	 * scan already. In that case we should not try to
+-	 * disable IRQs again.
++	 * The row IRQs are nested into the AW9523 threaded handler, so this
++	 * runs in process context, but it must still not hold keypad->lock
++	 * (or have IRQs disabled) while calling disable_irq_nosync():
++	 * the AW9523 irq_bus_lock takes sleeping mutexes and regcache_sync()
++	 * does I2C transfers.  Doing that in atomic context triggers
++	 * "BUG: scheduling while atomic" and wedges the CPU (observed on
++	 * Gemini after ~10 h of uptime), so only update the flag under the
++	 * spinlock and disable the rows after releasing it.
++	 *
++	 * See if another IRQ beat us to it and scheduled the scan already.
++	 * In that case we should not try to disable IRQs again.
+ 	 */
+-	if (unlikely(keypad->scan_pending || keypad->stopped))
+-		goto out;
++	spin_lock_irqsave(&keypad->lock, flags);
++	if (likely(!keypad->scan_pending && !keypad->stopped)) {
++		keypad->scan_pending = true;
++		arm = true;
++	}
++	spin_unlock_irqrestore(&keypad->lock, flags);
+ 
+-	disable_row_irqs(keypad);
+-	keypad->scan_pending = true;
+-	schedule_delayed_work(&keypad->work,
+-			      msecs_to_jiffies(keypad->debounce_ms));
++	if (arm) {
++		disable_row_irqs(keypad);
++
++		/*
++		 * stop() may have set stopped and flushed the work while the
++		 * spinlock was dropped for disable_row_irqs().  Do not leave
++		 * work queued behind stop()'s back.
++		 */
++		spin_lock_irqsave(&keypad->lock, flags);
++		if (keypad->stopped)
++			keypad->scan_pending = false;
++		else
++			schedule_delayed_work(&keypad->work,
++					      msecs_to_jiffies(keypad->debounce_ms));
++		spin_unlock_irqrestore(&keypad->lock, flags);
++	}
+ 
+-out:
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -612,6 +675,7 @@ static int matrix_keypad_probe(struct platform_device *pdev)
+ 	keypad->stopped = true;
+ 	INIT_DELAYED_WORK(&keypad->work, matrix_keypad_scan);
+ 	spin_lock_init(&keypad->lock);
++	mutex_init(&keypad->irq_lock);
+ 
+ 	keypad->drive_inactive_cols =
+ 		device_property_read_bool(&pdev->dev, "drive-inactive-cols");
+-- 
+2.56.0
+

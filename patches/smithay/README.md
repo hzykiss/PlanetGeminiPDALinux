@@ -24,3 +24,17 @@ smithay = { path = "<out-gemini>/cache/smithay-src" }
 
 这是 niri `patches/niri/0002-cursor-only-fast-redraw-and-rule-cache.patch` 的配套改动；
 单独应用于 niri v26.04 不会改变行为，因为上游还没有调用它的代码。
+
+
+## 0002-drm-compositor-cursor-buffer-safety.patch
+
+2026-12-20 在 0001 之上合入上游 Smithay 的安全修复（同文件 `src/backend/drm/compositor/mod.rs`）：
+
+- `0eee982`：cursor buffer 映射失败时用 `inspect_err(...).ok()?`，不再 `.expect()` panic；
+- `82b88fd`：`copy_element_to_cursor_bo` / `copy_to_bo` 按 bpp 计算行宽，校验 src/dst
+  行边界与 `bo_len`，越界直接返回 false，避免 unbound write（Wayland 与 Memory 两种源都走）；
+- `4645e03`：`commit_frame()`/`submit()` 只有在 `handle_flip` 成功后才更新
+  pending/current frame，失败时不污染下一帧状态。
+
+在 `out-gemini/cache/smithay-src` 上与 0001 一起应用并编译验证（niri 编译通过）；单独应用
+不改变上游 v26.04 行为。若上游后续 bump Smithay 引脚，需要把这三处语义重新对照。

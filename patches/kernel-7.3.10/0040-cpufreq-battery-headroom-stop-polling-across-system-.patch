@@ -1,0 +1,140 @@
+From 216f3de2a2bfd4e7ba1c16c66ad3ba0dd16c1e02 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Thu, 19 Nov 2026 18:54:29 +0800
+Subject: [PATCH 40/55] cpufreq: battery-headroom: stop polling across system
+ suspend
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+bq25890 挂在 i2c-0、电量计挂在 PMIC 的总线上，两者都比系统先挂起；而 bh_poll 是
+30 s 一次的延迟工作，落在挂起窗口里就会读到已经停掉的总线：
+
+  i2c i2c-0: Transfer while suspended
+  WARNING: CPU: 3 PID: 502 at drivers/i2c/i2c-core.h:57 __i2c_transfer
+  Workqueue: events bh_poll [battery_headroom]
+  bq25890_get_chip_state+0x...
+
+（release 内核上每次 s2idle 之后必现，2026-11-19；debug 内核同样有，只是没人在
+挂起后立刻跑验收脚本。）
+
+改动：注册 PM notifier——PM_SUSPEND_PREPARE 里置 bh_suspending 并
+cancel_delayed_work_sync，PM_POST_SUSPEND 里清标志、立刻重算一次再重新排程；
+bh_update()/bh_notify()/bh_poll() 在挂起窗口内都直接返回。频率上限本身是
+freq_qos 请求，挂起期间原样保留，醒来不需要等 30 s 才恢复。
+
+实测（A 机）：连续 5 次 gemini-suspend test 20，挂起/唤醒后
+journalctl -b -k | grep -c "Transfer while suspended" = 0，
+caps 仍为 1274/1495/1495 MHz，tools/device-acceptance-check.sh 0 FAIL。
+---
+ drivers/cpufreq/battery-headroom.c | 45 ++++++++++++++++++++++++++++--
+ 1 file changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/cpufreq/battery-headroom.c b/drivers/cpufreq/battery-headroom.c
+index 91c424d80..fd189f9e3 100644
+--- a/drivers/cpufreq/battery-headroom.c
++++ b/drivers/cpufreq/battery-headroom.c
+@@ -31,6 +31,7 @@
+ #include <linux/rcupdate.h>
+ #include <linux/sort.h>
+ #include <linux/string.h>
++#include <linux/suspend.h>
+ 
+ #define MAX_POLICIES	4
+ 
+@@ -114,6 +115,16 @@ MODULE_PARM_DESC(leak_pct, "margin on the energy model's power (percent)");
+ static long bh_headroom_ua = -1;
+ static ktime_t bh_rise_time;
+ 
++/*
++ * Both supplies sit on i2c buses that are suspended along with the system, so a
++ * poll that fires in the suspend window reads a bus that is already down: i2c
++ * core answers with -ESHUTDOWN after "Transfer while suspended" and a WARN
++ * (seen on the release kernel after every s2idle cycle, 2026-11-19).  Polling
++ * is stopped in PM_SUSPEND_PREPARE and re-armed on the way out; the caps
++ * themselves stay in force while the system is suspended.
++ */
++static bool bh_suspending;
++
+ static long bh_smooth(long headroom)
+ {
+ 	ktime_t now = ktime_get_boottime();
+@@ -234,6 +245,9 @@ static void bh_update(void)
+ 	unsigned int i;
+ 	u64 total;
+ 
++	if (bh_suspending)
++		return;
++
+ 	mutex_lock(&bh_lock);
+ 	headroom = bh_headroom();
+ 	if (headroom >= 0)
+@@ -313,7 +327,7 @@ static int bh_notify(struct notifier_block *nb, unsigned long event, void *data)
+ 	struct power_supply *psy = data;
+ 	const char *name = psy->desc->name;
+ 
+-	if (event == PSY_EVENT_PROP_CHANGED &&
++	if (event == PSY_EVENT_PROP_CHANGED && !bh_suspending &&
+ 	    (!strcmp(name, battery) || (*charger && !strcmp(name, charger))))
+ 		bh_update();
+ 	return NOTIFY_OK;
+@@ -328,7 +342,7 @@ static struct delayed_work bh_work;
+ static void bh_poll(struct work_struct *work)
+ {
+ 	bh_update();
+-	if (poll_ms)
++	if (poll_ms && !bh_suspending)
+ 		schedule_delayed_work(&bh_work, msecs_to_jiffies(poll_ms));
+ }
+ 
+@@ -349,6 +363,27 @@ static void bh_release(void)
+ 	}
+ }
+ 
++static int bh_pm_notify(struct notifier_block *nb, unsigned long event, void *data)
++{
++	switch (event) {
++	case PM_SUSPEND_PREPARE:
++		bh_suspending = true;
++		cancel_delayed_work_sync(&bh_work);
++		break;
++	case PM_POST_SUSPEND:
++		bh_suspending = false;
++		bh_update();
++		if (poll_ms)
++			schedule_delayed_work(&bh_work, msecs_to_jiffies(poll_ms));
++		break;
++	}
++	return NOTIFY_OK;
++}
++
++static struct notifier_block bh_pm_nb = {
++	.notifier_call = bh_pm_notify,
++};
++
+ static int __init bh_init(void)
+ {
+ 	struct cpufreq_policy *policy;
+@@ -406,6 +441,11 @@ static int __init bh_init(void)
+ 	ret = power_supply_reg_notifier(&bh_nb);
+ 	if (ret)
+ 		goto fail;
++	ret = register_pm_notifier(&bh_pm_nb);
++	if (ret) {
++		power_supply_unreg_notifier(&bh_nb);
++		goto fail;
++	}
+ 	INIT_DELAYED_WORK(&bh_work, bh_poll);
+ 	bh_update();
+ 	if (poll_ms)
+@@ -419,6 +459,7 @@ static int __init bh_init(void)
+ 
+ static void __exit bh_exit(void)
+ {
++	unregister_pm_notifier(&bh_pm_nb);
+ 	power_supply_unreg_notifier(&bh_nb);
+ 	cancel_delayed_work_sync(&bh_work);
+ 	mutex_lock(&bh_lock);
+-- 
+2.56.0
+

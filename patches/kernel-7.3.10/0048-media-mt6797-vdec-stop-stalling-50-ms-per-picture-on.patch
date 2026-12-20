@@ -1,0 +1,83 @@
+From ec6d89fb83609604f567a4a6c74f8e105bad9169 Mon Sep 17 00:00:00 2001
+From: hzy <hzy@localhost>
+Date: Sun, 6 Dec 2026 02:40:04 +0800
+Subject: [PATCH 48/55] media: mt6797-vdec: stop stalling 50 ms per picture on
+ the fetch status bit
+
+The fetch-done bit of VLD_FETCH_STATUS (bit 0) is not reliable on this
+hardware: when it never asserts, the old code paid the full 50 ms timeout on
+every picture, which made the hardware decoder ~4x slower than software
+(1080p H.264, 300 frames: 20.3 s vs 3.1 s).
+
+Give the fetch a 2 ms window and carry on; the shifter walk that follows
+validates the data anyway.
+
+Verified on unit B: 1080p H.264 (300 frames), 1080p HEVC (120 frames) and
+360x360 H.264 (60 frames) hardware output MD5 equals the software decoder's.
+---
+ .../platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c  | 11 ++++++++---
+ .../platform/mediatek/mt6797-vdec/mt6797-vdec-hevc.c  |  8 ++++----
+ .../platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c   |  6 +++---
+ 3 files changed, 15 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c
+index 6cf59f238..6753ab6f2 100644
+--- a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c
++++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-h264.c
+@@ -411,9 +411,14 @@ static int mvdec_h264_bitstream(struct mvdec_h264_pic *p, u32 pa, u32 len,
+ 	mvdec_write(vdev, MVDEC_VLD + VLD_CTRL, 0);
+ 	mvdec_write(vdev, MVDEC_VLD + 0xcc, 0);
+ 	mvdec_write(vdev, MVDEC_VLD + 0x8c, 0x100000);	/* initial fetch */
+-	ret = mvdec_poll(vdev, MVDEC_VLD + VLD_FETCH_STATUS, BIT(0), BIT(0), 50000);
+-	if (ret)
+-		return ret;
++	/*
++	 * The fetch-done bit is not reliable on this hardware: when it never
++	 * asserts, the old 50 ms timeout stalled every picture, which made the
++	 * hardware decoder ~4x slower than software.  Give it a short window and
++	 * carry on; the shifter walk below validates the data anyway.
++	 */
++	if (mvdec_poll(vdev, MVDEC_VLD + VLD_FETCH_STATUS, BIT(0), BIT(0), 2000))
++		dev_dbg(vdev->dev, "fetch status not ready, continuing\n");
+ 	mvdec_write(vdev, MVDEC_VLD + 0x8c, 0x800000);	/* load the shifter */
+ 	avld_write(vdev, AVLD_SHIFTER_RESET, 0);
+ 
+diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-hevc.c b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-hevc.c
+index 6d03ac947..e6fa11130 100644
+--- a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-hevc.c
++++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-hevc.c
+@@ -880,10 +880,10 @@ static int mvdec_hevc_bitstream(struct mvdec_hevc_pic *p, u32 pa, u32 len)
+ 	mvdec_write(vdev, MVDEC_VLD + VLD_CTRL, 0x100);
+ 	mvdec_write(vdev, MVDEC_VLD + VLD_CTRL, 0);
+ 	mvdec_write(vdev, MVDEC_VLD + 0x8c, 0x100000);	/* initial fetch */
+-	ret = mvdec_poll(vdev, MVDEC_VLD + VLD_FETCH_STATUS, BIT(0), BIT(0),
+-			 50000);
+-	if (ret)
+-		return ret;
++	/* See mvdec_h264_bitstream(): short wait, the bit is not reliable. */
++	if (mvdec_poll(vdev, MVDEC_VLD + VLD_FETCH_STATUS, BIT(0), BIT(0),
++		       2000))
++		dev_dbg(vdev->dev, "fetch status not ready, continuing\n");
+ 	mvdec_write(vdev, MVDEC_VLD + 0x8c, 0x800000);	/* load the shifter */
+ 
+ 	/*
+diff --git a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c
+index 85ac33e44..781b243f4 100644
+--- a/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c
++++ b/drivers/media/platform/mediatek/mt6797-vdec/mt6797-vdec-vp9.c
+@@ -702,9 +702,9 @@ static int vp9_bitstream(struct mvdec_dev *vdev, u32 base, u32 rd, u32 end)
+ 		mvdec_write(vdev, MVDEC_VLD + VLD_CTRL, 0x100);
+ 	mvdec_write(vdev, MVDEC_VLD + VLD_CTRL, 0);
+ 	mvdec_write(vdev, MVDEC_VLD + VLD_FETCH, 0x100000);	/* initial fetch */
+-	ret = mvdec_poll(vdev, MVDEC_VLD + VLD_FETCH_STATUS, BIT(0), BIT(0), 50000);
+-	if (ret)
+-		return ret;
++	/* See mvdec_h264_bitstream(): short wait, the bit is not reliable. */
++	if (mvdec_poll(vdev, MVDEC_VLD + VLD_FETCH_STATUS, BIT(0), BIT(0), 2000))
++		dev_dbg(vdev->dev, "fetch status not ready, continuing\n");
+ 	mvdec_write(vdev, MVDEC_VLD + VLD_FETCH, 0x800000);	/* load the shifter */
+ 	/* The shifter loads from a 16-byte boundary: drop the bytes before rd. */
+ 	for (i = 0; i < (rd & 0xf); i++) {
+-- 
+2.56.0
+

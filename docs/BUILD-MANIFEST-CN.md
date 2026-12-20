@@ -8,8 +8,8 @@
 ## 1. 内核（`sources/linux-gemini` 移植树 + 权威 DTS）
 | 类别 | 内容 |
 | --- | --- |
-| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.6**（gregkh 标签；本地 vanilla 提交 `7a6845e50665`，tarball sha256 `8183d475…`）+ linux-gemini 7.2.9 的 Gemini 支持（2026-11-16 移植到 7.3.4，2026-11-19 滚到 7.3.5，2026-11-24 滚到 7.3.6；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**52 个提交**在 v7.3.6 之上。**版本名默认 `7.3.6-gemini`（不带提交号）**，`KERNEL_LOCALVERSION_SHA=1` 才变成 `7.3.6-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`）；提交号无论哪种模式都写到 `$OUT_DIR/kernel-source-sha.txt`，`make status` 会列。默认不带是为了让改内核不改变 `/usr/lib/modules/<KVER>`，从而不必反复全量构建/重装模块 |
-| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名默认只见 `-gemini`，提交号看 `out-gemini/kernel-source-sha.txt`）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 52 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.6/`，上一代在 `patches/kernel-7.3.5/`，更早在 `patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.6-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
+| **内核源码树** | `sources/linux-gemini` = **mainline stable v7.3.10**（gregkh 标签；本地 vanilla 提交 `8d80ca1f3712`，tarball sha256 `42d0e97a7573…`）+ linux-gemini 7.2.9 的 Gemini 支持（2026-11-16 移植到 7.3.4，2026-11-19 滚到 7.3.5，2026-11-24 滚到 7.3.6，2026-12-20 滚到 7.3.10；`config.env` 的 `GEMINI_KERNEL_BASE`/`_BASE_SHA`）。树里有自己的 git 历史，**55 个提交**在 v7.3.10 之上（52 个 Gemini 提交 + ixoo 1055/1040/1038）。**版本名默认 `7.3.10-gemini`（不带提交号）**，`KERNEL_LOCALVERSION_SHA=1` 才变成 `7.3.10-gemini-g<sha12>`（`20-prepare` 写 `CONFIG_LOCALVERSION`，`kernel_scm_rev()` 取 HEAD 或 `GEMINI_KERNEL_SHA`）；提交号无论哪种模式都写到 `$OUT_DIR/kernel-source-sha.txt`，`make status` 会列。默认不带是为了让改内核不改变 `/usr/lib/modules/<KVER>`，从而不必反复全量构建/重装模块 |
+| 补丁 | **已不适用**：本工程的内核改动全部并入 `sources/linux-gemini` 移植树（带 git 历史，版本名默认只见 `-gemini`，提交号看 `out-gemini/kernel-source-sha.txt`）；7.2.9 时代的 113 个补丁归档在 `patches/kernel-archive/`，当前一代的 55 个补丁（**自包含**，含整份 delta）在 `patches/kernel-7.3.10/`，上一代在 `patches/kernel-7.3.6/`，更早在 `patches/kernel-7.3.5/`、`patches/kernel-7.3.4/`，配方见 `docs/KERNEL-7.3.10-PORT-CN.md`。`scripts/20-prepare-kernel-gemini.sh` 现在只做 DT 交付/去重/配置与断言 |
 | 板级 DT | `patches/dts/mt6797-gemini-pda-linux-gemini.dts` 唯一权威，打完补丁覆盖进内核树 |
 | **Release 变体** | `make bootimg-gemini-release` → `out-gemini/gemini-boot-release.img` + `out-gemini/modules-release/`，版本名 **`-rel`** 后缀（`/usr/lib/modules` 下另一个目录，两版共存）。配置来自 `patches/config/gemini-release.fragment`（`RELEASE=1` 时由 `scripts/20` 叠加）：关 `FTRACE`/`FUNCTION_TRACER`/`FUNCTION_GRAPH_TRACER`/`DYNAMIC_DEBUG`/`KALLSYMS_ALL`，**保留** `DEBUG_FS`/`MAGIC_SYSRQ`/`PANIC_ON_OOPS`/`PSTORE_*`/`DEBUG_BUGVERBOSE`。体积：`Image.gz` 9.8→7.8 MiB、boot 镜像 11.0→8.6 MiB、`kallsyms` 135k→53k（启动时间无变化） |
 
@@ -209,7 +209,7 @@
 - `rootfs/desktops/kde.sh`（**KDE 专有**）
 - `rootfs/desktops/nextkde.sh`（**NextKDE 专有**）
 - `rootfs/desktops/niri.sh`（**niri + DMS 专有**：包列表 / zh_CN / `graphical-session.target.wants/dms.service`
-  + `/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf`（niri/DMS 均走 panfrost，renderD128）/ `.bash_profile` 用 `niri-session`）
+  + `/etc/systemd/user/{niri,dms}.service.d/50-gemini.conf`（niri/DMS 均走 panfrost，renderD128；DMS 设 `TERMINAL=foot`）/ `.bash_profile` 用 `niri-session` / `desktop_post` 在构建期跑 `niri validate -c` 并断言 DSI-1 1.5 倍/旋转、renderD128、`desktopContextMenu off`、touchpad 不写 dwt）
 - `rootfs/desktops/hyprland.sh`
 - `rootfs/desktops/xfce.sh`
 - `rootfs/desktops/none.sh`
@@ -231,6 +231,8 @@
 - `patches/smithay/0001-drm-compositor-cursor-only-frame.patch`（2026-12-20，上游 Smithay
   `ff5fa7df` 的 `DrmCompositor::queue_cursor_only_frame`：仅改变鼠标 plane 位置并提交 partial
   atomic，跳过全场景合成；配合 niri 0002 使用，见 `patches/smithay/README.md`）
+- `patches/niri/0003-power-key-wake-ignore-tty-idle-and-cursor-warp.patch`（2026-12-20，在 0001+0002 上增量：唤醒后 3 秒忽略电源键（niri 04e36733a50e）、不重复 warp 光标 + startup 居中（b116e1a）、无活动 TTY/空闲输出时不重绘/仍在 1 FPS 发 frame callbacks（78b7adf/835d6be/1bff286）；6 文件 +131/-15；`patches/niri/README.md`）
+- `patches/smithay/0002-drm-compositor-cursor-buffer-safety.patch`（2026-12-20，在 0001 上增量：cursor buffer 映射失败不再 panic（0eee982）、copy_to_bo 的 bpp/stride/行长度越界检查（82b88fd）、commit_frame 成功后才写 pending/current frame（4645e03）；`patches/smithay/README.md`）
 - `64-build-kali-image.sh`
 - `65-kali-packages.sh`
 - `66-touchpad-emulator.sh`
@@ -516,7 +518,9 @@ cbuild gemini-scale-guard tools/device/gemini-scale-guard.c
 cmd gemini-vdec
 patch niri/0001-optimize-pointer-motion-hot-paths.patch
 patch niri/0002-cursor-only-fast-redraw-and-rule-cache.patch
+patch niri/0003-power-key-wake-ignore-tty-idle-and-cursor-warp.patch
 patch smithay/0001-drm-compositor-cursor-only-frame.patch
+patch smithay/0002-drm-compositor-cursor-buffer-safety.patch
 cmd gemini-niri-display
 cmd gemini-wifi-start
 cmd gemini-fstrim

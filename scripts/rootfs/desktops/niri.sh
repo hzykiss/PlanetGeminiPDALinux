@@ -93,6 +93,9 @@ EOF
 # 保险：即使有人把 LIBGL_ALWAYS_SOFTWARE 写进了 environment.d，
 # DMS（quickshell/Qt Quick 场景图）也必须用 panfrost，否则顶栏/锁屏会卡成幻灯片。
 Environment=LIBGL_ALWAYS_SOFTWARE=0
+# DMS 的终端选择走 Quickshell.env("TERMINAL")；为空时 launcher 里打开 TUI 应用会
+# 立刻退出。environment.d 也给 user manager，这里再显式兜一层。
+Environment=TERMINAL=foot
 # 启动/常驻优化（2026-12-19 实测）：
 #   * 生产镜像不需要 Quickshell 监视 48 MB 的运行时 QML 目录热重载；
 #   * cava 未安装，跳过每次启动的 which cava；
@@ -126,6 +129,57 @@ WantedBy=graphical-session.target
 EOF
 	ln -sfn ../gemini-niri-display.service \
 		"$ROOT/etc/systemd/user/graphical-session.target.wants/gemini-niri-display.service"
+}
+
+desktop_post() {
+	# DMS 2.1.2 需要 TERMINAL 才能从 launcher/右键菜单打开 htop/nvim 等 TUI 应用。
+	grep -qx 'TERMINAL=foot' "$ROOT/home/gemini/.config/environment.d/90-niri.conf" || \
+		die "niri: environment.d/90-niri.conf 缺 TERMINAL=foot"
+	grep -qx 'Environment=TERMINAL=foot' \
+		"$ROOT/etc/systemd/user/dms.service.d/50-gemini.conf" || \
+		die "niri: dms.service drop-in 缺 TERMINAL=foot"
+
+	# 构建期校验 niri 配置：KDL 语法错会让 niri 启动时静默回退整份默认配置，
+	# 丢掉 DSI-1 旋转/1.5 缩放、快捷键和全部硬件适配（Titan2 的 ed35434 就是这样）。
+	# niri v26.04 自带 `niri validate -c <file>`，不需要 Wayland 会话。
+	local cfg="$ROOT/home/gemini/.config/niri/config.kdl"
+	[ -f "$cfg" ] || die "niri: 缺配置文件 $cfg"
+	local cfgdir="$ROOT/tmp/niri-validate.$$"
+	rm -rf "$cfgdir"
+	mkdir -p "$cfgdir"
+	cp -a "$ROOT/home/gemini/.config/niri/." "$cfgdir/"
+	chmod -R a+rX "$cfgdir"
+	if ! env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY \
+	       -u XDG_RUNTIME_DIR -u NIRI_SOCKET \
+	       chroot "$ROOT" /usr/bin/env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+	       -u DISPLAY -u XDG_RUNTIME_DIR -u NIRI_SOCKET \
+	       /usr/bin/niri validate -c "/tmp/niri-validate.$$/config.kdl"; then
+		rm -rf "$cfgdir"
+		die "niri validate 失败：$cfg（语法/字段错误会让 niri 整份回退默认配置）"
+	fi
+	rm -rf "$cfgdir"
+
+	# 语义断言：validate 只保证能解析，下面这些是这台机器的硬性适配。
+	grep -Eq '^[[:space:]]*render-drm-device[[:space:]]+"/dev/dri/renderD128"' "$cfg" || \
+		die "niri: config.kdl 缺 debug.render-drm-device /dev/dri/renderD128（不能回退 kms_swrast）"
+	awk '
+		/^[[:space:]]*output[[:space:]]+"DSI-1"[[:space:]]*\{/ { inblk = 1 }
+		inblk && /^[[:space:]]*mode[[:space:]]+"1080x2160"/ { m = 1 }
+		inblk && /^[[:space:]]*transform[[:space:]]+"normal"/ { t = 1 }
+		inblk && /^[[:space:]]*scale[[:space:]]+1\.5([[:space:]]|$)/ { s = 1 }
+		inblk && /^[[:space:]]*\}/ { inblk = 0 }
+		END { exit !(m && t && s) }
+	' "$cfg" || die "niri: output DSI-1 缺 mode 1080x2160 / transform normal / scale 1.5"
+	if grep -Eq '^[[:space:]]*include[[:space:]]+"dms/input\.kdl"' "$cfg"; then
+		die "niri: 不能 include dms/input.kdl（会打开 dwt，废掉 Touchpad Emulator）"
+	fi
+	if grep -Eq '^[[:space:]]*dwt([[:space:]]|$)' "$cfg"; then
+		die "niri: touchpad 不能写 dwt（Touchpad Emulator 是虚拟鼠标）"
+	fi
+	grep -Eq '"desktopContextMenu"[[:space:]]*:[[:space:]]*"off"' \
+		"$ROOT/home/gemini/.config/dms/settings.json" || \
+		die "niri: dms/settings.json 缺 desktopContextMenu=off"
+	say "niri 配置校验通过（niri validate + 语义断言）"
 }
 
 desktop_profile() {
