@@ -6200,3 +6200,23 @@ niri 10.55%→9.7% 单核（约 -8%）；motion 期间 niri user/sys ≈7.0%/2.4
   （WARN 为已知 md1 pre-LK -EEXIST 两条日志和 Hi-556 启动日志已滚出 journal）。
 - **未做**：7.3.10 的 `-rel` release 变体未重编（旧 7.3.5 release 产物已清理）；需要时再
   `make bootimg-gemini-release` 并用新的 rootfs 重打/刷入。
+
+### 2026-12-20 晚：默认壁纸轮换 + 5 张星空壁纸 + kitty 纯黑半透明
+
+- **壁纸**：旧 `gemini-cosmos.png` 原图顶部 89 px 有灰条/重复带（用户截图可见），已按
+  `1822x911+89+89` 裁切 Lanczos 缩到 2160x1080；默认壁纸改为新下载的无水印高清
+  `starry-milkyway-mountains.jpg`，并新增 `starry-milkyway-silhouette.jpg`、
+  `starry-purple-horizon.jpg`、`starry-galaxy.jpg`、`starry-deep-field.jpg`
+  （均 2160x1080，放 `rootfs/desktop-configs/wallpapers/`，构建时进
+  `~/Pictures/wallpapers/`）。`config.kdl` 的 swaybg 与 overlay
+  `~/.local/state/dms/session.json` 的 `wallpaperPath` 同步指向新默认。
+- **kitty**：修正 include 文件名（DMS 2.1.2 实际生成 `dank-theme.conf` /
+  `dank-tabs.conf`，旧配置的 `dms-theme.conf` 不存在），在 include 之后固定
+  `background #000000`、`background_opacity 0.80`、`dynamic_background_opacity yes`、
+  tab_bar/margin/inactive 黑底，DMS 换壁纸重写主题也不会覆盖。
+- **构建/刷机**：`make rootfs-niri REUSE=1 ROOTFS_REUSE_FORCE=1` 6m01s（rc=0，manifest
+  两向一致），`gemini-rootfs-niri.img` sha256 `8b9ff23de1570f6ae8637b98fc8eb774ffe9e66c3ac55f97da8fe26ce52552d8`；
+  B 机只刷 linux（176 s）。重启后 `7.3.10-gemini` running、0 failed、niri/dms active
+  （DMS 首次启动的 What's new 弹窗可按 Esc 关闭）；截图 2160x1080 顶部完整星空、无灰条；
+  DMS 已生成 `dank-theme.conf`，kitty 实际配置读取为 `background=Color(0,0,0) opacity=0.8`，
+  开窗截图可见 20% 壁纸透出。A 机仍未上线。

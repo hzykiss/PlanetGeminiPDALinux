@@ -87,8 +87,8 @@ layout {
 }
 
 // 壁纸：swaybg 是极轻量的 layer-shell 客户端，13 s 就能把图铺上；
-// DMS 自己的壁纸层起来之后会盖住它，两者用的是同一张图，所以没有跳变。
-spawn-at-startup "swaybg" "-i" "/home/gemini/Pictures/wallpapers/gemini-cosmos.png" "-m" "fill"
+// DMS 自己的壁纸层可用后可以盖住它；默认壁纸选带山脉的银河星空，顶部深色也衬托顶栏。
+spawn-at-startup "swaybg" "-i" "/home/gemini/Pictures/wallpapers/starry-milkyway-mountains.jpg" "-m" "fill"
 
 // 设置类小窗口默认浮动（否则会被铺成一列，改完还得手动挪）
 window-rule {

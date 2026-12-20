@@ -170,6 +170,13 @@
 - `shell/zshrc`
 - `wallpapers/bigsur.png`
 - `wallpapers/catppuccin-mocha.png`
+- `wallpapers/gemini-cosmos.png`（已裁掉原图顶部灰色横条）
+- `wallpapers/gemini-niri.png`
+- `wallpapers/starry-milkyway-mountains.jpg`（niri 默认壁纸）
+- `wallpapers/starry-milkyway-silhouette.jpg`
+- `wallpapers/starry-purple-horizon.jpg`
+- `wallpapers/starry-galaxy.jpg`
+- `wallpapers/starry-deep-field.jpg`
 - `xfce/autostart/xfce4-macos.desktop`
 - `xfce/bin/gemini-xfce-mac`
 - `xfce/environment.d/90-xfce.conf`

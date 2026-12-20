@@ -332,6 +332,23 @@ free -m; gemini-vdec status
 `/usr/lib/modules` 只有一个内核目录、`make manifest-check` 与
 `make manifest-check-rootfs` 一致。
 
+## 壁纸与 kitty 终端（2026-12-20）
+
+- **默认壁纸**：`/home/gemini/Pictures/wallpapers/starry-milkyway-mountains.jpg`（2160x1080）；
+  `swaybg` 的启动路径（`~/.config/niri/config.kdl`）与 DMS 会话状态
+  （overlay `~/.local/state/dms/session.json` 的 `wallpaperPath`）要保持同一个文件，
+  否则 DMS 自己画完会盖住 swaybg。
+- **可选的星空壁纸**都放在 `/home/gemini/Pictures/wallpapers/`（DMS 设置里的壁纸选择器
+  直接列这个目录）：`starry-milkyway-mountains.jpg`、`starry-milkyway-silhouette.jpg`、
+  `starry-purple-horizon.jpg`、`starry-galaxy.jpg`、`starry-deep-field.jpg` 和
+  `gemini-cosmos.png`（已裁掉原图顶部 89 px 灰条，保留 2:1）。
+- **kitty**：DMS 2.1.2 生成的配色文件是 `dank-theme.conf` / `dank-tabs.conf`（不是
+  `dms-theme.conf`）。`kitty.conf` 最后 include `dank-theme.conf`，随后覆写
+  `background #000000`、`background_opacity 0.80`、`dynamic_background_opacity yes`、
+  标签栏/非活动标签黑底 —— 换壁纸后 DMS 重写主题也不会丢掉纯黑与透明。
+  判据：`kitty +runpy 'from kitty.config import load_config; c=load_config("/home/gemini/.config/kitty/kitty.conf"); print(c.background, c.background_opacity)'`
+  → `Color(0, 0, 0) 0.8`；niri 下窗口应能透出 20% 壁纸。
+
 ## 已知注意点
 
 - **DMS 首帧/启动**：已用 `DMS_DISABLE_HOT_RELOAD/CAVA/POLKIT=1` 把冷启动压到约 15 s
