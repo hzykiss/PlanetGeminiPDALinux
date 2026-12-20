@@ -26,7 +26,6 @@ gemini-fg-log
 gemini-firstboot-resize
 gemini-forward-early-log
 gemini-gnss-nmea
-gemini-gnss-tray
 gemini-gnssd
 gemini-image-patches
 gemini-kde-rotation

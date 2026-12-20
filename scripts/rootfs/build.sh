@@ -817,6 +817,10 @@ else
 	warn "找不到 /tools/device（tools 没挂进容器？），镜像里不会有 C 版设备工具"
 fi
 
+# 旧的 Python FM/GNSS 托盘模块已并入 C 版 gemini-tray：REUSE 基线里还带着这两个
+# 文件（overlay 只覆盖不删除），每次构建显式删掉，别留在镜像里误导排查。
+rm -f "$ROOT/usr/local/bin/gemini-fm-tray" "$ROOT/usr/local/bin/gemini-gnss-tray"
+
 
 # GUI/皮肤是纯文件拷贝，任何构建（含 REUSE）都必须刷新一次：
 # 否则 REUSE 时会走进下面的"已装好就跳过"分支，改了 gemini-radio.py 也进不了镜像。
@@ -848,7 +852,7 @@ done
 # 设备侧 C 小工具：同样"源文件比装好的二进制新就重编"；另外只要装好的不是
 # ELF（还是旧 python 脚本 / 编译失败留下的残缺）也必须重编。
 for t in gemini-lid-state gemini-input-activity gemini-power-guard \
-         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard; do
+         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard gemini-tray; do
 	src=/tmp/device-src/$t.c
 	dst=/usr/local/bin/$t
 	if [ -f "$src" ]; then
@@ -861,6 +865,7 @@ done
 	[ -x /usr/local/bin/gemini-lid-state ] && [ -x /usr/local/bin/gemini-input-activity ] && \
 	[ -x /usr/local/bin/gemini-power-guard ] && [ -x /usr/local/bin/gemini-lid-watch ] && \
 	[ -x /usr/local/bin/gemini-gnss-nmea ] && [ -x /usr/local/bin/gemini-scale-guard ] && \
+	[ -x /usr/local/bin/gemini-tray ] && \
 	[ -x /usr/local/bin/gemini-radio ] && [ -f /usr/local/bin/gemini-radio-skins.py ] && exit 0
 pacman -S --noconfirm --needed --disable-download-timeout --disable-sandbox \
 	gcc make pkgconf git dbus-glib >/dev/null
@@ -925,15 +930,22 @@ fi
 # REUSE 从 base tar 解出来的旧文件也可能是 python（2026-11-19 踩过），
 # 所以 reuse 守卫里用的是"不是 ELF 就重编"。
 for t in gemini-lid-state gemini-input-activity gemini-power-guard \
-         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard; do
+         gemini-lid-watch gemini-gnss-nmea gemini-scale-guard gemini-tray; do
 	src="/tmp/device-src/$t.c"
 	dst="/usr/local/bin/$t"
 	[ -f "$src" ] || { echo "warning: 缺源码 $src" >&2; continue; }
+	cflags=""
 	libs=""
-	[ "$t" = gemini-gnss-nmea ] && libs="-lm"
+	case "$t" in
+		gemini-gnss-nmea) libs="-lm" ;;
+		gemini-tray)
+			cflags="$(pkg-config --cflags gio-2.0)"
+			libs="$(pkg-config --libs gio-2.0)"
+			;;
+	esac
 	i=1
 	while [ "$i" -le 3 ]; do
-		if gcc -O2 -s -march=armv8-a+crc+crypto -o "$dst" "$src" $libs; then
+		if gcc -O2 -s -march=armv8-a+crc+crypto $cflags -o "$dst" "$src" $libs; then
 			chmod 755 "$dst"
 			echo "编译 $t" >&2
 			break

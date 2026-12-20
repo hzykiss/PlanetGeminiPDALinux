@@ -240,7 +240,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | --- | --- |
 | `gemini-audio` | `status / speaker / headphone / auto / antenna / test / record / verify`（路由走 6 个最小 alsactl state 文件，20–50 ms） |
 | `gemini-audio-jack` | `alsactl monitor` 事件驱动，插拔/被改开关后 ≤2 s 重跑 `gemini-audio auto` |
-| `fm` / `fmscan` / `gemini-fm-audio` / `gemini-radio` / `gemini-fm-tray` | FM 调谐（fmtools）、软件回环桥、GTK 界面、托盘图标 |
+| `fm` / `fmscan` / `gemini-fm-audio` / `gemini-radio` / `gemini-tray` | FM 调谐（fmtools）、软件回环桥、GTK 界面；托盘 FM+GNSS 已合并为 C 版 `gemini-tray` |
 | `gemini-vdec` | 硬解开关：`on/off/status`（卸载后 ffmpeg/mpv 自动退回软解） |
 | `gemini-camera` | 前摄预览/拍照（V4L2 + 去马赛克/白平衡，约 20 fps，存 `~/图片/GeminiCamera/`） |
 | `gemini-brightness` | 背光百分比（`60`、`+10`、`-10`） |
@@ -256,7 +256,7 @@ Kali 镜像：root / kali     默认密码：toor / kali（kali 自启 XFCE）
 | `gemini-usb-addr` / `gemini-usb-gateway` | 运行期 USB 重新枚举后补 `usb0` 地址与默认路由（否则 SSH 断） |
 | `gemini-rdp` / `gemini-rdp-certgen` | kRDP 服务开关（默认关）与自签证书生成，Windows 客户端要关 NLA |
 | `gemini-sd-speed` / `gemini-tfcard` | microSD 档位（`auto/sdr104/sdr50/hs50/dt`，带卡身份缓存）；TF 卡自动挂载/格式化 |
-| `gemini-gnss` / `gemini-gnssd` / `gemini-gnss-nmea` / `gemini-gnss-tray` | GNSS 上电与 DSP 引导、每秒测量帧、NMEA 喂给 GeoClue、托盘图标 |
+| `gemini-gnss` / `gemini-gnssd` / `gemini-gnss-nmea` / `gemini-tray` | GNSS 上电与 DSP 引导、每秒测量帧、NMEA 喂给 GeoClue（C）；托盘见 C 版 `gemini-tray` |
 
 **系统 / 会话 / 调试**
 

@@ -56,7 +56,7 @@
 | `gemini-boot-boost`（开机早期钉 performance，底栏画出后 `gemini-cpufreq apply` 交回）|
 | `gemini-image-patches` | 重打**会被包升级覆盖**的包内修改：`symbols/us` 四键（xkeyboard-config）、`kde-portals.conf` 的 `Secret=kwallet`（plasma-workspace）、`kwallet.portal` → `.disabled`（kwallet）、`/usr/bin/niri` 里快捷键总览标题（niri）。`--check` 只体检（不合规退出 1，`make manifest-check-rootfs` 会用它核对镜像），`--root DIR` 供构建容器用。由 `90-gemini-image-patches.hook`（pacman PostTransaction）自动调用 |
 | `gemini-suspend` | s2idle 休眠：`status` / `check` / `enter [秒]` / `test [秒]` / `verify` / `guard`；三层自恢复（RTC 唤醒 + 31 s 硬件看门狗 + 醒后兜底重启）。醒来还会 `mtu3` 绑回 → **重新探测 fusb301**（不弹它 USB 网卡不回来）→ **补回 usb0 地址**（initramfs 给的那份）。配置 `/etc/gemini/suspend.conf`（`SUSPEND_BOUNCE_FUSB301` / `SUSPEND_FUSB301_DEV`），开机守卫 `gemini-suspend-guard.service` |
-| `gemini-fm-tray` | 托盘里的 FM 快捷启动（StatusNotifierItem + dbusmenu）：左键开 `gemini-radio`，右键菜单有 开始/停止播放、静音、频道列表、退出；图标 `usr/share/icons/hicolor/scalable/apps/gemini-fm-{dark,light,off}.svg`。**2026-11-25 起不再单独起进程**：由 `gemini-tray` 与 GPS 托盘合并在一个解释器里跑（自启条目也换成 `desktop-configs/kde/autostart/gemini-tray.desktop`） |
+| `gemini-fm-tray` | 托盘里的 FM 快捷启动（StatusNotifierItem + dbusmenu）：左键开 `gemini-radio`，右键菜单有 开始/停止播放、静音、频道列表、退出；图标 `usr/share/icons/hicolor/scalable/apps/gemini-fm-{dark,light,off}.svg`。**2026-12-20 起旧的 Python 模块文件已删除**，功能并入 C 版 `gemini-tray`（`tools/device/gemini-tray.c`，构建时编译） |
 | `gemini-mem-tune` | 把用户会话的冷页压进 zram：`--status` / `--dry-run` / `--target 30` / `--chunk 64`；配置 `/etc/gemini/mem-tune.conf`，`/etc/gemini/no-mem-tune` 可关 |
 | `gemini-time-sync` / `gemini-firstboot-resize` / `gemini-flash-boot` / `gemini-session-type` / `gemini-session-guard` / `gemini-libs-preload` / `gemini-loglevel` / `gemini-quiet-console` / `gemini-forward-early-log` / `gemini-pstore-forward` | 系统 |
 | `gemini-bootlog-push` | 开机把 `systemctl --failed`、sshd 状态、监听端口和完整 journal 推到 `<host>:6667`（`/etc/gemini/bootlog-push` 存在时），配 `tools/gemini-bootlog-listen.sh` 用；ssh 起不来时的唯一诊断通道 |
@@ -69,8 +69,8 @@
 | `firefox` | 默认浏览器（KDE 镜像自带，`desktops/kde.sh`） |
 | — | 打包前 `scripts/rootfs/build.sh` 的 `trim_junk` 清掉装机包自带的垃圾（locales 除 zh/en、man/info/doc、Oxygen 图标、AppStream），省 944 MiB |
 | `gemini-gnss-nmea` | 把 `/run/gemini-gnss/position` 变成 `$GPRMC/$GPGGA`，走 unix socket 喂给 GeoClue |
-| `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度**。**2026-11-25 起与 FM 托盘合并**到 `gemini-tray`（同一个 python3/GObject 进程，SNI 名与对象路径各带 `-fm`/`-gnss` 后缀） |
-| `gemini-tray` | **托盘合并进程**（2026-11-25）：一个 `python3` + 一个 `Gio` 会话总线 + 一个 `GLib.MainLoop`，里面同时跑 FM 与 GPS 两个 StatusNotifierItem（各模块的 `SNI_PATH`/`MENU_PATH` 加 `-fm`/`-gnss` 后缀，避免同一连接上对象路径撞车）。两个独立进程实测 48 MB + 40 MB RSS（PSS ~56 MB），合并后只剩一份解释器与 GObject。`gemini-tray status` 打印各模块在不在；某个模块 import 失败只记日志、不影响另一个 |
+| `gemini-gnss-tray` | 托盘图标（StatusNotifierItem）：点开菜单可开关，并显示**当前卫星数**与**经纬度**。**2026-12-20 起旧的 Python 模块文件已删除**，与 FM 托盘一起并入 C 版 `gemini-tray`（同一进程两条独立 session-bus 连接，SNI 名 `…-<pid>-1/-2`） |
+| `gemini-tray` | **托盘合并进程（2026-12-20 起为 C，`tools/device/gemini-tray.c`，cbuild）**：一个 GLib/GIO 主循环 + 两条独立 session-bus 连接，同时跑 FM（bus name `…-<pid>-1`）与 GPS（`…-<pid>-2`）两个 StatusNotifierItem/dbusmenu；不再依赖 python3/GObject。实测 PSS 33 MB → 4.9 MB（RSS 48 MB → 9.9 MB）。`gemini-tray status` 打印版本；旧 `gemini-fm-tray`/`gemini-gnss-tray` Python 文件已从 overlay 删除。图标只用 IconName（FM 按面板明暗 `gemini-fm-dark/light`，GNSS `gemini-gnss`/`-off`），不再生成 IconPixmap |
 | `gemini-fg-keep` | **电量计的"计数电量"跨短时间关机保留**（配内核 `counted_charge_uah`，来自 ixoo 0858）：`save` 把关机前的计数电量与时间戳写 `/var/lib/gemini/fg-keep`，`restore` 开机写回去，`status` 只看差多少。这颗电芯 OCV 曲线在 3.74–3.87 V 之间几乎是平的（约 4 mV 一格），带载关机再等一分钟后上电会把 51 % 读成 18 %。三道闸：内核插着充电器拒写（-EBUSY）、上电 OCV 高 10 % 以上拒写（-ESTALE）、我们这边关机超过 `MAX_AGE`（默认 6 h）或时钟明显不对就不恢复。配置 `/etc/gemini/fg-keep.conf`，`/etc/gemini/no-fg-keep` 关闭；`gemini-fg-keep-save.service`（关机/重启前）/ `gemini-fg-keep-restore.service`（**由 `/etc/udev/rules.d/73-gemini-fg-restore.rules` 在 `power_supply battery:add` 时拉起**，脚本自己只兜底等 2 s）/ `gemini-fg-keep-save.timer`（开机 10 min 后、之后每 15 min 存一次，兜住热复位与掉电）。`.done` 里记已处理的时间戳，同一份保存不会被写第二次（第二次会被内核判 `-ESTALE`） |
 | `gemini-pkg-cache` | **软件包缓存（eMMC p28「cache」分区，432 MiB）的维护**：`status` / `trim [--quiet] [--headroom]` / `format --yes` / `mount|umount`。p28 是原厂 Android 留下的 cache 分区，我们这套 Linux 本来完全没用；挂到 `/var/cache/pacman/pkg` 后，最近下载的包留着可离线重装/回滚，432 MiB 装不下全部历史（834 包约 1.5–1.8 GB），所以按"最近的最值钱"裁剪：先删非当前安装版本、不够才删当前版本，都从最旧的删起。格式化参数为 432 MiB 这个尺寸挑过（`-b 4096 -m 0 -J size=4 -i 32768`，可用 423 MiB，默认参数只有 395）。三道边界在 `/etc/gemini/pkg-cache.conf`：稳态 340 MiB（≈80 %）、硬上限 390 MiB、事务前至少腾出 220 MiB 给下载。由 `var-cache-pacman-pkg.mount` 挂载、`95-gemini-pkg-cache.hook`（pacman 事务前后）、`gemini-pkg-cache-trim.timer`（每周兜底）驱动；p28 没格式化时 mount 单元被 Condition 跳过，缓存自动退回根分区，不影响开机 |
 | `gemini-nextkde` / `gemini-kos-wait` | KOS 桌面 |
@@ -473,11 +473,9 @@ cmd gemini-flash-boot
 cmd gemini-forward-early-log
 cmd gemini-gnss
 cmd gemini-gnssd
-cmd gemini-gnss-tray
 cmd gemini-gpu-freq
 cmd gemini-health
 cmd gemini-image-patches
-cmd gemini-fm-tray
 cmd gemini-sd-speed
 cmd gemini-tfcard
 cmd gemini-suspend
@@ -511,7 +509,6 @@ cmd gemini-display-watch
 cmd gemini-display-wake
 cmd gemini-idle-dim
 cmd gemini-power-bridge
-cmd gemini-tray
 cmd gemini-fg-keep
 cmd gemini-pkg-cache
 cmd gemini-idle-park
@@ -522,6 +519,7 @@ cbuild gemini-power-guard tools/device/gemini-power-guard.c
 cbuild gemini-lid-watch tools/device/gemini-lid-watch.c
 cbuild gemini-gnss-nmea tools/device/gemini-gnss-nmea.c
 cbuild gemini-scale-guard tools/device/gemini-scale-guard.c
+cbuild gemini-tray tools/device/gemini-tray.c
 cmd gemini-vdec
 patch niri/0001-optimize-pointer-motion-hot-paths.patch
 patch niri/0002-cursor-only-fast-redraw-and-rule-cache.patch
@@ -577,13 +575,14 @@ unit gemini-gnss.service
   会烤进 `/etc/gemini/gnss/dsp-image.bin`；设备上也可以
   `sudo gemini-gnss provision <你的厂商 libmnl.so>` 自己配。
 * 默认**关**：`/etc/gemini-config/state.conf` 里 `gnss=1`（0=开/1=关，和其它开关一致）。
-* 托盘图标：`/usr/share/icons/hicolor/scalable/apps/gemini-gnss.svg`（**十字准星**：开=跟随面板前景色，关=灰色；
-  同目录 `gemini-gnss-off.svg`）；`gemini-gnss-tray` 自己把 SVG 渲成 ARGB pixmap
-  再上色，并以 `IconName=""` + `IconPixmap` 交给 Plasma（IconName 非空时 Plasma 会忽略 pixmap）。
+* 托盘图标：`/usr/share/icons/hicolor/scalable/apps/gemini-gnss.svg`（**十字准星**：开主题色，关灰色；
+  同目录 `gemini-gnss-off.svg`）。2026-12-20 起 FM/GNSS 托盘统一由 C 版 `gemini-tray`
+  （`tools/device/gemini-tray.c`）提供，只传非空 `IconName`（`gemini-gnss`/`gemini-gnss-off`），
+  `IconPixmap` 恒空（Plasma 6.8 以 IconName 为准；DMS/Quickshell 同样按主题图标查）。
 * 权限：`/etc/polkit-1/rules.d/49-gemini-gnss.rules` 只放行 wheel 组对
   `gemini-gnss.service` 的 **manage-units**（start/stop）。enable/disable 需要
   manage-unit-files，polkit 默认拒 → 托盘因此只用 start/stop，开机是否自启看 `state.conf`。
-* 自启动：`rootfs/desktop-configs/kde/autostart/gemini-gnss-tray.desktop`。
+* 自启动：由 `gemini-tray` 同一进程负责；KDE 用 `rootfs/desktop-configs/kde/autostart/gemini-tray.desktop`，niri 用 `config.kdl` 的 `spawn-at-startup "gemini-tray"`。
 unit gemini-gpu-freq.service
 unit gemini-nextkde-install.service
 unit gemini-pstore-forward.service

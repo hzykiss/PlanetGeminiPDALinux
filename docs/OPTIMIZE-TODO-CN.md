@@ -3188,3 +3188,27 @@ Type=simple 保证等待在后台，不吊 basic.target。实测：preflight 47.
 **意外**：`systemctl reboot` 后设备一度卡在 initramfs（ping 通、22/2323 关闭、host 无重枚举），
 冷启动后正常 —— 未定位，可能与掉电后 ext4 journal 恢复有关；远程操作时若遇到同样现象，
 先冷启动（长按电源 10 s）再判断。
+
+## 51. 2026-12-20：常驻 Python 托盘改 C 与内存现状
+
+- **已做**：`gemini-tray`（FM+GNSS SNI/dbusmenu 合并）由 Python 重写成 C
+  (`tools/device/gemini-tray.c`)，单一 GLib/GIO 进程、两条独立 session-bus 连接；
+  旧 `gemini-tray`/`gemini-fm-tray`/`gemini-gnss-tray` 已从 overlay 删除。
+  B 机实测：冷启动 RSS 7,864 kB / PSS 2,812 kB（Python 版 PSS 33 MB / RSS 48 MB），
+  省约 **28–30 MB PSS**。D-Bus 注册/菜单/SNI 属性、GNSS 开关、FM 静音与 Python 相符。
+- **当前基线**（B 机 A/B 不严格对照，仅记录）：重启完成、开机 141 s +
+  `pgrep python3` 为空时 `free -m` used **1085 MiB** / available **2433 MiB**
+  （total 3518）；主要 PSS：qs ~333–424 MB、niri ~87 MB、fcitx5 ~73 MB、dms ~59–104 MB、
+  Xwayland ~40 MB、keyd ~36 MB、xdg portals ~25 MB、NetworkManager ~21 MB。
+  无 Python 常驻后，bash 小守护均 <1 MB PSS 量级（多数四舍五入 0 MB）。
+- **仍在的 Python**（都非稳态常驻）：`gemini-gnssd`（开 GNSS 才起）、`gemini-camera`、
+  `gemini-radio`+skins（GTK GUI）、`md1-fs-register.py`（仅 MD1 冷启动），
+  以及开机前 ~110 s 的 `gemini-forward-early-log` 内嵌 Python（五轮重发 0/5/15/30/60 s，
+  RSS ~15 MB；之后退出）。继续改 C 的内存收益很小，GUI/camera 重写风险高，暂不做。
+- **后续可选内存项（未动，需用户点头/单独评估）**：
+  1. `xwayland-satellite` 常驻拉起 Xwayland（~40 MB PSS）；不需要 X11 程序时可禁止自启，
+     但会影响 X11 兼容，暂不动；
+  2. `fcitx5` ~73 MB（输入法必需）；`keyd` ~36 MB（键盘必需）；
+  3. DMS/Quickshell（qs ~333–424 MB 最大项）是桌面本身，减重只能上游/禁用组件；
+  4. `mem-tune.timer` 仅在开启后按时回收 file cache 到 zram，不减少当前匿名 RSS；
+     zram 当前 used 0（空闲内存足够）。

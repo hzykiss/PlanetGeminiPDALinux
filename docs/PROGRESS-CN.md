@@ -6220,3 +6220,33 @@ niri 10.55%→9.7% 单核（约 -8%）；motion 期间 niri user/sys ≈7.0%/2.4
   （DMS 首次启动的 What's new 弹窗可按 Esc 关闭）；截图 2160x1080 顶部完整星空、无灰条；
   DMS 已生成 `dank-theme.conf`，kitty 实际配置读取为 `background=Color(0,0,0) opacity=0.8`，
   开窗截图可见 20% 壁纸透出。A 机仍未上线。
+
+## 2026-12-20 晚：内存优化——唯一常驻 Python 托盘改为 C 单进程
+
+- **盘点**（B 机 `192.168.88.184`，DMS/niri 启动完成）：全系统常驻 Python 只有
+  `/usr/local/bin/gemini-tray`（pid1495，PSS 33 MB / RSS 48 MB，一个 python3 加载
+  `gemini-fm-tray`(801 行) + `gemini-gnss-tray`(590 行) 两个模块，各开独立 session-bus
+  连接）；`gemini-gnssd`/`gemini-camera`/`gemini-radio` 都按需运行，稳态不占内存。
+  `free -m` 当时 used 1314 MiB / available 2204 MiB（total 3518）。
+- **重写**：新增 `tools/device/gemini-tray.c`（cbuild，GLib/GIO 单进程 + 两个独立
+  GDBusConnection，保持 SNI/dbusmenu 路径、总线名 `org.kde.StatusNotifierItem-<pid>-1/-2`、
+  FM/GNSS 菜单/文案/动作/图标与 Python 版一致；只发 IconName、不生成 IconPixmap）。
+  删除 overlay 里三个旧 Python 文件（`gemini-tray`/`gemini-fm-tray`/`gemini-gnss-tray`），
+  `scripts/rootfs/build.sh` 的 C 工具编译循环加入 gemini-tray（链接 gio-2.0）并清理 REUSE
+  基线里的旧模块/旧链接；`completion-hide`、manifest 与 README/NIRI 文档同步。
+- **实测**：C 版两条 D-Bus 连接正常注册到 StatusNotifierWatcher（`…-1536-1/-2`），
+  FM/GNSS 的 SNI 属性、GetLayout/GetGroupProperties（含 root id 0 排序）、GNSS 开关、
+  FM 静音（wpctl）与 Python 版一致；托盘进程 RSS **7,864 kB / PSS 2,812 kB**
+  （冷启动，手动运行 4.9 MB），较 Python 版 PSS **33 MB** 省约 **28–30 MB**；
+  `scripts/rootfs/build.sh` 增补 `pkg-config --cflags/--libs gio-2.0`（容器内 gcc 编）。
+- **构建/刷机**：`make rootfs-niri REUSE=1 ROOTFS_REUSE_FORCE=1` rc=0（约 7.5 min），
+  新 `out-gemini/gemini-rootfs-niri.img`（= `gemini-rootfs.img` 硬链接，6.0 GiB）内
+  `/usr/local/bin/gemini-tray` 68,840 B ELF BuildID `3fe474ef…`，旧 Python 模块已不在；
+  manifest 两向通过。SPFT 只刷 B 的 linux 分区（174 s），重启后 `uname -r` 仍
+  `7.3.10-gemini`、running、0 failed、niri/dms active；wm 验收 **129 OK / 2 WARN / 0 FAIL**。
+  启动 141 s 后稳态 `used 1085 MiB`、`available 2433 MiB`、`pgrep python3` 为空
+  （仅开机前约 110 s 的 `gemini-forward-early-log` 嵌入式 Python 临时存在，随后退出）。
+- **仍按需的 Python 工具**（本次未改 C，稳态不常驻）：`gemini-gnssd`（打开 GNSS 时）、
+  `gemini-camera`、`gemini-radio` + `gemini-radio-skins.py`（GUI）、`md1-fs-register.py`
+  （只在蜂窝冷启动用）。以后若要默认开机零 Python，可再把 `gemini-forward-early-log`
+  内嵌 Python 换 C（仅省开机前 110 s 的 ~15 MB RSS）。

@@ -194,7 +194,7 @@ Smithay `ff5fa7df`）：
   硬编码标题 `Important Hotkeys` 由 `gemini-image-patches` 改成「快捷键帮助」，niri 重启/重新登录后生效。
 - **截图**：`gemini-screenshot`（keyd Fn+R）在 niri 下走 `niri msg action screenshot-screen`
   —— 依赖 glob `NIRI_SOCKET`，因为 `niri msg` 不从 `WAYLAND_DISPLAY` 推导 socket 名。
-- **托盘**：`gemini-tray`（FM + GNSS 合并进程）由 `config.kdl` spawn，注册
+- **托盘**：`gemini-tray`（2026-12-20 起为 C 单进程，FM + GNSS 合并）由 `config.kdl` spawn，注册
   StatusNotifierItem 失败会每 10 s 重试，等 DMS 的托盘宿主就绪。图标解析有两个只在
   niri/DMS 上才暴露的坑，见下一节。
 
@@ -234,7 +234,7 @@ GNSS 仍然不见。两个独立原因，缺一不可：
 
 ```bash
 E="env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus"
-P=$(pgrep -f "python3 /usr/local/bin/ge" | head -1)
+P=$(pgrep -x gemini-tray | head -1)   # 旧 Python 版用 pgrep -f "python3 /usr/local/bin/ge"
 runuser -u gemini -- $E busctl --user call org.kde.StatusNotifierItem-$P-2 \
   /StatusNotifierItem org.freedesktop.DBus.Properties GetAll s org.kde.StatusNotifierItem  # 计时
 gtk-update-icon-cache -f -t /usr/share/icons/hicolor; strings /usr/share/icons/hicolor/icon-theme.cache | grep -c gemini
